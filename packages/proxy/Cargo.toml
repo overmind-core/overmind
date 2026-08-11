@@ -1,0 +1,7 @@
+[package]
+name = "proxy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+overmind = { version = "0.1.0", path = "../overmind" }

@@ -1,0 +1,6 @@
+[workspace]
+members = ["packages/overmind", "packages/proxy", "packages/math"]
+resolver = "2"
+
+[workspace.dependencies]   # shared version pinning
+serde = "1"
