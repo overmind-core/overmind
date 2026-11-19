@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from pydantic import ValidationError
 
@@ -39,6 +40,7 @@ from overbae.services import (
     research_services,
     research_serving,
     research_team,
+    research_workshop,
     research_workspace,
     training_agent,
     training_campaign_agent,
@@ -96,11 +98,14 @@ def owned_work(assignment):
     keys = [
         f"research:{pk}" for pk in assignment.agents.values_list("actions__pk", flat=True) if pk
     ]
+    owned_keys = Q(request_key__in=keys)
+    for task in research_workshop.owned(assignment):
+        owned_keys |= Q(request_key__startswith=f"resident:{task.pk}:")
     pipelines = DatasetPipelineRun.objects.filter(
-        dataset__project=assignment.project, request_key__in=keys
+        owned_keys, dataset__project=assignment.project
     ).select_related("output", "dataset")
     partitions = DataPartitionPlan.objects.filter(
-        project=assignment.project, request_key__in=keys
+        owned_keys, project=assignment.project
     ).prefetch_related("members__cell")
     return pipelines, partitions
 
@@ -110,6 +115,7 @@ def work_evidence(assignment):
     from overbae.services import component_execution, experiment_predictions, experiment_scoring
 
     return {
+        "workshop": research_workshop.observations(assignment),
         "components": component_execution.observations(assignment),
         "predictions": experiment_predictions.observations(assignment),
         "scores": experiment_scoring.observations(assignment),
@@ -143,6 +149,7 @@ def stop_work(assignment):
         experiment_predictions,
     )
 
+    research_workshop.cancel(assignment)
     experiment_native.cancel(assignment)
     component_execution.cancel(assignment)
     for predictions in PredictionSet.objects.filter(
@@ -274,6 +281,7 @@ def source_cell(assignment, identifier, *, boundary=None):
     published.update(
         UUID(identifier) for identifier in experiment_native.published_cells(assignment)
     )
+    published.update(research_workshop.published_cells(assignment))
     if (
         approved
         and f"cell:{cell.pk}" not in approved
@@ -770,6 +778,8 @@ def pending_work(assignment, agent=None):
     # Flow dispatch shares these native tools but owns its own continuation.
     from overbae.services import experiment_dispatch, experiment_native
 
+    if research_workshop.pending(assignment):
+        return True
     if experiment_native.pending(assignment):
         return True
     agents = assignment.agents.all()
@@ -978,6 +988,8 @@ def invoke(action, *, workspace=None):
         from overbae.services import experiment_asset_tools  # Asset executors use source admission.
 
         return experiment_asset_tools.invoke(action, request)
+    if action.tool == "workshop":
+        return research_workshop.invoke(action, request)
     if action.tool == "experiment":
         return research_experiments.agent_operation(action, request)
     if action.tool == "review_handoff":

@@ -23,6 +23,7 @@ from overbae.models import (
     WorkshopTask,
     WorkshopWorkspace,
 )
+from overbae.services import research_wakes
 from overbae.services.datasets import (
     partition_plans,
     paths,
@@ -526,6 +527,7 @@ def project_state(task, snapshot):
             step=state.get("turn", 0),
             updated_at=timezone.now(),
         )
+    research_wakes.native_request(task.request_key)
     return {"state": state["state"], "turn": state.get("turn")}
 
 

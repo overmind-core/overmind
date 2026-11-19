@@ -56,6 +56,8 @@ def planning_schema(name):
         "history",
         "explore_context",
         "inspect_source",
+        "workshop",
+        "wait",
     }:
         return None
     schema = TOOLS[name].schema(execute=set() if name == "training" else None)

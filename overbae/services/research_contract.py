@@ -260,6 +260,14 @@ class Platform(Contract):
     describe: bool = False
 
 
+class Workshop(Contract):
+    operation: Literal["prepare", "inspect"]
+    source_cell: UUID | None = None
+    objective: str = Field(default="", max_length=8000)
+    downstream_context: str = Field(default="", max_length=4000)
+    task: UUID | None = None
+
+
 class Package(Contract):
     path: str = Field(default="", max_length=512)
     describe: bool = False
@@ -758,6 +766,15 @@ TOOLS = {
         description="Invoke a named native operation using its attached argument schema, or inspect it with describe=true. get_model_catalog discovers all training model families; get_job reads a known job; inspect_training_progress reads measured checks; dataset operations inspect, prepare or update approved data. No launch occurs during discovery.",
         returns="Native operation result with exact identities, availability, state or continuation. describe returns its schema without execution.",
         schema_factory=platform_schema,
+    ),
+    "workshop": ToolDefinition(
+        request=Workshop,
+        description="Delegate data interpretation, transformation, clean replay and publication to the native Data Workshop agent. Use prepare with an approved source_cell, objective and downstream_context describing the intended consumer, target meaning and constraints. The platform adds the request context. Available before flow planning. Inspect the returned task and wait for verified outputs before downstream work; do not reimplement its transformation in the research workspace.",
+        returns="Durable Workshop task identity, state, preparation and published output identities. Completion requires verified publication, not merely a successful delegation.",
+        operations={
+            "prepare": Operation(required=("source_cell", "objective"), effect="submission"),
+            "inspect": Operation(required=("task",), effect="read"),
+        },
     ),
     "retain_pipeline": ToolDefinition(
         request=Package,

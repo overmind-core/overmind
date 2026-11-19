@@ -21,7 +21,14 @@ ROLES = {
     "runtime": "Investigate execution constraints, pinned dependencies, hardware and memory, serialization, checkpoints, serving contracts and failures. Distinguish rejected work from pending or unknown provider outcomes. Return reproducible diagnoses and repairs for the lead to execute; never resubmit an unknown external action.",
     "research": "Investigate the assigned cross-domain scientific question. Separate observations, alternative explanations and falsifiable hypotheses. Return reproducible evidence and limitations to the lead; do not take over its orchestration or shared mutations.",
 }
-LEAD_TOOLS = {"delegate", "manage_agent", "review_handoff", "retain_pipeline", "serving"}
+LEAD_TOOLS = {
+    "workshop",
+    "delegate",
+    "manage_agent",
+    "review_handoff",
+    "retain_pipeline",
+    "serving",
+}
 HELPER_CONSTRAINTS = {
     "asset": {"properties": {"operation": {"enum": ["list", "inspect"]}}},
     "prediction": {"properties": {"operation": {"const": "inspect"}}},

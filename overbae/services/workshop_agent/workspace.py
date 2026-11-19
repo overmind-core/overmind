@@ -167,7 +167,12 @@ def prepare(task, action):
         )
         pinned = prior.receipt["input"] if prior else None
     if pinned is None:
-        cell = task.dataset.active_cell
+        selected = action.receipt.get("source_cell")
+        cell = (
+            Cell.objects.get(pk=selected, dataset_id=task.dataset_id)
+            if selected
+            else task.dataset.active_cell
+        )
         if cell is None or cell.state != "ok" or not cell.fingerprint:
             raise ValueError("A landed, fingerprinted source cell is required before reasoning.")
         context_graph.refresh_operational(task.project)
