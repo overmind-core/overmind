@@ -6,7 +6,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "openai>=1.0.0",
+    "openai>=2.44.0,<3",
     "django>=6.0.8",
     "django-cors-headers>=4.9.0",
     "django-filter>=25.2",
@@ -27,9 +27,9 @@ dependencies = [
     "boto3>=1.38.0",
     "psycopg2-binary>=2.9.10",
     "clerk-backend-api>=5.0.6",
-    # Overmind OTel SDK — internal pipeline observability (code analysis agent tracing)
-    "overmind>=0.1.97",
+    "overmind[tracing]>=0.1.120",
     "pandas>=2.2.0",
+    "openpyxl>=3.1.5",
     "scikit-learn>=1.5.0",
     "scipy>=1.14.0",
     "python-json-logger>=3.3.0",
@@ -77,6 +77,12 @@ dependencies = [
     "daytona==0.231.1",
     "matplotlib>=3.11.2",
     "orjson>=3.13.0",
+    "pydantic-ai-slim[openai]==1.70.0",
+    "temporalio==1.35.0",
+    "rouge-score==0.1.2",
+    "langgraph>=1.2.22",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary]>=3.3.9",
 ]
 description = "Overbae — unified Django API for the Overclaw / Overmind platform"
 license = { text = "AGPL-3.0" }
@@ -93,7 +99,7 @@ requires      = ["hatchling"]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["overbae", "modal_shared", "sandbox"]
+packages = ["overbae", "modal_shared", "sandbox", "workshop_runtime", "training_runtime", "agent_runtime"]
 
 [dependency-groups]
 dev = [
@@ -103,8 +109,9 @@ dev = [
     "modal>=0.64",
 ]
 test = [
-    "overmind[tracing]>=0.1.97",
+    "ipykernel>=7.4.0",
     "jinja2>=3.1.0",
+    "jupyter-client>=8.10.0",
     "playwright>=1.63.0",
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
@@ -120,6 +127,40 @@ test-e2e = [
     "pytest-asyncio>=0.21.0",
     "pytest-cov>=4.1.0",
     "pytest-html>=4.0",
+]
+workshop = [
+    "pydantic-ai-slim[openai]==1.70.0",
+    "beautifulsoup4>=4.15.0",
+    "datasketch>=2.0.0",
+    "duckdb>=1.5.5",
+    "emoji>=2.16.0",
+    "ftfy>=6.3.1",
+    "ipykernel>=7.4.0",
+    "jellyfish>=1.2.1",
+    "jsonschema>=4.26.0",
+    "jupyter-client>=8.10.0",
+    "langcodes>=3.5.1",
+    "langdetect>=1.0.9",
+    "levenshtein>=0.27.5",
+    "lxml>=6.1.3",
+    "markdownify>=1.2.3",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.0",
+    "openpyxl>=3.1.5",
+    "pandas>=3.0.3",
+    "polars>=2.1.0",
+    "pyarrow>=25.0.1",
+    "python-dateutil>=2.9.0.post0",
+    "pytz>=2026.2",
+    "pyyaml>=6.0.3",
+    "rapidfuzz>=3.14.6",
+    "regex>=2026.7.19",
+    "scikit-learn>=1.9.0",
+    "scipy>=1.18.0",
+    "simhash>=2.1.2",
+    "tiktoken>=0.14.0",
+    "unidecode>=1.4.0",
+    "wordfreq>=3.1.1",
 ]
 
 [tool.ruff]

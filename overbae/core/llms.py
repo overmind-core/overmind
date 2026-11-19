@@ -8,7 +8,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import json_repair
@@ -29,15 +29,21 @@ from tenacity import (
 from modal_shared.context_budget import INCOMPLETE_FINISH_REASONS
 from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import routing_headers as _modal_routing_headers
+from overbae.core import openai_costs
 from overbae.core.model_registry import (
     PROVIDERS,
     Provider,
     TaskType,
+    Vendor,
+    completion_provider,
     is_decision_model,
     normalize_model_name,
     openrouter_slug,
     reasoning_of,
     resolve_model,
+)
+from overbae.core.model_registry import (
+    model as registered_model,
 )
 from overbae.models import DeployedModel
 
@@ -225,6 +231,10 @@ def _should_retry_llm_call(retry_state: RetryCallState) -> bool:
     exc = retry_state.outcome.exception()
     if exc is None:
         return False
+    return _retryable_llm_error(exc)
+
+
+def _retryable_llm_error(exc: BaseException) -> bool:
     if isinstance(exc, _RETRYABLE_OPENAI_ERRORS):
         pass
     elif isinstance(exc, openai.APIStatusError):
@@ -234,6 +244,29 @@ def _should_retry_llm_call(retry_state: RetryCallState) -> bool:
         return False
     message = str(exc).lower()
     return not any(marker in message for marker in _NON_RETRYABLE_MESSAGE_MARKERS)
+
+
+def completion_failure(exc: Exception) -> dict:
+    cause = exc
+    chain = []
+    while cause is not None and all(cause is not item for item in chain):
+        chain.append(cause)
+        cause = cause.__cause__
+    provider = next((item for item in chain if isinstance(item, openai.APIError)), exc)
+    # Provider bodies can echo prompts or credentials; retain only bounded metadata.
+    return {
+        "error": type(exc).__name__,
+        "cause": type(chain[-1]).__name__,
+        "http_status": provider.status_code
+        if isinstance(provider, openai.APIStatusError)
+        else None,
+        "retryable": _retryable_llm_error(provider)
+        if isinstance(provider, openai.APIError)
+        else any(
+            isinstance(item, (IncompleteCompletionError, TimeoutError, SoftTimeLimitExceeded))
+            for item in chain
+        ),
+    }
 
 
 # A request path holds a browser connection open, so it must give up long before
@@ -284,11 +317,13 @@ async def _create_completion(
     request_kwargs: dict,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
+    responses_api: bool = False,
 ):
     async def _once():
         started = time.monotonic()
         try:
-            response = await client.chat.completions.create(**completion_kwargs, **request_kwargs)
+            create = client.responses.create if responses_api else client.chat.completions.create
+            response = await create(**completion_kwargs, **request_kwargs)
         except openai.APIConnectionError as exc:
             if isinstance(exc.__cause__, SoftTimeLimitExceeded):
                 raise exc.__cause__ from None
@@ -316,6 +351,7 @@ def _do_openai_completion(
     request_kwargs: dict,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
+    responses_api: bool = False,
 ):
     # Each chat owns its client and loop. Cached asynchronous clients cannot be
     # reused across worker threads or across the loops of successive calls.
@@ -325,7 +361,12 @@ def _do_openai_completion(
         try:
             async with client, asyncio.timeout(budget):
                 return await _create_completion(
-                    client, completion_kwargs, request_kwargs, retry_deadline, max_attempts
+                    client,
+                    completion_kwargs,
+                    request_kwargs,
+                    retry_deadline,
+                    max_attempts,
+                    responses_api=responses_api,
                 )
         except TimeoutError as exc:
             raise CompletionDeadlineExceededError(
@@ -500,6 +541,124 @@ def _reasoning_extra_body(
     return None
 
 
+def _direct_openai_response(
+    messages,
+    tools,
+    model,
+    max_tokens,
+    retry_deadline,
+    max_attempts,
+    *,
+    tool_choice="auto",
+    response_format=None,
+    reasoning_effort=None,
+    request_kwargs=None,
+):
+    selected = normalize_model_name((model or _get_default_model()).removeprefix("openai/"))
+    entry = registered_model(selected)
+    if entry is None or entry.vendor != Vendor.OPENAI:
+        raise ValueError("Direct OpenAI requires an OpenAI model from the model registry")
+    items = []
+    for message in messages:
+        if message.get("_responses_output"):
+            # Replay exact provider items, including encrypted reasoning and call IDs.
+            items.extend(message["_responses_output"])
+        elif message["role"] == "tool":
+            items.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": message["tool_call_id"],
+                    "output": message["content"],
+                }
+            )
+        else:
+            if message.get("content"):
+                items.append({"role": message["role"], "content": message["content"]})
+            for call in message.get("tool_calls", []):
+                items.append(
+                    {
+                        "type": "function_call",
+                        "call_id": call["id"],
+                        "name": call["function"]["name"],
+                        "arguments": call["function"]["arguments"],
+                    }
+                )
+    arguments = {
+        "model": selected,
+        "input": items,
+        "store": False,
+        "service_tier": "default",
+        "max_output_tokens": effective_max_tokens(selected, max_tokens),
+    }
+    if entry.supports_reasoning:
+        arguments["reasoning"] = {"effort": reasoning_effort or "medium"}
+        arguments["include"] = ["reasoning.encrypted_content"]
+    if tools:
+        arguments["tools"] = [
+            {"type": "function", **tool["function"], "strict": False} for tool in tools
+        ]
+        arguments["tool_choice"] = tool_choice
+    formatted = _response_format_param(response_format)
+    if formatted:
+        arguments["text"] = {"format": {"type": "json_schema", **formatted["json_schema"]}}
+    options = dict(request_kwargs or {})
+    if "max_tokens" in options:
+        arguments["max_output_tokens"] = options.pop("max_tokens")
+    response = _do_openai_completion(
+        _provider_client("openai"),
+        arguments,
+        options,
+        retry_deadline,
+        max_attempts,
+        responses_api=True,
+    )
+    output = [item.model_dump(mode="json", exclude_none=True) for item in response.output]
+    calls = [
+        {
+            "id": item["call_id"],
+            "type": "function",
+            "function": {"name": item["name"], "arguments": item["arguments"]},
+        }
+        for item in output
+        if item["type"] == "function_call"
+    ]
+    text = response.output_text.strip()
+    usage = response.usage
+    stats = {
+        "prompt_tokens": _usage_value(usage, "input_tokens"),
+        "completion_tokens": _usage_value(usage, "output_tokens"),
+        "cached_tokens": _usage_value(
+            getattr(usage, "input_tokens_details", None), "cached_tokens"
+        ),
+        "response_ms": getattr(response, "_response_ms", 0),
+        "response_cost": None,
+        "provider": "openai",
+        "provider_id": response.id,
+        "served_model": response.model,
+        "service_tier": response.service_tier,
+        "finish_reason": "tool_calls" if calls else "stop",
+        "assistant_message": {
+            "role": "assistant",
+            "content": text,
+            "tool_calls": calls,
+            "_responses_output": output,
+        },
+    }
+    estimate = openai_costs.estimate(
+        selected,
+        stats["prompt_tokens"],
+        stats["completion_tokens"],
+        stats["cached_tokens"],
+        _usage_value(getattr(usage, "input_tokens_details", None), "cache_write_tokens"),
+    )
+    if estimate is not None:
+        stats["cost_estimate"] = estimate
+    if response.status != "completed":
+        stats["finish_reason"] = "length" if response.status == "incomplete" else response.status
+        raise IncompleteCompletionError(text, stats)
+    return text, calls, stats
+
+
 def call_llm(
     input_text: str,
     system_prompt: str | None = None,
@@ -541,6 +700,19 @@ def call_llm(
         ]
 
     try:
+        if model_spec is None and completion_provider().name == "openai":
+            text, _, stats = _direct_openai_response(
+                messages,
+                tools or [],
+                model,
+                max_tokens,
+                retry_deadline,
+                max_attempts,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort,
+                request_kwargs=request_kwargs,
+            )
+            return text, stats
         if model_spec is not None:
             if model_spec.params:
                 request_kwargs = {**model_spec.params, **request_kwargs}
@@ -675,6 +847,8 @@ def call_llm_tools(
     max_tokens: int = 4000,
     fallback_models: list[str] | None = None,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
+    max_attempts: int | None = None,
+    tool_choice: Literal["auto", "required"] = "auto",
 ) -> tuple[str, list[dict[str, Any]], dict]:
     """One tool-calling completion returning ``(text, tool_calls, stats)``.
 
@@ -682,12 +856,24 @@ def call_llm_tools(
     this keeps both, which agentic loops need when a model narrates while
     proposing calls.
     """
+    if completion_provider().name == "openai":
+        return _direct_openai_response(
+            messages,
+            tools,
+            model,
+            max_tokens,
+            retry_deadline,
+            max_attempts,
+            tool_choice=tool_choice,
+        )
     completion_kwargs, selected = _tool_completion_kwargs(
         messages, tools, model, max_tokens, fallback_models
     )
+    if tools:
+        completion_kwargs["tool_choice"] = tool_choice
     try:
         response = _do_openai_completion(
-            _provider_client("openrouter"), completion_kwargs, {}, retry_deadline
+            _provider_client("openrouter"), completion_kwargs, {}, retry_deadline, max_attempts
         )
     except SoftTimeLimitExceeded:
         raise
@@ -704,6 +890,8 @@ def call_llm_tools(
         getattr(response, "_response_ms", 0),
     )
     stats["finish_reason"] = getattr(response.choices[0], "finish_reason", None)
+    stats["provider_id"] = getattr(response, "id", None)
+    stats["assistant_message"] = message.model_dump(exclude_none=True)
     if stats["finish_reason"] in INCOMPLETE_FINISH_REASONS:
         raise IncompleteCompletionError(text, stats)
     return text, tool_calls, stats

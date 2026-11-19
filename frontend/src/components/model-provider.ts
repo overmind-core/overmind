@@ -205,6 +205,8 @@ function inferProviderFromModelId(modelId: string): ProviderBundle | null {
     return PROVIDER_BY_SLUG.mistral;
   }
 
+  if (/^clef(?:[-\s]|$)/.test(normalized)) return PROVIDER_BY_SLUG.cloudflare;
+
   if (normalized.startsWith("qwen") || normalized.startsWith("qwq")) {
     return PROVIDER_BY_SLUG.qwen;
   }

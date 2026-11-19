@@ -29,6 +29,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from django.conf import settings
 
+from overbae.services.datasets.row_values import EncodedJSON, ManifestBuilder
 from overbae.services.datasets.statistics import StatisticsUnavailableError, profile
 
 SOURCE_ROW = "source_row"
@@ -127,21 +128,17 @@ def finite(value: Any) -> bool:
     return True
 
 
-class _Json(str):
-    """A nested value already encoded by ``json_dumps`` while a row was buffered."""
-
-
 def _coerce(value: Any, kind: str) -> Any:
     if _is_missing(value):
         return None
     if kind == "json":
-        if isinstance(value, _Json):
+        if isinstance(value, EncodedJSON):
             return str(value)
         if hasattr(value, "tolist"):
             value = value.tolist()
         return json_dumps(value)
     if kind == "string":
-        if isinstance(value, _Json):
+        if isinstance(value, EncodedJSON):
             return str(value)
         if isinstance(value, (dict, list)):
             return json_dumps(value)
@@ -175,46 +172,30 @@ def _coerce(value: Any, kind: str) -> Any:
     return value
 
 
-class ManifestBuilder:
-    def __init__(self):
-        self.kinds = {}
-        self.inexact_floats = set()
+def _infer_kind(values: list[Any]) -> str:
+    builder = ManifestBuilder()
+    for value in values:
+        builder.add({"value": value})
+    return builder.manifest()[0]["type"] if values else "string"
 
-    def add(self, row):
-        for name, value in row.items():
-            name = str(name)
-            kinds = self.kinds.setdefault(name, set())
-            if _is_missing(value):
-                continue
-            if isinstance(value, (dict, list, tuple, _Json)):
-                kinds.add("json")
-            elif isinstance(value, bool):
-                kinds.add("boolean")
-            elif isinstance(value, int):
-                if not -(2**63) <= value < 2**63:
-                    kinds.add("json")
-                else:
-                    kinds.add("integer")
-                    if int(float(value)) != value:
-                        self.inexact_floats.add(name)
-            elif isinstance(value, float):
-                kinds.add("number")
-            elif isinstance(value, (dt.datetime, pd.Timestamp)):
-                kinds.add("datetime")
-            else:
-                kinds.add("string")
 
-    def manifest(self):
-        result = []
-        for name, kinds in self.kinds.items():
-            if "json" in kinds or ("number" in kinds and name in self.inexact_floats):
-                kind = "json"
-            elif kinds and kinds <= {"integer", "number"}:
-                kind = "number" if "number" in kinds else "integer"
-            else:
-                kind = next(iter(kinds)) if len(kinds) == 1 else "json" if kinds else "string"
-            result.append({"name": name, "type": kind})
-        return result
+def manifest_from_frame(df: pd.DataFrame) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for name in df.columns:
+        series = df[name]
+        if pd.api.types.is_bool_dtype(series):
+            kind = "boolean"
+        elif pd.api.types.is_integer_dtype(series):
+            maximum = series.max()
+            kind = "json" if pd.notna(maximum) and maximum >= 2**63 else "integer"
+        elif pd.api.types.is_float_dtype(series):
+            kind = "number"
+        elif pd.api.types.is_datetime64_any_dtype(series):
+            kind = "datetime"
+        else:
+            kind = _infer_kind(series.tolist())
+        out.append({"name": str(name), "type": kind})
+    return out
 
 
 def _table_from_columns(columns: dict[str, list[Any]], manifest: list[dict[str, str]]) -> pa.Table:
@@ -237,7 +218,7 @@ def _row_batches(rows):
         record = {}
         for name, value in row.items():
             if isinstance(value, (dict, list, tuple)):
-                value = _Json(json_dumps(value))
+                value = EncodedJSON(json_dumps(value))
             record[str(name)] = value
             size += len(value) if isinstance(value, (str, bytes)) else 8
         batch.append(record)

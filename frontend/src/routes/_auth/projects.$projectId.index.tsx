@@ -247,7 +247,7 @@ function ProjectOverviewBand({
           count={counts.capabilities}
           label="Capabilities"
           projectId={projectId}
-          to="/"
+          to="/agent"
         />
         <ContentStat
           count={counts.datasets}

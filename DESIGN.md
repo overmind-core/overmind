@@ -203,7 +203,7 @@ In short:
 
 - Warm neutral throughout: near-black canvas, near-white ink, muted warm borders.
 - Flat surfaces, with a subtle drop shadow reserved for confirmation dialogs.
-- Pixel geometry: a 1px / 2px / 3px radius ramp, including the Workshop bezel and composers.
+- Pixel geometry: a 1px / 2px / 3px radius ramp. Workspace tabs use 2px chip corners and active shoulders; Home chat composers match the 2px button corners. The Home heading uses Mondwest at twice the page-title size, typing and deleting Test, Train, Build and Experiment after Ready To with a CLI cursor; the current text stays centred as its width changes.
 - Mondwest for main page titles, Geist Pixel for other content, NeueBit for navigation.
 - Sentence case everywhere; uppercase and wide tracking are banned.
 - The copper eye carries the brand, so nothing else has to.
@@ -1135,3 +1135,55 @@ they name a symbol or quote a wire value.
 - Anglicise a contract to match the prose. CSS properties, DOM and library
   APIs, API routes, query keys, OTel attributes and wire enum values keep their
   American spelling; only the words a user reads change.
+
+### Tabbed workspace shell
+
+The black sidebar and bezel surround a card-colored workspace with a muted border
+following its outer edge and the active tab. Inactive tabs are lighter borderless
+detached chips; the active tab joins the workspace
+through curved shoulders. Home starts flush with the workspace's left edge.
+There is no global header. Home is
+pinned first and cannot close, rename or move. Other tabs follow routes, retain
+their search URLs, and support close, rename and drag or keyboard reordering.
+The eye in the sidebar swaps to the sidebar toggle on hover or keyboard focus.
+The sidebar keeps search and workflow navigation at the top, with Notifications
+and Settings grouped below. Docs, Discord and Feedback share a compact support row.
+Usage, project selection and profile form the footer, with the project directly
+above the profile. In the collapsed rail, these controls retain their order and
+use icons with tooltips; usage remains available in Settings.
+Home hosts the native research experiment agent and the same full-opacity comet background as Datasets. The compact composer pins attached dataset versions, waits for uploaded sources to land, and creates one request-keyed experiment. Its conversation stays in the Home tab; referenced experiment nodes open the experiment canvas in a workspace tab.
+A shallow fade is confined to the selected tab's footprint;
+Agent lives at `/agent`. Closing tabs shrink and fade while neighbours slide into place.
+Home uses the shared research experiment API for creation, follow-ups, queue controls and stopping. The corresponding research and training MCP operations remain available.
+
+The chat attachment tray sits above the message field in one horizontally
+scrollable row of compact chips. File marks use categorical colours: green for
+tabular data, cyan for structured data/code, pink for documents, purple for images,
+blue for text and stone for archives. Chips retain previews, measured upload
+progress, error/retry and removal controls; unknown progress is indeterminate.
+The starting composer is a single compact row and expands when its text wraps
+or includes a newline. Its + menu offers file upload and a searchable existing
+dataset picker; both sources appear in the same attachment tray.
+
+Chat mentions use a project-scoped @ picker limited to evaluation runs, benchmarks
+(saved eval sets), datasets and capabilities. Each kind has a distinct icon in
+the picker and in selected mentions. Benchmark links open the saved set details. Selected
+mentions retain their entity identity through edits and serialize as links in the
+existing message text contract. Dataset mentions in the starting composer also
+attach the dataset through the existing dataset-reference flow. Mention selection
+is keyboard accessible, with atomic Backspace/Delete and explicit loading/error
+states. The assistant remains the Data Workshop assistant; a mention does not
+add permissions or platform operations to it.
+
+The notification tray is a compact chronological list grouped by date, without
+filter tabs or settings. It retains read markers, explicit mark-all-read, running
+jobs and paging. Completion toasts group runs from the same update, distinguish
+failed/cancelled/completed outcomes and retain each run's destination. No duration
+or result metric is inferred.
+
+Workspace overlays use the compact control scale: 12px text, 28px picker rows,
+16px menu icons and 24px action buttons. Mention results cap at 320px wide;
+the notification tray is 352px wide. Two-line attachment chips are 36px high
+with 24px file marks, retaining the 12px text floor. Completion toast marks use
+28px tiles with 16px glyphs. The starting prompt and its measurement layer share
+12px text and 16px line height.

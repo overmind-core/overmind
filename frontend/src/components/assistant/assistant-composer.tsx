@@ -1,54 +1,62 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { motion, useReducedMotion } from "motion/react";
+import { toast } from "sonner";
 
 import apiClient from "@/client";
-import { Attachment } from "@/components/datasets/attachment";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icons";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { sendToDataset } from "@/hooks/use-assistant-thread";
-import { activeCellOf, datasetDisplayName, invalidateDataset } from "@/hooks/use-datasets";
+import { activeCellOf, invalidateDataset } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { useDatasetUploads } from "@/hooks/use-uploads";
+import { type MentionRange, serializeMentions } from "@/lib/entity-mentions";
 import { errorMessage } from "@/lib/notify";
+import { cn } from "@/lib/utils";
 import type { Dataset } from "@/openapi";
+import { AttachmentsTray } from "./attachments-tray";
+import { ComposerAttachmentsMenu } from "./composer-attachments-menu";
 import { MessageLimit } from "./message-limit";
+import { PromptInput } from "./prompt-input";
 import { MESSAGE_CHARS } from "./types";
 
 const ACCEPT =
   ".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp";
 const stripExtension = (name: string) => name.replace(/(\.[a-z0-9]+){1,2}$/i, "");
 
-// The API takes 20 dataset versions with a message.
-const MAX_REFERENCES = 20;
-
-/** The goal a user starts from: attached files or datasets, and one sentence. Sending
- *  creates the working dataset if files were attached, opens its thread and queues the
- *  message; the assistant starts when the source has landed. A retry of the same request
- *  repeats nothing; a changed request is a new one. */
+const MAX_REFERENCES = 30;
 
 export function AssistantComposer({
   projectId,
   datasets,
   onRemoveDataset,
+  onAddDataset,
   onStarted,
 }: {
   projectId: string;
-  /** Datasets attached from the list. Without uploads the first is the working dataset. */
   datasets: Dataset[];
   onRemoveDataset: (id: string) => void;
-  onStarted: (datasetId: string) => void;
+  onAddDataset: (dataset: Dataset) => void;
+  onStarted: (experimentId: string) => void;
 }) {
   const qc = useQueryClient();
+  const lifetime = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
   const guard = useGuestGate();
   const upload = useDatasetUploads();
   const fileInput = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
+  const [references, setReferences] = useState<MentionRange[]>([]);
+  const [expanded, setExpanded] = useState(false);
+  const reduce = useReducedMotion();
   const [dragging, setDragging] = useState(false);
   const progress = useRef<{ request: string; key: string; dataset?: string }>(null);
 
@@ -75,25 +83,42 @@ export function AssistantComposer({
           : datasets[0].id;
         invalidateDataset(qc);
       }
-      const working = step.dataset;
-      const references = await Promise.all(
-        datasets
-          .filter((dataset) => dataset.id !== working)
-          .map((dataset) => apiClient.datasets.datasetsRetrieve({ id: dataset.id }))
+      const identifiers = Array.from(
+        new Set([step.dataset, ...datasets.map((dataset) => dataset.id)])
       );
-      await sendToDataset(qc, working, {
-        cells: references.flatMap((dataset) => activeCellOf(dataset)?.id ?? []),
-        requestKey: step.key,
-        text: message,
+      const sources = await Promise.all(
+        identifiers.map(async (id) => {
+          const signal = lifetime.current.signal;
+          let dataset = await apiClient.datasets.datasetsRetrieve({ id }, { signal });
+          while (dataset.state === "landing") {
+            await new Promise((resolve) => window.setTimeout(resolve, 1000));
+            signal.throwIfAborted();
+            dataset = await apiClient.datasets.datasetsRetrieve({ id }, { signal });
+          }
+          const cell = activeCellOf(dataset);
+          if (dataset.state === "error" || !cell)
+            throw new Error(
+              "The attached data has no ready version. Check its import before sending."
+            );
+          return cell.id;
+        })
+      );
+      const experiment = await apiClient.researchExperiments.researchExperimentsCreate({
+        experimentCreateRequest: {
+          cells: sources,
+          name: message.split("\n")[0].slice(0, 120),
+          objective: message,
+          project: projectId,
+          requestKey: step.key,
+        },
       });
-      return working;
+      return experiment.id;
     },
   });
 
   const locked = start.isPending;
   const hasData = ready.length > 0 || datasets.length > 0;
-  // The message names every attached dataset but the one it works on; the API takes 20.
-  const tooMany = (ready.length > 0 ? datasets.length : datasets.length - 1) > MAX_REFERENCES;
+  const tooMany = datasets.length + (ready.length > 0 ? 1 : 0) > MAX_REFERENCES;
   const sendHint = locked
     ? "Starting"
     : uploading
@@ -101,14 +126,14 @@ export function AssistantComposer({
       : !hasData
         ? "No data attached"
         : tooMany
-          ? `At most ${MAX_REFERENCES + (ready.length > 0 ? 0 : 1)} datasets`
+          ? `At most ${MAX_REFERENCES} datasets`
           : !text.trim()
             ? "No message"
             : "Send";
   const submit = guard(() => {
     if (locked || uploading || !hasData || tooMany || !text.trim()) return;
     // Called only while this page is mounted: a start that ends later moves nobody.
-    start.mutate(text.trim(), { onSuccess: onStarted });
+    start.mutate(serializeMentions(text, references).trim(), { onSuccess: onStarted });
   });
   const addFiles = guard((files: File[]) => upload.add(files));
 
@@ -135,30 +160,13 @@ export function AssistantComposer({
           submit();
         }}
       >
-        <span aria-hidden="true" className="assistant-prompt-mark">
-          &gt;
-        </span>
-        <textarea
-          aria-label="What would you like to train?"
-          className="assistant-chat-input block max-h-56 min-h-28 w-full resize-none border-0 bg-transparent text-sm outline-none"
-          disabled={locked}
-          id="assistant-intent"
-          maxLength={MESSAGE_CHARS}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              submit();
-            }
-          }}
-          onPaste={(event) => {
-            if (event.clipboardData.files.length) {
-              event.preventDefault();
-              addFiles(Array.from(event.clipboardData.files));
-            }
-          }}
-          placeholder="What would you like to train?"
-          value={text}
+        <AttachmentsTray
+          datasets={datasets}
+          files={upload.files}
+          locked={locked}
+          onRemoveDataset={onRemoveDataset}
+          onRemoveFile={upload.remove}
+          onRetryFile={upload.retry}
         />
         {text.length >= MESSAGE_CHARS && <MessageLimit />}
         {start.error && (
@@ -171,7 +179,17 @@ export function AssistantComposer({
             </Button>
           </div>
         )}
-        <div className="flex min-w-0 items-center gap-2 px-3 pt-1 pb-3">
+        <motion.div
+          className={cn(
+            "relative grid min-w-0 gap-2 p-2",
+            expanded
+              ? "grid-cols-[minmax(0,1fr)_auto_auto] items-end"
+              : "grid-cols-[auto_minmax(0,1fr)_auto] items-center"
+          )}
+          data-prompt-row
+          layout={!reduce}
+          transition={{ duration: reduce ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+        >
           <input
             accept={ACCEPT}
             aria-label="Attach dataset files"
@@ -185,95 +203,80 @@ export function AssistantComposer({
             ref={fileInput}
             type="file"
           />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label="Attach files"
-                disabled={locked}
-                onClick={guard(() => fileInput.current?.click())}
-                size="icon-sm"
-                type="button"
-                variant="outline"
-              >
-                <Icon.add />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Attach files</TooltipContent>
-          </Tooltip>
-          <ul
-            aria-label="Attached data"
-            className="assistant-attachments flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
+          <div
+            className={cn("w-7", expanded ? "col-start-1 row-start-2" : "col-start-1 row-start-1")}
+            data-composer-action
           >
-            {datasets.map((dataset, index) => (
-              <li
-                className="assistant-attachment flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-sm border border-border/70 bg-card pr-0.5 pl-1.5 text-xs text-muted-foreground"
-                key={dataset.id}
-              >
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <button
-                      aria-label={`Dataset details: ${datasetDisplayName(dataset)}`}
-                      className="flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                      type="button"
-                    >
-                      <Icon.dataset className="size-3.5 shrink-0 text-cat-2" />
-                      <span className="truncate">{datasetDisplayName(dataset)}</span>
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="start" className="w-64 space-y-2 p-3 text-xs" side="top">
-                    <p className="break-words font-medium">{datasetDisplayName(dataset)}</p>
-                    <p className="text-muted-foreground">
-                      {dataset.activeVersion} · {dataset.rows.toLocaleString()} rows
-                    </p>
-                    <p className="text-muted-foreground">
-                      {index === 0 && !upload.files.length
-                        ? "Working dataset"
-                        : "Reference dataset"}
-                    </p>
-                  </PopoverContent>
-                </Popover>
-                <Button
-                  aria-label={`Remove ${datasetDisplayName(dataset)} from chat`}
-                  className="assistant-attachment-remove text-muted-foreground transition-opacity"
-                  disabled={locked}
-                  onClick={() => onRemoveDataset(dataset.id)}
-                  size="icon-xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <Icon.close />
-                </Button>
-              </li>
-            ))}
-            {upload.files.map((entry) => (
-              <Attachment
-                compact
-                disabled={locked}
-                entry={entry}
-                key={entry.id}
-                onRemove={() => upload.remove(entry.id)}
-                onRetry={() => upload.retry(entry)}
-              />
-            ))}
-          </ul>
+            <ComposerAttachmentsMenu
+              disabled={locked}
+              onAdd={guard(onAddDataset)}
+              onFiles={guard(() => fileInput.current?.click())}
+              onRemove={onRemoveDataset}
+              projectId={projectId}
+              selected={datasets}
+            />
+          </div>
+          <PromptInput
+            aria-label="What do you want to work on?"
+            containerClassName={
+              expanded ? "col-span-3 col-start-1 row-start-1" : "col-start-2 row-start-1"
+            }
+            disabled={locked}
+            id="assistant-intent"
+            maxLength={MESSAGE_CHARS}
+            onExpandedChange={setExpanded}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+            onMention={guard(async (entity) => {
+              if (entity.group === "Datasets") {
+                try {
+                  onAddDataset(await apiClient.datasets.datasetsRetrieve({ id: entity.id }));
+                } catch (error) {
+                  toast.error(errorMessage(error, "Could not attach dataset."));
+                }
+              }
+            })}
+            onPaste={(event) => {
+              if (event.clipboardData.files.length) {
+                event.preventDefault();
+                addFiles(Array.from(event.clipboardData.files));
+              }
+            }}
+            onReferencesChange={setReferences}
+            onValueChange={setText}
+            placeholder="What do you want to work on?"
+            projectId={projectId}
+            references={references}
+            value={text}
+          />
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="inline-flex shrink-0">
+              <span
+                className={cn(
+                  "inline-flex w-7",
+                  expanded ? "col-start-3 row-start-2" : "col-start-3 row-start-1"
+                )}
+                data-composer-action
+              >
                 <Button
+                  aria-label="Send"
                   className="disabled:text-muted-foreground"
                   disabled={locked || uploading || !hasData || tooMany || !text.trim()}
-                  size="sm"
+                  size="icon-sm"
                   type="submit"
                   variant="secondary"
                 >
                   {locked || uploading ? <Spinner size="sm" /> : <Icon.send />}
-                  Send
                 </Button>
               </span>
             </TooltipTrigger>
             <TooltipContent>{sendHint}</TooltipContent>
           </Tooltip>
-        </div>
+        </motion.div>
       </form>
     </Card>
   );

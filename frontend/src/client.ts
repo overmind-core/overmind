@@ -29,6 +29,8 @@ import {
   CapabilitiesApi,
   Configuration,
   ConnectorCredentialsApi,
+  ContextGraphsApi,
+  ContextSnapshotsApi,
   DataPartitionsApi,
   DatasetPipelineBindingsApi,
   DatasetPipelinePackagesApi,
@@ -44,6 +46,7 @@ import {
   EvalRunsApi,
   EvalScoresApi,
   EvalSetsApi,
+  ExperimentAssetsApi,
   FeedbackApi,
   FinetuningJobsApi,
   InferenceRequestsApi,
@@ -52,15 +55,21 @@ import {
   NativeEvaluationsApi,
   OptimizerExperimentsApi,
   ProjectsApi,
+  ResearchAssignmentsApi,
+  ResearchExperimentsApi,
   ResponseError,
   SessionsApi,
   SignalEventsApi,
   SignalSubscriptionsApi,
   TracesApi,
+  TrainingAgentRunsApi,
+  TrainingCampaignsApi,
+  TrainingExecutionsApi,
   TrainingExperimentsApi,
   TrainingPlansApi,
   TrainingPreparationsApi,
   UploadsApi,
+  WorkshopTasksApi,
 } from "./openapi";
 import type { Middleware } from "./openapi/runtime";
 
@@ -443,6 +452,7 @@ export class API {
   billing: BillingApi;
   connectorCredentials: ConnectorCredentialsApi;
   datasets: DatasetsApi;
+  workshopTasks: WorkshopTasksApi;
   datasetPipelines: DatasetPipelinesApi;
   datasetPipelinePackages: DatasetPipelinePackagesApi;
   datasetPipelineBindings: DatasetPipelineBindingsApi;
@@ -453,6 +463,14 @@ export class API {
   finetuningJobs: FinetuningJobsApi;
   uploads: UploadsApi;
   trainingPreparations: TrainingPreparationsApi;
+  trainingExecutions: TrainingExecutionsApi;
+  trainingAgentRuns: TrainingAgentRunsApi;
+  trainingCampaigns: TrainingCampaignsApi;
+  researchAssignments: ResearchAssignmentsApi;
+  researchExperiments: ResearchExperimentsApi;
+  experimentAssets: ExperimentAssetsApi;
+  contextGraphs: ContextGraphsApi;
+  contextSnapshots: ContextSnapshotsApi;
   dataPartitions: DataPartitionsApi;
   nativeEvaluations: NativeEvaluationsApi;
   trainingExperiments: TrainingExperimentsApi;
@@ -489,6 +507,7 @@ export class API {
     this.billing = new BillingApi(this.cfg);
     this.connectorCredentials = new ConnectorCredentialsApi(this.cfg);
     this.datasets = new DatasetsApi(this.cfg);
+    this.workshopTasks = new WorkshopTasksApi(this.cfg);
     this.datasetPipelines = new DatasetPipelinesApi(this.cfg);
     this.datasetPipelinePackages = new DatasetPipelinePackagesApi(this.cfg);
     this.datasetPipelineBindings = new DatasetPipelineBindingsApi(this.cfg);
@@ -499,6 +518,14 @@ export class API {
     this.finetuningJobs = new FinetuningJobsApi(this.cfg);
     this.uploads = new UploadsApi(this.cfg);
     this.trainingPreparations = new TrainingPreparationsApi(this.cfg);
+    this.trainingExecutions = new TrainingExecutionsApi(this.cfg);
+    this.trainingAgentRuns = new TrainingAgentRunsApi(this.cfg);
+    this.trainingCampaigns = new TrainingCampaignsApi(this.cfg);
+    this.researchAssignments = new ResearchAssignmentsApi(this.cfg);
+    this.researchExperiments = new ResearchExperimentsApi(this.cfg);
+    this.experimentAssets = new ExperimentAssetsApi(this.cfg);
+    this.contextGraphs = new ContextGraphsApi(this.cfg);
+    this.contextSnapshots = new ContextSnapshotsApi(this.cfg);
     this.dataPartitions = new DataPartitionsApi(this.cfg);
     this.nativeEvaluations = new NativeEvaluationsApi(this.cfg);
     this.trainingExperiments = new TrainingExperimentsApi(this.cfg);

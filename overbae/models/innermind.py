@@ -265,6 +265,8 @@ class EvalRun(models.Model):
     last_admitted_at = models.DateTimeField(null=True, blank=True)
     scoring_task_id = models.CharField(max_length=255, blank=True, default="")
     scoring_started_at = models.DateTimeField(null=True, blank=True)
+    scoring_expires_at = models.DateTimeField(null=True, blank=True)
+    evaluation_context = models.JSONField(null=True, blank=True)
 
     triggered_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -328,6 +330,8 @@ class EvalRunRow(models.Model):
     # Degraded rows stay out of aggregates: a pipeline-caused 0 is not a model failure.
     degraded = models.BooleanField(default=False)
     degraded_reason = models.CharField(max_length=255, blank=True, default="")
+    score_state = models.CharField(max_length=16, default="pending")
+    score_error = models.TextField(blank=True, default="")
 
     state = models.CharField(max_length=16, choices=State.choices, default=State.WAITING)
     task_id = models.CharField(max_length=255, blank=True, default="")
@@ -369,6 +373,9 @@ class EvalScore(models.Model):
     source_type = models.CharField(max_length=16, choices=SourceType.choices)
     # span_id, trace_id, or "<cell_id>:<row_index>" for a dataset row.
     source_id = models.CharField(max_length=255)
+    run_row = models.OneToOneField(
+        EvalRunRow, on_delete=models.CASCADE, null=True, related_name="retained_score"
+    )
     run = models.ForeignKey(
         EvalRun, on_delete=models.CASCADE, null=True, blank=True, related_name="scores"
     )

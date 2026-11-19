@@ -1,10 +1,23 @@
 from __future__ import annotations
 
+import hashlib
+import json
+
+from overbae.models import EvalMatrix
+from overbae.services.codebase.flow import build_capability_flow
+
 CONSUMERS = {
     "decision_training": {
         "reads": ["decision"],
         "target": "Interpret targets through Workshop exploration and source/user evidence. Record per-family target meaning and evidence in retained transformation code and output metadata; known supervision uses decision.target_semantics and decision.target_provenance. Unknown meaning stays unknown. Preserve full probability distributions, tied maxima and weights; mean-only ordinal supervision uses target_mean plus an explicit option_values scale. Never invent votes or collapse soft targets to argmax. Decision/Jev training consumes typed decisions, not assistant answer messages.",
-        "wire": "decision is an object with state (text), question (nonempty text), kind (choice/noul/score), options (2–255 distinct strings), target_probabilities (matching finite probabilities summing to one), and optional positive weight, target_semantics and target_provenance. Alternatively score rows use target_mean, increasing option_values and target_semantics=ordinal_mean, without target_probabilities. Known meanings are categorical_gold, annotator_distribution, posterior, ordinal_histogram, pairwise_preference and teacher_distribution. Preserve annotation counts in target_provenance when known. Flat noul targets expand to No/Yes options (false/true semantic order) and [1-p,p]. Before writing the transform, read the live primitive page for the kind being prepared (https://docs.typesafe.ai/primitives/choice.md, https://docs.typesafe.ai/primitives/noul.md, or https://docs.typesafe.ai/primitives/score.md) and use that page's instructions and criteria guidance. Leave the rest of the TypeSafe skill unread. Instructions are the judgment, criteria define the answers. A choice question keeps one shared criteria map on its own lines after the instruction, as `option: description`, in option order, and copies those same lines onto every row. Use a description the source already gives. When one option has several descriptions, keep the most common and apply it everywhere. When instructions or a description are missing, write them in that same pass: one judgment sentence, and one line per option that says what that existing label means. Do not generate a new sentence per row, do not add a decision field, do not invent options, and do not fail preparation for missing text. Noul criteria are the two outcome strings. Score criteria are the ordered level strings; when a level is only a bare token, add a one-line situation it stands for in the question.",
+        "wire": "decision is an object with state (text), question (nonempty text), kind (choice/noul/score), options (2–255 distinct strings), target_probabilities (matching finite probabilities summing to one), and optional positive weight, target_semantics and target_provenance. Alternatively score rows use target_mean, increasing option_values and target_semantics=ordinal_mean, without target_probabilities. Known meanings are categorical_gold, annotator_distribution, posterior, ordinal_histogram, pairwise_preference and teacher_distribution. Preserve annotation counts in target_provenance when known. Flat noul targets expand to No/Yes options (false/true semantic order) and [1-p,p]. Overmind owns this consumer contract; no external documentation, skill installation or provider API call is required to prepare these rows. Instructions are the judgment, criteria define the answers. A choice question keeps one shared criteria map on its own lines after the instruction, as `option: description`, in option order, and copies those same lines onto every row. Use a description the source already gives. When one option has several descriptions, keep the most common and apply it everywhere. When instructions or a description are missing, write them in that same pass: one judgment sentence, and one line per option that says what that existing label means. Do not generate a new sentence per row, do not add a decision field, do not invent options, and do not fail preparation for missing text. Noul criteria are the two outcome strings. Score criteria are the ordered level strings; when a level is only a bare token, add a one-line situation it stands for in the question.",
+        "validation": {
+            "training_reader": "modal_shared.decisions.decision_line",
+            "evaluation_reader": "modal_shared.decisions.decision_reference",
+            "training_call": "decision_line(row)",
+            "evaluation_call": 'decision_reference(row["input"]["decision"], row["expected_output"])',
+            "execution": "These readers are installed in the native workspace and used by the platform consumer. Validate actual examples locally, then preview with consumer=decision_train or decision_eval. Their schema checks do not establish target meaning, feature availability or absence of leakage.",
+        },
         "model_specific": "Training uses the pinned Unsloth decision encoder and retains question spans and named-option mappings. Keep model tokens out of Workshop data. Preserve source/license/group identities outside decision for auditing and splitting.",
     },
     "decision_evaluation": {
@@ -18,6 +31,11 @@ CONSUMERS = {
         "target": "Assistant turns in each conversation; coverage columns are not model input.",
         "instructions": "Preserve task-specific system/developer prompts. Binding a capability does not authorise replacing them.",
         "wire": "messages and tools are arrays, tool schemas are objects; tool-call arguments are JSON strings. JSON-encoded arrays are normalised at the shared handoff.",
+        "validation": {
+            "local": "Use overbae.services.datasets.package_contract.check_rows to validate the declared column types, then independently compare every message with source evidence, check roles and any tool-call/result pairing. check_rows validates column types, not the full conversation contract.",
+            "publication": "The full chat consumer reader runs in platform publication and downstream training. It is not installed in the Daytona image: do not search for training_line, validate_rows or validate_messages there. A replay with consumer=chat_train validates package/output structure; publish invokes the shared full chat validator before accepting the output. A rejected publication is a validation failure to investigate and repair, not a successful handoff.",
+            "limits": "Neither structural checks nor publication establish factual accuracy, source-to-output fidelity or semantic suitability; independently verify those from the actual data. Model-specific token limits and templates are checked downstream.",
+        },
         "model_specific": "Training applies the selected model's chat template, tokenization, loss masks and context checks. The workshop neither selects a model nor repairs data during training.",
     },
     "model_evaluation": {
@@ -51,3 +69,42 @@ def workshop_context(dataset) -> dict:
             "columns": cell.columns,
         }
     return {"consumers": CONSUMERS, "profiles": profiles}
+
+
+def preparation_context(capability) -> dict:
+    if capability is None:
+        return {"capability": None, "expectations": []}
+    flow = build_capability_flow(capability)
+    metadata = capability.improvement_metadata or {}
+    card = metadata.get("capability_card") or {}
+    expectations = capability.eval_matrix.filter(enabled=True, type=EvalMatrix.Type.LLM)
+    return {
+        "capability": str(capability.id),
+        "name": capability.name,
+        "description": capability.description,
+        "decision_logic": capability.decision_logic,
+        "policy": capability.policy_markdown,
+        "output_schema": card.get("output_schema") or {},
+        **{
+            key: flow.get(key)
+            for key in (
+                "task",
+                "domain",
+                "modality",
+                "system_prompt",
+                "input_schema",
+                "expected_output",
+                "tool_spec",
+                "success_criteria",
+                "failure_modes",
+            )
+        },
+        "expectations": [
+            {"name": row.name, "expectation": row.source} for row in expectations.order_by("name")
+        ],
+    }
+
+
+def context_fingerprint(capability) -> str:
+    raw = json.dumps(preparation_context(capability), sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()

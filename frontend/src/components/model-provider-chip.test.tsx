@@ -13,31 +13,31 @@ vi.mock("@lobehub/icons/es/Ai21/components/Mono", () => ({
 vi.mock("@lobehub/icons/es/Anthropic/components/Mono", () => ({
   default: () => <svg data-testid="logo-anthropic" />,
 }));
-vi.mock("@lobehub/icons/es/Aws/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Aws/components/Mono", () => ({
   default: () => <svg data-testid="logo-amazon" />,
 }));
-vi.mock("@lobehub/icons/es/Baichuan/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Baichuan/components/Mono", () => ({
   default: () => <svg data-testid="logo-baichuan" />,
 }));
-vi.mock("@lobehub/icons/es/Baidu/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Baidu/components/Mono", () => ({
   default: () => <svg data-testid="logo-baidu" />,
 }));
-vi.mock("@lobehub/icons/es/ByteDance/components/Color", () => ({
+vi.mock("@lobehub/icons/es/ByteDance/components/Mono", () => ({
   default: () => <svg data-testid="logo-bytedance" />,
 }));
-vi.mock("@lobehub/icons/es/Claude/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Claude/components/Mono", () => ({
   default: () => <svg data-testid="logo-claude" />,
 }));
-vi.mock("@lobehub/icons/es/Cohere/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Cohere/components/Mono", () => ({
   default: () => <svg data-testid="logo-cohere" />,
 }));
 vi.mock("@lobehub/icons/es/Cursor/components/Mono", () => ({
   default: () => <svg data-testid="logo-cursor" />,
 }));
-vi.mock("@lobehub/icons/es/DeepSeek/components/Color", () => ({
+vi.mock("@lobehub/icons/es/DeepSeek/components/Mono", () => ({
   default: () => <svg data-testid="logo-deepseek" />,
 }));
-vi.mock("@lobehub/icons/es/Gemini/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Gemini/components/Mono", () => ({
   default: () => <svg data-testid="logo-google" />,
 }));
 vi.mock("@lobehub/icons/es/Inception/components/Mono", () => ({
@@ -52,16 +52,16 @@ vi.mock("@lobehub/icons/es/Kimi/components/Color", () => ({
 vi.mock("@lobehub/icons/es/Liquid/components/Mono", () => ({
   default: () => <svg data-testid="logo-liquid" />,
 }));
-vi.mock("@lobehub/icons/es/Meta/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Meta/components/Mono", () => ({
   default: () => <svg data-testid="logo-meta" />,
 }));
-vi.mock("@lobehub/icons/es/Microsoft/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Microsoft/components/Mono", () => ({
   default: () => <svg data-testid="logo-microsoft" />,
 }));
-vi.mock("@lobehub/icons/es/Minimax/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Minimax/components/Mono", () => ({
   default: () => <svg data-testid="logo-minimax" />,
 }));
-vi.mock("@lobehub/icons/es/Mistral/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Mistral/components/Mono", () => ({
   default: () => <svg data-testid="logo-mistral" />,
 }));
 vi.mock("@lobehub/icons/es/NousResearch/components/Mono", () => ({
@@ -76,19 +76,19 @@ vi.mock("@lobehub/icons/es/OpenAI/components/Mono", () => ({
 vi.mock("@lobehub/icons/es/OpenRouter/components/Mono", () => ({
   default: () => <svg data-testid="logo-openrouter" />,
 }));
-vi.mock("@lobehub/icons/es/Perplexity/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Perplexity/components/Mono", () => ({
   default: () => <svg data-testid="logo-perplexity" />,
 }));
-vi.mock("@lobehub/icons/es/Qwen/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Qwen/components/Mono", () => ({
   default: () => <svg data-testid="logo-qwen" />,
 }));
-vi.mock("@lobehub/icons/es/Stepfun/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Stepfun/components/Mono", () => ({
   default: () => <svg data-testid="logo-stepfun" />,
 }));
-vi.mock("@lobehub/icons/es/Tencent/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Tencent/components/Mono", () => ({
   default: () => <svg data-testid="logo-tencent" />,
 }));
-vi.mock("@lobehub/icons/es/Upstage/components/Color", () => ({
+vi.mock("@lobehub/icons/es/Upstage/components/Mono", () => ({
   default: () => <svg data-testid="logo-upstage" />,
 }));
 vi.mock("@lobehub/icons/es/XAI/components/Mono", () => ({

@@ -33,9 +33,10 @@ SWEEP_GRACE = timedelta(seconds=90)
 class SpanProcessor:
     """Scores one span against the matching matrix rows and its own expectations."""
 
-    def __init__(self, project_id: str, explain_model: str = ""):
+    def __init__(self, project_id: str, explain_model: str = "", *, evaluation_context=None):
         self.project_id = str(project_id)
         self.explain_model = explain_model
+        self.evaluation_context = evaluation_context or {}
 
     def takes_unscoped_expectations(self, span: Span, trace: dict[str, Span]) -> bool:
         """Unscoped llm rows describe the capability's answer."""
@@ -97,9 +98,12 @@ class SpanProcessor:
         )
         outcomes = await asyncio.gather(
             *(
-                evaluator_factory.get_evaluator(row, self.project_id, self.explain_model).score(
-                    row, span, nodes
-                )
+                evaluator_factory.get_evaluator(
+                    row,
+                    self.project_id,
+                    self.explain_model,
+                    evaluation_context=self.evaluation_context,
+                ).score(row, span, nodes)
                 for row in distinct
             ),
             return_exceptions=True,

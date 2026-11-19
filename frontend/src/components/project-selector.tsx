@@ -5,13 +5,14 @@ import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { selectProject } from "@/hooks/use-project-search-sync";
 import { useProjectsList } from "@/hooks/use-projects";
 import { cn } from "@/lib/utils";
 
-export function ProjectSelector() {
+export function ProjectSelector({ compact = false }: { compact?: boolean }) {
   const { projectId = "" } = useSearch({ from: "/_auth" });
   const guard = useGuestGate();
   const navigate = useNavigate();
@@ -64,26 +65,34 @@ export function ProjectSelector() {
         <Tooltip>
           <TooltipTrigger asChild>
             <PopoverTrigger asChild>
-              <Button
+              <SidebarMenuButton
                 aria-label="Switch project"
-                className="max-w-56 justify-between gap-1.5 font-sans"
+                className="font-sans group-data-[collapsible=icon]:justify-center"
                 disabled={!hasProjects}
-                variant="secondary"
+                size="lg"
               >
-                <span className="min-w-0 truncate">
-                  {current?.name ?? (hasProjects ? "Select project" : "No projects")}
-                </span>
-                <Icon.chevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-              </Button>
+                <Icon.project className="!size-[17px] shrink-0" />
+                {!compact && (
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="text-xs text-muted-foreground">Project</span>
+                    <span className="sidebar-label truncate">
+                      {current?.name ?? (hasProjects ? "Select project" : "No projects")}
+                    </span>
+                  </span>
+                )}
+                {!compact && (
+                  <Icon.chevronDown className="size-3.5 shrink-0 rotate-180 text-muted-foreground" />
+                )}
+              </SidebarMenuButton>
             </PopoverTrigger>
           </TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
+          <TooltipContent hidden={!compact} side="right" sideOffset={6}>
             Switch project
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
       <PopoverContent
-        align="end"
+        align="start"
         className="w-80 overflow-hidden p-0 font-sans"
         // Radix would focus the first tabbable element — the "View all projects"
         // button — so typing would press a button instead of filtering.
@@ -93,6 +102,7 @@ export function ProjectSelector() {
             searchRef.current.focus();
           }
         }}
+        side={compact ? "right" : "top"}
         sideOffset={6}
       >
         <div className="flex items-center justify-between border-b border-border/70 py-1.5 pl-3 pr-1.5">

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal
 from itertools import batched
 from statistics import mean
 from typing import Any
@@ -16,7 +18,8 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core import async_loop
-from overbae.innermind import classes, comparison, dataset, generation
+from overbae.core.model_registry import TaskType, decision_model, model_chain
+from overbae.innermind import classes, comparison, dataset, generation, scoring
 from overbae.innermind.metrics import FAIL_BELOW
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalSet, FinetuningJob
 from overbae.services.activity import update_task
@@ -52,6 +55,19 @@ def freeze_matrix(*, eval_set: EvalSet | None = None, capability=None, project=N
 def create_run(*, cell, mode: str, matrix: list[dict], **fields: Any) -> EvalRun:
     if cell is None:
         raise RunError("A run needs a pinned dataset version.")
+    for name, expected in (
+        ("project", cell.dataset.project_id),
+        ("dataset", cell.dataset_id),
+        ("cell", cell.pk),
+    ):
+        for value in (getattr(fields.get(name), "pk", None), fields.get(f"{name}_id")):
+            if value is not None and str(value) != str(expected):
+                raise RunError(f"The {name} and pinned version must identify the same source.")
+    fields.pop("project", None)
+    fields.pop("dataset_id", None)
+    fields.pop("cell_id", None)
+    fields["project_id"] = cell.dataset.project_id
+    fields["dataset"] = cell.dataset
     if not matrix:
         raise RunError("A run needs at least one enabled eval matrix row.")
     if mode == EvalRun.Mode.GENERATE:
@@ -61,17 +77,60 @@ def create_run(*, cell, mode: str, matrix: list[dict], **fields: Any) -> EvalRun
             raise RunError(reason)
     if mode == EvalRun.Mode.GENERATE and not (fields.get("model_ref") or fields.get("model_name")):
         raise RunError("A generate run needs a model.")
-    fields.setdefault("dataset", cell.dataset)
     params = dict(fields.pop("params", None) or {})
     capability = fields["dataset"].capability if fields["dataset"] else None
+    fields.setdefault(
+        "evaluation_context",
+        {
+            "capability": str(capability.pk) if capability else None,
+            "fallback_intent": capability.description if capability else "",
+            "decision_model": decision_model().slug,
+            "explanation_models": model_chain(TaskType.EVAL_EXPLANATION),
+        },
+    )
     if mode == EvalRun.Mode.GENERATE and "system_prompt" not in params and capability:
         params["system_prompt"] = system_prompt(capability)
     return EvalRun.objects.create(cell=cell, mode=mode, matrix=matrix, params=params, **fields)
 
 
+def prediction_identity(output: Any) -> Any:
+    # jsonb normalizes exponents; tagged numbers preserve boolean/number distinctions.
+    def number(value: str) -> tuple[str, Decimal]:
+        return "number", Decimal(value)
+
+    try:
+        encoded = json.dumps(output, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise RunError("Predictions must be finite JSON values.") from exc
+    return json.loads(encoded, parse_float=number, parse_int=number)
+
+
+@transaction.atomic
 def provide_outputs(run: EvalRun, outputs: dict[int, tuple[Any, str]]) -> None:
     """Posts a ``provided`` run's outputs, ``{row_index: (output, source_trace_id)}``.
     A missing output stays visible as a degraded row."""
+    run = EvalRun.objects.select_for_update(of=("self",)).select_related("cell").get(pk=run.pk)
+    if run.mode != EvalRun.Mode.PROVIDED:
+        raise RunError("Only a provided-output run accepts retained predictions.")
+    if run.cell_id is None:
+        raise RunError("A supplied prediction requires a pinned dataset version.")
+    if any(type(index) is not int for index in outputs):
+        raise RunError("Prediction identities must be integer source row indices.")
+    selected = {row.index for row in selected_rows(run)}
+    if outputs.keys() - selected:
+        raise RunError("Predictions must identify rows in the run's selected input set.")
+    existing = {row.row_index: row for row in run.rows.filter(row_index__in=outputs)}
+    for index, (output, trace_id) in outputs.items():
+        previous = existing.get(index)
+        identity = prediction_identity(output)
+        if previous and (
+            prediction_identity(previous.output) != identity
+            or previous.source_trace_id != (trace_id or "")
+        ):
+            raise RunError("A retained prediction and its trace identity cannot change.")
+    additions = outputs.keys() - existing.keys()
+    if additions and run.status != EvalRun.Status.PENDING:
+        raise RunError("Prediction coverage is frozen when scoring starts.")
     now = timezone.now()
     EvalRunRow.objects.bulk_create(
         [
@@ -88,6 +147,7 @@ def provide_outputs(run: EvalRun, outputs: dict[int, tuple[Any, str]]) -> None:
                 finished_at=now,
             )
             for index, (output, trace_id) in sorted(outputs.items())
+            if index in additions
         ],
         batch_size=ROW_BATCH,
     )
@@ -138,6 +198,23 @@ def seed_rows(run: EvalRun) -> int:
     """Creates the run's rows: recorded outputs are done at once, generated ones wait
     for admission, and provided ones already exist."""
     if run.mode == EvalRun.Mode.PROVIDED:
+        provided = set(run.rows.values_list("row_index", flat=True))
+        EvalRunRow.objects.bulk_create(
+            [
+                EvalRunRow(
+                    run=run,
+                    row_index=row.index,
+                    source_trace_id=row.source_trace_id,
+                    degraded=True,
+                    degraded_reason="no_output: the caller provided no output",
+                    state=EvalRunRow.State.DONE,
+                    finished_at=timezone.now(),
+                )
+                for row in selected_rows(run)
+                if row.index not in provided
+            ],
+            batch_size=ROW_BATCH,
+        )
         return run.rows.count()
     run.rows.all().delete()
     run.scores.all().delete()
@@ -183,12 +260,26 @@ def start(run_id) -> str:
     return "score"
 
 
+@transaction.atomic
 def hand_to_scoring(run_id) -> str:
     """Stamps the run's one scoring token, so a duplicate hand-off cannot score twice;
     blank when the run was already handed off."""
-    task_id = str(uuid.uuid4())
-    if not EvalRun.objects.filter(pk=run_id, scoring_task_id="").update(scoring_task_id=task_id):
+    run = EvalRun.objects.select_for_update().get(pk=run_id)
+    now = timezone.now()
+    if (
+        run.status != EvalRun.Status.RUNNING
+        or run.rows.filter(state__in=generation.UNFINISHED).exists()
+    ):
         return ""
+    if run.scoring_task_id and (run.scoring_expires_at is None or run.scoring_expires_at > now):
+        return ""
+    task_id = str(uuid.uuid4())
+    EvalRun.objects.filter(pk=run_id).update(
+        scoring_task_id=task_id,
+        scoring_started_at=None,
+        scoring_expires_at=now + generation.QUEUED_LEASE,
+        updated_at=now,
+    )
     return task_id
 
 
@@ -197,17 +288,27 @@ def score(run_id, task_id) -> bool:
         return False
     run = EvalRun.objects.select_related("dataset__capability", "cell", "model_ref").get(pk=run_id)
     try:
+        if (run.evaluation_context or {}).get("runtime"):
+            # Asset suites use this scorer and pin its implementation at publication.
+            from overbae.services.experiment_assets import scoring_identity
+
+            if run.evaluation_context["runtime"] != scoring_identity():
+                raise RunError(
+                    "The pinned scoring runtime is unavailable; publish a new suite revision"
+                )
         async_loop.run(dataset.score_rows(run))
+    except scoring.ScoringStoppedError:
+        return False
     except Exception as exc:
         logger.exception("Scoring run %s failed", run_id)
-        fail(run_id, f"scoring failed: {exc}")
+        fail(run_id, f"scoring failed: {exc}", scoring_token=task_id)
         return False
-    finish(run)
+    finish(run, scoring_token=task_id)
     return True
 
 
 def aggregate(run: EvalRun) -> dict:
-    rows = list(run.rows.values("row_index", "error", "degraded"))
+    rows = list(run.rows.values("row_index", "error", "degraded", "score_error"))
     scores = comparison.latest_scores(run).values()
     by_metric: dict[str, list[dict]] = defaultdict(list)
     for row_score in scores:
@@ -224,7 +325,16 @@ def aggregate(run: EvalRun) -> dict:
             "errors": sum(bool(m.get("error")) for m in results),
         }
     row_scores = [s.score for s in scores if s.score is not None]
-    errored = sum(bool(row["error"]) for row in rows)
+    failed_sources = {
+        score.source_id
+        for score in scores
+        if any(metric.get("error") for metric in score.metrics.values())
+    }
+    errored = sum(
+        bool(row["error"] or row["score_error"])
+        or f"{run.cell_id}:{row['row_index']}" in failed_sources
+        for row in rows
+    )
     degraded = sum(row["degraded"] for row in rows)
     return {
         "score": mean(row_scores) if row_scores else None,
@@ -234,16 +344,20 @@ def aggregate(run: EvalRun) -> dict:
         "errored": errored,
         "degraded": degraded,
         "trust": {
-            "trusted": errored == 0 and degraded == 0 and bool(row_scores),
+            "trusted": errored == 0 and degraded == 0 and len(row_scores) == len(rows) > 0,
             "errored": errored,
             "degraded": degraded,
         },
     }
 
 
-def finish(run: EvalRun) -> None:
+@transaction.atomic
+def finish(run: EvalRun, *, scoring_token=None) -> None:
     """Completes the run, then wires its consumers explicitly on fresh rows: the
     status flip is a queryset update, so no model signal fires."""
+    EvalRun.objects.select_for_update().get(pk=run.pk)
+    if scoring_token and not scoring.active(run.pk, scoring_token).exists():
+        return
     summary = aggregate(run)
     if found := classes.class_metrics(run):
         summary["class_metrics"] = found
@@ -273,9 +387,20 @@ def on_terminal(run: EvalRun) -> None:
     for job in FinetuningJob.objects.filter(job_evals__eval_run_id=run.pk).distinct():
         sync_eval_scores(job)
     on_candidate_eval_finished(run)
+    from overbae.models import PredictionEvaluation
+    from overbae.services.research_wakes import request  # Wakes inspect evaluation results.
+
+    for assignment_id in PredictionEvaluation.objects.filter(run=run).values_list(
+        "assignment_id", flat=True
+    ):
+        request(assignment_id)
 
 
-def fail(run_id, reason: str) -> bool:
+@transaction.atomic
+def fail(run_id, reason: str, *, scoring_token=None) -> bool:
+    EvalRun.objects.select_for_update().filter(pk=run_id).first()
+    if scoring_token and not scoring.active(run_id, scoring_token).exists():
+        return False
     now = timezone.now()
     if (
         not EvalRun.objects.filter(pk=run_id)
@@ -292,6 +417,8 @@ def fail(run_id, reason: str) -> bool:
 def revoke(run: EvalRun) -> int:
     """Under prefork ``terminate`` kills a running generation; queued ones never start."""
     task_ids = [run.celery_task_id] if run.celery_task_id else []
+    if run.scoring_task_id:
+        task_ids.append(run.scoring_task_id)
     task_ids += list(
         run.rows.filter(state__in=generation.IN_FLIGHT)
         .exclude(task_id="")

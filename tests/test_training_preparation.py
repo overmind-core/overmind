@@ -109,15 +109,17 @@ def test_preparation_verifies_each_target_once_then_rechecks_in_worker(cell, mon
     lookup.assert_not_called()
 
 
-@pytest.mark.parametrize("problem", ["intent", "project"])
+@pytest.mark.parametrize("problem", ["format", "project"])
 def test_preparation_keeps_validation_dataset_boundaries(cell, problem):
     project = (
         Project.objects.create(name="Other", slug="other")
         if problem == "project"
         else cell.dataset.project
     )
-    validation = frozen_dataset(project, contract="eval" if problem == "intent" else "train")
-    with pytest.raises(ValueError, match="needs train" if problem == "intent" else "same project"):
+    validation = frozen_dataset(project, contract="eval" if problem == "format" else "train")
+    with pytest.raises(
+        ValueError, match="no messages column" if problem == "format" else "same project"
+    ):
         preparation.request_preparation(
             cell, "Qwen/Qwen3-8B", 4096, validation_cell=validation.active_cell
         )
@@ -344,6 +346,51 @@ def test_uncertain_submission_and_expired_operations_fail_closed(cell):
     other.refresh_from_db()
     assert other.state == "failed" and "deadline" in other.error
     assert preparation.retry_preparation(other).state == "queued"
+
+
+def test_expired_preparation_terminates_its_provider_containers(cell, fake_modal):
+    prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
+    fake_modal.deploy("fixture-training", "prepare", lambda: {}, held=True)
+    call = preparation.modal.Function.from_name("fixture-training", "prepare").spawn()
+    prep.state = "running"
+    prep.remote_id = call.object_id
+    prep.deadline = timezone.now() - timedelta(seconds=1)
+    prep.save(update_fields=["state", "remote_id", "deadline"])
+    preparation.advance(prep.pk)
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "failed"
+    assert fake_modal.cancelled == [(call.object_id, {"terminate_containers": True})]
+
+
+@pytest.mark.parametrize("cost_limit", [None, 1])
+def test_preparation_persists_a_deadline_with_or_without_a_money_cap(cell, fake_modal, cost_limit):
+    prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
+    user = User.objects.create_user(email="preparation-budget@example.test")
+    FinetuningJob.objects.create(
+        project=cell.dataset.project,
+        dataset=cell.dataset,
+        cell=cell,
+        preparation=prep,
+        base_model="Qwen/Qwen3-8B",
+        hyperparameters={"execution_limits": {"max_seconds": 60, "max_cost_usd": cost_limit}},
+        triggered_by=user,
+    )
+    fake_modal.deploy(
+        prep.config["runtime"]["app"],
+        "prepare_" + preparation.train_function_name(prep.config["stack"]),
+        lambda *args: {},
+        held=True,
+    )
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "running"
+    assert timezone.now() < prep.deadline <= timezone.now() + timedelta(seconds=90)
+    call_id = prep.remote_id
+    prep.deadline = timezone.now() - timedelta(seconds=1)
+    prep.save(update_fields=["deadline"])
+    preparation.advance(prep.pk)
+    assert fake_modal.cancelled == [(call_id, {"terminate_containers": True})]
 
 
 @pytest.mark.parametrize(

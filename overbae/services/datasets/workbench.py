@@ -22,7 +22,7 @@ from overbae.models import (
     DatasetPipelineRunner,
     Project,
 )
-from overbae.services import activity, operational_progress
+from overbae.services import activity, operational_progress, research_wakes
 from overbae.services.datasets import (
     events,
     lifecycle,
@@ -63,6 +63,41 @@ def require_package(pipeline):
             "(overmind://dataset-upload), then save a new revision with its package ID.",
             code="pipeline_package_required",
         )
+
+
+def resolve_pipeline(project, pipeline, *, parameters, runtime=None):
+    recipe = (
+        DatasetPipeline.objects.select_related("package")
+        .filter(project=project, pk=pipeline)
+        .first()
+    )
+    if recipe is None:
+        raise DatasetError("Select a pipeline revision belonging to this project.", code="pipeline")
+    require_package(recipe)
+    if recipe.package.project_id != project.pk:
+        raise DatasetError("Package not found in this project.", code="pipeline_package")
+    retained = pipeline_packages.files(recipe.package)
+    pipeline_packages.validate_manifest(recipe.package.manifest, retained, runtime=runtime)
+    if recipe.steps != recipe.package.manifest["steps"]:
+        raise DatasetError("The pipeline steps differ from its retained package.", code="pipeline")
+    contract = recipe.package.manifest.get("parameters", {})
+    if set(parameters) != set(contract):
+        raise DatasetError("Supply exactly the package's declared parameters.", code="parameters")
+    try:
+        list(pipeline_packages.check_rows([parameters], contract))
+    except ValueError as exc:
+        raise DatasetError(str(exc), code="parameters") from exc
+    return recipe
+
+
+def execution_definition(recipe):
+    return {
+        "pipeline": str(recipe.pk),
+        "revision_fingerprint": recipe.fingerprint,
+        "package": str(recipe.package_id),
+        "package_sha256": recipe.package.sha256,
+        "manifest": recipe.package.manifest,
+    }
 
 
 def save_pipeline(
@@ -168,6 +203,7 @@ def submit(
     parameters=None,
     binding=None,
     binding_checkpoint="",
+    execution=None,
 ):
     if (
         mode not in {"publish", "preview"}
@@ -191,6 +227,7 @@ def submit(
         "preview_rows": preview_rows,
         "parameters": parameters,
         "binding_checkpoint": binding_checkpoint,
+        **({"execution": execution} if execution else {}),
     }
     if not pipeline and not provenance.strip():
         raise DatasetError("Describe how the external output was produced.", code="provenance")
@@ -235,28 +272,16 @@ def submit(
                 "The source version or fingerprint does not match.", code="source_conflict"
             )
         recipe = (
-            DatasetPipeline.objects.select_related("package")
-            .filter(project_id=dataset.project_id, pk=pipeline)
-            .first()
+            resolve_pipeline(
+                dataset.project,
+                pipeline,
+                parameters=parameters,
+                runtime=(execution or {}).get("runtime"),
+            )
             if pipeline
             else None
         )
-        if pipeline and recipe is None:
-            raise DatasetError(
-                "Select a pipeline revision belonging to this project.", code="pipeline"
-            )
-        if recipe:
-            require_package(recipe)
-            contract = recipe.package.manifest.get("parameters", {})
-            if set(parameters) != set(contract):
-                raise DatasetError(
-                    "Supply exactly the package's declared parameters.", code="parameters"
-                )
-            try:
-                list(pipeline_packages.check_rows([parameters], contract))
-            except ValueError as exc:
-                raise DatasetError(str(exc), code="parameters") from exc
-        elif parameters:
+        if not recipe and parameters:
             raise DatasetError(
                 "External imports do not accept execution parameters.", code="parameters"
             )
@@ -298,6 +323,7 @@ def submit(
                 "source_rows": source.rows,
                 "source_columns": source.columns,
                 "revision_fingerprint": recipe.fingerprint if recipe else None,
+                **({"definition": execution_definition(recipe)} if recipe else {}),
             },
         )
         Dataset.objects.filter(pk=locked.pk).update(
@@ -309,7 +335,8 @@ def submit(
         # Importing the worker here breaks the service/task dependency cycle.
         from overbae.tasks.datasets import execute_pipeline
 
-        transaction.on_commit(lambda: _enqueue(run, execute_pipeline))
+        if execution is None:
+            transaction.on_commit(lambda: _enqueue(run, execute_pipeline))
         transaction.on_commit(lambda: events.publish(locked.pk, {"type": "dataset_changed"}))
     run.refresh_from_db()
     return run
@@ -325,15 +352,26 @@ def _enqueue(run, task):
 
 def execute(run_id, *, script_executor=None):
     candidate = (
-        DatasetPipelineRun.objects.select_related("pipeline__package").filter(pk=run_id).first()
+        DatasetPipelineRun.objects.select_related("pipeline__package", "dataset__project")
+        .filter(pk=run_id)
+        .first()
     )
     if candidate is None or candidate.state != "queued":
         return
     if candidate.pipeline_id:
         try:
-            require_package(candidate.pipeline)
-        except DatasetError as exc:
-            fail(candidate.pk, exc.detail)
+            recipe = resolve_pipeline(
+                candidate.dataset.project,
+                candidate.pipeline_id,
+                parameters=candidate.specification.get("parameters", {}),
+                runtime=candidate.specification.get("execution", {}).get("runtime"),
+            )
+            if candidate.result.get("definition") != execution_definition(recipe):
+                raise DatasetError(
+                    "The executable definition differs from its admitted receipt.", code="pipeline"
+                )
+        except (DatasetError, OSError) as exc:
+            fail(candidate.pk, str(exc))
             return
         if script_executor is None:
             return
@@ -388,6 +426,7 @@ def execute(run_id, *, script_executor=None):
                 )
         checkpoint, stage = now, next_stage
         run.result = {
+            **({"definition": run.result["definition"]} if "definition" in run.result else {}),
             "stage": stage,
             "source_rows": run.source.rows,
             "started_at": started_at,
@@ -770,7 +809,9 @@ def execute(run_id, *, script_executor=None):
                         "run": str(run.pk),
                         "step": index,
                         "pipeline": str(run.pipeline_id) if run.pipeline_id else None,
-                        "execution": "isolated_container"
+                        "execution": run.specification.get("execution", {}).get(
+                            "kind", "isolated_container"
+                        )
                         if package_files
                         else "external_attributed",
                         **receipt,
@@ -828,6 +869,7 @@ def execute(run_id, *, script_executor=None):
         for path in placed:
             path.unlink(missing_ok=True)
         local_files.close()
+        research_wakes.native_request(run.request_key)
 
 
 CONSUMER_INTENTS = {
@@ -946,6 +988,7 @@ def fail(run_id, error, *, expired_before=None):
             Dataset.objects.filter(pk=run.dataset_id).update(
                 state=Dataset.State.IDLE, error="", updated_at=timezone.now()
             )
+            research_wakes.native_request(run.request_key)
             transaction.on_commit(
                 lambda: events.publish(run.dataset_id, {"type": "dataset_changed"})
             )

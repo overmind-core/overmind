@@ -13,6 +13,7 @@ on:
       - "overbae/modal/weight_ops.py"
       - "overbae/modal/models.json"
       - "modal_shared/**"
+      - "training_runtime/**"
       - "overbae/services/sft_assets/**"
       - "overbae/services/datasets/examples.py"
       - "overbae/services/finetuning_validator.py"

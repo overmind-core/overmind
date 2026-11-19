@@ -8,7 +8,6 @@ import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useOptimizerExperimentsQuery } from "@/hooks/use-optimizer";
 import {
   buildRunningJobs,
-  completionToastCopy,
   detectCompletedJobs,
   type RunningJobItem,
   rememberActive,
@@ -108,14 +107,7 @@ export function useRunningJobs(projectId: string | undefined) {
 
     pushUnseenCompletions(completed);
 
-    for (const job of completed) {
-      const { message, description } = completionToastCopy(job);
-      showJobCompletionToast({
-        body: description,
-        onView: () => navigateToJob(navigate, job, projectId),
-        title: message,
-      });
-    }
+    showJobCompletionToast(completed, (job) => navigateToJob(navigate, job, projectId));
   }, [
     projectId,
     ftResults,

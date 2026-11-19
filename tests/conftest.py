@@ -186,8 +186,11 @@ def fake_modal(monkeypatch) -> FakeModal:
 
 
 @pytest.fixture
-def sft(fake_modal) -> SftBackend:
-    return SftBackend(fake_modal).install()
+def sft(fake_modal, fake_llm) -> SftBackend:
+    backend = SftBackend(fake_modal).install()
+    fake_llm.network.vendors.append(backend)
+    fake_llm.on(lambda request: request.schema_name == "ProgramProposal", backend.program)
+    return backend
 
 
 @pytest.fixture
@@ -238,6 +241,8 @@ def _offline_compute_prices(monkeypatch):
                 "gpu_hour_cost_h200": 4.54,
                 "cpu_hour_cost": 0.0473,
                 "mem_gib_hour_cost": 0.008,
+                "cpu_hour_cost_sandbox": 0.1419,
+                "mem_gib_hour_cost_sandbox": 0.024,
             },
         },
     )
@@ -414,13 +419,13 @@ def sandbox_server():
             "--tmpfs",
             "/tmp:size=4g",
             "-v",
-            f"{Path(__file__).resolve().parents[1] / 'sandbox'}:/code/sandbox:ro",
+            f"{Path(__file__).resolve().parents[1] / 'sandbox'}:/test-sandbox:ro",
             "-e",
             f"SANDBOX_TOKEN={token}",
             "-e",
             "SANDBOX_WORKSPACES=/tmp/workspaces",
             "--entrypoint",
-            "python",
+            "sh",
         ]
         for capability in (
             "CHOWN",
@@ -432,7 +437,13 @@ def sandbox_server():
             "SYS_PTRACE",
         ):
             command += ["--cap-add", capability]
-        command += [os.environ.get("SANDBOX_TEST_IMAGE", "overmind-dev"), "-m", "sandbox"]
+        # Landlock cannot grant reads on Docker Desktop's shared source mount. Run the
+        # current code from container storage so spawned OCR workers can import it.
+        command += [
+            os.environ.get("SANDBOX_TEST_IMAGE", "overmind-dev"),
+            "-c",
+            "rm -rf /code/sandbox && cp -R /test-sandbox /code/sandbox && exec python -m sandbox",
+        ]
     proc = subprocess.Popen(
         command,
         cwd=Path(__file__).resolve().parents[1],

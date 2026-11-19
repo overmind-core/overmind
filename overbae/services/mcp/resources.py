@@ -27,6 +27,7 @@ from overbae.innermind.definitions import definition_source
 from overbae.models import (
     Capability,
     Cell,
+    ContextSnapshot,
     Dataset,
     DatasetPipeline,
     DatasetPipelineBinding,
@@ -51,6 +52,7 @@ from overbae.models import (
 )
 from overbae.services import (
     activity,
+    context_graph,
     dedicated,
     dedicated_progress,
     inference_requests,
@@ -1474,6 +1476,7 @@ def interface_resource():
             "task_budget": "Save observed_at before work, reuse it as since, and compare usage.spent_credits with the agreed budget before further paid work. Concurrent spending in the reported scope is included; unposted charges and external coding-agent costs are excluded. No reservation or hard spending cap is created. A zero recorded total does not prove pending work is free. With billing_enabled=false, metering is uncapped.",
         },
         "training_measurements": {
+            "campaigns": "start_training_campaign plans before preparation and manages immutable candidate jobs under one shared allocation. Defaults are editable; fixed_recipe holds explicit constraints. inspect_training_campaign retains decisions, development evidence and usage; stop_training_campaign stops admission and active training. parent_weights or parent_encoder transfers compatible verified artifacts with new optimizer/scheduler/RNG state; exact recovery stays within a trial. Candidates do not deploy automatically. Optional final_cell is withheld from planner context and scored only after selection is frozen. Reservations and resource leases are not a provider invoice; unknown usage is never zero.",
             "planning": "save_training_plan retains immutable source/task, prepared versions, partition and attributed audit/baseline/sanity evidence. Full training requires no pilot; bind create_training_experiment with stage full directly. Stage pilot and measured pilot selection are optional. Primary metric is a JSON Pointer into check metrics; optional pilot selection requires finite task metrics and a verified checkpoint from matching data, and limits full recipes to declared budget-field changes. Hardware profiles are not quality pilots. New upstream identities require new matching evidence; old snapshots stay reproducible.",
             "monitoring": "A frozen monitoring policy controls bounded development checks, generation scoring, checkpoint selection and optional early stopping. inspect_training_progress pages durable checks and exact evidence without invoking workers. cancel_finetune preserves completed evidence and records remote acknowledgement separately. Development metrics are not final benchmarks. Native target distributions and mean-only denominators remain distinct.",
             "billing": "New Modal training charges use deduplicated worker GPU-time receipts and recorded hardware, never local completion-observation delay. Missing usage remains unmeasured. recorded_basis identifies the retained charge calculation; historical charges without that receipt are not retrospectively relabelled.",
@@ -1546,6 +1549,19 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
         raise _not_found("resource", raw_uri)
     segments = [unquote(part) for part in parsed.path.split("/") if part]
     host = parsed.netloc
+    if host == "context" and len(segments) == 2 and segments[0] == "snapshots":
+        snapshot = ContextSnapshot.objects.filter(
+            project=project, pk=uuid_reference(segments[1])
+        ).first()
+        if snapshot is None:
+            raise _not_found("context snapshot", segments[1])
+        return {
+            **context_graph.snapshot_receipt(snapshot),
+            "observation_window": snapshot.manifest["observation_window"],
+            "node_count": len(snapshot.manifest["nodes"]),
+            "edge_count": len(snapshot.manifest["edges"]),
+            "manifest": snapshot.manifest,
+        }
     if host == "deployments" and len(segments) == 2 and segments[0] == "dedicated":
         return _deployment_resource(project, "/".join(segments), raw_uri)
     if host == "checkpoints" and len(segments) == 1:
@@ -1858,6 +1874,7 @@ def resource_list() -> list[types.Resource]:
 
 def resource_templates() -> list[types.ResourceTemplate]:
     templates = [
+        ("context-snapshot", "overmind://context/snapshots/{id}", "Retained context identity"),
         ("capability", "overmind://capabilities/{capability}", "Capability details"),
         ("trace", "overmind://traces/{trace_id}", "Trace and bounded spans"),
         ("session", "overmind://sessions/{session}", "Session and trace references"),

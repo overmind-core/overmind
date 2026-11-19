@@ -12,12 +12,30 @@ from overbae.models import APIToken, Capability, EvalMatrix, EvalSet
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext
 
-MAX_MANIFEST_BYTES = 110 * 1024
+MAX_MANIFEST_BYTES = 126 * 1024
 # The ASGI MCP app serves requests on another thread with its own connection,
 # so it sees only committed rows.
 asgi_db = pytest.mark.django_db(transaction=True)
 
 EXPECTED_TOOL_NAMES = {
+    "start_research_assignment",
+    "inspect_research_assignment",
+    "resume_research_assignment",
+    "qualify_research_model",
+    "stop_research_assignment",
+    "start_training_campaign",
+    "inspect_training_campaign",
+    "stop_training_campaign",
+    "inspect_context_graph",
+    "inspect_training_execution",
+    "control_training_execution",
+    "refresh_context_graph",
+    "capture_context",
+    "start_workshop_task",
+    "send_workshop_message",
+    "control_workshop_message",
+    "inspect_workshop_task",
+    "control_workshop_task",
     "search_objects",
     "inspect_dependencies",
     "revise_eval_matrix_row",

@@ -220,7 +220,7 @@ function Sidebar({
     >
       <div
         className={cn(
-          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200",
+          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-300 motion-reduce:transition-none",
           easeOutQuart,
           // Overlay mode keeps the gap at 0 and drops the width transition: an animating
           // inset width fires ResizeObserver repeatedly on `react-grid-layout` in the
@@ -236,7 +236,7 @@ function Sidebar({
       />
       <div
         className={cn(
-          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[transform,width] duration-200 md:flex",
+          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[transform,width] duration-300 motion-reduce:transition-none md:flex",
           easeOutQuart,
           side === "left"
             ? "left-0 group-data-[collapsible=offcanvas]:-translate-x-full"

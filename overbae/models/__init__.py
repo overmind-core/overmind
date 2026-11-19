@@ -7,6 +7,7 @@ from .assistant import (
 from .billing import BillingService, BillingTelemetry, Subscription, SubscriptionStatus
 from .capabilities import Capability, IdentityAlias, Prompt
 from .connectors import ConnectorCredential, ConnectorSyncConfig, ConnectorSyncRun
+from .context_graph import ContextEdge, ContextGraph, ContextNode, ContextSnapshot
 from .dataset_admission import DatasetLandingWork
 from .dataset_context import DatasetContext
 from .dataset_pipeline import (
@@ -16,6 +17,7 @@ from .dataset_pipeline import (
     DatasetPipelineRun,
     DatasetPipelineRunner,
 )
+from .dataset_preparation import DatasetPreparation
 from .dataset_transfer import DatasetTransfer
 from .datasets import (
     Cell,
@@ -28,6 +30,14 @@ from .datasets import (
 )
 from .decision import DecisionJob
 from .document_extraction import DocumentExtractionPage
+from .experiment_assets import (
+    ComponentExecution,
+    ExperimentAsset,
+    PredictionAttempt,
+    PredictionEvaluation,
+    PredictionRow,
+    PredictionSet,
+)
 from .feedback import Feedback
 from .finetuning import (
     DecisionPerformanceRequest,
@@ -75,14 +85,78 @@ from .optimizer import (
     OptimizerExperiment,
     OptimizerIteration,
 )
+from .research import (
+    ExperimentExecution,
+    ExperimentNodeExecution,
+    ExperimentScope,
+    ResearchAction,
+    ResearchAgent,
+    ResearchArtifact,
+    ResearchAssignment,
+    ResearchEvent,
+    ResearchExperiment,
+    ResearchExperimentMessage,
+    ResearchExperimentRevision,
+    ResearchWake,
+)
 from .traces import Conversation, Span
+from .training_agent import (
+    TrainingAgentRun,
+    TrainingControl,
+    TrainingExecution,
+    TrainingObservation,
+    TrainingProgram,
+)
+from .training_campaign import (
+    TrainingCampaign,
+    TrainingCampaignDecision,
+    TrainingInvestigation,
+    TrainingTrial,
+)
 from .training_monitoring import TrainingCheckpoint, TrainingValidationRun
 from .training_plan import TrainingPlan
+from .workshop_agent import WorkshopAction, WorkshopChatEvent, WorkshopTask, WorkshopWorkspace
 
 __all__ = [
+    "DatasetPreparation",
     "AssistantEvent",
     "AssistantInput",
     "AssistantThread",
+    "ComponentExecution",
+    "ExperimentAsset",
+    "PredictionAttempt",
+    "PredictionEvaluation",
+    "PredictionRow",
+    "PredictionSet",
+    "ExperimentExecution",
+    "ExperimentNodeExecution",
+    "ExperimentScope",
+    "ResearchAssignment",
+    "ResearchAgent",
+    "ResearchAction",
+    "ResearchArtifact",
+    "ResearchEvent",
+    "ResearchWake",
+    "ResearchExperiment",
+    "ResearchExperimentMessage",
+    "ResearchExperimentRevision",
+    "TrainingCampaign",
+    "TrainingCampaignDecision",
+    "TrainingInvestigation",
+    "TrainingTrial",
+    "TrainingAgentRun",
+    "TrainingControl",
+    "TrainingExecution",
+    "TrainingObservation",
+    "TrainingProgram",
+    "ContextEdge",
+    "ContextGraph",
+    "ContextNode",
+    "ContextSnapshot",
+    "WorkshopAction",
+    "WorkshopChatEvent",
+    "WorkshopTask",
+    "WorkshopWorkspace",
     "MCPMutation",
     "EvalMatrixRevision",
     "Activity",

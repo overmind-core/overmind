@@ -386,7 +386,7 @@ def open_traces_selected_in_the_console(console, workshop, project, live_api, wo
         f"() => location.pathname === '/datasets/{dataset['id']}' "
         "&& !!document.querySelector('article [data-cell-frame]')"
     )
-    console.sees("Not set", exact=False)
+    console.sees("Intent pending", exact=False)
     console._browser.call(
         lambda: console._page.get_by_role(
             "group", name="Prepare with coding agent", exact=True

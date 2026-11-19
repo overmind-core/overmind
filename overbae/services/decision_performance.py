@@ -272,7 +272,11 @@ def advance(run_id):
             .select_related("evaluation__triggered_by", "evaluation__final_cell__dataset")
             .get(pk=run_id)
         )
-        if run.state == "completed" or (
+        if run.state == "stopping":
+            run.state = "cancelled"
+            run.save(update_fields=["state", "updated_at"])
+            return
+        if run.state in {"completed", "cancelled"} or (
             run.state == "running" and run.updated_at > timezone.now() - timedelta(seconds=1260)
         ):
             return
@@ -320,6 +324,11 @@ def advance(run_id):
                 ],
             ]
             for window in windows:
+                if DecisionPerformanceRun.objects.filter(pk=run.pk, state="stopping").exists():
+                    DecisionPerformanceRun.objects.filter(pk=run.pk).update(
+                        state="cancelled", updated_at=timezone.now()
+                    )
+                    return
                 started_window = time.perf_counter()
                 launched = 0
                 with ThreadPoolExecutor(max_workers=settings["concurrency"]) as executor:
@@ -521,8 +530,11 @@ def advance(run_id):
                     "shared_state_questions": settings["questions_per_request"],
                 },
             }
-        DecisionPerformanceRun.objects.filter(pk=run.pk).update(
+        DecisionPerformanceRun.objects.filter(pk=run.pk, state="running").update(
             state="completed", results=result, error="", updated_at=timezone.now()
+        )
+        DecisionPerformanceRun.objects.filter(pk=run.pk, state="stopping").update(
+            state="cancelled", results=result, updated_at=timezone.now()
         )
     except Exception as exc:
         DecisionPerformanceRun.objects.filter(pk=run.pk).update(

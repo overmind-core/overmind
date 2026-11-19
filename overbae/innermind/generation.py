@@ -17,7 +17,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from overbae.core.llms import ModelSpec, call_llm
-from overbae.innermind import replay
+from overbae.innermind import replay, scoring
 from overbae.models import EvalGenerationScheduler, EvalRun, EvalRunRow, Span
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets.examples import matches_reference
@@ -36,11 +36,6 @@ SCHEDULER_HEALTHY = timedelta(minutes=2)
 
 class GenerationStoppedError(Exception):
     pass
-
-
-def ensure_run_active(run_id) -> None:
-    if not EvalRun.objects.filter(pk=run_id).exclude(status__in=EvalRun.TERMINAL).exists():
-        raise GenerationStoppedError("evaluation is no longer active")
 
 
 @transaction.atomic
@@ -62,7 +57,7 @@ def dispatch(publish, publish_scoring) -> dict[str, int]:
         run__status__in=EvalRun.TERMINAL,
     ).update(state=EvalRunRow.State.CANCELLED, finished_at=now)
 
-    expired = list(rows.filter(state__in=IN_FLIGHT, expires_at__lt=now))
+    expired = list(rows.select_for_update().filter(state__in=IN_FLIGHT, expires_at__lt=now))
     for row in expired:
         saved = row.output is not None or bool(row.error)
         changed = rows.filter(pk=row.pk, state=row.state, task_id=row.task_id).update(
@@ -75,16 +70,17 @@ def dispatch(publish, publish_scoring) -> dict[str, int]:
                 else "generation outcome unknown: dispatch expired before worker claim"
             )
 
+    from overbae.innermind import runs  # Run admission invokes this scheduler.
+
     running = EvalRun.objects.filter(status=EvalRun.Status.RUNNING)
-    ready = running.filter(scoring_task_id="")
     unfinished = rows.filter(run_id=OuterRef("pk"), state__in=UNFINISHED)
     scoring = 0
-    for run in ready.annotate(unfinished=Exists(unfinished)).filter(unfinished=False):
-        task_id = str(uuid.uuid4())
-        EvalRun.objects.filter(pk=run.pk).update(scoring_task_id=task_id, updated_at=now)
-        # Consumers check the committed token; a publish/commit ambiguity cannot start work.
-        publish_scoring(str(run.pk), task_id)
-        scoring += 1
+    for run in running.annotate(unfinished=Exists(unfinished)).filter(unfinished=False):
+        task_id = runs.hand_to_scoring(run.pk)
+        if task_id:
+            publish_scoring(str(run.pk), task_id)
+            scoring += 1
+    ready = running.filter(scoring_task_id="")
 
     cap = max(1, int(getattr(settings, "EVAL_MAX_IN_FLIGHT", 12)))
     per_run = max(1, int(getattr(settings, "EVAL_MAX_IN_FLIGHT_PER_RUN", 2)))
@@ -164,20 +160,42 @@ def claim(row_id, task_id) -> bool:
     return True
 
 
-def finish(row_id, task_id) -> int:
+def active_attempt(row_id, task_id):
     return EvalRunRow.objects.filter(
-        pk=row_id, task_id=task_id, state=EvalRunRow.State.RUNNING
-    ).update(state=EvalRunRow.State.DONE, finished_at=timezone.now())
+        pk=row_id,
+        task_id=task_id,
+        state=EvalRunRow.State.RUNNING,
+        run__status=EvalRun.Status.RUNNING,
+        expires_at__gt=timezone.now(),
+    )
+
+
+def ensure_attempt_active(row_id, task_id):
+    if not active_attempt(row_id, task_id).exists():
+        raise GenerationStoppedError("generation attempt is no longer active")
+
+
+def finish(row_id, task_id) -> int:
+    return active_attempt(row_id, task_id).update(
+        state=EvalRunRow.State.DONE, finished_at=timezone.now()
+    )
 
 
 @transaction.atomic
 def begin_scoring(run_id, task_id) -> bool:
     run = EvalRun.objects.select_for_update().filter(pk=run_id).first()
-    if run is None or run.is_terminal:
+    if (
+        run is None
+        or run.status != EvalRun.Status.RUNNING
+        or run.scoring_expires_at is None
+        or run.scoring_expires_at <= timezone.now()
+    ):
         return False
     if run.scoring_task_id != task_id or run.scoring_started_at is not None:
         return False
-    EvalRun.objects.filter(pk=run.pk).update(scoring_started_at=timezone.now())
+    EvalRun.objects.filter(pk=run.pk).update(
+        scoring_started_at=timezone.now(), scoring_expires_at=timezone.now() + scoring.LEASE
+    )
     return True
 
 
@@ -431,10 +449,10 @@ def degradation(result: replay.RunResult, output: Any) -> str:
     return ""
 
 
-def generate(run_row: EvalRunRow) -> None:
+def generate(run_row: EvalRunRow, task_id: str) -> None:
     """Generates one row's output and saves it; raises when nothing was produced."""
     run = run_row.run
-    ensure_run_active(run.pk)
+    ensure_attempt_active(run_row.pk, task_id)
     row = row_store.row(run.cell, run_row.row_index)
     if row is None:
         raise RuntimeError("the row is missing from the pinned frame")
@@ -469,7 +487,7 @@ def generate(run_row: EvalRunRow) -> None:
                 recorded_tool_calls=len(seed.provider.recorded_calls),
                 override=params.get("max_steps"),
             ),
-            check_active=lambda: ensure_run_active(run.pk),
+            check_active=lambda: ensure_attempt_active(run_row.pk, task_id),
             **common,
         )
     if result.error and not result.output_messages:
@@ -477,7 +495,7 @@ def generate(run_row: EvalRunRow) -> None:
 
     output = output_of(result.output_messages)
     reason = degradation(result, output)
-    EvalRunRow.objects.filter(pk=run_row.pk).exclude(run__status__in=EvalRun.TERMINAL).update(
+    written = active_attempt(run_row.pk, task_id).update(
         output=output,
         degraded=bool(reason),
         degraded_reason=reason,
@@ -495,6 +513,7 @@ def generate(run_row: EvalRunRow) -> None:
             "context_checks": result.context_checks,
         },
     )
-    EvalRun.objects.filter(pk=run.pk, status=EvalRun.Status.RUNNING).update(
-        updated_at=timezone.now()
-    )
+    if written:
+        EvalRun.objects.filter(pk=run.pk, status=EvalRun.Status.RUNNING).update(
+            updated_at=timezone.now()
+        )

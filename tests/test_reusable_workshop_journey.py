@@ -1112,10 +1112,14 @@ def test_real_isolated_script_execution_reproduction_and_timeout(settings, row_c
 assert not pathlib.Path('/data/media').exists()
 assert not pathlib.Path('/var/run/docker.sock').exists()
 assert not any(key in os.environ for key in ['AWS_SECRET_ACCESS_KEY', 'OPENROUTER_API_KEY', 'DATABASE_URL'])
-probe = socket.socket()
-probe.settimeout(1)
-assert probe.connect_ex(('1.1.1.1', 443)) != 0
-probe.close()
+try:
+    probe = socket.socket()
+except PermissionError:
+    pass
+else:
+    probe.settimeout(1)
+    assert probe.connect_ex(('1.1.1.1', 443)) != 0
+    probe.close()
 with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
     for line in source:
         row = json.loads(line)

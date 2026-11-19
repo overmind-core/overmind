@@ -13,11 +13,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { useAssistantThread } from "@/hooks/use-assistant-thread";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { type MentionRange, serializeMentions } from "@/lib/entity-mentions";
 import { errorMessage } from "@/lib/notify";
+import { cn } from "@/lib/utils";
 import type { Cell } from "@/openapi";
 import { AssistantQueue } from "./assistant-queue";
 import { answerKey, type ResultActions } from "./assistant-result";
 import { AssistantTranscript, runningLabel } from "./assistant-transcript";
+import { MentionTextarea } from "./mention-textarea";
 import { MessageLimit } from "./message-limit";
 import { PANEL_WIDTH, PanelResize } from "./panel-resize";
 import {
@@ -81,6 +84,7 @@ export function AssistantDock({
   cells,
   selectedCell,
   onSelectCell,
+  fullScreen = false,
 }: {
   assistant: ReturnType<typeof useAssistantThread>;
   projectId: string;
@@ -88,6 +92,7 @@ export function AssistantDock({
   cells: Cell[];
   selectedCell: string | null;
   onSelectCell: (id: string) => void;
+  fullScreen?: boolean;
 }) {
   const navigate = useNavigate();
   const guard = useGuestGate();
@@ -95,9 +100,10 @@ export function AssistantDock({
   const bodyId = useId();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
-  const [expanded, setExpanded] = useState(false);
+  const [references, setReferences] = useState<MentionRange[]>([]);
+  const [expanded, setExpanded] = useState(fullScreen);
   const [sent, setSent] = useState(0);
-  const [panel, setPanel] = useState(false);
+  const [panel, setPanel] = useState(fullScreen);
   const [keptWidth, keepWidth] = usePersistedState("assistant:panelWidth", PANEL_WIDTH.default);
   const [draggedWidth, setDraggedWidth] = useState<number | null>(null);
   // A retry of the same message is the same request; a changed message is a new one.
@@ -127,6 +133,7 @@ export function AssistantDock({
   const status = statusOf(assistant, active, stopping);
 
   const collapse = () => {
+    if (fullScreen) return;
     setPanel(false);
     setDraggedWidth(null);
     setExpanded(false);
@@ -158,9 +165,10 @@ export function AssistantDock({
     );
   };
   const submit = guard(() => {
-    const message = text.trim();
+    const message = serializeMentions(text, references).trim();
     if (!message || send.isPending || stopping) return;
     setText("");
+    setReferences([]);
     const field = question?.node.fields[0].name;
     deliver(
       message,
@@ -212,7 +220,12 @@ export function AssistantDock({
   return (
     <Card
       aria-label="Assistant chat"
-      className="assistant-surface assistant-dock absolute bottom-3 z-20 flex min-h-0 flex-col gap-2 overflow-hidden bg-muted p-1.5"
+      className={cn(
+        "assistant-surface flex min-h-0 flex-col gap-2 overflow-hidden p-1.5",
+        fullScreen
+          ? "assistant-fullscreen relative mx-auto h-full w-full max-w-4xl border-0 bg-transparent"
+          : "assistant-dock absolute bottom-3 z-20 bg-muted"
+      )}
       data-expanded={expanded}
       data-panel={panel}
       data-resizing={draggedWidth !== null}
@@ -285,11 +298,10 @@ export function AssistantDock({
           </span>
           <div className="assistant-dock-body" id={bodyId} inert={!expanded}>
             <div className="min-h-0 overflow-hidden">
-              <textarea
+              <MentionTextarea
                 aria-label="Message"
                 className="assistant-chat-input block max-h-24 min-h-10 w-full resize-none border-0 bg-transparent text-xs leading-4 outline-none"
                 maxLength={MESSAGE_CHARS}
-                onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => {
                   const plain =
                     !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
@@ -304,11 +316,15 @@ export function AssistantDock({
                     submit();
                   }
                 }}
+                onReferencesChange={setReferences}
+                onValueChange={setText}
                 placeholder={
                   question?.node.fields[0].placeholder ||
                   (active ? "Queue a follow-up…" : "Ask about the data or describe a change…")
                 }
+                projectId={projectId}
                 ref={textarea}
+                references={references}
                 value={text}
               />
               {text.length >= MESSAGE_CHARS && <MessageLimit />}
@@ -317,7 +333,7 @@ export function AssistantDock({
           <div className="assistant-dock-footer flex min-w-0 items-center gap-2">
             {expanded ? (
               <>
-                {panel && (
+                {panel && !fullScreen && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -425,7 +441,7 @@ export function AssistantDock({
           </div>
         </form>
       </div>
-      {panel && (
+      {panel && !fullScreen && (
         <PanelResize
           onCommit={keepWidth}
           onDrag={setDraggedWidth}

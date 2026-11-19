@@ -19,7 +19,10 @@ def measure(run_id):
 def reconcile():
     runs = DecisionPerformanceRun.objects.filter(
         Q(state="queued")
-        | Q(state="running", updated_at__lt=timezone.now() - timedelta(seconds=1260))
+        | Q(
+            state__in=["running", "stopping"],
+            updated_at__lt=timezone.now() - timedelta(seconds=1260),
+        )
     )
     for run_id in runs.values_list("pk", flat=True).iterator():
         measure.delay(str(run_id))

@@ -5,7 +5,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 
 export function SettingsMenuButton() {
@@ -33,21 +33,13 @@ export function SettingsMenuButton() {
 
   return (
     <Popover onOpenChange={setOpen} open={open}>
-      <TooltipProvider delayDuration={150}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PopoverTrigger asChild>
-              <Button aria-label="Settings" size="icon" variant="secondary">
-                <Icon.settings />
-              </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
-            Settings
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-      <PopoverContent align="end" className="w-72 overflow-hidden p-0" sideOffset={6}>
+      <PopoverTrigger asChild>
+        <SidebarMenuButton aria-label="Settings" tooltip="Settings">
+          <Icon.settings className="!size-[17px]" />
+          <span className="sidebar-label group-data-[collapsible=icon]:hidden">Settings</span>
+        </SidebarMenuButton>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 overflow-hidden p-0" side="right" sideOffset={12}>
         <div className="flex items-center justify-between border-b border-border/70 py-1.5 pl-3 pr-1.5">
           <p className="text-sm font-medium text-foreground">Settings</p>
           <Button

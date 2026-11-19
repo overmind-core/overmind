@@ -505,7 +505,7 @@ function getColumns(opts: {
   return cols;
 }
 
-const ATTACH_COLUMN: ColumnDef<Dataset> = {
+const attachColumn = (disabled: boolean): ColumnDef<Dataset> => ({
   cell: ({ row }) => {
     const published = !!row.original.activeVersion;
     return (
@@ -515,7 +515,7 @@ const ATTACH_COLUMN: ColumnDef<Dataset> = {
             <Checkbox
               aria-label={`Attach ${datasetDisplayName(row.original)} to chat`}
               checked={row.getIsSelected()}
-              disabled={!published}
+              disabled={disabled || !published}
               onCheckedChange={(checked) => row.toggleSelected(checked === true)}
               onClick={(event) => event.stopPropagation()}
             />
@@ -537,7 +537,7 @@ const ATTACH_COLUMN: ColumnDef<Dataset> = {
   id: "attach",
   meta: { label: "Attach to chat", noTruncate: true },
   size: 36,
-};
+});
 
 export function DatasetsBrowser({
   datasets,
@@ -555,9 +555,11 @@ export function DatasetsBrowser({
   rowSearch,
   rowSelection,
   onRowSelectionChange,
+  selectionDisabled = false,
 }: DatasetsFilterProps & {
   /** With both set, each row gets a checkbox that attaches its dataset to the assistant. */
   rowSelection?: RowSelectionState;
+  selectionDisabled?: boolean;
   onRowSelectionChange?: OnChangeFn<RowSelectionState>;
   isLoading: boolean;
   error?: unknown;
@@ -610,8 +612,8 @@ export function DatasetsBrowser({
       onDelete: (ds) => deleteMutation.mutate(ds.id),
       onDeleteClick: guard(() => undefined),
     });
-    return selectable ? [ATTACH_COLUMN, ...base] : base;
-  }, [deleteMutation, guard, hideCapabilityColumn, nameById, selectable]);
+    return selectable ? [attachColumn(selectionDisabled), ...base] : base;
+  }, [deleteMutation, guard, hideCapabilityColumn, nameById, selectable, selectionDisabled]);
 
   return (
     <DataTable

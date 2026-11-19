@@ -1,71 +1,97 @@
+// Adapted from https://www.aisdkagents.com/ai-components/run-finished-toast
+import { motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 
+import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { completionToastCopy, type RunningJobItem } from "@/lib/running-jobs";
 
-type JobCompletionToastProps = {
-  title: string;
-  body?: string;
-  onView: () => void;
-  toastId: string | number;
-};
-
-/** Content only — the toast wrapper in ui/sonner.tsx already paints the card. */
-const JobCompletionToast = ({ title, body, onView, toastId }: JobCompletionToastProps) => {
-  const handleView = () => {
-    onView();
-    toast.dismiss(toastId);
-  };
-
-  const handleDismiss = () => {
-    toast.dismiss(toastId);
-  };
-
+export function JobCompletionToast({
+  jobs,
+  onView,
+  onDismiss,
+}: {
+  jobs: RunningJobItem[];
+  onView: (job: RunningJobItem) => void;
+  onDismiss: () => void;
+}) {
+  const reduce = useReducedMotion();
+  const failed = jobs.filter((job) => job.status === "failed").length;
+  const cancelled = jobs.filter((job) => job.status === "cancelled").length;
+  const copy = completionToastCopy(jobs[0]);
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1.5" role="status">
-      <div className="flex items-start justify-between gap-3">
-        <p className="min-w-0 truncate text-sm font-medium leading-tight" title={title}>
-          {title}
-        </p>
-        <button
-          aria-label="Dismiss notification"
-          className="-m-1 shrink-0 rounded-sm p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={handleDismiss}
-          type="button"
-        >
-          <Icon.close className="size-3.5" />
-        </button>
-      </div>
-      {/* Sonner mounts custom jsx inside its title node, so the body must reset
-          font weight explicitly or it inherits the title's font-medium. */}
-      {body ? (
-        <p className="text-xs font-normal leading-relaxed text-muted-foreground">{body}</p>
-      ) : null}
-      <button
-        aria-label={`View: ${title}`}
-        className="mt-0.5 inline-flex h-6 items-center gap-1 self-start rounded-sm border border-border px-2 text-xs font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={handleView}
-        type="button"
+    <motion.div className="flex w-full items-center gap-2" layout={!reduce} role="status">
+      <span
+        className={`grid size-7 shrink-0 place-items-center rounded-md ${failed ? "bg-destructive/10 text-destructive" : cancelled ? "bg-warning/10 text-warning" : "bg-success/10 text-success"}`}
       >
-        View
-        <Icon.forward className="size-3" />
-      </button>
-    </div>
+        {failed ? (
+          <Icon.warning className="size-4" />
+        ) : cancelled ? (
+          <Icon.close className="size-4" />
+        ) : (
+          <Icon.success className="size-4" />
+        )}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-medium leading-4">
+          {jobs.length === 1 ? copy.message : `${jobs.length} runs finished`}
+        </p>
+        <p className="mt-0.5 text-xs font-normal text-muted-foreground">
+          {jobs.length === 1
+            ? copy.description
+            : `${jobs.length - failed - cancelled} completed · ${failed} failed · ${cancelled} cancelled`}
+        </p>
+        {jobs.length > 1 && (
+          <div className="mt-2 flex flex-col gap-1">
+            {jobs.map((job) => (
+              <button
+                className="truncate text-left text-xs text-muted-foreground hover:text-foreground"
+                key={job.key}
+                onClick={() => {
+                  onView(job);
+                  onDismiss();
+                }}
+                type="button"
+              >
+                {job.title} · {job.status}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {jobs.length === 1 && (
+        <Button
+          onClick={() => {
+            onView(jobs[0]);
+            onDismiss();
+          }}
+          size="xs"
+          variant="secondary"
+        >
+          Open
+        </Button>
+      )}
+      <Button aria-label="Dismiss notification" onClick={onDismiss} size="icon-xs" variant="ghost">
+        <Icon.close />
+      </Button>
+    </motion.div>
   );
-};
+}
 
-export const showJobCompletionToast = (opts: {
-  title: string;
-  body?: string;
-  onView: () => void;
-}) => {
-  toast.custom((id) => (
-    <JobCompletionToast body={opts.body} onView={opts.onView} title={opts.title} toastId={id} />
-  ));
-};
-
-// Dev console hook: `window.__showJobCompletionToast({ title: "…" })`.
-if (import.meta.env.DEV && typeof window !== "undefined") {
-  (
-    window as Window & { __showJobCompletionToast?: typeof showJobCompletionToast }
-  ).__showJobCompletionToast = showJobCompletionToast;
+// A single poll can finish several runs. Group those without losing each destination.
+export function showJobCompletionToast(
+  jobs: RunningJobItem[],
+  onView: (job: RunningJobItem) => void
+) {
+  if (!jobs.length) return;
+  toast.custom(
+    (id) => <JobCompletionToast jobs={jobs} onDismiss={() => toast.dismiss(id)} onView={onView} />,
+    {
+      duration: jobs.some((job) => job.status === "failed") ? Infinity : 10000,
+      id: `finished:${jobs
+        .map((job) => job.key)
+        .sort()
+        .join(":")}`,
+    }
+  );
 }

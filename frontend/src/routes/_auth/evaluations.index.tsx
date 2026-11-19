@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
+import apiClient from "@/client";
 import { CreateRunDialog } from "@/components/evaluations/create-run-dialog";
 import { EvalMatrixTable } from "@/components/evaluations/eval-matrix-table";
 import { EvalSetDetailDialog } from "@/components/evaluations/eval-set-detail-dialog";
@@ -110,6 +112,13 @@ function EvaluationsPage() {
       variant="full"
     >
       <div className="flex min-h-0 flex-1 flex-col">
+        {search.evalSet && (
+          <ReferencedEvalSet
+            id={search.evalSet}
+            onClose={() => void patchSearch({ evalSet: undefined })}
+            projectId={projectId}
+          />
+        )}
         {activeView === "sets" && <EvalSetsTab projectId={projectId} />}
         {activeView === "runs" && (
           <RunsTable
@@ -126,6 +135,25 @@ function EvaluationsPage() {
       </div>
     </PageShell>
   );
+}
+
+function ReferencedEvalSet({
+  id,
+  projectId,
+  onClose,
+}: {
+  id: string;
+  projectId: string;
+  onClose: () => void;
+}) {
+  const query = useQuery({
+    queryFn: () => apiClient.evalSets.evalSetsRetrieve({ id }),
+    queryKey: ["eval-set", projectId, id],
+  });
+  if (query.isPending) return <LoadingState label="Loading benchmark" />;
+  if (query.isError || query.data.project !== projectId)
+    return <Alert variant="destructive">Benchmark could not be loaded.</Alert>;
+  return <EvalSetDetailDialog onClose={onClose} set={query.data} />;
 }
 
 function EvalSetsTab({ projectId }: { projectId: string }) {

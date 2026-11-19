@@ -8,17 +8,9 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import AssistantThread, Capability, Cell, Dataset
 from overbae.services.datasets import measure, paths
-
-
-class DatasetError(ValueError):
-    """A rule the caller broke, phrased for the user. ``code`` names it for the API."""
-
-    def __init__(self, detail: str, *, code: str = "dataset_rule") -> None:
-        super().__init__(detail)
-        self.detail = detail
-        self.code = code
 
 
 def _refuse_while_busy(dataset: Dataset) -> None:
@@ -46,15 +38,10 @@ def set_active(dataset: Dataset, cell: Cell | None) -> Dataset:
 
 def set_intent(dataset: Dataset, intent: str, train_format: str = "") -> Dataset:
     _refuse_while_busy(dataset)
-    if intent not in (Dataset.Intent.TRAIN, Dataset.Intent.EVAL):
-        raise DatasetError("Choose training or evaluation.", code="intent")
-    if train_format not in ("", *Dataset.TrainFormat.values) or (
-        train_format and intent != Dataset.Intent.TRAIN
-    ):
-        raise DatasetError(
-            "A training format is sft or decision, for training only.", code="intent"
-        )
-    if dataset.frozen_before >= 0:
+    if intent not in (Dataset.Intent.TRAIN, Dataset.Intent.EVAL, Dataset.Intent.EXPLORE):
+        raise DatasetError("Choose Training, Eval, or Data exploration.", code="intent")
+    # A derivation freezes source bytes before the first consumer intent is chosen.
+    if dataset.intent and intent != dataset.intent and dataset.frozen_before >= 0:
         raise DatasetError("A version was used; the intent is fixed.", code="frozen")
     if (intent, train_format) != (dataset.intent, dataset.train_format):
         changed = intent != dataset.intent

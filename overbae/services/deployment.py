@@ -28,11 +28,12 @@ from overbae.models import (
     FinetuningJobEval,
     OperationalEvent,
 )
-from overbae.services import operational_progress, provider_progress
+from overbae.services import operational_progress, provider_progress, serving_lease
 from overbae.services.decision_serving import current_runtime
 from overbae.services.finetuning_runner import MAX_ACTIVITY_LINES
 from overbae.services.model_catalog import resolve_training_openrouter_slug
 from overbae.services.serving_context import job_serving_plan
+from overbae.services.training_artifacts import published_run_reference
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +117,14 @@ def serving_gpu(deployed: DeployedModel) -> str:
     return selected
 
 
+@transaction.atomic
 def remember_base_identity(deployed: DeployedModel | None, identity: str) -> None:
     if deployed is None or not identity:
         return
-    runtime = dict(deployed.serving_runtime or {})
+    fresh = DeployedModel.objects.select_for_update().get(pk=deployed.pk)
+    if fresh.deployment_generation != deployed.deployment_generation:
+        return
+    runtime = dict(fresh.serving_runtime or {})
     if runtime.get("base_identity") == identity:
         return
     runtime["base_identity"] = identity
@@ -157,11 +162,15 @@ def _reset(deployed: DeployedModel) -> None:
     deployed.status = DeployedModel.Status.QUEUED
     deployed.status_changed_at = now
     deployed.deployment_generation = uuid.uuid4()
-    deployed.deployment_stage = "base"
+    deployed.deployment_stage = "weights" if serving_lease.policy(deployed) else "base"
     deployed.deployment_attempts = 1
     deployed.deployment_call_id = ""
     deployed.deployment_dispatching = False
-    deployed.deployment_deadline = now + timedelta(hours=4)
+    deployed.deployment_deadline = (
+        timezone.datetime.fromisoformat(serving_lease.policy(deployed)["deadline"])
+        if serving_lease.policy(deployed)
+        else now + timedelta(hours=4)
+    )
     deployed.deployment_next_poll_at = now
     deployed.deployment_claim = None
     deployed.deployment_claim_until = None
@@ -170,7 +179,7 @@ def _reset(deployed: DeployedModel) -> None:
     deployed.save()
 
 
-def ensure_training_deployment(job_id: str) -> DeployedModel | None:
+def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | None:
     with transaction.atomic():
         job = (
             FinetuningJob.objects.select_for_update(of=("self",))
@@ -220,8 +229,8 @@ def ensure_training_deployment(job_id: str) -> DeployedModel | None:
             max_model_len=context,
             is_lora=adapter,
             inference_contract="decision" if native else "chat",
-            serving_runtime=runtime,
-            checkpoint_hash=job.result.get("artifact_identity", "") if native else "",
+            serving_runtime={**runtime, **({"lease": lease} if lease else {})},
+            checkpoint_hash=job.result.get("artifact_identity", ""),
             quantization="bf16" if native else "fp8",
         )
         _reset(deployed)
@@ -304,7 +313,7 @@ def retry_baseline_deployments(job: FinetuningJob) -> None:
             _reset(row)
 
 
-def retry_deployment(deployment_id) -> DeployedModel:
+def retry_deployment(deployment_id, *, lease=None) -> DeployedModel:
     with transaction.atomic():
         job_id = DeployedModel.objects.values_list("finetuning_job_id", flat=True).get(
             pk=deployment_id
@@ -316,7 +325,8 @@ def retry_deployment(deployment_id) -> DeployedModel:
             .select_related("finetuning_job")
             .get(pk=deployment_id)
         )
-        if deployed.status not in ("failed", "deleted"):
+        renewing = deployed.status == "ready" and lease and serving_lease.closed(deployed)
+        if deployed.status not in ("failed", "deleted") and not renewing:
             raise InputValidationError("Only failed or deleted deployments can be retried.")
         if deployed.deployment_cancel_pending or deployed.deployment_dispatching:
             raise InputValidationError(
@@ -327,6 +337,17 @@ def retry_deployment(deployment_id) -> DeployedModel:
             raise InputValidationError(
                 "Training job has no usable checkpoint — retry the training job first."
             )
+        if serving_lease.policy(deployed):
+            previous = serving_lease.policy(deployed)
+            if (
+                not lease
+                or lease["assignment"] != previous["assignment"]
+                or lease["allocation"] == previous["allocation"]
+            ):
+                raise InputValidationError(
+                    "A bounded research deployment needs a new admitted allocation to retry"
+                )
+            deployed.serving_runtime = {"lease": lease}
         _reset(deployed)
         FinetuningJobEval.objects.filter(
             job=job,
@@ -340,12 +361,21 @@ def retry_deployment(deployment_id) -> DeployedModel:
 
 
 def _launch_archive(deployed: DeployedModel) -> None:
-    runtime = dict(deployed.serving_runtime or {})
-    if runtime.get("archive_call_id"):
-        return
-    job = deployed.finetuning_job
-    if not job or job.provider != "modal":
-        return
+    with transaction.atomic():
+        fresh = DeployedModel.objects.select_for_update().get(pk=deployed.pk)
+        if fresh.deployment_generation != deployed.deployment_generation:
+            return
+        runtime = dict(fresh.serving_runtime or {})
+        if runtime.get("archive_call_id") or runtime.get("archive_dispatching"):
+            return
+        job = fresh.finetuning_job
+        if not job or job.provider != "modal":
+            return
+        serving_lease.require_open(fresh)
+        runtime["archive_dispatching"] = True
+        fresh.serving_runtime = runtime
+        fresh.save(update_fields=["serving_runtime"])
+        deployed.serving_runtime = runtime
     env = (
         deployed.serving_runtime["environment"]
         if deployed.inference_contract == "decision"
@@ -353,10 +383,13 @@ def _launch_archive(deployed: DeployedModel) -> None:
     )
     try:
         call_id = _bounded(
-            modal.Function.from_name(
-                "overmind-register", "sync_modal_checkpoint_to_s3", environment_name=env
+            serving_lease.cpu(
+                modal.Function.from_name(
+                    "overmind-register", "sync_modal_checkpoint_to_s3", environment_name=env
+                ),
+                deployed,
             ).spawn.aio,
-            remote_id=job.remote_job_id,
+            remote_id=published_run_reference(job),
             user_id=str(job.triggered_by_id) if job.triggered_by_id else "",
             job_id=str(job.id),
             job_result=job.result if isinstance(job.result, dict) else {},
@@ -364,9 +397,17 @@ def _launch_archive(deployed: DeployedModel) -> None:
     except Exception:
         logger.exception("Checkpoint archive did not start for deployment %s", deployed.pk)
         return
-    runtime["archive_call_id"] = call_id
-    DeployedModel.objects.filter(pk=deployed.pk).update(serving_runtime=runtime)
-    deployed.serving_runtime = runtime
+    with transaction.atomic():
+        fresh = DeployedModel.objects.select_for_update().get(pk=deployed.pk)
+        superseded = fresh.deployment_generation != deployed.deployment_generation
+        if not superseded:
+            runtime = dict(fresh.serving_runtime or {})
+            runtime.update(archive_call_id=call_id, archive_dispatching=False)
+            fresh.serving_runtime = runtime
+            fresh.save(update_fields=["serving_runtime"])
+            deployed.serving_runtime = runtime
+    if superseded:
+        cancel_operation(call_id)
 
 
 def start_serving_snapshot(job, *, base: dict, rank: int) -> None:
@@ -427,7 +468,7 @@ def _remote_operation(deployed: DeployedModel):
         return modal.Function.from_name(
             "overmind-register", "sync_modal_checkpoint_to_s3", environment_name=env
         ), {
-            "remote_id": job.remote_job_id,
+            "remote_id": published_run_reference(job),
             "user_id": str(job.triggered_by_id) if job.triggered_by_id else "",
             "job_id": str(job.id),
             "job_result": job.result if isinstance(job.result, dict) else {},
@@ -437,12 +478,15 @@ def _remote_operation(deployed: DeployedModel):
             runtime = deployed.serving_runtime
             return modal.Function.from_name(
                 runtime["app"], "publish", environment_name=runtime["environment"]
-            ), {"remote_id": job.remote_job_id, "artifact_identity": deployed.checkpoint_hash}
+            ), {
+                "remote_id": published_run_reference(job),
+                "artifact_identity": deployed.checkpoint_hash,
+            }
         if job and serves_as_adapter(job):
             return modal.Function.from_name(
                 "overmind-register", "publish_adapter", environment_name=env
             ), {
-                "remote_id": job.remote_job_id,
+                "remote_id": published_run_reference(job),
                 "cache_key": deployed.model_id,
                 "base_model": base,
                 "user_id": str(job.triggered_by_id) if job.triggered_by_id else "",
@@ -459,7 +503,7 @@ def _remote_operation(deployed: DeployedModel):
                 "params_b": float(cfg.get("total_params_b") or 0),
             }
         return server.register, {
-            "remote_job_id": job.remote_job_id,
+            "remote_job_id": published_run_reference(job),
             "model_id": deployed.model_id,
             "provider": job.provider,
             "baseten_api_key": getattr(settings, "BASETEN_API_KEY", "") or "",
@@ -471,9 +515,13 @@ def _remote_operation(deployed: DeployedModel):
             "params_b": float(cfg.get("total_params_b") or 0),
         }
     if stage == "register":
-        return modal.Cls.from_name(
+        server = modal.Cls.from_name(
             "overmind-inference", "InferenceAPIServer", environment_name=env
-        )().register_model, {
+        )
+        lease = serving_lease.require_open(deployed)
+        if lease:
+            server = server.with_options(**serving_lease.options(lease))
+        return server().register_model, {
             "model_id": deployed.model_id,
             "weights_path": deployed.weights_path,
             "max_model_len": deployed.max_model_len,
@@ -486,6 +534,26 @@ def _remote_operation(deployed: DeployedModel):
 
 
 def verification_operation(deployed: DeployedModel):
+    if serving_lease.policy(deployed) and deployed.status in ACTIVE_STATUSES:
+        return serving_lease.operation(
+            deployed,
+            {
+                "decisions": [
+                    {
+                        "state": "Serving readiness check.",
+                        "question": "Select an option.",
+                        "kind": "choice",
+                        "options": ["A", "B"],
+                    }
+                ]
+            }
+            if deployed.inference_contract == "decision"
+            else {
+                "messages": [{"role": "user", "content": "Reply with the word ready."}],
+                "temperature": 0,
+                "max_tokens": 16,
+            },
+        )
     if deployed.inference_contract == "decision":
         runtime = deployed.serving_runtime
         return modal.Function.from_name(
@@ -518,12 +586,16 @@ def spawn_verification(deployed: DeployedModel) -> str:
 
 def spawn_operation(deployed: DeployedModel) -> str:
     fn, kwargs = _remote_operation(deployed)
+    if deployed.deployment_stage not in {"warm", "base", "register"}:
+        fn = serving_lease.cpu(fn, deployed)
+    else:
+        serving_lease.require_open(deployed)
     return _bounded(fn.spawn.aio, **kwargs).object_id
 
 
-def _bounded(method, *args, **kwargs):
+def _bounded(operation, *args, **kwargs):
     async def invoke():
-        return await asyncio.wait_for(method(*args, **kwargs), timeout=10)
+        return await asyncio.wait_for(operation(*args, **kwargs), timeout=10)
 
     return async_to_sync(invoke)()
 
@@ -839,7 +911,9 @@ def _complete_stage(deployed: DeployedModel, result) -> None:
             status_changed_at=timezone.now(),
         )
     elif stage == "warm":
-        if deployed.inference_contract == "decision" and (
+        if serving_lease.policy(deployed):
+            serving_lease.completion(result, deployed)
+        elif deployed.inference_contract == "decision" and (
             not isinstance(result, dict)
             or result.get("verified") is not True
             or result.get("artifact_identity") != deployed.checkpoint_hash
@@ -926,7 +1000,9 @@ def advance_deployment(deployment_id) -> None:
                         deployment_stage="weights",
                         error_message="",
                     )
-                elif deployed.deployment_attempts >= MAX_ATTEMPTS:
+                elif deployed.deployment_attempts >= (
+                    1 if serving_lease.policy(deployed) else MAX_ATTEMPTS
+                ):
                     _finish(deployed, error=message + " Retry limit reached. Checkpoint preserved.")
                 else:
                     next_poll = timezone.now() + timedelta(
@@ -945,6 +1021,8 @@ def advance_deployment(deployment_id) -> None:
                 return
             if state != "complete" or deployed.status not in ACTIVE_STATUSES:
                 return
+        if serving_lease.policy(deployed) and deployed.deployment_stage == "weights":
+            _launch_archive(deployed)
         if deployed.deployment_dispatching:
             _finish(
                 deployed,

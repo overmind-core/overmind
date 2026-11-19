@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 
 import pytest
 
@@ -24,6 +26,15 @@ def test_checkpoint_publication_requires_all_shards_and_tokenizer(tmp_path, adap
     (tmp_path / "second.safetensors").write_bytes(b"second weights")
     manifest = seal_checkpoint(tmp_path)
     assert read_checkpoint(tmp_path)["identity"] == manifest["identity"]
-    (tmp_path / "second.safetensors").write_bytes(b"truncated")
+    copied = tmp_path / "transferred"
+    copied.mkdir()
+    for path in tmp_path.iterdir():
+        if path.is_file():
+            shutil.copyfile(path, copied / path.name)
+    assert read_checkpoint(copied)["identity"] == manifest["identity"]
+    weights = copied / "second.safetensors"
+    timestamp = weights.stat().st_mtime_ns
+    weights.write_bytes(b"broken weights")
+    os.utime(weights, ns=(timestamp, timestamp))
     with pytest.raises(ValueError, match="changed"):
-        read_checkpoint(tmp_path)
+        read_checkpoint(copied)

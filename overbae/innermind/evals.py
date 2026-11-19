@@ -123,9 +123,10 @@ class JevEvaluator(Evaluator):
     )
     values = {"yes": 1.0, "partial": 0.5, "no": 0.0}
 
-    def __init__(self, project_id: str, explain_model: str = ""):
+    def __init__(self, project_id: str, explain_model: str = "", *, evaluation_context=None):
         self.project_id = str(project_id)
         self.explain_model = explain_model
+        self.evaluation_context = evaluation_context or {}
 
     async def score(self, row: EvalMatrix, span: Span, trace: list[Span]) -> Metric:
         return await self.meets(span, row.source)
@@ -161,6 +162,7 @@ class JevEvaluator(Evaluator):
                 project_id=self.project_id,
                 workload=self.workload,
                 contract=self.contract,
+                model=self.evaluation_context.get("decision_model"),
             )
         except DecisionError as exc:
             if exc.reason in RETRYABLE or exc.reason.startswith("provider_http_5"):
@@ -183,7 +185,9 @@ class JevEvaluator(Evaluator):
                 call_llm,
                 prompt,
                 model=self.explain_model or resolve_model(TaskType.EVAL_EXPLANATION),
-                fallback_models=model_chain(TaskType.EVAL_EXPLANATION),
+                fallback_models=self.evaluation_context.get(
+                    "explanation_models", model_chain(TaskType.EVAL_EXPLANATION)
+                ),
                 max_tokens=EXPLAIN_MAX_TOKENS,
                 max_attempts=LLM_ATTEMPTS,
             )
@@ -194,9 +198,11 @@ class JevEvaluator(Evaluator):
 
 
 class EvaluatorFactory:
-    def get_evaluator(self, row: EvalMatrix, project_id: str, explain_model: str = "") -> Evaluator:
+    def get_evaluator(
+        self, row: EvalMatrix, project_id: str, explain_model: str = "", *, evaluation_context=None
+    ) -> Evaluator:
         if row.type == EvalMatrix.Type.LLM:
-            return JevEvaluator(project_id, explain_model)
+            return JevEvaluator(project_id, explain_model, evaluation_context=evaluation_context)
         if row.type == EvalMatrix.Type.DETERMINISTIC:
             return OvermindEvaluator()
         raise ValueError(f"Unknown eval matrix type: {row.type}")

@@ -99,11 +99,21 @@ def copy_the_onboarding_prompt(console, console_url, live_api):
     }""")
     console.save_evidence("embedded-onboarding-mobile")
     console._browser.call(console._page.set_viewport_size, {"width": 1280, "height": 720})
-    console._browser.call(lambda: console._page.get_by_role("tab", name="Data", exact=True).click())
+    console._browser.call(
+        lambda: (
+            console._page.get_by_role("region", name="Get started")
+            .get_by_role("tab", name="Data", exact=True)
+            .click()
+        )
+    )
     console.sees("Create dataset")
     console.wait_until("() => !document.querySelector('[role=dialog]')")
     console._browser.call(
-        lambda: console._page.get_by_role("tab", name="Agent", exact=True).click()
+        lambda: (
+            console._page.get_by_role("region", name="Get started")
+            .get_by_role("tab", name="Agent", exact=True)
+            .click()
+        )
     )
     console.sees("Copy prompt")
 
@@ -423,7 +433,7 @@ def show_activity_and_onboarding_after_reload(console, mcp, rest, project, worke
     )
     console.press("unread notification")
     console.sees("Visible activity check")
-    console.press("Mark read")
+    console.press("Mark all read")
     settle(worker, lambda: mcp.read("overmind://activity")["unseen_count"] == 0)
 
     console.goto(f"/?projectId={project}")
@@ -437,7 +447,7 @@ def show_activity_and_onboarding_after_reload(console, mcp, rest, project, worke
     )
     reporter = progress["milestones"][2]["actor_name"]
     assert reporter
-    console.goto(f"/?projectId={project}")
+    console.goto(f"/agent?projectId={project}")
     console.sees("Onboarding · Inspect repository")
     console.sees("2 of 10")
     console._browser.call(

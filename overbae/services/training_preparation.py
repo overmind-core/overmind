@@ -30,7 +30,7 @@ from overbae.modal.model_registry import (
 )
 from overbae.modal.training_type import training_context_length, training_enabled
 from overbae.models import DecisionJob, FinetuningJob, Project, TrainingPreparation
-from overbae.services import operational_progress, training_release
+from overbae.services import operational_progress, training_provider, training_release
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import use as dataset_use
 from overbae.services.finetuning_policy import (
@@ -71,11 +71,11 @@ def request_preparation(
         raise InputValidationError("This model does not support the selected training type.")
     maximum = training_context_length(model_config, training_type)
     validate_requested_context_length(context_length, model_max=maximum)
-    for target in (cell, validation_cell):
-        if target is not None:
-            if target.dataset.project_id != cell.dataset.project_id:
-                raise InputValidationError("Both datasets must belong to the same project.")
-            dataset_use.check(target.dataset, "train", cell=target)
+    dataset_use.check(cell.dataset, "train", cell=cell)
+    if validation_cell is not None:
+        if validation_cell.dataset.project_id != cell.dataset.project_id:
+            raise InputValidationError("Both datasets must belong to the same project.")
+        dataset_use.check(validation_cell.dataset, "development", cell=validation_cell)
     objective = dataset_objective(cell)
     if objective in DECISION_OBJECTIVES and training_type != "lora":
         raise InputValidationError("Native decision training currently supports LoRA only.")
@@ -352,8 +352,10 @@ def advance(preparation_id):
         if prep.state in {"ready", "incompatible", "failed"}:
             return
         if prep.deadline <= now:
+            if prep.remote_id:
+                modal.FunctionCall.from_id(prep.remote_id).cancel(terminate_containers=True)
             prep.report = {"retryable": prep.state == "queued" or bool(prep.remote_id)}
-            prep.state, prep.error = "failed", "Preprocessing exceeded its 24-hour deadline."
+            prep.state, prep.error = "failed", "Preprocessing exceeded its deadline."
             prep.save(update_fields=["state", "error", "report", "touched_at"])
             return
         if prep.state == "starting":
@@ -453,6 +455,38 @@ def advance(preparation_id):
                 "prepare_" + train_function_name(prep.config["stack"]),
                 environment_name=prep.config["runtime"]["environment"],
             )
+            limits = [
+                hp["execution_limits"]
+                for hp in prep.training_jobs.values_list("hyperparameters", flat=True)
+                if hp.get("execution_limits")
+            ]
+            if limits:
+                cost_limits = [
+                    item["max_cost_usd"] for item in limits if item["max_cost_usd"] is not None
+                ]
+                lease = training_provider.compute_allowance(
+                    {
+                        "max_seconds": min(item["max_seconds"] for item in limits),
+                        "max_cost_usd": min(cost_limits) * 0.1 if cost_limits else None,
+                    },
+                    gpu_type="H100",
+                    gpu_count=0,
+                    cpu_count=8,
+                    memory_gib=8,
+                )
+                function = function.with_options(
+                    timeout=lease["seconds"],
+                    scaledown_window=2,
+                    buffer_containers=0,
+                    retries=0,
+                    cpu=(8, 8),
+                    memory=(8192, 8192),
+                )
+                # A Function timeout is per attempt; the persisted deadline also bounds retries.
+                prep.deadline = min(
+                    prep.deadline, timezone.now() + timedelta(seconds=lease["seconds"] + 30)
+                )
+                prep.save(update_fields=["deadline"])
             call = function.spawn(
                 str(prep.id), {**prep.config, "rows_path": "/data" + remote, "rows_sha256": digest}
             )

@@ -341,7 +341,7 @@ export function AssistantTranscript({
                   </p>
                 )}
                 <div className="assistant-user-prompt text-sm leading-relaxed">
-                  {turn.event.payload.text}
+                  <MarkdownContent>{turn.event.payload.text}</MarkdownContent>
                 </div>
                 {turn.event.payload.cells.length > 0 && (
                   <div className="mt-1 flex flex-wrap justify-end gap-x-3 gap-y-1">

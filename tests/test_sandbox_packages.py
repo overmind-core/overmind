@@ -10,7 +10,7 @@ import pytest
 
 from overbae.services.datasets import store
 from overbae.services.workspaces.conformance import LIBRARY_USE
-from sandbox import execute, packages
+from sandbox import execute
 from sandbox.protocol import HeaderReader, header_bytes
 
 pytestmark = pytest.mark.covers("sandbox")
@@ -28,7 +28,7 @@ def run_package(
         source = path.read_bytes()
     header = {
         "mode": "package",
-        "runtime": runtime or packages.runtime_id(),
+        "runtime": runtime or httpx.get(url + "/health", timeout=10).json()["runtime"],
         "entrypoint": "step.py",
         "parameters": {},
         "package_bytes": len(package),

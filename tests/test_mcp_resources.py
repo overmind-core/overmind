@@ -140,6 +140,7 @@ def test_resource_templates_cover_the_public_resource_surface():
     }
     assert templates == {
         "overmind://capabilities/{capability}",
+        "overmind://context/snapshots/{id}",
         "overmind://traces/{trace_id}",
         "overmind://sessions/{session}",
         "overmind://datasets/{dataset}",
@@ -181,6 +182,7 @@ def test_dataset_upload_resource_describes_cli_flow_and_server_limits():
         ".jsonl",
         ".ndjson",
         ".parquet",
+        ".xlsx",
         ".pdf",
         ".docx",
         ".md",

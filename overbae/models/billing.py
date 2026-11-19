@@ -14,6 +14,7 @@ class BillingService(models.TextChoices):
     INFERENCE_FT_MODEL = "inference-ft-model", "Fine-tuned inference"
     DEDICATED_INFERENCE = "dedicated-inference", "Dedicated inference"
     DATA_WORKSHOP = "data-workshop", "Data workshop"
+    RESEARCH = "research", "Research"
     EVALUATION = "evaluation", "Evaluation"
 
 

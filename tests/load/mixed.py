@@ -39,6 +39,7 @@ from overbae.services.datasets import pipeline_runner
 from overbae.tasks.finetuning_reconciler import reconcile_finetuning_jobs
 from overbae.tasks.inference_requests import reconcile_inference_requests
 from overbae.tasks.training_preparation import reconcile as reconcile_preparation
+from tests.fakes.network_proxy import serve
 from tests.load.processes import ProcessWorker, drain_process_results
 from tests.workshop_script_fixtures import identity_script, retained_package
 
@@ -443,10 +444,10 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                 ):
                     assert time.monotonic() < deadline, "training lifecycle stalled"
                     fake_modal.release("prepare_")
-                    if fake_modal.pending("sft_"):
+                    if fake_modal.sandboxes:
                         active = active or time.monotonic()
                         if time.monotonic() - active >= 10:
-                            fake_modal.release("sft_")
+                            sft.release_training()
                             provider_finished = time.monotonic()
                     if time.monotonic() >= next_tick:
                         reconcile_preparation.delay()
@@ -465,6 +466,7 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
 
     ledger = TaskLedger()
     with ExitStack() as stack:
+        settings.OVERMIND_TEST_HTTP_PROXY = stack.enter_context(serve(fake_llm.network))
         before_task_publish.connect(ledger.on_publish)
         task_postrun.connect(ledger.on_finish)
         stack.callback(before_task_publish.disconnect, ledger.on_publish)

@@ -4,6 +4,7 @@ import { CreditsRequiredAlert } from "@/components/billing/credits-required";
 import { ModelsPanel } from "@/components/finetuning/train/models-panel";
 import { SetupPanel } from "@/components/finetuning/train/setup-panel";
 import { TrainingStartButton } from "@/components/finetuning/train/start-button";
+import { TuningField } from "@/components/finetuning/train/tuning";
 import { useTrainWizard } from "@/components/finetuning/train/use-train-wizard";
 import { Alert } from "@/components/ui/alert";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -172,6 +173,30 @@ function TrainWizardForm({
           )}
         </section>
 
+        {wizard.catalog.backend === "modal" && (
+          <section aria-label="Execution limits" className="grid gap-4 py-5 sm:grid-cols-2">
+            <TuningField
+              id="training-execution-budget"
+              label="Execution allowance per model ($)"
+              max={1000000}
+              min={1}
+              onCommit={wizard.setExecutionBudget}
+              value={wizard.executionBudget}
+            />
+            <TuningField
+              id="training-execution-hours"
+              label="Maximum duration (hours)"
+              max={24}
+              min={0.05}
+              onCommit={wizard.setExecutionHours}
+              value={wizard.executionHours}
+            />
+            <p className="text-xs text-muted-foreground sm:col-span-2">
+              The agent authors, checks and monitors each run. Compute leases are capped using
+              current rates; storage and provider adjustments are excluded.
+            </p>
+          </section>
+        )}
         <CreditsRequiredAlert action="start a training run" />
 
         {wizard.launchError && (

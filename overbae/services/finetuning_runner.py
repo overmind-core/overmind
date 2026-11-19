@@ -20,13 +20,12 @@ from typing import Any, ClassVar
 
 from django.conf import settings
 
-from modal_shared.decisions import DECISION_OBJECTIVES
+from overbae.services import native_training, training_provider
 from overbae.services.finetuning_policy import (
     BasetenTrainingPlan,
     baseten_context_length,  # noqa: F401 — re-exported; tests/consumers import it from here
     derive_baseten_training_plan,
 )
-from overbae.services.training_policies import profile_options
 from overbae.services.training_preparation import ready_for_job
 from overbae.services.training_transfer import stage_data
 
@@ -1357,6 +1356,11 @@ class BasetenRunner(BaseFinetuningRunner):
                 tmp / "modal_shared",
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )
+            shutil.copytree(
+                shared_src.parent / "training_runtime",
+                tmp / "training_runtime",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
             # Hand-patched {% generation %} chat templates.
             for template_dir in (
                 "llama_templates",
@@ -1863,7 +1867,7 @@ class ModalRunner(BaseFinetuningRunner):
             max_row_tokens = int(stats.get("max_token_length") or 0)
         except (TypeError, ValueError):
             max_row_tokens = 0
-        hp = dict(job.hyperparameters or {})
+        hp = native_training.effective_parameters(job)
         training_kind = "full" if str(hp.get("training_type", {}).get("type")) == "Full" else "lora"
         # Modal reuses the Baseten catalog — models.json has no "modal" rows.
         # Exact preprocessing, not the character estimate, owns the chosen context.
@@ -1875,8 +1879,11 @@ class ModalRunner(BaseFinetuningRunner):
             max_row_tokens, model_max=model_max, requested=requested_ctx
         )
         gpu_type, gpu_count = self._select_training_gpu(job, context_length=early_ctx)
+        training_provider.compute_allowance(
+            training_provider.remaining_allowance(job), gpu_type=gpu_type, gpu_count=gpu_count
+        )
         plan = derive_baseten_training_plan(
-            hyperparameters=job.hyperparameters,
+            hyperparameters=hp,
             num_train_examples=int(num_examples or 0),
             dataset_stats=stats,
             params_b=float(model_cfg.get("total_params_b") or 0),
@@ -1991,34 +1998,14 @@ class ModalRunner(BaseFinetuningRunner):
             "preparing_base_model",
             "Checking base model weights and downloading missing files",
         )
-        base = self._await_base_model(env["MODEL_ID"])
-        if training_kind == "lora":
-            from overbae.services.deployment import start_serving_snapshot  # noqa: PLC0415
-
-            start_serving_snapshot(
-                job, base=base if isinstance(base, dict) else {}, rank=int(env.get("LORA_R") or 16)
-            )
+        self._await_base_model(env["MODEL_ID"])
         training_submission.record_pre_dispatch_stage(
             job, "starting_training_worker", "Base model weights ready; starting training worker"
         )
 
-        # One Function per frozen train stack — see modal_shared.stacks.TRAIN_FUNCTION_NAMES.
-        from modal_shared.stacks import train_function_name  # noqa: PLC0415
-
-        function_name = train_function_name(preparation.config["stack"])
-        train_fn = modal.Function.from_name(
-            self._app_name, function_name, environment_name=env_name
+        remote_id = native_training.submit(
+            job, run_id=run_id, environment=env, gpu_type=gpu_type, gpu_count=gpu_count
         )
-        options = {"gpu": self._gpu_string(gpu_type, gpu_count)}
-        if preparation.config["objective"] in DECISION_OBJECTIVES:
-            options["retries"] = modal.Retries(max_retries=10, initial_delay=0.0)
-        options.update(profile_options(hp))
-        training_submission.dispatching(job, run_id)
-        call = train_fn.with_options(**options).spawn(
-            run_id=run_id, env=env, gpu_type=gpu_type, gpu_count=gpu_count
-        )
-
-        remote_id = f"{run_id}:{call.object_id}"
         return SubmissionResult(
             remote_id=remote_id,
             run_url="",
@@ -2029,6 +2016,8 @@ class ModalRunner(BaseFinetuningRunner):
     def poll(self, remote_id: str) -> PollSnapshot:
         import modal  # noqa: PLC0415
 
+        if remote_id.startswith("training:"):
+            return native_training.poll(remote_id)
         run_id, call_id = self._parse_remote_id(remote_id)
 
         get_progress_fn = modal.Function.from_name(
@@ -2244,6 +2233,9 @@ class ModalRunner(BaseFinetuningRunner):
     def cancel(self, remote_id: str) -> None:
         import modal  # noqa: PLC0415
 
+        if remote_id.startswith("training:"):
+            native_training.cancel(remote_id)
+            return
         run_id, call_id = self._parse_remote_id(remote_id)
         try:
             modal.FunctionCall.from_id(call_id).cancel()
@@ -2257,6 +2249,8 @@ class ModalRunner(BaseFinetuningRunner):
         snapshot = self.poll(remote_id)
         result = []
         for i, ev in enumerate(snapshot.eval_history, start=1):
+            if remote_id.startswith("training:") and ev.get("epoch") is None:
+                continue
             epoch_float = ev.get("epoch", float(i))
             epoch_int = int(epoch_float)
             t_loss = next(
@@ -2269,7 +2263,7 @@ class ModalRunner(BaseFinetuningRunner):
             )
             result.append(
                 {
-                    "epoch": i,
+                    "epoch": epoch_float,
                     "train_loss": t_loss,
                     "valid_loss": ev.get("eval_loss"),
                 }

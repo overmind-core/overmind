@@ -737,7 +737,10 @@ def execute(task_id, inputs):
             locked.state = DatasetImport.State.COMPLETE
 
             update_task(dataset.project_id, "dataset_run", dataset.pk, "completed")
-            locked.result = {"rows": rows}
+            locked.result = {
+                "rows": rows,
+                "cells": {str(target.pk): str(result.cell_id) for target, result in prepared},
+            }
             locked.owner = locked.lease_until = None
             locked.save(
                 update_fields=[

@@ -18,6 +18,7 @@ from modal_shared.shared import (
     worker_cls_name,
 )
 from overbae.models import DeployedModel
+from overbae.services import serving_lease
 from overbae.services.decision_serving import worker as decision_worker
 from overbae.services.deployed_chat import has_recent_inference
 from overbae.services.deployment import modal_environment, serving_gpu
@@ -32,12 +33,12 @@ def worker_status(deployed: DeployedModel) -> dict:
     stats = live_worker_stats(deployed)
     state = "unknown"
     if deployed.status == "ready":
-        if stats["recently_active"]:
-            state = "warm"
+        if stats["available"] and stats["num_total_runners"] is not None:
+            state = "warm" if stats["num_total_runners"] > 0 else "asleep"
         elif stats["warming"]:
             state = "warming"
-        elif stats["available"] and stats["num_total_runners"] is not None:
-            state = "warm" if stats["num_total_runners"] > 0 else "asleep"
+        elif stats["recently_active"]:
+            state = "warm"
     return {"state": state, **stats}
 
 
@@ -140,6 +141,30 @@ def live_worker_stats(deployed: DeployedModel) -> dict:
                 logger.warning("Worker stats unavailable for %s", deployed.model_id, exc_info=True)
                 measurements = unavailable
             cache.set(key, measurements, timeout=WORKER_STATS_TTL)
+        if serving_lease.policy(deployed):
+
+            async def inspect_lease():
+                worker = await serving_lease.worker(deployed)
+                return await worker.infer.get_current_stats.aio()
+
+            async def bounded_inspection():
+                return await asyncio.wait_for(inspect_lease(), timeout=WORKER_STATS_TIMEOUT)
+
+            try:
+                leased = async_to_sync(bounded_inspection)()
+                if measurements["available"]:
+                    measurements = {
+                        "available": True,
+                        **{
+                            field: measurements[field] + getattr(leased, field)
+                            for field in ("backlog", "num_running_inputs", "num_total_runners")
+                        },
+                    }
+            except Exception:
+                logger.warning(
+                    "Research worker stats unavailable for %s", deployed.model_id, exc_info=True
+                )
+                measurements = unavailable
         return {**measurements, **signals}
     except Exception:
         logger.warning("Worker stats unavailable for %s", deployed.model_id, exc_info=True)

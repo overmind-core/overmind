@@ -35,6 +35,7 @@ DATABASES = {
         "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "overbae"),
         "HOST": os.environ.get("TEST_POSTGRES_HOST", "localhost"),
         "PORT": os.environ.get("TEST_POSTGRES_PORT", "5432"),
+        "TEST": {"NAME": os.environ.get("TEST_DATABASE_NAME", "test_overbae")},
     }
 }
 
@@ -42,6 +43,9 @@ DATABASES = {
 # (the parent settings may have picked up real keys from a local .env).
 LANGFUSE_PUBLIC_KEY = ""
 LANGFUSE_SECRET_KEY = ""
+RESEARCH_TELEMETRY_API_KEY = ""
+RESEARCH_TELEMETRY_API_URL = ""
+RESEARCH_TELEMETRY_PROJECT_ID = ""
 
 # Never inherit live analytics/Slack destinations from a developer's local .env.
 # The focused tests explicitly enable their fake destinations when required.

@@ -1,4 +1,5 @@
-import { useState } from "react";
+// Adapted from https://www.aisdkagents.com/ai-components/notification-center
+import { Fragment, useState } from "react";
 
 import { useNavigate, useSearch } from "@tanstack/react-router";
 
@@ -10,8 +11,8 @@ import { Button } from "@/components/ui/button";
 import { DateTime } from "@/components/ui/datetime";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { LoadingState } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useActivity, useMarkActivitySeen } from "@/hooks/use-activity";
 import { navigateToJob, useRunningJobs } from "@/hooks/use-running-jobs";
 import { displayJobStatus, type RunningJobItem } from "@/lib/running-jobs";
@@ -40,7 +41,7 @@ function JobRow({
       )}
     >
       <div className="min-w-0 flex-1">
-        <div className="text-sm leading-8 text-muted-foreground">
+        <div className="text-xs leading-6 text-muted-foreground">
           <button
             aria-label={`Open ${kindLabel(job.kind)} job ${job.title}`}
             className="font-medium text-foreground hover:underline"
@@ -113,7 +114,7 @@ export function RunningJobsButton() {
     ...new Map(
       (activity.data?.pages.flatMap((page) => page.results) ?? []).map((event) => [event.id, event])
     ).values(),
-  ];
+  ].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
   const unread = activity.data?.pages[0]?.unseenCount ?? 0;
   // Snapshot taken on open, because opening clears the unseen completions.
   const [finishedInPanel, setFinishedInPanel] = useState<RunningJobItem[]>([]);
@@ -162,35 +163,28 @@ export function RunningJobsButton() {
 
   return (
     <Popover onOpenChange={handleOpenChange} open={open}>
-      <TooltipProvider delayDuration={150}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PopoverTrigger asChild>
-              <Button aria-label={label} className="relative" size="icon" variant="secondary">
-                <Icon.bell />
-                <JobNotificationBadge
-                  className="absolute -right-0.5 -top-0.5"
-                  count={badgeCount}
-                  tone={badgeTone}
-                />
-              </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
-            {label}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <PopoverTrigger asChild>
+        <SidebarMenuButton aria-label={label} className="relative overflow-visible" tooltip={label}>
+          <Icon.bell className="!size-[17px]" />
+          <span className="sidebar-label group-data-[collapsible=icon]:hidden">Notifications</span>
+          <JobNotificationBadge
+            className="ml-auto group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:-right-1 group-data-[collapsible=icon]:-top-1"
+            count={badgeCount}
+            tone={badgeTone}
+          />
+        </SidebarMenuButton>
+      </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="w-[44rem] max-w-[calc(100vw-2rem)] overflow-hidden p-0"
+        className="w-88 max-w-[calc(100vw-2rem)] overflow-hidden p-0"
         onClick={(event) => {
           if (event.target instanceof Element && event.target.closest("a")) setOpen(false);
         }}
+        side="right"
         sideOffset={6}
       >
         <div className="flex items-center justify-between border-b border-border/70 py-1.5 pl-3 pr-1.5">
-          <p className="text-sm font-medium text-foreground">Notifications</p>
+          <p className="text-xs font-medium text-foreground">Notifications</p>
           <Button
             disabled={markSeen.isPending || unread === 0}
             onClick={() => {
@@ -204,14 +198,14 @@ export function RunningJobsButton() {
             size="xs"
             variant="secondary"
           >
-            Mark read
+            Mark all read
           </Button>
         </div>
         {activity.error && <Alert variant="destructive">Couldn’t load activity.</Alert>}
         {markSeen.error && <Alert variant="destructive">Couldn’t mark activity read.</Alert>}
 
         {!projectId && activityRows.length === 0 ? (
-          <p className="px-3 py-8 text-center text-sm text-muted-foreground">
+          <p className="px-3 py-8 text-center text-xs text-muted-foreground">
             Choose a project to see running jobs.
           </p>
         ) : isLoading ? (
@@ -222,30 +216,81 @@ export function RunningJobsButton() {
           !activity.isLoading &&
           !activity.error ? (
           <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-            <Icon.bell className="size-5 text-muted-foreground" />
-            <p className="text-sm text-muted-foreground">No notifications</p>
+            <Icon.bell className="size-4 text-muted-foreground" />
+            <p className="text-xs text-muted-foreground">No notifications</p>
           </div>
         ) : (
-          <div className="max-h-[420px] overflow-y-auto">
+          <div
+            className="max-h-[min(480px,70vh)] overflow-y-auto p-1.5"
+            onScroll={(event) => {
+              const node = event.currentTarget;
+              if (
+                node.scrollHeight - node.scrollTop - node.clientHeight < 80 &&
+                activity.hasNextPage &&
+                !activity.isFetchingNextPage &&
+                !activity.isFetchNextPageError
+              )
+                void activity.fetchNextPage();
+            }}
+          >
             {activity.isLoading && <LoadingState label="Loading activity" />}
             {activityRows.map((event, index) => (
-              <ActivityFeedRow
-                activity={event}
-                connectedAbove={
-                  !!event.sequenceKey && event.sequenceKey === activityRows[index - 1]?.sequenceKey
-                }
-                connectedBelow={
-                  !!event.sequenceKey && event.sequenceKey === activityRows[index + 1]?.sequenceKey
-                }
-                key={event.id}
-              />
+              <Fragment key={event.id}>
+                {(index === 0 ||
+                  event.updatedAt.toDateString() !==
+                    activityRows[index - 1].updatedAt.toDateString()) && (
+                  <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">
+                    {event.updatedAt.toLocaleDateString(undefined, {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric",
+                    })}
+                  </p>
+                )}
+                <div
+                  onClick={(e) => {
+                    if (e.target instanceof Element && e.target.closest("a") && !event.seen)
+                      markSeen.mutate({
+                        ids: [event.id],
+                        project: projectId,
+                        through: event.updatedAt,
+                      });
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      e.target instanceof Element &&
+                      e.target.closest("a") &&
+                      !event.seen
+                    )
+                      markSeen.mutate({
+                        ids: [event.id],
+                        project: projectId,
+                        through: event.updatedAt,
+                      });
+                  }}
+                >
+                  <ActivityFeedRow
+                    activity={event}
+                    compact
+                    connectedAbove={
+                      !!event.sequenceKey &&
+                      event.sequenceKey === activityRows[index - 1]?.sequenceKey
+                    }
+                    connectedBelow={
+                      !!event.sequenceKey &&
+                      event.sequenceKey === activityRows[index + 1]?.sequenceKey
+                    }
+                  />
+                </div>
+              </Fragment>
             ))}
             {activity.hasNextPage && (
               <Button
                 className="m-3"
                 disabled={activity.isFetchingNextPage}
                 onClick={() => void activity.fetchNextPage()}
-                size="sm"
+                size="xs"
                 variant="secondary"
               >
                 Load earlier activity

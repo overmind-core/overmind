@@ -1,11 +1,11 @@
 import json
 import math
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
+from pydantic import ValidationError
 
 from modal_shared.decision_inference import input_digest
 from modal_shared.decisions import DECISION_OBJECTIVES, decision_request
@@ -23,6 +23,7 @@ from overbae.modal.model_registry import (
 from overbae.models import BillingService, DecisionProviderRequest, FinetuningJob
 from overbae.services import evaluation_inputs
 from overbae.services.billing_ledger import charge_llm_usage
+from overbae.services.evaluation_contract import PromptParticipant
 
 
 class SubmissionUnknownError(RuntimeError):
@@ -83,39 +84,34 @@ def catalog(project):
     return options
 
 
-def qualify_participants(project, selected):
+def qualify_participants(project, selected, *, tool_calls=False):
     if not isinstance(selected, list) or not 1 <= len(selected) <= 8:
         raise InputValidationError("Choose one to eight model participants")
     result = []
     seen = set()
     for participant in selected:
-        if not isinstance(participant, dict) or set(participant) - {
-            "key",
-            "name",
-            "kind",
-            "job",
-            "model",
-            "served_model",
-        }:
-            raise InputValidationError("Unknown participant fields")
-        key = participant.get("key", "")
-        if (
-            not isinstance(key, str)
-            or re.fullmatch(r"[a-z][a-z0-9-]{0,47}", key) is None
-            or key == "prepare"
-            or key in seen
-        ):
-            raise InputValidationError("Participant keys must be distinct lowercase names")
+        try:
+            participant = PromptParticipant.model_validate(participant).model_dump(
+                mode="json", exclude_none=True
+            )
+        except ValidationError as exc:
+            raise InputValidationError(str(exc)) from None
+        key = participant["key"]
+        if key in seen:
+            raise InputValidationError("Participant keys must be distinct")
         seen.add(key)
         name = participant.get("name")
         kind = participant.get("kind")
-        if (
-            not isinstance(name, str)
-            or not 1 <= len(name) <= 255
-            or kind not in {"foundation", "trained", "external"}
-        ):
-            raise InputValidationError("Choose a named foundation, trained or external participant")
         reference = {"key": key, "name": name, "kind": kind}
+        instructions = participant.get("instructions", "")
+        if instructions:
+            if tool_calls or kind == "external":
+                raise InputValidationError("Prompt variants require native decision participants")
+            reference["instructions"] = instructions
+        if tool_calls and kind == "external":
+            raise InputValidationError(
+                "Generation qualification requires a native foundation or pinned chat checkpoint"
+            )
         if kind == "external":
             model = participant.get("model")
             served = participant.get("served_model", "")
@@ -134,7 +130,14 @@ def qualify_participants(project, selected):
             job = FinetuningJob.objects.filter(pk=participant["job"], project=project).first()
             if (
                 job is None
-                or (job.hyperparameters or {}).get("objective") not in DECISION_OBJECTIVES
+                or (
+                    not tool_calls
+                    and (job.hyperparameters or {}).get("objective") not in DECISION_OBJECTIVES
+                )
+                or (
+                    tool_calls
+                    and (job.hyperparameters or {}).get("objective") in DECISION_OBJECTIVES
+                )
             ):
                 raise InputValidationError("Select a native decision training job in this project")
             if participant.get("model") not in {None, job.base_model} or participant.get(

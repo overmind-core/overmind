@@ -27,6 +27,7 @@ function readFromStorage(): RecentItem[] {
         typeof i?.id === "string" &&
         typeof i?.to === "string" &&
         typeof i?.label === "string" &&
+        !(i.type === "resource" && i.to === "/" && i.label === "Agent") &&
         (i?.type === "capability" || i?.type === "project" || i?.type === "resource") &&
         // No storedAt → expired.
         typeof i?.storedAt === "number" &&

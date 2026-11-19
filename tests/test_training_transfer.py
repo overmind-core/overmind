@@ -3,7 +3,6 @@ import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import modal
 import pytest
@@ -12,8 +11,9 @@ from conftest import frozen_dataset
 from modal_shared.training_data import file_digest, row_key
 from overbae.modal import modal_sft_worker as worker
 from overbae.models import FinetuningJob, Project
-from overbae.services import finetuning_runner, training_submission
+from overbae.services import training_submission
 from overbae.services.training_preparation import request_preparation
+from overbae.services.training_transfer import stage_data
 
 pytestmark = pytest.mark.covers("lineage")
 
@@ -152,22 +152,17 @@ def test_runner_transfers_only_bound_selections_and_worker_restores_exact_tokens
         materializations.append(copy.deepcopy(kwargs))
         return worker.upload_dataset.local(**kwargs)
 
-    spawn = Mock(return_value=SimpleNamespace(object_id="fc-offline-transfer"))
-    train_function = SimpleNamespace(with_options=lambda **kw: SimpleNamespace(spawn=spawn))
-
-    def lookup(app, name, **kwargs):
-        if name == "upload_dataset":
-            return SimpleNamespace(remote=upload)
-        if name == "fetch_base_model":
-            return SimpleNamespace(remote=lambda **kwargs: None)
-        return train_function
-
-    monkeypatch.setattr(modal.Function, "from_name", lookup)
     training_submission.claim(job)
-    result = finetuning_runner.ModalRunner(release=prep.config["runtime"]).submit(
-        job, str(train), 3, str(val)
+    run_id = f"ft-{job.pk}-12345678"
+    stage_data(
+        job,
+        {"data": str(train), "val": str(val)},
+        run_id,
+        prep,
+        modal.Volume.from_name("overmind-sft"),
+        SimpleNamespace(remote=upload),
+        num_examples=3,
     )
-    run_id = result.remote_id.split(":")[0]
     run_dir = volume_root / "runs" / run_id
     assert (run_dir / "data.jsonl").read_bytes() == encoded[1] + encoded[0] + encoded[1]
     assert (run_dir / "val.jsonl").read_bytes() == encoded[0]
@@ -175,7 +170,6 @@ def test_runner_transfers_only_bound_selections_and_worker_restores_exact_tokens
     assert sum(len(payload) for _, payload in uploaded) == 4 * 32
     assert all(name.endswith(".keys") for name, _ in uploaded)
     assert materializations[0]["artifact_sha256"] == report["artifact_sha256"]
-    spawn.assert_called_once()
 
     before = (run_dir / "data.jsonl").read_bytes()
     mismatched = {**materializations[0], "artifact_sha256": "0" * 64}

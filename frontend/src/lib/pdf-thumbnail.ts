@@ -1,25 +1,31 @@
+import { GlobalWorkerOptions, getDocument } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
-const WIDTH = 384;
+GlobalWorkerOptions.workerSrc = workerUrl;
 
-/** The first page of a PDF as an image URL the caller must revoke. pdf.js loads on first
- *  use, so it stays out of the initial bundle. */
-export async function pdfThumbnail(file: File): Promise<string> {
-  const pdfjs = await import("pdfjs-dist");
-  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-  const task = pdfjs.getDocument({ data: await file.arrayBuffer() });
+export async function pdfThumbnail(file: File, signal: AbortSignal): Promise<Blob> {
+  const loading = getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    useSystemFonts: true,
+  });
+  const cancel = () => void loading.destroy();
+  signal.addEventListener("abort", cancel, { once: true });
   try {
-    const page = await (await task.promise).getPage(1);
-    const viewport = page.getViewport({ scale: 1 });
-    const scaled = page.getViewport({ scale: WIDTH / viewport.width });
+    signal.throwIfAborted();
+    const pdf = await loading.promise;
+    const page = await pdf.getPage(1);
+    const original = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: 240 / Math.max(original.width, original.height) });
     const canvas = document.createElement("canvas");
-    canvas.width = scaled.width;
-    canvas.height = scaled.height;
-    await page.render({ canvas, viewport: scaled }).promise;
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!blob) throw new Error("The page could not be drawn.");
-    return URL.createObjectURL(blob);
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvas, viewport }).promise;
+    signal.throwIfAborted();
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Preview unavailable"))))
+    );
   } finally {
-    void task.destroy();
+    signal.removeEventListener("abort", cancel);
+    await loading.destroy();
   }
 }

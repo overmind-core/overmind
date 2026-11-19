@@ -4,7 +4,7 @@ const GUEST_PROJECT = "guest_project_id";
 export const GUEST_UPGRADE_CODE = "guest_upgrade_required";
 
 export function isGuestAllowedPath(pathname: string): boolean {
-  if (pathname === "/") return true;
+  if (pathname === "/" || pathname === "/agent") return true;
   return /^\/capabilities\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
     pathname
   );

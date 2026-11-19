@@ -37,9 +37,17 @@ def training(workshop, cli, sample_agent, worker, sft, fake_modal, beat, tmp_pat
         },
     )["finetune"]["id"]
     drain(worker)
-    until(beat, lambda: fake_modal.pending("prepare_"), PREPARE, TRAIN)
+    until(
+        beat,
+        lambda: fake_modal.pending("prepare_"),
+        PREPARE,
+        TRAIN,
+        "overbae.tasks.training_agent.reconcile",
+    )
     fake_modal.release("prepare_")
-    until(beat, lambda: fake_modal.pending("sft_"), PREPARE, TRAIN)
+    until(
+        beat, lambda: fake_modal.sandboxes, PREPARE, TRAIN, "overbae.tasks.training_agent.reconcile"
+    )
     return job
 
 
@@ -63,7 +71,5 @@ def test_a_cancelled_job_stops_the_gpu_call(
         "POST", f"/api/finetuning-jobs/{training}/cancel/"
     )
     until(beat, lambda: status(workshop, training)["status"] == "cancelled", TRAIN)
-    assert [c.state for c in fake_modal.calls.values() if c.name.startswith("sft_")] == [
-        "cancelled"
-    ]
-    assert fake_modal.called("mark_cancelled")
+    assert fake_modal.sandboxes
+    assert all(sandbox.exit_code is not None for sandbox in fake_modal.sandboxes.values())

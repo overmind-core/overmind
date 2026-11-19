@@ -71,5 +71,17 @@
   ],
   "0054_merge_dedicated_and_preparation.py": [
     "234a2459e2fb3cc27de12d0526bee38211f7ae86cd2f150906db0541d3b166bd"
+  ],
+  "0057_workshop_agent.py": [
+    "10dc294284aa521089163edf92a2403d3df1c019e8b280191492f146f7652097"
+  ],
+  "0058_workshop_usage_tracking.py": [
+    "ca089f9149c0b805407fc32ffed3c40ebbb036fe21303baf2785ef90d52a5e44"
+  ],
+  "0059_workshop_context_sources.py": [
+    "f9be5f105f51539182b75518ec02eb16d3405733fdedca98cef8d21b6c15b602"
+  ],
+  "0083_merge_20261119_0615.py": [
+    "a1de949e2f3113f2596c600c6c3337277e0fbb2d2e1975340c3ec4b89a310456"
   ]
 }

@@ -28,9 +28,16 @@ class PlatformCredential:
 
 
 @dataclass(frozen=True)
+class ServicePrincipal:
+    pk: UUID
+    project_id: UUID
+    scope: dict
+
+
+@dataclass(frozen=True)
 class MCPContext:
     user: User
-    token: APIToken | MCPOAuthToken | PlatformCredential
+    token: APIToken | MCPOAuthToken | PlatformCredential | ServicePrincipal
     project: Project | None
     client_ip: str | None = None
     inference_base_url: str = ""

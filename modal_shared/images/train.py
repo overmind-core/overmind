@@ -45,7 +45,9 @@ def _mamba_kernels(image: modal.Image, torch_pin: str) -> modal.Image:
 
 
 def _finish(image: modal.Image, env: dict[str, str]) -> modal.Image:
-    return attach_sft_assets(attach_modelfam(image.pip_install("jsonschema==4.26.0").env(env)))
+    image = image.pip_install("jsonschema==4.26.0").env(env)
+    image = image.add_local_python_source("modal_shared", "training_runtime", copy=True)
+    return attach_sft_assets(image, copy=True)
 
 
 def _clone_trl(image: modal.Image, *, branch: str | None = "v1.10.0") -> modal.Image:
@@ -255,7 +257,9 @@ _u2026_8_gptoss = _finish(
 # functions never call resolve(): Modal re-imports the whole entrypoint file
 # to reconstruct any function in it, and that file top-level-imports this
 # module, regardless of which specific Function/image is being invoked.
-light_image = attach_modelfam(modal.Image.debian_slim(python_version="3.11"))
+light_image = attach_modelfam(
+    modal.Image.debian_slim(python_version="3.11")
+).add_local_python_source("training_runtime")
 
 _decision = _finish(
     _base_cuda.pip_install(

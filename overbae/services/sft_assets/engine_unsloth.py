@@ -50,8 +50,11 @@ for _k, _v in _hooks_early.env_overrides(use_lora=_training_type != "full").item
 # heavyweight import here — see the module docstring. It is what lets Unsloth's
 # eos_token patch reach `trl.SFTConfig`/`SFTTrainer` before trl's lazy module
 # realizes them with the unpatched "<EOS_TOKEN>" default.
-import torch  # noqa: E402
 from unsloth import FastLanguageModel  # noqa: E402
+
+# isort: split
+
+import torch  # noqa: E402
 
 try:
     from unsloth import FastModel as _FastModel  # noqa: E402
@@ -106,7 +109,9 @@ from transformers import AutoTokenizer  # noqa: E402
 from trl import SFTConfig, SFTTrainer  # noqa: E402
 from truncation import refuse_truncation  # noqa: E402
 
+from modal_shared.serving.artifacts import read_base_manifest  # noqa: E402
 from modal_shared.training_data import row_key  # noqa: E402
+from training_runtime.trainer import TrainingCallback  # noqa: E402
 
 apply_shared_patches()
 
@@ -321,7 +326,11 @@ def _build_dataset(
     return Dataset.from_list(out)
 
 
-def main() -> None:
+def fit(trainer, monitoring):
+    trainer.train(resume_from_checkpoint=os.environ.get("TRAINING_RESUME_FROM"))
+
+
+def main(*, train_function=None) -> None:
     eff = PER_DEVICE_BATCH * GRAD_ACCUM
     method = f"LoRA r={LORA_R} alpha={LORA_ALPHA}" if USE_LORA else "Full FT"
     print(
@@ -539,7 +548,9 @@ def main() -> None:
     _sft_overrides = _hooks.sft_config_overrides(use_lora=USE_LORA)
 
     training_args = SFTConfig(
-        output_dir=CHECKPOINT_DIR,
+        output_dir=str(Path(RUN_DIR) / "recovery")
+        if os.environ.get("TRAINING_EXECUTION_DIR")
+        else CHECKPOINT_DIR,
         num_train_epochs=N_EPOCHS,
         per_device_train_batch_size=PER_DEVICE_BATCH,
         per_device_eval_batch_size=PER_DEVICE_BATCH,
@@ -588,10 +599,21 @@ def main() -> None:
         callbacks=[callback, monitoring],
     )
     monitoring.trainer = trainer
+    if os.environ.get("TRAINING_EXECUTION_DIR"):
+        trainer.add_callback(
+            TrainingCallback(trainer, lambda: monitoring.run_check(trainer.state.global_step))
+        )
 
     print(f"Training — {len(train_ds)} train / {len(val_ds) if has_val else 0} val …", flush=True)
     emit_stage("starting_optimizer")
-    trainer.train()
+    if os.environ.get("TRAINING_INITIAL_WEIGHTS"):
+        monitoring.reload_checkpoint(Path(os.environ["TRAINING_INITIAL_WEIGHTS"]))
+    required_callbacks = tuple(trainer.callback_handler.callbacks)
+    (train_function or fit)(trainer, monitoring)
+    if any(callback not in trainer.callback_handler.callbacks for callback in required_callbacks):
+        raise ValueError("Authored training removed a required runtime callback")
+    if trainer.state.global_step < 1:
+        raise ValueError("Authored training completed without an optimizer step")
     monitoring.finish(trainer.state)
     restore_serve_chat_template(_inner_tok, _serve_chat_template)
     if _inner_tok is not tokenizer and hasattr(tokenizer, "chat_template"):
@@ -601,10 +623,21 @@ def main() -> None:
         # Prefer ADAPTER_BASE_MODEL (BF16 catalog id) so register merges into a
         # serveable base, not the bnb-4bit / MXFP4 train id.
         rewrite_adapter_base_model(CHECKPOINT_DIR, adapter_base_model)
-    if not USE_LORA:
-        # Full checkpoints carry no adapter_config.json; the tokenizer must ride
-        # along so register_model can serve the artifact standalone.
-        tokenizer.save_pretrained(CHECKPOINT_DIR)
+    tokenizer.save_pretrained(CHECKPOINT_DIR)
+    (Path(CHECKPOINT_DIR) / "training.json").write_text(
+        json.dumps(
+            {
+                "model": model_id,
+                "base_path": base_weights_for(model_id),
+                "base_identity": read_base_manifest(Path(base_weights_for(model_id)))["identity"],
+                "context_length": MAX_LENGTH,
+                "stack": os.environ["UNSLOTH_IMAGE"],
+                "initialization": json.loads(os.environ.get("TRAINING_INITIALIZATION", "null")),
+            }
+        )
+    )
+    if os.environ.get("TRAINING_EXECUTION_DIR"):
+        monitoring.reload_checkpoint(Path(CHECKPOINT_DIR))
     print(f"{'Adapter' if USE_LORA else 'Full checkpoint'} saved → {CHECKPOINT_DIR}", flush=True)
 
     callback.emit_final_checkpoint(trainer.state, path="checkpoint-final")

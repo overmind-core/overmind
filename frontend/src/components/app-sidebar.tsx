@@ -6,10 +6,15 @@ import { identifyUser, trackEvent } from "@/analytics";
 import overmindEyeIcon from "@/assets/overmind-eye-copper.svg";
 import { AccountMenu } from "@/components/account-menu";
 import { FeedbackDialog } from "@/components/feedback-dialog";
+import { HeaderCredits } from "@/components/header-credits";
 import {
   JobNotificationBadge,
   type JobNotificationBadgeTone,
 } from "@/components/job-notification-badge";
+import { ProjectSelector } from "@/components/project-selector";
+import { RunningJobsButton } from "@/components/running-jobs-button";
+import { SettingsMenuButton } from "@/components/settings-menu";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icons";
 import {
@@ -27,6 +32,7 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
@@ -35,6 +41,7 @@ import { useOptimizerExperimentsQuery } from "@/hooks/use-optimizer";
 import { useOnboardingStatus } from "@/hooks/use-query";
 import { useUnseenSignalCountQuery } from "@/hooks/use-signals";
 import { featureFlags } from "@/lib/feature-flags";
+import { isGuestAllowedPath } from "@/lib/guest";
 import { PUBLIC_PRICING_URL } from "@/lib/marketing";
 import { isMac } from "@/lib/platform";
 import { buildRunningJobs, type RunningJobKind } from "@/lib/running-jobs";
@@ -67,7 +74,7 @@ const isGroup = (entry: NavEntry): entry is NavGroup => "items" in entry;
 const flagOn = (flag: Flag | null): boolean => flag === null || featureFlags[flag];
 
 const platformNavTree: NavEntry[] = [
-  { flag: null, icon: Icon.agent, label: "Agent", to: "/" },
+  { flag: null, icon: Icon.agent, label: "Agent", to: "/agent" },
   { flag: null, icon: Icon.observability, label: "Observability", to: "/observability" },
   { flag: "datasets", icon: Icon.dataset, label: "Datasets", to: "/datasets" },
   {
@@ -88,8 +95,7 @@ const platformNavTree: NavEntry[] = [
   },
 ];
 
-// Not rendered in the sidebar — Settings is the top-bar gear and Projects sits
-// in the project switcher. Kept here so `navLinks` still reaches them.
+// Settings and project selection have their own sidebar controls.
 const configNavTree: NavLeaf[] = [
   { flag: null, icon: Icon.settings, label: "Settings", to: "/settings" },
   { flag: null, icon: Icon.project, label: "Projects", to: "/projects" },
@@ -117,7 +123,10 @@ const externalLinks = [
 ];
 
 const isLeafActive = (pathname: string, to: string): boolean =>
-  pathname === to || (to !== "/" && pathname.startsWith(to));
+  pathname === to ||
+  (to !== "/" && pathname.startsWith(to)) ||
+  (to === "/agent" && pathname.startsWith("/capabilities")) ||
+  (to === "/" && pathname.startsWith("/experiments"));
 
 const JOB_KIND_ROUTE: Record<RunningJobKind, string> = {
   eval: "/evaluations",
@@ -127,7 +136,7 @@ const JOB_KIND_ROUTE: Record<RunningJobKind, string> = {
 
 type NavJobBadge = { count: number; tone: JobNotificationBadgeTone };
 
-/** Polls the same lists as the header bell; react-query dedupes the requests. */
+/** Shares query keys with notifications so react-query dedupes the polling. */
 function useNavJobBadges(): Record<string, NavJobBadge> {
   const { projectId } = useSearch({ from: "/_auth" });
   const ftQuery = useFinetuningJobsQuery(projectId);
@@ -191,7 +200,7 @@ function NavLink({
 }) {
   const { icon: Icon, label, to } = leaf;
   const guard = useGuestGate();
-  const handleClick = to === "/" ? undefined : guard();
+  const handleClick = isGuestAllowedPath(to) ? undefined : guard();
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={isLeafActive(pathname, to)} tooltip={label}>
@@ -262,7 +271,7 @@ function NavGroupItem({
                 >
                   <SidebarMenuSubButton asChild isActive={active}>
                     <Link
-                      onClick={item.to === "/" ? undefined : guard()}
+                      onClick={isGuestAllowedPath(item.to) ? undefined : guard()}
                       search={(e) => ({ projectId: e.projectId })}
                       to={item.to}
                     >
@@ -315,12 +324,16 @@ function NavSection({
 function ExternalNavLink({ href, icon: Icon, label }: (typeof externalLinks)[number]) {
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip={label}>
-        <a className="!py-2.5" href={href} rel="noreferrer" target="_blank">
-          <Icon className="!size-[17px]" />
-          <span className="sidebar-label">{label}</span>
-        </a>
-      </SidebarMenuButton>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button asChild size="icon" variant="ghost">
+            <a aria-label={label} href={href} rel="noreferrer" target="_blank">
+              <Icon className="size-[17px]" />
+            </a>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="right">{label}</TooltipContent>
+      </Tooltip>
     </SidebarMenuItem>
   );
 }
@@ -334,7 +347,7 @@ interface AppSidebarProps {
 
 export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarProps) {
   const { location } = useRouterState();
-  const { state, isMobile } = useSidebar();
+  const { state, isMobile, toggleSidebar, openMobile } = useSidebar();
   // The 3 rem rail has no room for dropdown groups, so it flattens to leaves.
   const iconOnly = state === "collapsed" && !isMobile;
   const { isSignedIn, isGuest, requestUpgrade, user } = useAuthContext();
@@ -367,9 +380,30 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
           (SidebarContent px-1 + SidebarGroup p-2), so the collapsed rail's logo
           lands on the same axis as the icons below it. */}
       <SidebarHeader className="mt-2 flex h-14 shrink-0 flex-row items-center gap-2 px-3 py-0">
-        <span className="flex size-8 shrink-0 items-center justify-center">
-          <img alt="Overmind" className="size-6 object-contain" src={overmindEyeIcon} />
-        </span>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              aria-expanded={isMobile ? openMobile : state === "expanded"}
+              aria-label={iconOnly ? "Expand sidebar" : "Collapse sidebar"}
+              className="group/brand relative shrink-0"
+              onClick={toggleSidebar}
+              size="icon"
+              variant="ghost"
+            >
+              <img
+                alt=""
+                className="size-6 object-contain transition-opacity duration-200 group-hover/brand:opacity-0 group-focus-visible/brand:opacity-0 motion-reduce:transition-none"
+                src={overmindEyeIcon}
+              />
+              <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover/brand:opacity-100 group-focus-visible/brand:opacity-100 motion-reduce:transition-none">
+                {iconOnly ? <Icon.panelLeftOpen /> : <Icon.panelLeftClose />}
+              </span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right">
+            {iconOnly ? "Expand sidebar" : "Collapse sidebar"}
+          </TooltipContent>
+        </Tooltip>
         <button
           className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-wash-subtle px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 group-data-[collapsible=icon]:hidden"
           onClick={onSearchOpen}
@@ -416,32 +450,56 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* No divider above Resources: the gap is the separator. */}
-        <SidebarGroup className="mt-auto py-0">
+        <SidebarGroup aria-label="Workspace controls" className="mt-auto pb-0 pt-4">
           <SidebarGroupContent>
-            <SidebarMenu className="gap-1.5">
+            <SidebarMenu>
+              {!isGuest && (
+                <SidebarMenuItem>
+                  <RunningJobsButton />
+                </SidebarMenuItem>
+              )}
+              <SidebarMenuItem>
+                <SettingsMenuButton />
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+        <SidebarGroup aria-label="Help and community" className="py-0">
+          <SidebarGroupContent>
+            <SidebarMenu className="flex-row gap-1 group-data-[collapsible=icon]:flex-col">
               {externalLinks.map((link) => (
                 <ExternalNavLink key={link.label} {...link} />
               ))}
               <SidebarMenuItem>
-                <SidebarMenuButton
-                  className="!py-2.5"
-                  onClick={() => setFeedbackOpen(true)}
-                  tooltip="Feedback"
-                >
-                  <Icon.megaphone className="!size-[17px]" />
-                  <span className="sidebar-label">Feedback</span>
-                </SidebarMenuButton>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="Feedback"
+                      onClick={() => setFeedbackOpen(true)}
+                      size="icon"
+                      variant="ghost"
+                    >
+                      <Icon.megaphone className="size-[17px]" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right">Feedback</TooltipContent>
+                </Tooltip>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
 
-      {/* Collapsed rail: pr-1 spans the account row across the same 32px band as
-          the size-8 nav buttons, so the avatar lands on the nav icons' axis. */}
-      <SidebarFooter className="mb-2 px-3 pb-0 pt-2 group-data-[collapsible=icon]:pr-1">
+      <SidebarFooter className="mx-3 mb-2 gap-1 border-t border-border/70 px-0 pb-0 pt-2 group-data-[collapsible=icon]:mr-1">
+        {!isGuest && (
+          <div className="px-2 group-data-[collapsible=icon]:hidden">
+            <HeaderCredits />
+          </div>
+        )}
         <SidebarMenu>
+          <SidebarMenuItem>
+            <ProjectSelector compact={iconOnly} />
+          </SidebarMenuItem>
           {isGuest ? (
             <SidebarMenuItem>
               <SidebarMenuButton
@@ -455,9 +513,6 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
             </SidebarMenuItem>
           ) : isSignedIn ? (
             <SidebarMenuItem>
-              {/* Mirrors the header: a size-6 avatar in a 32px slot puts its
-                  centre on the logo's, and h-10 + pb-0 sit the row on the main
-                  pane's bottom-bar band. */}
               <div className="flex items-center gap-1 rounded-md transition-colors hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
                 <AccountMenu />
                 {showPlan ? (

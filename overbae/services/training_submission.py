@@ -232,6 +232,11 @@ def dispatching(job, run_id):
 
 
 def recover(job):
+    # Native execution delegates staging through this submission journal.
+    from overbae.services import native_training
+
+    if native_training.recover(job):
+        return job
     run_id = job.provider_submission.get("run_id")
     if not run_id or job.remote_job_id:
         return job

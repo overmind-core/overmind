@@ -11,10 +11,12 @@ export function ActivityFeedRow({
   activity,
   connectedAbove = false,
   connectedBelow = false,
+  compact = false,
 }: {
   activity: Activity;
   connectedAbove?: boolean;
   connectedBelow?: boolean;
+  compact?: boolean;
 }) {
   const highlights = useActivityHighlights();
   const evaluationChange = ["evaluation_added", "evaluation_deleted"].includes(activity.kind);
@@ -64,6 +66,7 @@ export function ActivityFeedRow({
     <div
       className={cn(
         "relative flex items-center gap-3 px-3 py-3 last:border-b-0",
+        compact && "flex-col items-stretch gap-1 rounded-md py-2 hover:bg-accent/50",
         !connectedBelow && "border-b border-border/70",
         highlights[`activity:${activity.id}`] && "activity-highlight",
         (connectedAbove || connectedBelow) && "pl-7"
@@ -85,8 +88,13 @@ export function ActivityFeedRow({
           )}
         </span>
       )}
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-sm text-muted-foreground">
-        <span className="min-w-0 max-w-[60%] shrink-0 truncate">
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-1.5 text-sm text-muted-foreground",
+          compact ? "flex-wrap text-xs leading-4" : "whitespace-nowrap"
+        )}
+      >
+        <span className={compact ? "min-w-0 w-full" : "min-w-0 max-w-[60%] shrink-0 truncate"}>
           <span className="font-medium text-foreground">
             <span className="mr-1.5 inline-flex align-middle">
               <CodingAgentIcon kind={activity.actorKind} />

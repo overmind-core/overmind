@@ -14,6 +14,8 @@ describe("getModelProviderInfo", () => {
     expect(getModelProviderInfo("mistral-large").id).toBe("mistral");
     expect(getModelProviderInfo("mixtral-8x7b").id).toBe("mistral");
     expect(getModelProviderInfo("qwen3.5-0.8b").id).toBe("qwen");
+    expect(getModelProviderInfo("Clef Flash").id).toBe("cloudflare");
+    expect(getModelProviderInfo("Cloudflare/clef-flash").id).toBe("cloudflare");
     expect(getModelProviderInfo("jev-1.13").id).toBe("typesafe");
     expect(getModelProviderInfo("grok-4").id).toBe("xai");
     expect(getModelProviderInfo("command-r").id).toBe("cohere");

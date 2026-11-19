@@ -5,8 +5,10 @@ import { EvalRunsActivityListStatusEnum, FinetuningJobsListStatusEnum } from "@/
 export const projectIdSearchSchema = z.object({
   // Reopens the create-project modal (`createProject=new`).
   createProject: z.enum(["new"]).optional(),
+  experiment: z.string().uuid().optional(),
   message: z.string().optional(),
   projectId: z.string().optional(),
+  workspace: z.string().uuid().optional(),
 });
 
 /**
@@ -87,6 +89,7 @@ const runFilterShape = {
 };
 
 export const evaluationsSearchSchema = projectIdSearchSchema.extend({
+  evalSet: z.string().optional(),
   page: z.coerce.number().min(1).optional().default(1),
   page_size: z.coerce.number().min(5).max(100).optional().default(25),
   ...runFilterShape,

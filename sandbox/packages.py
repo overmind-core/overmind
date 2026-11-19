@@ -2,9 +2,10 @@
 
 import hashlib
 import json
-import platform
 from functools import cache
 from pathlib import Path, PurePosixPath
+
+from workshop_runtime.environment import ROOT, identity
 
 MAX_PACKAGE_BYTES = 20 * 1024**2
 MAX_OUTPUT_BYTES = 2 * 1024**3
@@ -19,15 +20,11 @@ def runtime_id():
     """What a script can observe: its I/O contract, the interpreter, the libraries it can
     import and the runner that confines it. A change to the server leaves it unchanged."""
     root = Path(__file__).resolve().parent
-    # The interpreter's version, not its build string: one runtime on every host OS.
-    interpreter = f"{platform.python_implementation()} {platform.python_version()}"
-    digest = hashlib.sha256(b"overmind-sandbox-package-v3\0" + interpreter.encode() + b"\0")
-    for path in (
-        root.parent / "uv.lock",
-        root / "package_child.py",
-        root / "kernel.py",
-        root / "script_io.py",
-    ):
+    digest = hashlib.sha256(b"overmind-sandbox-package-v1\0")
+    manifest = ROOT / "runtime.json"
+    release = json.loads(manifest.read_text())["identity"] if manifest.exists() else identity()
+    digest.update(release.encode())
+    for path in [root.parent / "uv.lock", *sorted(root.rglob("*.py"))]:
         digest.update(path.relative_to(root.parent).as_posix().encode() + b"\0")
         digest.update(path.read_bytes())
     return "sha256:" + digest.hexdigest()
@@ -87,11 +84,11 @@ def unpack(header, scratch):
             or "\\" in name
             or "\0" in name
             or path.as_posix() != name
-            or path.suffix not in {".py", ".json", ".txt", ".lock"}
+            or path.suffix not in {".py", ".json", ".txt", ".md", ".lock"}
             or not isinstance(content, str)
         ):
             raise ValueError(
-                "Packages accept relative regular Python, JSON, text and lock files only."
+                "Packages accept relative regular Python, JSON, Markdown, text and lock files only."
             )
         data = content.encode()
         total += len(data)

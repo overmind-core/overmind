@@ -59,6 +59,8 @@ from modal_shared.runtime_profile import representative_order
 from modal_shared.serving.artifacts import atomic_json, digest_file, read_base_manifest
 from modal_shared.training_monitoring import fingerprint, resolve_policy
 from modal_shared.training_telemetry import read_telemetry, record_stage
+from training_runtime import Session
+from training_runtime.trainer import TrainingCallback
 
 PADDED_TOKEN_BUDGET = int(os.environ.get("PADDED_TOKEN_BUDGET", MAX_LENGTH * PER_DEVICE_BATCH))
 ATTENTION_IMPLEMENTATION = "sdpa"
@@ -101,12 +103,32 @@ class SupervisedDecisionTrainer(DecisionTrainer):
         verify_weights(self.model, directory)
 
 
-def verify_weights(model, directory):
+def initialize_weights(model, directory, *, include_head=True):
+    directory = Path(directory)
+    weights = load_file(str(directory / "adapter_model.safetensors"))
+    current = get_peft_model_state_dict(model.encoder)
+    if set(weights) != set(current) or any(
+        weights[key].shape != value.shape for key, value in current.items()
+    ):
+        raise ValueError("Parent adapter architecture is incompatible with this trial")
+    loaded = set_peft_model_state_dict(model.encoder, weights)
+    if loaded.unexpected_keys:
+        raise ValueError("Parent artifact contains unexpected adapter weights")
+    if include_head:
+        model.head.load_state_dict(
+            load_file(str(directory / "joint_head.safetensors")), strict=True
+        )
+    verify_weights(model, directory, include_head=include_head)
+
+
+def verify_weights(model, directory, *, include_head=True):
     directory = Path(directory)
     for filename, restored in (
         ("adapter_model.safetensors", get_peft_model_state_dict(model.encoder)),
         ("joint_head.safetensors", model.head.state_dict()),
     ):
+        if filename == "joint_head.safetensors" and not include_head:
+            continue
         saved = load_file(str(directory / filename))
         if set(saved) != set(restored) or any(
             not torch.equal(value, restored[key].detach().cpu()) for key, value in saved.items()
@@ -428,6 +450,11 @@ def train(model, tokenizer):
     if base["repo"] != MODEL_ID:
         raise ValueError("Training base repository differs from its immutable identity")
     signature = {
+        **(
+            {"initialization": json.loads(os.environ["TRAINING_INITIALIZATION"])}
+            if os.environ.get("TRAINING_INITIALIZATION")
+            else {}
+        ),
         "runtime_profile": profile_measurement,
         "runtime_fingerprint": training_fingerprint(Path(__file__).parent),
         "base_identity": base["identity"],
@@ -531,12 +558,14 @@ def train(model, tokenizer):
             trainer, tokenizer, run, probe, prepared, signature, step
         ),
         preserve=lambda: preserve_training_state(model),
-        attempt=read_telemetry(run).get("attempt", 1),
+        attempt=int(os.environ.get("TRAINING_ATTEMPT") or read_telemetry(run).get("attempt", 1)),
     )
     callback = DecisionCallbacks(
         trainer, monitor, progress, checkpoint_steps(checkpoint_policy, total_steps)
     )
     trainer.add_callback(callback)
+    if os.environ.get("TRAINING_EXECUTION_DIR"):
+        trainer.add_callback(TrainingCallback(trainer, lambda: callback.check(trainer.state)))
     completed = sorted(
         (run / "recovery").glob("checkpoint-*/overmind-recovery.json"),
         key=lambda path: int(path.parent.name.split("-")[-1]),
@@ -563,6 +592,10 @@ def train(model, tokenizer):
         selected = next(
             (item for item in monitor.monitor.data["checkpoints"] if item.get("selected")), None
         )
+        if os.environ.get("TRAINING_EXECUTION_DIR"):
+            session = Session()
+            if session.finishing and (not selected or policy["selection"] != "development_loss"):
+                raise RuntimeError("No verified development checkpoint is available to finish")
         if selected and policy["selection"] == "development_loss":
             path = run / selected["manifest"]["path"]
             read_artifact(path)
@@ -581,6 +614,8 @@ def train(model, tokenizer):
         evaluate(model, IndexedRows(probe), tokenizer, run / "decision-reload-reference.jsonl")
     trainer.save_model(CHECKPOINT_DIR)
     write_contract(Path(CHECKPOINT_DIR), prepared, signature)
+    trainer.reload_model(CHECKPOINT_DIR)
+    verify_checkpoint(model, tokenizer)
     progress.emit_final_checkpoint(trainer.state, path="checkpoint-final")
 
 
@@ -699,7 +734,7 @@ def serve_decisions(model, tokenizer):
         server.serve_forever()
 
 
-def main():
+def main(*, train_function=None):
     run = Path(RUN_DIR)
     run.mkdir(parents=True, exist_ok=True)
     inference = bool(
@@ -725,17 +760,22 @@ def main():
         # measured on that runtime; a checkpointing-off load does not reproduce them.
         attn_implementation=ATTENTION_IMPLEMENTATION,
         use_gradient_checkpointing=False if inference else "unsloth",
-        **(
-            {"head_width": int(os.environ["DECISION_HEAD_WIDTH"])}
-            if os.environ.get("DECISION_HEAD_WIDTH") and source != CHECKPOINT_DIR
-            else {}
-        ),
     )
     if any(
         config._attn_implementation != ATTENTION_IMPLEMENTATION
         for config in (model.encoder.config, model.encoder.config.get_text_config())
     ):
         raise ValueError("Decision attention backend differs from the pinned runtime")
+    if not inference and not verify and os.environ.get("DECISION_HEAD_WIDTH"):
+        width = int(os.environ["DECISION_HEAD_WIDTH"])
+        if width != model.head.config["width"]:
+            parameter = next(model.head.parameters())
+            # A new architecture needs fresh weights; checkpoint reload keeps its saved head.
+            with torch.random.fork_rng():
+                torch.manual_seed(SEED)
+                model.head = type(model.head)(**{**model.head.config, "width": width}).to(
+                    device=parameter.device, dtype=parameter.dtype
+                )
     configure_decision_head(model)
     tokenizer = getattr(processor, "tokenizer", processor)
     prepared = json.loads(Path("preparation.json").read_text())
@@ -780,5 +820,10 @@ def main():
             random_state=SEED,
             target_modules=targets if targets == "all-linear" else targets.split(","),
         )
+        if source_weights := os.environ.get("TRAINING_INITIAL_WEIGHTS"):
+            initialization = json.loads(os.environ["TRAINING_INITIALIZATION"])
+            initialize_weights(
+                model, source_weights, include_head=initialization["mode"] == "parent_weights"
+            )
         record_stage(run, "loading_training_dataset")
-        train(model, tokenizer)
+        (train_function or train)(model, tokenizer)

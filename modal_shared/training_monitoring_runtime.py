@@ -135,6 +135,30 @@ class Monitor:
         health["gradient_norm_available"] = gradient is not None
         self.publish()
 
+    def finish_for_budget(self, step, remaining_seconds, *, final=False):
+        stream = "final_development" if final else "development"
+        key = f"{self.attempt}:{stream}:{step}"
+        if any(check["key"] == key for check in self.data["checks"]):
+            return False
+        if self.policy["selection"] not in {"development_loss", "generation"} or not any(
+            item.get("selected") for item in self.data["checkpoints"]
+        ):
+            return False
+        estimates = []
+        for check in self.data["checks"]:
+            duration = check["facts"].get("duration_seconds")
+            coverage = check["coverage"]["scored"]
+            if check["state"] != "completed" or not duration or not coverage:
+                continue
+            # Final validation covers the entire population, not the recurring loss sample.
+            scale = max(1, self.probes["development"]["population_rows"] / coverage) if final else 1
+            estimates.append(duration * scale)
+        if not estimates or remaining_seconds >= max(estimates) * 1.25 + 10:
+            return False
+        self.data["stop_reason"] = "resource_budget"
+        self.publish()
+        return True
+
     def check(self, step, *, evaluate, generate=None, save_checkpoint=None, final=False):
         stream = "final_development" if final else "development"
         key = f"{self.attempt}:{stream}:{step}"
@@ -261,7 +285,11 @@ class Monitor:
                     }
                 check["observed_at"] = time.time()
                 self.publish()
-            if step > 0 and not final and save_checkpoint is not None:
+            if (
+                not final
+                and save_checkpoint is not None
+                and (step > 0 or self.policy["selection"] in {"development_loss", "generation"})
+            ):
                 checkpoint = save_checkpoint(step, check["metrics"])
                 checkpoint.update(attempt=self.attempt, step=step, key=f"{self.attempt}:{step}")
                 self.data["checkpoints"].append(checkpoint)
@@ -355,11 +383,29 @@ class Monitor:
         ]
         if not candidates:
             return
-        selected = (
-            min(candidates, key=lambda item: (item["metrics"]["eval_loss"], item["step"]))
-            if self.policy["selection"] == "development_loss"
-            else max(candidates, key=lambda item: item["step"])
-        )
+        if self.policy["selection"] == "generation":
+            candidates = [
+                item
+                for item in candidates
+                if item["metrics"].get("generation", {}).get("coverage") == 1
+                and type(item["metrics"]["generation"].get("pass_rate")) in {int, float}
+            ]
+            if not candidates:
+                return
+            selected = min(
+                candidates,
+                key=lambda item: (
+                    -item["metrics"]["generation"]["pass_rate"],
+                    item["metrics"]["eval_loss"],
+                    item["step"],
+                ),
+            )
+        else:
+            selected = (
+                min(candidates, key=lambda item: (item["metrics"]["eval_loss"], item["step"]))
+                if self.policy["selection"] == "development_loss"
+                else max(candidates, key=lambda item: item["step"])
+            )
         self.data["selected_checkpoint"] = selected["key"]
         for item in self.data["checkpoints"]:
             item["selected"] = item["key"] == selected["key"]
@@ -375,19 +421,30 @@ class Monitor:
             and check["stream"] == "development"
             and check["step"] > 0
         ]
+        generation = self.policy["selection"] == "generation"
+        if generation:
+            checks = [
+                check
+                for check in checks
+                if check["metrics"].get("generation", {}).get("coverage") == 1
+            ]
         if len(checks) <= rule["warmup_checks"]:
             return
         best, stale = math.inf, 0
         for check in checks:
-            loss = check["metrics"]["eval_loss"]
+            loss = (
+                -check["metrics"]["generation"]["pass_rate"]
+                if generation
+                else check["metrics"]["eval_loss"]
+            )
             if loss < best - rule["min_delta"]:
                 best, stale = loss, 0
             else:
                 stale += 1
         if stale >= rule["patience"]:
             self.data["stop_reason"] = {
-                "code": "development_loss_patience",
+                "code": "generation_patience" if generation else "development_loss_patience",
                 "patience": rule["patience"],
                 "step": checks[-1]["step"],
-                "best_loss": best,
+                "best_pass_rate" if generation else "best_loss": -best if generation else best,
             }
