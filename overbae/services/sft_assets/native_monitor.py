@@ -3,6 +3,7 @@ from pathlib import Path
 
 from modal_shared.training_monitoring import fingerprint
 from modal_shared.training_monitoring_runtime import Monitor
+from training_runtime.monitor import record_check
 
 
 class RowSelection:
@@ -75,12 +76,14 @@ class NativeTrainingMonitor:
     def check(self, step, *, final=False):
         self.step, self.final = step, final
         with self.preserve():
-            return self.monitor.check(
+            check = self.monitor.check(
                 step,
                 evaluate=self.evaluate,
                 save_checkpoint=self.save_checkpoint if self.retain else None,
                 final=final,
             )
+            record_check(check)
+            return check
 
     def retain_at_step(self, step):
         key = f"{self.monitor.attempt}:{step}"

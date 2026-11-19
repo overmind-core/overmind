@@ -11,8 +11,9 @@ from uuid import uuid4
 
 import pytest
 
+from agent_runtime import mailbox, session
 from overbae.services.datasets.context import CONSUMERS
-from workshop_runtime import agent, mailbox, session, skills
+from workshop_runtime import agent, skills
 
 pytestmark = pytest.mark.covers("work-once")
 
@@ -233,7 +234,7 @@ def test_mailbox_delivers_once_and_rejects_conflicting_recovery(tmp_path):
             sys.executable,
             "-S",
             "-m",
-            "workshop_runtime.mailbox",
+            "agent_runtime.mailbox",
             "--root",
             str(tmp_path),
             "--payload",

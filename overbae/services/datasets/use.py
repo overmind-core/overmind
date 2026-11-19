@@ -17,13 +17,27 @@ logger = logging.getLogger(__name__)
 
 
 def check(dataset: Dataset, intent: str, *, cell: Cell | None = None, verify: bool = True) -> Cell:
-    if cell is not None and cell.dataset_id != dataset.id:
-        raise DatasetError("That version belongs to another dataset.", code="cell_mismatch")
     stored = public_intent(dataset.intent)
-    if stored != intent:
+    if intent == "development":
+        if stored not in {"train", "eval"}:
+            raise DatasetError(
+                "Choose a training or evaluation dataset for development.", code="intent"
+            )
+    elif stored != intent:
         raise DatasetError(
             f"{dataset.name} is a {stored} dataset; this needs {intent}.", code="intent"
         )
+    # Loss evaluation consumes labelled training-format examples without training on them.
+    return check_content(
+        dataset, "train" if intent == "development" else intent, cell=cell, verify=verify
+    )
+
+
+def check_content(
+    dataset: Dataset, intent: str, *, cell: Cell | None = None, verify: bool = True
+) -> Cell:
+    if cell is not None and cell.dataset_id != dataset.id:
+        raise DatasetError("That version belongs to another dataset.", code="cell_mismatch")
     if cell is None:
         cell = dataset.active_cell
     else:

@@ -53,8 +53,16 @@ def decision_line(record: dict) -> dict:
     if not isinstance(value, dict):
         raise ValueError("decision must be an object")
     required = set(REQUEST_FIELDS)
-    if not required <= value.keys() or value.keys() - required - set(TARGET_FIELDS) - {"weight"}:
-        raise ValueError("Decision fields must describe a request and explicit supervision")
+    missing = required - value.keys()
+    unsupported = value.keys() - required - set(TARGET_FIELDS) - {"weight"}
+    if missing or unsupported:
+        raise ValueError(
+            "decision uses flat fields, not nested request/supervision objects. "
+            f"Missing fields: {sorted(missing)}; unsupported fields: {sorted(unsupported)}. "
+            "Provide state, question, kind, options and target_probabilities "
+            "(or target_mean with option_values and ordinal_mean semantics). "
+            "Keep audit metadata outside decision."
+        )
     decision_request({key: value[key] for key in REQUEST_FIELDS})
     options = value["options"]
     semantics = value.get("target_semantics")

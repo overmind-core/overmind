@@ -10,6 +10,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.validators import UniqueTogetherValidator
 
+from modal_shared import training_control
 from modal_shared.decision_checkpoint_policy import validate_policy
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.serving.args import require_lora_alpha, require_lora_rank
@@ -1352,6 +1353,16 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                 validate_effective_batch(value)
             except ValueError as exc:
                 raise serializers.ValidationError(str(exc)) from exc
+        if settings.FINETUNING_BACKEND == "modal":
+            try:
+                value = {
+                    **value,
+                    "execution_limits": training_control.limits(
+                        value.get("execution_limits", training_control.default_limits())
+                    ),
+                }
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc)) from exc
         training_type = value.get("training_type")
         if training_type is not None:
             if not isinstance(training_type, dict):
@@ -1455,7 +1466,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
         }
         for field, cell_field, intent in (
             ("dataset", "cell", "train"),
-            ("validation_dataset", "validation_cell", "train"),
+            ("validation_dataset", "validation_cell", "development"),
             ("eval_dataset", "eval_cell", "eval"),
         ):
             dataset = validated_data.get(field)
@@ -1754,7 +1765,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                 )
             attrs["validation_cell"] = self._check_cell(
                 validation_dataset,
-                "train",
+                "development",
                 field="validation_dataset",
                 explicit=attrs.get("validation_cell"),
             )

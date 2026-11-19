@@ -42,7 +42,7 @@ def unique_usage(usages):
     return unique, missing
 
 
-def estimate_usage(usages, *, recorded_gpu=False):
+def estimate_usage(usages, *, recorded_gpu=False, sandbox=False):
     card = provider_pricing.current_rates()
     unique, missing = unique_usage(usages)
     amounts = {"gpu": 0.0, "cpu": 0.0, "memory": 0.0}
@@ -54,9 +54,10 @@ def estimate_usage(usages, *, recorded_gpu=False):
                 amounts["gpu"] += usage["elapsed_seconds"] * count * (rate or 0)
             else:
                 missing.add("gpu")
+        suffix = "_sandbox" if sandbox else ""
         for component, key, price in (
-            ("cpu", "cpu_core_seconds", card["rates"].get("cpu_hour_cost")),
-            ("memory", "memory_gib_seconds", card["rates"].get("mem_gib_hour_cost")),
+            ("cpu", "cpu_core_seconds", card["rates"].get("cpu_hour_cost" + suffix)),
+            ("memory", "memory_gib_seconds", card["rates"].get("mem_gib_hour_cost" + suffix)),
         ):
             if nonnegative(usage.get(key)) and nonnegative(price):
                 amounts[component] += usage[key] * price / 3600
@@ -163,7 +164,10 @@ def record_training_charge(job):
 def training_cost(job):
     progress = job.progress or {}
     recorded = float(job.cost_usd) if job.cost_usd is not None else None
-    training = estimate_usage(progress.get("compute_usage", []), recorded_gpu=recorded is not None)
+    native = job.executions.exists()
+    training = estimate_usage(
+        progress.get("compute_usage", []), recorded_gpu=recorded is not None, sandbox=native
+    )
     preparation = estimate_usage(
         [(progress.get("preparation", {}).get("report") or {}).get("compute_usage", {})]
     )
@@ -186,5 +190,5 @@ def training_cost(job):
             "provider_billing_adjustments",
         ],
         "all_in_actual_usd": None,
-        "budget_enforcement": "none",
+        "budget_enforcement": "compute_lease_and_model_call_reservations" if native else "none",
     }

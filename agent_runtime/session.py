@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 
 from jupyter_client import KernelManager
 
-from workshop_runtime.mailbox import save
+from agent_runtime.mailbox import save
 
 MAX_OUTPUT = 16 * 1024 * 1024
 KERNEL_UID = 10001
@@ -121,6 +121,7 @@ class Session:
         self.work = self.root / "work"
         self.private = self.root / ".session"
         self.private.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.private.chmod(0o700)
         self.work.mkdir(exist_ok=True)
         self.runs = self.private / "runs"
         self.runs.mkdir(exist_ok=True)
@@ -428,7 +429,7 @@ def ensure(root):
     seal(root)
     with (private / "server.log").open("a") as log:
         subprocess.Popen(
-            [sys.executable, "-m", "workshop_runtime.session", "--root", str(root), "serve"],
+            [sys.executable, "-m", "agent_runtime.session", "--root", str(root), "serve"],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,

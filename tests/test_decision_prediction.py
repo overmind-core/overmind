@@ -93,3 +93,24 @@ def test_multilingual_request_uses_the_sealed_export_hash_encoding():
     ).hexdigest()
     report, _, _ = prepare([row])
     assert report["ready_decisions"] == 1
+
+
+def test_prompt_variant_changes_tokens_without_changing_paired_source_identity():
+    source = record()
+    output, failures = io.StringIO(), io.StringIO()
+    prepare_requests(
+        [source],
+        output,
+        failures,
+        None,
+        1024,
+        encode_record,
+        instructions="Choose from the supplied options using only observed evidence.",
+    )
+    variant = json.loads(output.getvalue())
+    baseline = json.loads(prepare([source])[1])
+    assert variant["input_ids"] != baseline["input_ids"]
+    assert variant["input_sha256"] == baseline["input_sha256"] == source["input_sha256"]
+    assert variant["options"] == baseline["options"]
+    assert source["decision"]["question"] == "Which?"
+    assert failures.getvalue() == ""

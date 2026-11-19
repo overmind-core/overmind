@@ -9,12 +9,14 @@ export function modelOptionName(model: string, name?: string) {
 }
 
 export function ModelOptionLabel({
+  color = false,
   model,
   baseModel,
   name,
   children,
   className,
 }: {
+  color?: boolean;
   model: string;
   baseModel?: string;
   name?: string;
@@ -27,6 +29,7 @@ export function ModelOptionLabel({
     <span className={cn("flex min-w-0 flex-1 items-center gap-2", className)} title={model}>
       <span aria-hidden="true" className="flex shrink-0 text-current">
         <ProviderLogo
+          color={color}
           Icon={getProviderIcon(info.id)}
           providerLabel={info.providerLabel}
           providerSlug={info.providerSlug}

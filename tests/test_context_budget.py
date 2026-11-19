@@ -160,7 +160,13 @@ def test_truncated_generation_stays_visible_but_cannot_be_a_quality_score(fake_l
     link = FinetuningJobEval.objects.create(job=job, kind="final", eval_run=run, status="running")
     _cut_off(fake_llm, '{"report":', prompt_tokens=3000, completion_tokens=1096)
 
-    generation.generate(EvalRunRow.objects.select_related("run__cell").get(pk=row.pk))
+    admitted = []
+    generation.dispatch(lambda row_id, task_id: admitted.append((row_id, task_id)), lambda *_: None)
+    assert len(admitted) == 1
+    assert generation.claim(*admitted[0])
+    generation.generate(
+        EvalRunRow.objects.select_related("run__cell").get(pk=row.pk), admitted[0][1]
+    )
 
     row.refresh_from_db()
     assert row.degraded is True

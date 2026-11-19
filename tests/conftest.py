@@ -186,8 +186,11 @@ def fake_modal(monkeypatch) -> FakeModal:
 
 
 @pytest.fixture
-def sft(fake_modal) -> SftBackend:
-    return SftBackend(fake_modal).install()
+def sft(fake_modal, fake_llm) -> SftBackend:
+    backend = SftBackend(fake_modal).install()
+    fake_llm.network.vendors.append(backend)
+    fake_llm.on(lambda request: request.schema_name == "ProgramProposal", backend.program)
+    return backend
 
 
 @pytest.fixture
@@ -238,6 +241,8 @@ def _offline_compute_prices(monkeypatch):
                 "gpu_hour_cost_h200": 4.54,
                 "cpu_hour_cost": 0.0473,
                 "mem_gib_hour_cost": 0.008,
+                "cpu_hour_cost_sandbox": 0.1419,
+                "mem_gib_hour_cost_sandbox": 0.024,
             },
         },
     )

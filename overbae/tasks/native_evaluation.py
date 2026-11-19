@@ -6,6 +6,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from overbae.models import FinetuningJob, NativeEvaluationPlan, TrainingExperiment
+from overbae.services import research_wakes
 from overbae.services.native_evaluation import advance, ready_stages
 from overbae.services.native_evaluation_monitor import refresh_safely
 
@@ -52,6 +53,10 @@ def reconcile():
     )
     for plan_id in ids.iterator():
         advance_plan.delay(str(plan_id))
+    for plan_id in NativeEvaluationPlan.objects.filter(
+        state="paused", config__has_key="cancellation"
+    ).values_list("pk", flat=True):
+        advance_plan.delay(str(plan_id))
 
 
 @shared_task(
@@ -60,6 +65,7 @@ def reconcile():
 def advance_plan(plan_id, stage=None):
     advance(plan_id, stage=stage)
     plan = NativeEvaluationPlan.objects.get(pk=plan_id)
+    research_wakes.evaluation(plan)
     for ready in ready_stages(plan):
         with transaction.atomic():
             locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)

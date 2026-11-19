@@ -15,13 +15,13 @@ import {
 } from "./guest";
 
 describe("isGuestAllowedPath", () => {
-  it("allows the home page and a capability page", () => {
-    expect(isGuestAllowedPath("/")).toBe(true);
+  it("allows the agent page and a capability page", () => {
+    expect(isGuestAllowedPath("/agent")).toBe(true);
     expect(isGuestAllowedPath("/capabilities/12345678-1234-1234-1234-123456789abc")).toBe(true);
   });
 
   it("blocks every other route", () => {
-    for (const path of ["/agent", "/evaluations", "/observability", "/settings"]) {
+    for (const path of ["/", "/evaluations", "/observability", "/settings"]) {
       expect(isGuestAllowedPath(path)).toBe(false);
     }
   });

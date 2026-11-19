@@ -19,7 +19,7 @@ A direct transport probe measured 0.825 seconds to attach, 0.851 seconds importi
 
 ## Change under test
 
-`workshop_runtime/mailbox.py` owns atomic receipts, control/inbox delivery and process liveness with standard-library imports only. Running exchanges wait at most one second locally for new work, returning immediately when it appears. The supervisor no longer sleeps while running. Paused tasks keep their bounded polling. Heavy model/data imports stay in the resident runner. Runtime identity includes the mailbox. Cancellation, request identity conflicts, uncertain provider outcomes and publication checks are unchanged. MCP and REST contracts are unchanged.
+`agent_runtime/mailbox.py` owns atomic receipts, control/inbox delivery and process liveness with standard-library imports only. Running exchanges wait at most one second locally for new work, returning immediately when it appears. The supervisor no longer sleeps while running. Paused tasks keep their bounded polling. Heavy model/data imports stay in the resident runner. Runtime identity includes the mailbox. Cancellation, request identity conflicts, uncertain provider outcomes and publication checks are unchanged. MCP and REST contracts are unchanged.
 
 ## Verification
 

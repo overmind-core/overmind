@@ -88,9 +88,6 @@ def prepare_backfill_progress(credential, client, state, windows, anchor):
         client.retry_attempts = attempts
     state["progress"] = snapshot
     state["backfill_anchor"] = anchor.isoformat()
-    type(credential).objects.filter(pk=credential.pk).update(
-        sync_cursor=state, backfill_total=snapshot["total"]
-    )
     credential.backfill_total = snapshot["total"]
 
 

@@ -107,7 +107,7 @@ _UPDATE_FIELDS = (
 )
 
 
-def _upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, job=None) -> int:
+def upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, job=None) -> int:
     """Idempotently insert spans keyed by ``span_id``; returns rows created.
 
     A provider that rewrites rows in place (Braintrust: async scoring, human
@@ -278,6 +278,10 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
 
     adapter = get_adapter(credential)
     page = adapter.fetch_page(cursor)
+    if cursor.get("progress"):
+        _save_sync_state(
+            credential, sync_cursor=cursor, backfill_total=cursor["progress"].get("total")
+        )
 
     config = credential.active_config()
     target_project = (
@@ -321,7 +325,7 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
                 credential=credential,
                 project=target_project,
             )
-            created = _upsert_spans(target_project, span_dicts, credential=credential)
+            created = upsert_spans(target_project, span_dicts, credential=credential)
             imported += created
             gained += bool(span_dicts) and created == len(span_dicts)
     except Exception as exc:
@@ -405,12 +409,16 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
     time_limit=_CHUNK_HARD_TIME_LIMIT,
     soft_time_limit=_CHUNK_SOFT_TIME_LIMIT,
 )
-def sync_connector_chunk(credential_id: str) -> dict:
+def sync_connector_chunk(credential_id: str, run_id: str | None = None) -> dict:
     """Pull one resumable slice of traces for a connector (backfill or live)."""
     from overbae.models import ConnectorCredential
     from overbae.services.connectors import registered_sources
     from overbae.services.connectors.sync import prepare_connector_sync
 
+    if run_id:
+        from overbae.services.connectors import imports
+
+        return imports.advance(credential_id, run_id)
     credential = ConnectorCredential.objects.filter(id=credential_id, is_active=True).first()
     if not credential:
         return {"status": "skipped", "reason": "credential_missing_or_inactive"}

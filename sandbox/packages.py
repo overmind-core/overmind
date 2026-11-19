@@ -66,11 +66,11 @@ def unpack(header, scratch):
             or "\\" in name
             or "\0" in name
             or path.as_posix() != name
-            or path.suffix not in {".py", ".json", ".txt", ".lock"}
+            or path.suffix not in {".py", ".json", ".txt", ".md", ".lock"}
             or not isinstance(content, str)
         ):
             raise ValueError(
-                "Packages accept relative regular Python, JSON, text and lock files only."
+                "Packages accept relative regular Python, JSON, Markdown, text and lock files only."
             )
         data = content.encode()
         total += len(data)

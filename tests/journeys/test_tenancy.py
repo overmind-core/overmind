@@ -39,7 +39,9 @@ def outsider_project_key():
 
 
 def list_routes() -> list[str]:
-    return sorted({f"/api/{prefix}/" for prefix, _, _ in router.registry})
+    return sorted(
+        {f"/api/{prefix}/" for prefix, viewset, _ in router.registry if hasattr(viewset, "list")}
+    )
 
 
 def test_no_list_endpoint_answers_without_credentials(secrets, live_api):

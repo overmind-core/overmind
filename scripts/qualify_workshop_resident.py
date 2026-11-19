@@ -42,7 +42,7 @@ def command(code):
 
 def agent(operation, payload):
     encoded = base64.b64encode(json.dumps(payload).encode()).decode()
-    entry = "workshop_runtime.mailbox" if operation == "exchange" else "workshop_runtime.agent"
+    entry = "agent_runtime.mailbox" if operation == "exchange" else "workshop_runtime.agent"
     action = "" if operation == "exchange" else f" {operation}"
     result = sandbox.process.exec(
         f"{python} -m {entry} --root {root}{action} --payload {encoded}",
@@ -205,7 +205,7 @@ try:
             if len(delivered) == 3:
                 time.sleep(1)
                 text = command(
-                    f"import os,signal\nfrom pathlib import Path\nfrom workshop_runtime.session import request\nh=request({root!r},{{'operation':'health'}})\nassert h['active']\nfor p in Path('/proc').glob('[0-9]*/cmdline'):\n    try: command=p.read_bytes().split(b'\\0')\n    except (OSError,ProcessLookupError): continue\n    if b'workshop_runtime.agent' in command and {root.encode()!r} in command and b'run' in command: os.kill(int(p.parent.name),signal.SIGKILL)\nprint('active runner killed; kernel retained')"
+                    f"import os,signal\nfrom pathlib import Path\nfrom agent_runtime.session import request\nh=request({root!r},{{'operation':'health'}})\nassert h['active']\nfor p in Path('/proc').glob('[0-9]*/cmdline'):\n    try: command=p.read_bytes().split(b'\\0')\n    except (OSError,ProcessLookupError): continue\n    if b'workshop_runtime.agent' in command and {root.encode()!r} in command and b'run' in command: os.kill(int(p.parent.name),signal.SIGKILL)\nprint('active runner killed; kernel retained')"
                 )
                 agent(
                     "exchange",

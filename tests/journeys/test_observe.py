@@ -437,7 +437,7 @@ def show_activity_and_onboarding_after_reload(console, mcp, rest, project, worke
     )
     reporter = progress["milestones"][2]["actor_name"]
     assert reporter
-    console.goto(f"/?projectId={project}")
+    console.goto(f"/agent?projectId={project}")
     console.sees("Onboarding · Inspect repository")
     console.sees("2 of 10")
     console._browser.call(

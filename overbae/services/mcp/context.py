@@ -13,9 +13,16 @@ from overbae.services.mcp.errors import MCPError
 
 
 @dataclass(frozen=True)
+class ServicePrincipal:
+    pk: UUID
+    project_id: UUID
+    scope: dict
+
+
+@dataclass(frozen=True)
 class MCPContext:
     user: User
-    token: APIToken | MCPOAuthToken
+    token: APIToken | MCPOAuthToken | ServicePrincipal
     project: Project | None
     client_ip: str | None = None
     inference_base_url: str = ""

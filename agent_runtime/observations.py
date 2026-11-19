@@ -24,7 +24,7 @@ def compact(value, *, text_limit=3000, items=12):
 
 
 def observation(result, receipt, *, tool):
-    value = dict(result)
+    value = dict(result) if isinstance(result, dict) else {"items": result}
     if tool == "python" and isinstance(value.get("output"), str):
         fragments = []
         for line in value["output"].splitlines():
@@ -58,6 +58,7 @@ def observation(result, receipt, *, tool):
                     "id",
                     "state",
                     "error",
+                    "failures",
                     "exit_code",
                     "timed_out",
                     "verified_against_replay",

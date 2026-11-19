@@ -32,7 +32,13 @@ def capabilities(provider):
     return {
         "schedule_modes": ["adaptive", "steps", "epoch", "off"] if controlled else ["off"],
         "loss_metrics": controlled,
-        "generation_checks": ["classification", "exact_match", "json_schema", "json_fields"]
+        "generation_checks": [
+            "classification",
+            "exact_match",
+            "json_schema",
+            "json_fields",
+            "tool_calls",
+        ]
         if provider == "modal"
         else [],
         "native_decisions": provider == "modal",
@@ -40,7 +46,7 @@ def capabilities(provider):
         "optimizer_resume": "native_latest_state_only" if provider == "modal" else "not_qualified",
         "runtime_qualification": "release_specific; CPU fixtures do not qualify GPU execution",
         "limitations": [
-            "Generation references come from the final supervised answer, not tool execution",
+            "Tool-call probes use the input-only first assistant prefix; other probes use the final supervised answer. Neither executes tools",
             "Metered judges, challenge suites and declared slice sampling are not supported",
             "Monitoring overhead target is not a spend limit",
         ]
@@ -109,8 +115,8 @@ def resolve_policy(value, *, has_development, provider):
         raise ValueError("Step monitoring requires interval_steps")
     if policy["mode"] != "steps" and policy["interval_steps"] is not None:
         raise ValueError("interval_steps requires steps mode")
-    if policy["selection"] not in {"last", "development_loss"}:
-        raise ValueError("Select last or development_loss")
+    if policy["selection"] not in {"last", "development_loss", "generation"}:
+        raise ValueError("Select last, development_loss or generation")
     if policy["failure_policy"] not in {"continue", "stop"}:
         raise ValueError("failure_policy must be continue or stop")
     generation = policy["generation"]
@@ -131,9 +137,10 @@ def resolve_policy(value, *, has_development, provider):
             "exact_match",
             "json_schema",
             "json_fields",
+            "tool_calls",
         }:
             raise ValueError(
-                "Generation probes support classification, exact_match, json_schema or json_fields"
+                "Generation probes support classification, exact_match, json_schema, json_fields or tool_calls"
             )
         if generation["normalization"] not in {"none", "strip", "strip_thinking"}:
             raise ValueError("Unknown output normalization")
@@ -175,6 +182,10 @@ def resolve_policy(value, *, has_development, provider):
         elif fields is not None:
             raise ValueError("fields requires json_fields generation")
         policy["generation"] = generation
+    if policy["selection"] == "generation" and (
+        not generation or generation["kind"] == "classification"
+    ):
+        raise ValueError("Generation selection requires a pass-rate generation probe")
     early = policy["early_stopping"]
     if early is not None:
         if not isinstance(early, dict) or set(early) - {"patience", "min_delta", "warmup_checks"}:
@@ -481,7 +492,7 @@ def _invalid_constant(value):
     raise ValueError("Non-finite JSON constant")
 
 
-def _json_document(value):
+def strict_json(value):
     return json.loads(
         value, object_pairs_hook=_json_object, parse_float=Decimal, parse_constant=_invalid_constant
     )
@@ -501,30 +512,30 @@ def _json_field(document, pointer):
     return document
 
 
-def _json_equal(left, right):
+def json_equal(left, right):
     if type(left) in {int, Decimal} and type(right) in {int, Decimal}:
         return left == right
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(
-            _json_equal(left[key], right[key]) for key in left
+            json_equal(left[key], right[key]) for key in left
         )
     if isinstance(left, list):
         return len(left) == len(right) and all(
-            _json_equal(a, b) for a, b in zip(left, right, strict=True)
+            json_equal(a, b) for a, b in zip(left, right, strict=True)
         )
     return left == right
 
 
 def score_json_fields(prediction, reference, fields):
     try:
-        expected = _json_document(reference)
+        expected = strict_json(reference)
         reference_valid = True
     except (ValueError, RecursionError):
         expected, reference_valid = None, False
     try:
-        actual = _json_document(prediction)
+        actual = strict_json(prediction)
         prediction_valid = True
     except (ValueError, RecursionError):
         actual, prediction_valid = None, False
@@ -540,7 +551,7 @@ def score_json_fields(prediction, reference, fields):
         try:
             if not prediction_valid:
                 raise ValueError("Invalid prediction")
-            passed = _json_equal(_json_field(actual, pointer), target)
+            passed = json_equal(_json_field(actual, pointer), target)
             results[pointer] = {"passed": passed, "reason": "equal" if passed else "different"}
         except (KeyError, IndexError, ValueError, RecursionError):
             results[pointer] = {"passed": False, "reason": "prediction_missing_or_invalid"}

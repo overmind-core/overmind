@@ -54,8 +54,8 @@ type PaletteRoute = { to: string; search?: Record<string, string> };
 
 // Search synonyms per route, so US and UK spellings both find the page.
 const NAV_KEYWORDS: Record<string, string[]> = {
-  "/": [
-    "home",
+  "/": ["home", "experiments", "research"],
+  "/agent": [
     "overmind",
     "capabilities",
     "alias",
@@ -178,7 +178,7 @@ const ACTIONS: ActionDef[] = [
     id: "action:onboarding",
     keywords: ["onboarding", "setup", "first time", "welcome", "complete setup"],
     label: "Get started",
-    to: "/",
+    to: "/agent",
   },
   {
     icon: Icon.capabilityOff,
@@ -192,7 +192,7 @@ const ACTIONS: ActionDef[] = [
     ],
     label: "Delete capability",
     projectScoped: true,
-    to: "/",
+    to: "/agent",
   },
   {
     icon: Icon.model,
@@ -200,7 +200,7 @@ const ACTIONS: ActionDef[] = [
     keywords: ["set live model", "change model", "switch model", "pin model", "make live"],
     label: "Set live model",
     projectScoped: true,
-    to: "/",
+    to: "/agent",
   },
   {
     icon: Icon.delete,

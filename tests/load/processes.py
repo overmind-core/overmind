@@ -32,6 +32,7 @@ class ProcessAPI:
             "OVERMIND_LOAD_MEDIA_ROOT": str(settings.MEDIA_ROOT),
             "SANDBOX_URL": settings.SANDBOX_URL,
             "SANDBOX_TOKEN": settings.SANDBOX_TOKEN,
+            "OVERMIND_TEST_HTTP_PROXY": getattr(settings, "OVERMIND_TEST_HTTP_PROXY", ""),
             "DATASET_QUERY_TIMEOUT_SECONDS": str(settings.DATASET_QUERY_TIMEOUT_SECONDS),
             "DATASET_QUERY_MAX_IN_FLIGHT": str(settings.DATASET_QUERY_MAX_IN_FLIGHT),
             "DATASET_QUERY_PROJECT_CONCURRENCY": str(settings.DATASET_QUERY_PROJECT_CONCURRENCY),
@@ -124,6 +125,7 @@ class ProcessWorker:
             "MEDIA_ROOT": str(settings.MEDIA_ROOT),
             "SANDBOX_URL": settings.SANDBOX_URL,
             "SANDBOX_TOKEN": settings.SANDBOX_TOKEN,
+            "OVERMIND_TEST_HTTP_PROXY": getattr(settings, "OVERMIND_TEST_HTTP_PROXY", ""),
         }
         self.command = [sys.executable, *arguments]
         if sys.platform == "darwin":
@@ -143,7 +145,14 @@ class ProcessWorker:
                 "-v",
                 f"{settings.MEDIA_ROOT}:{settings.MEDIA_ROOT}",
             ]
-            for directory in ("overbae", "tests", "sandbox", "modal_shared"):
+            for directory in (
+                "overbae",
+                "tests",
+                "sandbox",
+                "modal_shared",
+                "workshop_runtime",
+                "training_runtime",
+            ):
                 self.command.extend(["-v", f"{Path.cwd() / directory}:/code/{directory}:ro"])
             overrides = {
                 key: self.env[key]
@@ -154,15 +163,20 @@ class ProcessWorker:
                     "OVERMIND_LOAD_MEDIA_ROOT",
                     "MEDIA_ROOT",
                     "SANDBOX_TOKEN",
+                    "OVERMIND_TEST_HTTP_PROXY",
                 )
             }
             overrides.update(
                 PYTHONPATH="/code",
                 TEST_POSTGRES_HOST="host.docker.internal",
+                TEST_POSTGRES_PORT=str(connection.settings_dict["PORT"]),
                 TEST_REDIS_URL=os.environ["TEST_REDIS_URL"]
                 .replace("localhost", "host.docker.internal")
                 .replace("127.0.0.1", "host.docker.internal"),
                 SANDBOX_URL=settings.SANDBOX_URL.replace("127.0.0.1", "host.docker.internal"),
+                OVERMIND_TEST_HTTP_PROXY=self.env["OVERMIND_TEST_HTTP_PROXY"].replace(
+                    "127.0.0.1", "host.docker.internal"
+                ),
             )
             for key, value in overrides.items():
                 self.command.extend(["-e", f"{key}={value}"])

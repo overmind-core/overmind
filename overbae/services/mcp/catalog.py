@@ -375,3 +375,15 @@ register_monitoring_tools(CATALOG)
 from overbae.services.mcp.tools_workshop_agent import register_workshop_agent_tools  # noqa: E402
 
 register_workshop_agent_tools(CATALOG)
+
+from overbae.services.mcp.tools_context import register_context_tools  # noqa: E402
+
+register_context_tools(CATALOG)
+
+from overbae.services.mcp.tools_training_agent import register_training_agent_tools  # noqa: E402
+
+register_training_agent_tools(CATALOG)
+
+from overbae.services.mcp.tools_research import register_research_tools  # noqa: E402
+
+register_research_tools(CATALOG)

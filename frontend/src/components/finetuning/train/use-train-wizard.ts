@@ -115,6 +115,8 @@ export function useTrainWizard({
   const [seededFor, setSeededFor] = useState("");
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [executionBudget, setExecutionBudget] = useState("25");
+  const [executionHours, setExecutionHours] = useState("24");
 
   const { hasCredits } = useCredits();
 
@@ -641,6 +643,19 @@ export function useTrainWizard({
           groupId,
           hyperparameters: {
             ...buildHyperparameters(fixed),
+            ...(catalog.backend === "modal"
+              ? {
+                  agent_parameters: ["weight_decay", "max_grad_norm"],
+                  execution_limits: {
+                    clip_norm: [0.1, 2],
+                    learning_rate: [0.0000001, 0.01],
+                    max_cost_usd: Number(executionBudget),
+                    max_interventions: 4,
+                    max_reviews: 12,
+                    max_seconds: Math.round(Number(executionHours) * 3600),
+                  },
+                }
+              : {}),
             monitoring: {
               ...monitoring,
               ...(nativeDecision ? { initial: preTrainingBaseline } : {}),
@@ -673,6 +688,9 @@ export function useTrainWizard({
     }
   }, [
     canLaunch,
+    executionBudget,
+    executionHours,
+    catalog.backend,
     monitoring,
     preTrainingBaseline,
     decisionObjective,
@@ -746,6 +764,8 @@ export function useTrainWizard({
     evaluationEnabled,
     evaluationPlan,
     excluded,
+    executionBudget,
+    executionHours,
     hasIncumbent,
     judgeModel,
     launch,
@@ -768,6 +788,8 @@ export function useTrainWizard({
     setEvalDatasetId,
     setEvalSetId,
     setEvaluationEnabled,
+    setExecutionBudget,
+    setExecutionHours,
     setJudgeModel,
     setPreTrainingBaseline,
     setRunName: (value: string) => {

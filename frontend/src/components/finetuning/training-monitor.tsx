@@ -51,6 +51,7 @@ import { PredictionLabels } from "@/components/finetuning/prediction-labels";
 import { RunConfiguration } from "@/components/finetuning/run-configuration";
 import { StageProgress } from "@/components/finetuning/stage-progress";
 import { scrubInfraLeak, userFacingJobError } from "@/components/finetuning/train/model-config";
+import { TrainingAgent } from "@/components/finetuning/training-agent";
 import { getModelProviderInfo } from "@/components/model-provider";
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Alert } from "@/components/ui/alert";
@@ -430,6 +431,7 @@ export function TrainingMonitorPanel({
       )}
 
       {/* Focus mode only: per-experiment configs differ in All mode. */}
+      {focus && job && <TrainingAgent jobId={job.id} terminal={isTerminalStatus(job.status)} />}
       {focus && (
         <RunConfiguration
           datasetNames={

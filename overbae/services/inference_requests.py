@@ -18,8 +18,8 @@ from modal_shared.context_budget import (
 )
 from modal_shared.operational_events import STORE
 from overbae.core.errors import InputValidationError
-from overbae.models import InferenceCall, InferenceRequest, Project
-from overbae.services import operational_progress
+from overbae.models import DeployedModel, InferenceCall, InferenceRequest, Project
+from overbae.services import operational_progress, serving_lease
 from overbae.services.decision_serving import validate_requests
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
 from overbae.services.deployment import modal_environment, poll_operation
@@ -56,12 +56,21 @@ def request_inputs(deployment, payload):
         return {"decisions": validate_requests(payload.get("decisions"))}
     if payload.get("decisions") is not None or not payload.get("messages"):
         raise InputValidationError("Chat models require messages, not decisions.")
+    template = payload.get("chat_template_kwargs")
+    if template is not None and (
+        not isinstance(template, dict)
+        or set(template) != {"enable_thinking"}
+        or type(template["enable_thinking"]) is not bool
+    ):
+        raise InputValidationError("Supply a boolean enable_thinking chat-template option")
     return {
         "messages": payload["messages"],
         "temperature": payload.get("temperature")
         if payload.get("temperature") is not None
         else 1.0,
         "max_tokens": payload.get("max_tokens") or DEFAULT_OUTPUT_TOKENS,
+        **({"chat_template_kwargs": template} if template is not None else {}),
+        **({"research_source": payload["research_source"]} if "research_source" in payload else {}),
     }
 
 
@@ -70,6 +79,7 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
     if existing:
         return existing
     inputs = request_inputs(deployment, payload)
+    lease = serving_lease.require_open(deployment) if source == "research" else None
     if deployment.status != "ready":
         raise InputValidationError("Inference requires a ready deployment.")
     if dedicated is not None and dedicated.status != "online":
@@ -87,8 +97,12 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
         "lora_rank": deployment.lora_rank,
         "adapter_path": deployment.adapter_path,
         "inference_contract": deployment.inference_contract,
+        "deployment_generation": str(deployment.deployment_generation),
+        "checkpoint_hash": deployment.checkpoint_hash,
         "source": source,
     }
+    if lease:
+        payload["serving_allocation"] = lease["allocation"]
     if dedicated is not None:
         payload["dedicated_id"] = str(dedicated.id)
         payload["model_id"] = dedicated.public_model_id
@@ -105,6 +119,18 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
         old = recover_existing(deployment, request_key, payload)
         if old:
             return old
+        if lease:
+            count = (
+                InferenceRequest.objects.filter(
+                    deployment=deployment, payload__serving_allocation=lease["allocation"]
+                )
+                .exclude(error_code="serving_prerequisite_failed")
+                .count()
+            )
+            if count >= lease["max_requests"]:
+                raise InputValidationError(
+                    "The serving allocation has no remaining inference requests"
+                )
         now = timezone.now()
         request = InferenceRequest.objects.create(
             project_id=deployment.project_id,
@@ -113,7 +139,12 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
             request_key=request_key,
             fingerprint=fingerprint,
             payload=payload,
-            deadline=now + timedelta(minutes=50),
+            deadline=min(
+                now + timedelta(minutes=50),
+                timezone.datetime.fromisoformat(serving_lease.policy(deployment)["deadline"]),
+            )
+            if lease
+            else now + timedelta(minutes=50),
             next_poll_at=now,
         )
         observe(request)
@@ -121,19 +152,38 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
         return request
 
 
-async def bounded_call(method, *args, **kwargs):
-    return await asyncio.wait_for(method(*args, **kwargs), timeout=10)
+async def bounded_call(operation, *args, **kwargs):
+    return await asyncio.wait_for(operation(*args, **kwargs), timeout=10)
 
 
-def spawn(request):
+def prepare(request):
+    if request.payload.get("serving_allocation"):
+        fn, kwargs = serving_lease.operation(
+            request.deployment,
+            {
+                key: request.payload[key]
+                for key in (
+                    "messages",
+                    "temperature",
+                    "max_tokens",
+                    "chat_template_kwargs",
+                    "decisions",
+                )
+                if key in request.payload
+            },
+        )
+        return fn, (), kwargs
     function = modal.Function.from_name(
         request.payload.get("serving_app", "overmind-inference"),
         "inference_request",
         environment_name=request.payload["environment"],
     )
-    return async_to_sync(bounded_call)(
-        function.spawn.aio, str(request.pk), request.payload
-    ).object_id
+    return function, (str(request.pk), request.payload), {}
+
+
+def spawn(prepared):
+    function, args, kwargs = prepared
+    return async_to_sync(bounded_call)(function.spawn.aio, *args, **kwargs).object_id
 
 
 def recover(request):
@@ -226,11 +276,41 @@ def advance(request_id):
                     "error_code": "acknowledgement_unknown",
                 }
         elif request.state == "queued":
-            owned.update(state="submitting", updated_at=now)
+            try:
+                prepared = prepare(request)
+            except Exception:
+                changes = {
+                    "state": "failed",
+                    "error_code": "serving_prerequisite_failed",
+                    "completed_at": now,
+                }
+                return
+            with transaction.atomic():
+                current_model = DeployedModel.objects.select_for_update().get(
+                    pk=request.deployment_id
+                )
+                current = InferenceRequest.objects.select_for_update().get(pk=request.pk)
+                if current.claim != claim or current.state != "queued":
+                    return
+                if current.payload.get("serving_allocation"):
+                    try:
+                        lease = serving_lease.require_open(current_model)
+                        if lease["allocation"] != current.payload["serving_allocation"]:
+                            raise InputValidationError(
+                                "The inference allocation has been superseded"
+                            )
+                    except InputValidationError:
+                        changes = {
+                            "state": "failed",
+                            "error_code": "serving_prerequisite_failed",
+                            "completed_at": now,
+                        }
+                        return
+                owned.update(state="submitting", updated_at=now)
             request.is_cold = is_cold_start(request.deployment)
             owned.update(is_cold=request.is_cold)
             try:
-                handle = spawn(request)
+                handle = spawn(prepared)
                 changes = {"remote_id": handle, "state": "running"}
             except Exception:
                 changes = {"state": "submission_unknown", "error_code": "acknowledgement_unknown"}
@@ -246,6 +326,13 @@ def advance(request_id):
         else:
             state, result = poll(request.remote_id)
             if state == "complete":
+                if request.payload.get("serving_allocation"):
+                    try:
+                        result = serving_lease.completion(
+                            result, request.deployment, request.payload.get("decisions")
+                        )
+                    except (ValueError, KeyError, TypeError):
+                        result = {"error_code": "provider_failed"}
                 if not isinstance(result, dict):
                     changes = {
                         "state": "failed",
@@ -320,9 +407,7 @@ def finalize(request_id):
             record_inference_call(
                 request.deployment,
                 request.result.get("usage"),
-                request.result.get("latency_ms")
-                or ((request.completed_at or timezone.now()) - request.created_at).total_seconds()
-                * 1000,
+                request.result.get("latency_ms"),
                 request.is_cold,
                 user=request.user,
                 request_id=request.pk,

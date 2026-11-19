@@ -22,7 +22,14 @@ def processor_fingerprint(assets: Path) -> str:
     shared = Path(__file__).parent
     paths = [
         shared / name
-        for name in ("decisions.py", "decision_encoding.py", "training_data.py", "preparation.py")
+        for name in (
+            "decisions.py",
+            "decision_encoding.py",
+            "training_data.py",
+            "preparation.py",
+            "tool_evaluation.py",
+            "training_monitoring.py",
+        )
     ]
     paths.extend(sorted((shared / "modelfam").rglob("*.py")))
     for path in paths:

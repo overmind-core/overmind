@@ -12,8 +12,11 @@ matching the hosted API worker count. The load generator has its own interpreter
 its client-side JSON work must not occupy the API's Python execution lock. Load
 databases also have separate cache prefixes, including API and worker processes.
 The provider-faked mixed test retains its in-process API so its external network
-fakes remain effective. Reports identify the process topology; latency budgets
-are unchanged.
+fakes remain effective. Its separate Training authoring worker forwards external
+HTTP through the same fake provider server. On macOS, the test image needs the
+`test` dependency group, including `responses` and `respx`, as well as the current
+runtime lock. Both runtime packages are mounted from the checkout. Reports
+identify the process topology; latency budgets are unchanged.
 
 ```sh
 TEST_REDIS_URL=redis://localhost:6379/12 \

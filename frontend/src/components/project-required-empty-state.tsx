@@ -16,7 +16,7 @@ export function NoProjectsEmptyState() {
       action={
         <>
           <Button asChild>
-            <Link to="/">Set up an agent</Link>
+            <Link to="/agent">Set up an agent</Link>
           </Button>
           {featureFlags.datasets && (
             <Button asChild variant="outline">

@@ -7,24 +7,31 @@ import Aws from "@lobehub/icons/es/Aws/components/Mono";
 import Baichuan from "@lobehub/icons/es/Baichuan/components/Mono";
 import Baidu from "@lobehub/icons/es/Baidu/components/Mono";
 import ByteDance from "@lobehub/icons/es/ByteDance/components/Mono";
+import ClaudeColor from "@lobehub/icons/es/Claude/components/Color";
 import Claude from "@lobehub/icons/es/Claude/components/Mono";
+import CloudflareColor from "@lobehub/icons/es/Cloudflare/components/Color";
 import Cohere from "@lobehub/icons/es/Cohere/components/Mono";
 import Cursor from "@lobehub/icons/es/Cursor/components/Mono";
+import DeepSeekColor from "@lobehub/icons/es/DeepSeek/components/Color";
 import DeepSeek from "@lobehub/icons/es/DeepSeek/components/Mono";
+import GeminiColor from "@lobehub/icons/es/Gemini/components/Color";
 import Gemini from "@lobehub/icons/es/Gemini/components/Mono";
 import Inception from "@lobehub/icons/es/Inception/components/Mono";
 import Inflection from "@lobehub/icons/es/Inflection/components/Mono";
 import Kimi from "@lobehub/icons/es/Kimi/components/Mono";
 import Liquid from "@lobehub/icons/es/Liquid/components/Mono";
+import MetaColor from "@lobehub/icons/es/Meta/components/Color";
 import Meta from "@lobehub/icons/es/Meta/components/Mono";
 import Microsoft from "@lobehub/icons/es/Microsoft/components/Mono";
 import Minimax from "@lobehub/icons/es/Minimax/components/Mono";
+import MistralColor from "@lobehub/icons/es/Mistral/components/Color";
 import Mistral from "@lobehub/icons/es/Mistral/components/Mono";
 import NousResearch from "@lobehub/icons/es/NousResearch/components/Mono";
 import Nvidia from "@lobehub/icons/es/Nvidia/components/Mono";
 import OpenAI from "@lobehub/icons/es/OpenAI/components/Mono";
 import OpenRouter from "@lobehub/icons/es/OpenRouter/components/Mono";
 import Perplexity from "@lobehub/icons/es/Perplexity/components/Mono";
+import QwenColor from "@lobehub/icons/es/Qwen/components/Color";
 import Qwen from "@lobehub/icons/es/Qwen/components/Mono";
 import Stepfun from "@lobehub/icons/es/Stepfun/components/Mono";
 import Tencent from "@lobehub/icons/es/Tencent/components/Mono";
@@ -73,6 +80,7 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   baidu: Baidu,
   bytedance: ByteDance,
   claude: Claude,
+  cloudflare: CloudflareColor,
   cohere: Cohere,
   cursor: Cursor,
   deepseek: DeepSeek,
@@ -104,12 +112,24 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
 export const getProviderIcon = (id: ProviderId): ProviderIcon | undefined =>
   id === "unknown" ? undefined : PROVIDER_ICONS[id];
 
+const COLOR_ICONS: Record<string, ProviderIcon> = {
+  claude: ClaudeColor,
+  cloudflare: CloudflareColor,
+  deepseek: DeepSeekColor,
+  google: GeminiColor,
+  meta: MetaColor,
+  mistral: MistralColor,
+  qwen: QwenColor,
+};
+
 type ModelProviderChipProps = {
+  color?: boolean;
   model: string;
   className?: string;
   children?: React.ReactNode;
   showModelId?: boolean;
   showProvider?: boolean;
+  showProviderName?: boolean;
   compact?: boolean;
 };
 
@@ -117,12 +137,17 @@ export function ProviderLogo({
   Icon,
   providerLabel,
   providerSlug,
+  color = false,
 }: {
+  color?: boolean;
   Icon?: ProviderIcon;
   providerLabel: string;
   providerSlug?: string;
 }) {
   const [remoteFailed, setRemoteFailed] = useState(false);
+
+  const ColorIcon = color && providerSlug ? COLOR_ICONS[providerSlug] : undefined;
+  if (ColorIcon) return <ColorIcon className="size-3.5" size={14} />;
 
   if (Icon) {
     return <Icon className="size-3.5" size={14} />;
@@ -161,11 +186,13 @@ export function ProviderLogo({
 }
 
 export function ModelProviderChip({
+  color = false,
   model,
   className,
   children,
   showModelId = true,
   showProvider = true,
+  showProviderName = true,
   compact = false,
 }: ModelProviderChipProps) {
   const info = getModelProviderInfo(model);
@@ -184,11 +211,12 @@ export function ModelProviderChip({
       {showProvider ? (
         <>
           <ProviderLogo
+            color={color}
             Icon={Icon}
             providerLabel={info.providerLabel}
             providerSlug={info.providerSlug}
           />
-          <span className="shrink-0">{info.providerLabel}</span>
+          {showProviderName && <span className="shrink-0">{info.providerLabel}</span>}
         </>
       ) : (
         <SystemIcon.model className="size-3.5 shrink-0" />

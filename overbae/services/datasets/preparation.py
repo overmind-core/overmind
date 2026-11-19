@@ -10,7 +10,7 @@ from overbae.models import (
 from overbae.services.datasets.lifecycle import DatasetError
 
 
-def describe(dataset, *, cell=None):
+def describe(dataset, *, cell=None, include_siblings=True):
     selected = cell or dataset.active_cell
     nodes, edges, visited_plans, visited_runs = {}, {}, set(), set()
 
@@ -51,7 +51,8 @@ def describe(dataset, *, cell=None):
                 "target": identity,
                 "label": member.role,
             }
-            add_members(member.plan)
+            if include_siblings:
+                add_members(member.plan)
             return
         derivation = (
             DataExploration.objects.filter(
@@ -136,7 +137,7 @@ def describe(dataset, *, cell=None):
                     "target": identity,
                     "label": step.get("condition", ""),
                 }
-        if current.pk == run.output_id and run.pk not in visited_runs:
+        if include_siblings and current.pk == run.output_id and run.pk not in visited_runs:
             visited_runs.add(run.pk)
             fingerprints = {
                 entry["output_cell"]: entry["output_fingerprint"]
@@ -164,7 +165,7 @@ def describe(dataset, *, cell=None):
 
     if selected:
         visit(selected)
-        if not visited_plans:
+        if include_siblings and not visited_plans:
             plan = (
                 DataPartitionPlan.objects.filter(
                     project_id=dataset.project_id,

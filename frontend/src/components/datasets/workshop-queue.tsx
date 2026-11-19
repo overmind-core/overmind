@@ -42,7 +42,14 @@ export function WorkshopQueue({
   messages: WorkshopMessage[];
   taskId: string;
   disabled: boolean;
-  change: ReturnType<typeof useWorkshopQueue>;
+  change: {
+    isPending: boolean;
+    error: unknown;
+    mutate: (
+      input: Omit<WorkshopMessageControlRequest, "requestKey">,
+      options?: { onSuccess?: () => void }
+    ) => void;
+  };
 }) {
   const guard = useGuestGate();
   const aui = useAui();
@@ -263,7 +270,7 @@ export function WorkshopQueue({
           }}
         </ComposerPrimitive.Queue>
       }
-      {change.error && (
+      {!!change.error && (
         <Alert className="m-2 w-auto">
           {errorMessage(change.error, "Could not update the queued message.")}
         </Alert>

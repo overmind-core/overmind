@@ -359,6 +359,7 @@ class TaskType(StrEnum):
     EVAL_RECOMMENDATION = "eval_recommendation"
     EVAL_EXPLANATION = "eval_explanation"
     WORKSHOP_AGENT = "workshop_agent"
+    TRAINING_AGENT = "training_agent"
     DEFAULT = "default"
 
 
@@ -369,6 +370,7 @@ TASK_ROLES: dict[TaskType, Role] = {
     TaskType.EVAL_EXPLANATION: Role.EXPLAIN,
     TaskType.DEFAULT: Role.FAST,
     TaskType.WORKSHOP_AGENT: Role.AGENT,
+    TaskType.TRAINING_AGENT: Role.AGENT,
 }
 
 
@@ -378,9 +380,10 @@ def model_chain(task: TaskType | str) -> list[str]:
 
 
 def resolve_model(task: TaskType) -> str:
-    if not openrouter_configured():
+    provider = completion_provider()
+    if not provider.configured():
         raise RuntimeError(
-            f"No LLM API key configured for task '{task.value}'. Set OPENROUTER_API_KEY."
+            f"No LLM API key configured for task '{task.value}'. Set {provider.key_env}."
         )
     return model_chain(task)[0]
 
@@ -468,3 +471,10 @@ PROVIDERS: dict[str, Provider] = {
 
 def openrouter_configured() -> bool:
     return PROVIDERS["openrouter"].configured()
+
+
+def completion_provider() -> Provider:
+    name = os.environ.get("LLM_PROVIDER", "openrouter")
+    if name not in {"openai", "openrouter"}:
+        raise ValueError("LLM_PROVIDER must be openai or openrouter")
+    return PROVIDERS[name]

@@ -151,7 +151,7 @@ class DaytonaAPI:
                 body = {"exitCode": 0, "result": ""}
             elif command == "/opt/overmind-runtime/venv/bin/python -m workshop_runtime.environment":
                 body = {"exitCode": 0, "result": json.dumps(self.runtime)}
-            elif "-m workshop_runtime.session" in command and command.endswith(" ensure"):
+            elif "-m agent_runtime.session" in command and command.endswith(" ensure"):
                 body = {
                     "exitCode": 0,
                     "result": json.dumps(
@@ -163,7 +163,7 @@ class DaytonaAPI:
                         }
                     ),
                 }
-            elif "-m workshop_runtime.session" in command and " request --payload " in command:
+            elif "-m agent_runtime.session" in command and " request --payload " in command:
                 payload = json.loads(base64.b64decode(shlex.split(command)[-1]))
                 self.session_requests.append(payload)
                 if payload["operation"] != "status":
@@ -171,7 +171,7 @@ class DaytonaAPI:
                         "Recovery must inspect the retained execution, not resubmit code"
                     )
                 body = {"exitCode": 0, "result": json.dumps(self.executions[payload["execution"]])}
-            elif "-m workshop_runtime.mailbox" in command:
+            elif "-m agent_runtime.mailbox" in command:
                 payload = json.loads(base64.b64decode(shlex.split(command)[-1]))
                 self.agent_requests.append(payload)
                 body = {"exitCode": 0, "result": json.dumps({"alive": True, "pending": []})}

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 def remote(sandbox, task, operation, **arguments):
     script = Path(cache_files.__file__).read_text()
     script += (
-        "\nimport sys\nfrom workshop_runtime import mailbox, session\n"
+        "\nimport sys\nfrom agent_runtime import mailbox, session\n"
         "r=json.loads(sys.argv[1]); print(json.dumps(dispatch(r.pop('root'), r, "
         "inspect_agent=mailbox.inspect, request_kernel=session.request)))"
     )

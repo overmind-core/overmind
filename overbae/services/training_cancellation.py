@@ -5,7 +5,7 @@ from django.utils import timezone
 
 from overbae.celery import app as celery_app
 from overbae.models import FinetuningJob, FinetuningJobEvent
-from overbae.services import training_monitoring
+from overbae.services import training_execution, training_monitoring
 from overbae.services.activity import asset, record, update_task
 from overbae.services.finetuning_eval import cancel_related_evals
 from overbae.services.finetuning_runner import get_runner
@@ -17,6 +17,28 @@ def cancel(job):
     with transaction.atomic():
         current = FinetuningJob.objects.select_for_update().get(pk=job.pk)
         if current.is_terminal:
+            job.refresh_from_db()
+            return job
+        execution = (
+            current.executions.exclude(state__in=["succeeded", "failed", "stopped"])
+            .order_by("-generation")
+            .first()
+        )
+        if execution:
+            training_execution.request_control(
+                execution,
+                request_key="user-stop",
+                expected_revision=execution.revision,
+                operation="stop",
+                arguments={},
+                origin="user",
+                reason="Stop requested by user",
+            )
+            current.agent_runs.filter(state="queued").update(
+                state="cancelled", completed_at=timezone.now()
+            )
+            current.progress = {**current.progress, "phase": "stopping"}
+            current.save(update_fields=["progress", "updated_at"])
             job.refresh_from_db()
             return job
         FinetuningJob.objects.filter(pk=job.pk).update(

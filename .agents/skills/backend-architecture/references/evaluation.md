@@ -6,6 +6,7 @@ An `EvalRun` scores one target (`mode` `recorded`, `generate` or `provided`) ove
 
 - `innermind/runs.py` owns the lifecycle (create, launch, generate, score, aggregate, finish, cancel, relaunch, reap). `generation.py` and `replay.py` produce outputs. A `provided` run cannot relaunch.
 - `dataset.DatasetRowProcessor` scores rows with the live span evaluators and appends `EvalScore(source_type=dataset_row)`.
+- Supplied predictions bind the exact cell, dataset and project. Posting identical finite JSON outputs and trace identities is idempotent across PostgreSQL numeric normalization; changed predictions or additions after startup conflict. Missing selected predictions remain degraded rows in the denominator. Aggregate trust requires complete scored-row coverage without row or scorer errors. Scoring persists after the gather; durable per-row scorer resume is not implemented.
 - A row stands for the capability's answer: it takes every frozen row whose `span_type` is blank or `llm_call`, whatever its `span_name`. `tool_call`, `retrieval` and `workflow` rows stay live-only.
 - An optimiser experiment reuses its first run's matrix for later candidates; a training job does the same for its evaluations.
 - `comparison.compare` pairs the latest score per row that both runs scored into wins, losses and ties (`EPSILON` 0.005), and labels per-metric and overall means improved, regressed or unchanged; added and removed mark a metric present in only one run. It also reports trust.
@@ -29,3 +30,7 @@ Training has four persisted choices: `eval_model_before` and `eval_model_after` 
 - Training jobs and eval sets may have no capability. Unassigned eval sets are project-scoped and cannot be activated.
 
 API modules: `api/eval_views.py`, `api/signal_views.py`.
+
+Native Research uses `benchmark.catalog` to discover Modal foundation candidates supported by the evaluation runtime, ordered by parameter count. Chat generation evaluates catalogue foundations directly or verified published chat checkpoints with the same frozen input/reference separation. Foundation preparation retains the weight-download call ID and immutable base manifest; prediction verifies that identity and uses the base tokenizer. A checkpoint remains mandatory for trained candidates. ROUGE measures lexical overlap, not task correctness.
+
+Research controllers and independent evaluators can inspect benchmarks owned by their exact child flows. This grants observation only, not stop or mutation authority. Inspection returns per-participant metrics, coverage, prediction hashes and compact costs; `detail=true` returns full retained evidence and rate cards. Native flow scores retain a per-participant report collection; Compare uses `/report/metrics/<metric>/mean` for generation benchmarks. Reuse verifies completed native evaluation identity and fingerprints; routine provider-stage changes do not wake a waiting research agent.

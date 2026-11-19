@@ -35,6 +35,7 @@ import { useOptimizerExperimentsQuery } from "@/hooks/use-optimizer";
 import { useOnboardingStatus } from "@/hooks/use-query";
 import { useUnseenSignalCountQuery } from "@/hooks/use-signals";
 import { featureFlags } from "@/lib/feature-flags";
+import { isGuestAllowedPath } from "@/lib/guest";
 import { PUBLIC_PRICING_URL } from "@/lib/marketing";
 import { isMac } from "@/lib/platform";
 import { buildRunningJobs, type RunningJobKind } from "@/lib/running-jobs";
@@ -67,7 +68,8 @@ const isGroup = (entry: NavEntry): entry is NavGroup => "items" in entry;
 const flagOn = (flag: Flag | null): boolean => flag === null || featureFlags[flag];
 
 const platformNavTree: NavEntry[] = [
-  { flag: null, icon: Icon.agent, label: "Agent", to: "/" },
+  { flag: null, icon: Icon.home, label: "Home", to: "/" },
+  { flag: null, icon: Icon.agent, label: "Agent", to: "/agent" },
   { flag: null, icon: Icon.observability, label: "Observability", to: "/observability" },
   { flag: "datasets", icon: Icon.dataset, label: "Datasets", to: "/datasets" },
   {
@@ -117,7 +119,10 @@ const externalLinks = [
 ];
 
 const isLeafActive = (pathname: string, to: string): boolean =>
-  pathname === to || (to !== "/" && pathname.startsWith(to));
+  pathname === to ||
+  (to !== "/" && pathname.startsWith(to)) ||
+  (to === "/agent" && pathname.startsWith("/capabilities")) ||
+  (to === "/" && pathname.startsWith("/experiments"));
 
 const JOB_KIND_ROUTE: Record<RunningJobKind, string> = {
   eval: "/evaluations",
@@ -191,7 +196,7 @@ function NavLink({
 }) {
   const { icon: Icon, label, to } = leaf;
   const guard = useGuestGate();
-  const handleClick = to === "/" ? undefined : guard();
+  const handleClick = isGuestAllowedPath(to) ? undefined : guard();
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={isLeafActive(pathname, to)} tooltip={label}>
@@ -262,7 +267,7 @@ function NavGroupItem({
                 >
                   <SidebarMenuSubButton asChild isActive={active}>
                     <Link
-                      onClick={item.to === "/" ? undefined : guard()}
+                      onClick={isGuestAllowedPath(item.to) ? undefined : guard()}
                       search={(e) => ({ projectId: e.projectId })}
                       to={item.to}
                     >

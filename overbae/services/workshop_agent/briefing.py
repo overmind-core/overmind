@@ -5,9 +5,9 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from agent_runtime.observations import compact
 from overbae.services.datasets import paths, rows, store
 from workshop_runtime.data import replay_inputs
-from workshop_runtime.observations import compact
 
 
 def digest(value):

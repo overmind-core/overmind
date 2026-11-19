@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import DataPartitionMember, DataPartitionPlan, Dataset, Project
+from overbae.services import research_wakes
 from overbae.services.datasets import land, partition_assignment, paths, rows, store, use
 from overbae.services.datasets.examples import native_decision, prepare_native_record
 from overbae.services.datasets.partition import preserve_lineage
@@ -71,7 +72,7 @@ def build(plan_id, *, assignment_file=None):
             .select_related("source_cell__dataset", "project")
             .get(pk=plan_id)
         )
-        if plan.state == "completed" or (
+        if plan.state in {"completed", "cancelled"} or (
             plan.state == "running" and plan.updated_at > timezone.now() - timedelta(seconds=1260)
         ):
             return
@@ -79,6 +80,8 @@ def build(plan_id, *, assignment_file=None):
         plan.save()
 
     def progress(stage, completed, total, **extra):
+        if not DataPartitionPlan.objects.filter(pk=plan.pk, state="running").exists():
+            raise InputValidationError("Partition construction was stopped")
         value = {
             "stage": stage,
             "completed": completed,
@@ -149,6 +152,9 @@ def build(plan_id, *, assignment_file=None):
                     rows.verify(existing.cell)
                     continue
                 with transaction.atomic():
+                    current = DataPartitionPlan.objects.select_for_update().get(pk=plan.pk)
+                    if current.state != "running":
+                        raise InputValidationError("Partition construction was stopped")
                     dataset_id = uuid.uuid5(plan.pk, role)
                     dataset, _ = Dataset.objects.get_or_create(
                         pk=dataset_id,
@@ -187,13 +193,25 @@ def build(plan_id, *, assignment_file=None):
                 "total": plan.source_cell.rows,
                 "updated_at": timezone.now().isoformat(),
             }
-        DataPartitionPlan.objects.filter(pk=plan.pk).update(
+        DataPartitionPlan.objects.filter(pk=plan.pk, state="running").update(
             state="completed", report=report, error="", updated_at=timezone.now()
         )
     except Exception as exc:
-        DataPartitionPlan.objects.filter(pk=plan.pk).update(
+        DataPartitionPlan.objects.filter(pk=plan.pk).exclude(state="cancelled").update(
             state="failed", error=str(exc)[:1000], updated_at=timezone.now()
         )
+
+    finally:
+        research_wakes.native_request(plan.request_key)
+
+
+@transaction.atomic
+def cancel(plan):
+    current = DataPartitionPlan.objects.select_for_update().get(pk=plan.pk)
+    if current.state in {"queued", "running"}:
+        current.state = "cancelled"
+        current.save(update_fields=["state", "updated_at"])
+    return current
 
 
 def describe(plan):

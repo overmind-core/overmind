@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { type Cell, type WorkshopMessage, WorkshopMessageToJSON } from "@/openapi";
 import { WorkshopAgent } from "./workshop-agent";
+import { WorkshopConversation } from "./workshop-conversation";
 
 const calls = vi.hoisted(() => ({
   control: vi.fn(),
@@ -52,6 +53,7 @@ beforeEach(() => {
     }
   );
   HTMLElement.prototype.scrollTo = vi.fn();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
     measureText: (text: string) => ({ width: text.length * 7 }),
   })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
@@ -172,7 +174,7 @@ it("retains keyboard drafts and allows follow-ups while the task runs", async ()
   expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
 });
 
-it("shows live activity before prose arrives and keeps current tool steps visible", async () => {
+it("shows live activity before prose and collapses settled tools during an active run", async () => {
   setup();
   await screen.findByText("Checking missing values");
   fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
@@ -191,10 +193,87 @@ it("shows live activity before prose arrives and keeps current tool steps visibl
     text: "Inspecting column types",
   });
   await waitFor(() =>
-    expect(
-      screen.getByRole("button", { name: "1 tool call Done" }).getAttribute("aria-expanded")
-    ).toBe("true")
+    expect(screen.getByRole("button", { name: /Ran 1 tool/ }).getAttribute("aria-expanded")).toBe(
+      "false"
+    )
   );
+  fireEvent.click(screen.getByRole("button", { name: /Ran 1 tool/ }));
+  expect(screen.getByRole("button", { name: /Inspecting column types.*Finished/ })).toBeTruthy();
+});
+
+it("collapses terminal failure history while retaining accessible diagnostics", () => {
+  const props = {
+    cells: [],
+    messages: [
+      {
+        error: "The retained checkpoint could not be loaded",
+        id: "task:check",
+        role: "activity" as const,
+        status: "failed",
+        text: "Verify checkpoint",
+      },
+    ],
+    onCell: vi.fn(),
+    onSelect: vi.fn(),
+    onSend: vi.fn(),
+  };
+  const view = render(
+    <TooltipProvider>
+      <WorkshopConversation {...props} activeTaskId="task" />
+    </TooltipProvider>
+  );
+  const group = screen.getByRole("button", { name: /Ran 1 tool.*failed/ });
+  expect(group.getAttribute("aria-expanded")).toBe("true");
+  view.rerender(
+    <TooltipProvider>
+      <WorkshopConversation {...props} />
+    </TooltipProvider>
+  );
+  expect(group.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(group);
+  expect(screen.getByRole("button", { name: /Verify checkpoint.*Failed/ })).toBeTruthy();
+  view.rerender(
+    <TooltipProvider>
+      <WorkshopConversation {...props} />
+    </TooltipProvider>
+  );
+  expect(group.getAttribute("aria-expanded")).toBe("true");
+});
+
+it.each([
+  "activity",
+  "assistant",
+] as const)("collapses an earlier failure after the next %s result", (role) => {
+  render(
+    <TooltipProvider>
+      <WorkshopConversation
+        activeTaskId="task"
+        cells={[]}
+        messages={[
+          {
+            error: "Invalid field",
+            id: "task:failed",
+            role: "activity",
+            status: "failed",
+            text: "Prepare data",
+          },
+          {
+            id: "task:recovered",
+            role,
+            status: "completed",
+            text: "The corrected data is ready.",
+          },
+        ]}
+        onCell={vi.fn()}
+        onSelect={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </TooltipProvider>
+  );
+  expect(
+    screen.getByRole("button", { name: /Ran \d tools?.*failed/ }).getAttribute("aria-expanded")
+  ).toBe("false");
+  if (role === "assistant") expect(screen.getByText("The corrected data is ready.")).toBeTruthy();
 });
 
 it("resizes within its bounds and retains the chosen width when the panel is reopened", async () => {
@@ -241,14 +320,16 @@ it("updates streamed Markdown in place and focuses exact output cells", async ()
     status: "completed",
     text: "Verify dates",
   });
-  const tools = await screen.findByRole("button", { name: /1 tool call.*Done/ });
+  const tools = await screen.findByRole("button", { name: /Ran 1 tool/ });
   if (tools.getAttribute("aria-expanded") !== "true") fireEvent.click(tools);
   fireEvent.click(screen.getByText("Verify dates"));
   expect(
-    (await screen.findByText("assert rows == 3"))
-      .closest('[data-slot="tool-fallback-content"]')
-      ?.getAttribute("data-state")
-  ).toBe("open");
+    (
+      await screen.findByText(
+        (_, element) => element?.tagName === "CODE" && element.textContent === "assert rows == 3"
+      )
+    ).closest("pre")
+  ).not.toBeNull();
   publish({
     cells: [{ dataset: "dataset", id: "cell", name: "Clean dates", rows: 3 }],
     id: "output",
@@ -283,21 +364,29 @@ it("groups consecutive tool calls, keeps their details, and separates later turn
     text: "Check source identities",
     tool: "execute_python",
   });
-  const steps = await screen.findByRole("button", { name: /2 tool calls.*Running/ });
+  const steps = await screen.findByRole("button", { name: /Running tools.*2 done/ });
   expect(steps.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByText("Inspect columns").closest("button")).toBeNull();
+  expect(
+    (screen.getByText("Inspect columns").closest("button") as HTMLButtonElement).disabled
+  ).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Show Clean dates cell" }));
   expect(select).toHaveBeenCalledWith("cell");
   fireEvent.click(screen.getByText("Check source identities"));
-  expect(screen.getByText("execute_python")).toBeTruthy();
   expect(screen.getAllByText("Check source identities")).toHaveLength(1);
-  expect(screen.getByText("assert unique_ids").closest("pre")).toBeTruthy();
   expect(
     screen
-      .getByText("assert unique_ids")
-      .closest('[data-slot="tool-fallback-content"]')
-      ?.getAttribute("data-state")
-  ).toBe("open");
+      .getByText(
+        (_, element) => element?.tagName === "CODE" && element.textContent === "assert unique_ids"
+      )
+      .closest("pre")
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByText(
+        (_, element) => element?.tagName === "CODE" && element.textContent === "assert unique_ids"
+      )
+      .closest('[data-slot="tool-call-detail"]')
+  ).not.toBeNull();
   publish({
     error: "Duplicate source identities",
     id: "verify",
@@ -307,11 +396,11 @@ it("groups consecutive tool calls, keeps their details, and separates later turn
     tool: "execute_python",
   });
   await screen.findByText("Duplicate source identities");
-  expect(screen.getByRole("button", { name: /2 tool calls.*Failed/ })).toBe(steps);
+  expect(screen.getByRole("button", { name: /Ran 2 tools.*failed/ })).toBe(steps);
   fireEvent.click(steps);
   publish({ id: "user", role: "user", status: "delivered", text: "Explain the duplicates" });
   publish({ id: "explain", role: "activity", status: "running", text: "Inspect duplicates" });
-  expect(await screen.findByRole("button", { name: /1 tool call.*Running/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /Running tools.*1 done/ })).toBeTruthy();
   expect(steps.getAttribute("aria-expanded")).toBe("false");
 });
 
@@ -639,9 +728,10 @@ it("updates one visible tool row from streamed preparation through execution", a
     text: "Inspecting missing values",
     tool: "python",
   });
-  const group = await screen.findByRole("button", { name: "1 tool call Preparing" });
+  const group = await screen.findByRole("button", { name: /Running tools/ });
   expect(group.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getAllByText("python").some((item) => item.closest("button"))).toBe(true);
+  const row = screen.getByRole("button", { name: /Inspecting missing values/ });
+  expect(row.getAttribute("aria-expanded")).toBe("false");
   publish({
     code: "print(df.isna().sum())",
     id: "action:0",
@@ -650,7 +740,7 @@ it("updates one visible tool row from streamed preparation through execution", a
     text: "Inspecting missing values",
     tool: "python",
   });
-  await screen.findByRole("button", { name: "1 tool call Running" });
+  await screen.findByRole("button", { name: /Running tools/ });
   publish({
     code: "print(df.isna().sum())",
     id: "action:0",
@@ -659,8 +749,10 @@ it("updates one visible tool row from streamed preparation through execution", a
     text: "Inspecting missing values",
     tool: "python",
   });
-  await screen.findByRole("button", { name: "1 tool call Done" });
+  await screen.findByRole("button", { name: /Ran 1 tool/ });
+  fireEvent.click(group);
   expect(screen.getAllByText("Inspecting missing values")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: /Inspecting missing values/ })).toBeTruthy();
 });
 
 it("stops through the shared runtime without clearing an unsent draft", async () => {
@@ -713,7 +805,7 @@ it("keeps narration, tool activity and the answer in one assistant turn", async 
   const answer = await screen.findByText("The source has three rows.");
   const turn = answer.closest('[aria-label="Overmind response"]') as HTMLElement;
   expect(within(turn).getByText("I will inspect the source.")).toBeTruthy();
-  expect(within(turn).getByRole("button", { name: "1 tool call Done" })).toBeTruthy();
+  expect(within(turn).getByRole("button", { name: /Ran 1 tool/ })).toBeTruthy();
   expect(within(turn).getAllByRole("button", { name: "Copy response" })).toHaveLength(1);
   publish({ id: "followup", role: "user", status: "delivered", text: "Which columns?" });
   publish({ id: "columns", role: "assistant", status: "completed", text: "Name and date." });
@@ -781,4 +873,38 @@ it("accepts a free-text clarification into the composer with Tab and sends the e
       }),
     })
   );
+});
+
+it("quotes a response into the existing draft without dispatching work", async () => {
+  calls.list.mockResolvedValue({ enabled: true, tasks: [{ ...task, state: "completed" }] });
+  setup();
+  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
+  publish({
+    id: "answer",
+    role: "assistant",
+    status: "completed",
+    text: "Age has missing values.",
+  });
+  const input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "Keep my question" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Quote in follow-up" }));
+  expect(input.value).toBe("Keep my question\n\n> Age has missing values.\n\n");
+  expect(calls.send).not.toHaveBeenCalled();
+  expect(calls.queue).not.toHaveBeenCalled();
+});
+
+it("inserts an exact canvas reference without replacing or sending the draft", async () => {
+  const dock = setup();
+  fireEvent.mouseEnter(dock);
+  const input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "Inspect" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reference canvas item" }));
+  await screen.findByRole("option");
+  fireEvent.mouseLeave(dock);
+  expect(screen.getByRole("combobox", { name: "Search canvas items" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("option"));
+  expect(input.value).toContain("Inspect\n\n[");
+  expect(input.value).toContain("](#cell=cell)");
+  expect(calls.send).not.toHaveBeenCalled();
 });

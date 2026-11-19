@@ -110,7 +110,9 @@ def sync_until_live(credential: ConnectorCredential, *, chunks: int = 50) -> Con
 
 
 def prepare_training(job, fake_modal):
-    from overbae.services import training_preparation, training_release
+    from modal_shared.training_control import default_limits
+    from overbae.services import training_agent, training_preparation, training_release
+    from overbae.services.context_graph import fingerprint
 
     if not job.requested_configuration.get("runtime"):
         job.requested_configuration = {
@@ -124,6 +126,31 @@ def prepare_training(job, fake_modal):
     training_preparation.advance(preparation.id)
     preparation.refresh_from_db()
     assert preparation.state == "ready", preparation.error
+    job.refresh_from_db()
+    job.hyperparameters = {"execution_limits": default_limits(), **job.hyperparameters}
+    job.save(update_fields=["hyperparameters"])
+    key = "setup:" + fingerprint(
+        {"configuration": job.requested_configuration, "preparation": str(job.preparation_id)}
+    )
+    episode = training_agent.claim(training_agent.enqueue(job, reason="setup", request_key=key))
+    if episode:
+        training_agent.accept(
+            episode,
+            training_agent.ProgramProposal(
+                rationale="Use the retained training engine with exact prepared inputs",
+                evidence=[f"training_run:{job.pk}"],
+                files=[
+                    training_agent.SourceFile(
+                        path="train.py",
+                        source="from training_runtime.engine import train\ntrain()\n",
+                    )
+                ],
+                entrypoint="train.py",
+                controls=["stop", "checkpoint", "evaluate", "set_learning_rate", "set_clip_norm"],
+                checks=["Frozen input labels and split membership"],
+            ),
+            {},
+        )
     return preparation
 
 

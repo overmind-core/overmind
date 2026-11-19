@@ -1258,3 +1258,151 @@ body:has(
   backdrop-filter: blur(3px);
   mask-image: linear-gradient(to bottom, black, transparent);
 }
+
+/* Registry components share the Console's surfaces, geometry and status tokens. */
+[data-slot="workflow-step"] {
+  border: 0;
+  box-shadow: none;
+}
+[data-slot="workflow-canvas"] {
+  border-radius: 0;
+}
+[data-slot="tool-call-group"],
+[data-slot="tool-call-card"] {
+  padding: 0;
+  background: transparent;
+  border-radius: var(--radius-sm);
+}
+[data-slot="tool-call-trigger"] {
+  height: auto;
+  min-height: 2rem;
+}
+[data-slot="tool-call-trigger"]:disabled {
+  cursor: default;
+}
+[data-slot="tool-call-group-list"] {
+  padding-left: 0.75rem;
+}
+[data-slot="tool-call-group-list"] > li {
+  position: relative;
+  padding-left: 0.75rem;
+}
+[data-slot="tool-call-group-list"] > li::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0.625rem;
+  height: 1rem;
+  content: "";
+  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-bottom-left-radius: 0.5rem;
+}
+[data-slot="tool-call-group-list"] > li:not(:last-child)::after {
+  position: absolute;
+  top: 1rem;
+  bottom: 0;
+  left: 0;
+  content: "";
+  border-left: 1px solid var(--border);
+}
+[data-slot="tool-call-detail"] {
+  padding: 0.5rem 0 0.75rem 1.5rem;
+}
+[data-slot="chat-thread-scroller"] {
+  scrollbar-width: thin;
+}
+[data-slot="chat-thread-jump"] {
+  z-index: 2;
+  background: var(--popover);
+  border: 1px solid var(--border);
+}
+
+/* Shared folder silhouette for experiment stages. */
+.folder-outline {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: visible;
+  pointer-events: none;
+}
+.folder-outline path {
+  fill: var(--folder-surface, var(--accent));
+  stroke: var(--border);
+  stroke-width: 1;
+}
+[data-slot="workflow-step"][data-selected] > .folder-outline path {
+  stroke: var(--ring);
+}
+.folder-card,
+.folder-group {
+  isolation: isolate;
+}
+.folder-card {
+  --folder-surface: color-mix(in srgb, var(--workflow-step-tone) 7%, var(--card));
+  padding: 10px 8px 8px;
+}
+.folder-card-heading {
+  padding: 0 4px 8px;
+}
+.folder-card [data-slot="workflow-step-title"] {
+  max-width: 210px;
+}
+.folder-card [data-slot="workflow-step-status"] {
+  position: absolute;
+  top: 31px;
+  right: 14px;
+}
+.folder-card-heading {
+  min-height: 52px;
+}
+.folder-card [data-slot="workflow-step-body"] {
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.folder-card [data-slot="workflow-step-header"] + div {
+  padding-top: 0;
+}
+.folder-group {
+  --folder-surface: color-mix(in srgb, var(--muted) 55%, transparent);
+  padding-top: 8px;
+}
+.folder-group [data-stage="data"] > div:first-child {
+  margin-bottom: 22px;
+}
+.folder-group [data-stage="data"] > div:first-child > button:last-child {
+  transform: translateY(24px);
+}
+.folder-group [data-stage="data"] > div:first-child > button:first-child {
+  background: transparent;
+  border: 0;
+}
+/* Native cells retain their dimensions; only their placement changes in a deck. */
+.workshop-cell-stack {
+  position: relative;
+  display: grid;
+  isolation: isolate;
+}
+.workshop-cell-stack > [data-cluster-cell] {
+  position: relative;
+  align-self: start;
+  isolation: isolate;
+}
+
+.research-asset-row {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.research-asset-row > :is(a, button) {
+  flex: 1 1 0;
+  border: 0;
+  border-radius: 0;
+}
+.research-asset-row > :is(a, button) + :is(a, button) {
+  border-left: 1px solid var(--border);
+}

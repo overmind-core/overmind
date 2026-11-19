@@ -45,6 +45,7 @@ from overbae.models import (
     Capability,
     Cell,
     ConnectorCredential,
+    ContextSnapshot,
     Conversation,
     DataExploration,
     DataPartitionPlan,
@@ -73,12 +74,23 @@ from overbae.models import (
     SignalEvent,
     SignalSubscription,
     Span,
+    TrainingAgentRun,
+    TrainingControl,
+    TrainingExecution,
     TrainingExperiment,
+    TrainingObservation,
     TrainingPlan,
+    TrainingProgram,
     UserOnboarding,
 )
 from overbae.models.traces import usage_slice
-from overbae.services import native_evaluation, training_plans
+from overbae.services import (
+    context_graph,
+    native_evaluation,
+    training_execution,
+    training_plans,
+    training_release,
+)
 from overbae.services import sync as sync_service
 from overbae.services.activity import asset, record
 from overbae.services.capabilities import identity as capability_identity
@@ -620,6 +632,53 @@ def reset_demo_billing(owner_email: str) -> None:
     ).delete()
 
 
+def seed_training_agent(job):
+    project = job.project
+    context_graph.refresh(project)
+    snapshot = context_graph.capture(
+        project,
+        roots=[f"training_run:{job.pk}"],
+        purpose="training",
+        request_key="demo-training-context",
+    )
+    program = training_execution.retain_program(
+        project,
+        context=snapshot,
+        files={"train.py": "from training_runtime.engine import train\ntrain()\n"},
+        manifest={
+            "entrypoint": "train.py",
+            "runtime": training_release.current(),
+            "objective": "assistant_cross_entropy",
+            "controls": ["stop", "checkpoint", "evaluate"],
+        },
+    )
+    TrainingAgentRun.objects.create(
+        job=job,
+        context=snapshot,
+        request_key="demo-training-authoring",
+        reason="setup",
+        state="completed",
+        input={"synthetic": True},
+        completed_at=job.completed_at,
+        result={
+            "program": str(program.pk),
+            "synthetic": True,
+            "rationale": "Demo program. Native runtime execution and qualification were not performed.",
+            "evidence": [f"training_run:{job.pk}"],
+        },
+    )
+    context_graph.refresh_operational(project)
+
+
+def reset_training_agent_demo(slugs):
+    TrainingObservation.objects.filter(execution__job__project__slug__in=slugs).delete()
+    TrainingControl.objects.filter(execution__job__project__slug__in=slugs).delete()
+    TrainingAgentRun.objects.filter(job__project__slug__in=slugs).delete()
+    TrainingExecution.objects.filter(job__project__slug__in=slugs).delete()
+    TrainingProgram.objects.filter(project__slug__in=slugs).delete()
+    ContextSnapshot.objects.filter(project__slug__in=slugs).delete()
+
+
 class Command(BaseCommand):
     help = "Seed the Support Copilot demo project"
 
@@ -709,6 +768,7 @@ class Command(BaseCommand):
             DataPartitionPlan,
         ):
             model.objects.filter(project__slug__in=slugs).delete()
+        reset_training_agent_demo(slugs)
         FinetuningJob.objects.filter(project__slug__in=slugs).delete()
         OptimizerExperiment.objects.filter(project__slug__in=slugs).delete()
         EvalRun.objects.filter(project__slug__in=slugs).delete()
@@ -4370,6 +4430,7 @@ class Command(BaseCommand):
                 else [],
             )
             stamp(event, days_ago(1, m=30 - index), days_ago(1, m=30 - index))
+        seed_training_agent(ft_triage)
         self.stdout.write("\nSeed complete — Support Copilot.")
         for label, count in [
             ("Capabilities", Capability.objects.filter(project=project).count()),

@@ -10,9 +10,9 @@ from typing import Any
 from asgiref.sync import sync_to_async
 
 from overbae.core.decisions import DecisionError
-from overbae.innermind import generation
-from overbae.innermind.span_processor import EVAL_SCORE_BATCH, SpanProcessor
-from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalScore, Span
+from overbae.innermind import generation, scoring
+from overbae.innermind.span_processor import SpanProcessor
+from overbae.models import EvalMatrix, EvalRun, EvalRunRow, Span
 from overbae.services.datasets import rows as row_store
 
 MAX_CONCURRENT_ROWS = 64
@@ -31,9 +31,15 @@ class DatasetRowProcessor(SpanProcessor):
     span_name = "dataset_row"
 
     def __init__(self, run: EvalRun):
-        super().__init__(run.project_id, run.judge_model)
+        super().__init__(run.project_id, run.judge_model, evaluation_context=run.evaluation_context)
         self.run = run
-        self.capability_id = run.dataset.capability_id if run.dataset_id else None
+        self.capability_id = (
+            run.evaluation_context.get("capability")
+            if run.evaluation_context is not None
+            else run.dataset.capability_id
+            if run.dataset_id
+            else None
+        )
 
     def applies(self, row: EvalMatrix, span: Span) -> bool:
         """A dataset row is the capability's answer, so it takes every answer-level matrix
@@ -65,7 +71,9 @@ class DatasetRowProcessor(SpanProcessor):
 
 
 def scoreable(run: EvalRun) -> list[tuple[row_store.DatasetRow, EvalRunRow]]:
-    run_rows = list(run.rows.filter(error="", degraded=False).exclude(output=None))
+    run_rows = list(
+        run.rows.filter(error="", degraded=False, score_state="pending").exclude(output=None)
+    )
     if not run_rows:
         return []
     dataset_rows = {
@@ -81,34 +89,52 @@ async def score_rows(run: EvalRun) -> int:
     processor = DatasetRowProcessor(run)
     matrix = [EvalMatrix.from_snapshot(data) for data in run.matrix]
     fallback = (
-        run.dataset.capability.description if run.dataset_id and run.dataset.capability_id else ""
+        run.evaluation_context.get("fallback_intent", "")
+        if run.evaluation_context is not None
+        else run.dataset.capability.description
+        if run.dataset_id and run.dataset.capability_id
+        else ""
     )
     slots = asyncio.Semaphore(MAX_CONCURRENT_ROWS)
 
-    async def score(row: row_store.DatasetRow, run_row: EvalRunRow) -> EvalScore | None:
+    async def score(row: row_store.DatasetRow, run_row: EvalRunRow) -> bool:
         span = processor.process(row, run_row)
         for attempt in range(ROW_ATTEMPTS):
             try:
                 async with slots:
+                    await sync_to_async(scoring.heartbeat)(run.pk, run.scoring_task_id)
                     await processor.evaluate(span, matrix, fallback_intent=fallback)
                 break
             except DecisionError as exc:
                 if attempt + 1 == ROW_ATTEMPTS:
-                    await EvalRunRow.objects.filter(pk=run_row.pk).aupdate(
-                        error=f"scoring failed: Jev {exc.reason}"
+                    return await sync_to_async(scoring.settle)(
+                        run.pk,
+                        run.scoring_task_id,
+                        run_row.pk,
+                        error=f"scoring failed: Jev {exc.reason}",
                     )
-                    return None
                 await asyncio.sleep(RETRY_SECONDS * 2**attempt)
-        return EvalScore(
-            project_id=run.project_id,
-            source_type=EvalScore.SourceType.DATASET_ROW,
-            source_id=f"{run.cell_id}:{run_row.row_index}",
-            run=run,
+        return await sync_to_async(scoring.settle)(
+            run.pk,
+            run.scoring_task_id,
+            run_row.pk,
             score=span.eval_attributes["score"],
             metrics=span.eval_attributes["metrics"],
         )
 
-    results = await asyncio.gather(*(score(row, run_row) for row, run_row in pairs))
-    scores = [score for score in results if score is not None]
-    await EvalScore.objects.abulk_create(scores, batch_size=EVAL_SCORE_BATCH)
-    return len(scores)
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(30)
+            await sync_to_async(scoring.heartbeat)(run.pk, run.scoring_task_id)
+
+    work = asyncio.gather(*(score(row, run_row) for row, run_row in pairs))
+    pulse = asyncio.create_task(heartbeat())
+    try:
+        await asyncio.wait([work, pulse], return_when=asyncio.FIRST_COMPLETED)
+        if pulse.done():
+            await pulse
+        return sum(await work)
+    finally:
+        pulse.cancel()
+        work.cancel()
+        await asyncio.gather(pulse, work, return_exceptions=True)

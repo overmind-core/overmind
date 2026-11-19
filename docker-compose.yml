@@ -15,6 +15,7 @@ x-env-common: &env-common
   TMPDIR: /data/tmp
   HOME: /data/tmp
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  LLM_PROVIDER: ${LLM_PROVIDER:-openrouter}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
@@ -55,6 +56,7 @@ x-build-common: &build-common
 services:
   temporal:
     user: "0:0"
+    restart: unless-stopped
     image: temporalio/temporal@sha256:003508da05989e7cf0d583cfce521c4bb2732e733574e3040db8f1284783baa2
     profiles: [workshop-agent]
     command: server start-dev --ip 0.0.0.0 --db-filename /var/lib/temporal/development.db
@@ -63,6 +65,12 @@ services:
       - "127.0.0.1:8233:8233"
     volumes:
       - temporal_data:/var/lib/temporal
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   workshop-agent:
     <<: *build-common
@@ -76,10 +84,14 @@ services:
       <<: *env-common
       TEMPORAL_ADDRESS: temporal:7233
     depends_on:
-      - temporal
-      - postgres
-      - redis
-      - sandbox
+      temporal:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      sandbox:
+        condition: service_healthy
     restart: unless-stopped
 
   postgres:

@@ -11,6 +11,7 @@ FROM ${PYTHON_IMAGE} AS workshop
 COPY docker/workshop/requirements.txt docker/workshop/build.sh /opt/overmind-runtime/
 RUN sh /opt/overmind-runtime/build.sh
 COPY workshop_runtime /opt/overmind-runtime/lib/workshop_runtime/
+COPY agent_runtime /opt/overmind-runtime/lib/agent_runtime/
 COPY modal_shared/__init__.py modal_shared/decisions.py /opt/overmind-runtime/lib/modal_shared/
 COPY overbae/core/errors.py /opt/overmind-runtime/lib/overbae/core/
 COPY overbae/services/datasets/examples.py overbae/services/datasets/partition.py overbae/services/datasets/partition_assignment.py overbae/services/datasets/row_values.py overbae/services/datasets/pipeline_graph.py overbae/services/datasets/package_contract.py /opt/overmind-runtime/lib/overbae/services/datasets/
@@ -43,8 +44,8 @@ COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_SYSTEM_PYTHON=1
 
 COPY pyproject.toml uv.lock README.md ./
-RUN mkdir -p overbae modal_shared sandbox workshop_runtime \
-    && touch overbae/__init__.py modal_shared/__init__.py sandbox/__init__.py workshop_runtime/__init__.py
+RUN mkdir -p overbae modal_shared sandbox workshop_runtime training_runtime agent_runtime \
+    && touch overbae/__init__.py modal_shared/__init__.py sandbox/__init__.py workshop_runtime/__init__.py training_runtime/__init__.py agent_runtime/__init__.py
 
 RUN uv sync --frozen --no-dev --no-editable
 
@@ -91,6 +92,8 @@ COPY overbae ./overbae/
 COPY modal_shared ./modal_shared/
 COPY sandbox ./sandbox/
 COPY workshop_runtime ./workshop_runtime/
+COPY training_runtime ./training_runtime/
+COPY agent_runtime ./agent_runtime/
 COPY docker/workshop ./docker/workshop/
 COPY manage.py ./
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh

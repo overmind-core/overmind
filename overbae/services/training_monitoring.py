@@ -14,12 +14,26 @@ from django.db import transaction
 from django.utils import timezone
 
 from modal_shared.decisions import DECISION_OBJECTIVES
+from modal_shared.training_monitoring import capabilities as provider_capabilities
 from modal_shared.training_monitoring import fingerprint, resolve_policy
 from overbae.models import FinetuningJob, TrainingCheckpoint, TrainingValidationRun
 from overbae.services import operational_progress, training_experience, training_quality
 from overbae.services.training_release import for_job as job_release
 
 TERMINAL = {"completed", "failed", "interrupted", "skipped"}
+
+
+def capabilities(provider, objective):
+    available = provider_capabilities(provider)
+    if objective in DECISION_OBJECTIVES:
+        available["generation_checks"] = []
+    available["selection"] = ["last", "development_loss"] if available["loss_metrics"] else ["last"]
+    if available["generation_checks"]:
+        available["selection"].append("generation")
+    available["measurement"] = (
+        "native_probabilities" if objective in DECISION_OBJECTIVES else "assistant_tokens"
+    )
+    return available
 
 
 @transaction.atomic
@@ -97,12 +111,14 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None):
             value["selection"] = checkpoint["selection"]
     policy = resolve_policy(value, has_development=has_development, provider=provider)
     generation = policy["generation"]
-    if generation and native:
-        raise ValueError("Native decisions use probability metrics, not generation probes")
-    if generation and provider == "baseten":
-        raise ValueError(
-            "Baseten generation evidence collection is not qualified; use loss monitoring or Modal"
-        )
+    if (
+        generation
+        and generation["kind"]
+        not in capabilities(provider, hyperparameters.get("objective"))["generation_checks"]
+    ):
+        if native:
+            raise ValueError("Native decisions use probability metrics, not generation probes")
+        raise ValueError(f"{provider} generation evidence collection is not qualified; use Modal")
     if generation and generation["kind"] == "json_schema":
         schema = generation["schema"]
         try:
@@ -296,7 +312,7 @@ def _pending_evidence(job, payload):
     ]
 
 
-async def _read_evidence(environment, run_id, path):
+async def _read_evidence(environment, run_id, path, *, volume_name="overmind-sft", directory=None):
     if (
         not re.fullmatch(r"[A-Za-z0-9_-]+", run_id)
         or not path
@@ -306,8 +322,11 @@ async def _read_evidence(environment, run_id, path):
         raise ValueError("Invalid monitoring artifact path")
     # Read the sealed artifact once; paged worker calls reread the whole file per page.
     async with asyncio.timeout(30):
-        volume = modal.Volume.from_name("overmind-sft", environment_name=environment)
-        chunks = [chunk async for chunk in volume.read_file.aio(f"/runs/{run_id}/{path}")]
+        volume = modal.Volume.from_name(volume_name, environment_name=environment)
+        chunks = [
+            chunk
+            async for chunk in volume.read_file.aio(f"{directory or f'/runs/{run_id}'}/{path}")
+        ]
     return json.loads(b"".join(chunks))
 
 
@@ -318,8 +337,14 @@ def collect(job, payload):
     release = job_release(job)
     for check in pending:
         artifact = check["artifact"]
+        source = {}
+        run_id = job.remote_job_id.split(":", 1)[0]
+        if job.remote_job_id.startswith("training:"):
+            execution = job.executions.get(generation=check["attempt"])
+            run_id = execution.submission["run_id"]
+            source = {"volume_name": execution.submission["volume"], "directory": "/workspace"}
         saved = async_to_sync(_read_evidence)(
-            release["environment"], job.remote_job_id.split(":", 1)[0], artifact["path"]
+            release["environment"], run_id, artifact["path"], **source
         )
         if saved["sha256"] != artifact["sha256"]:
             raise ValueError("Training evidence changed during collection")

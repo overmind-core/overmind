@@ -1,260 +1,209 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import type { ColumnDef } from "@tanstack/react-table";
 
-import desktopMonitorIcon from "@/assets/desktop-monitor.svg";
 import apiClient from "@/client";
-import { CapabilityBrowser } from "@/components/capability-grid";
-import { CodingAgentIcon } from "@/components/coding-agent-icon";
 import { CreateProjectDialog } from "@/components/create-project";
+import { WorkshopLanding } from "@/components/datasets/workshop-landing";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
-import { QuickstartEmbed } from "@/components/quickstart/quickstart-embed";
-import { RepositorySnapshot } from "@/components/repository-snapshot";
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { ExperimentComposer } from "@/components/research/composer";
+import { DataTable } from "@/components/ui/data-table";
+import { DateTime } from "@/components/ui/datetime";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
-import { PageHeader } from "@/components/ui/page-header";
+import { ListToolbar } from "@/components/ui/list-toolbar";
 import { PageShell } from "@/components/ui/page-shell";
-import { LoadingState } from "@/components/ui/spinner";
-import { useAuthContext } from "@/contexts/auth-context";
-import { useOnboardingMilestones } from "@/hooks/use-activity";
-import { useProjectsList } from "@/hooks/use-projects";
-import { getGuestProjectId } from "@/lib/guest";
-import { errorMessage } from "@/lib/notify";
-import { cn } from "@/lib/utils";
-import type { AgentGraph, CapabilityList } from "@/openapi";
-
-export const Route = createFileRoute("/_auth/")({
-  component: AgentPage,
-});
-
-function AgentHeader({ graph }: { graph?: AgentGraph }) {
-  return (
-    <header className="space-y-3">
-      <PageHeader
-        actions={graph && <RepositorySnapshot graph={graph} />}
-        className="flex-col sm:flex-row sm:flex-wrap [&>div:last-child]:max-w-full [&>div:last-child]:min-w-0"
-        description="Capabilities, prompts, tools and evals."
-        icon={
-          <img
-            alt=""
-            aria-hidden="true"
-            className="size-6 shrink-0 [image-rendering:pixelated] invert"
-            src={desktopMonitorIcon}
-          />
-        }
-        title="Agent"
-      />
-    </header>
-  );
-}
-
-function OnboardingStrip({ projectId }: { projectId: string }) {
-  const storageKey = `onboarding-dismissed:${projectId}`;
-  const [dismissed, setDismissed] = useState(() => {
-    try {
-      return localStorage.getItem(storageKey) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const onboarding = useOnboardingMilestones(projectId, "agent");
-  const steps = onboarding.data ?? [];
-  const completed = steps.filter((step) => step.completedAt).length;
-  const current = steps.find((step) => !step.completedAt);
-  const reporter = current?.actorName ? current : steps.find((step) => step.actorName);
-  if (dismissed || !completed || !current) return null;
-  return (
-    <section
-      aria-label="Onboarding status"
-      className="flex min-h-10 items-center gap-3 border border-border bg-card py-1 pr-1 pl-3 text-xs"
-    >
-      {reporter?.actorKind && reporter.actorName ? (
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-muted-foreground">
-          <CodingAgentIcon kind={reporter.actorKind} />
-          <span className="hidden sm:inline">{reporter.actorName}</span>
-        </span>
-      ) : null}
-      <span className="min-w-0 truncate">Onboarding · {current.label}</span>
-      <span className="ml-auto flex shrink-0 items-center gap-3">
-        <span
-          aria-label="Onboarding progress"
-          aria-valuemax={steps.length}
-          aria-valuemin={0}
-          aria-valuenow={completed}
-          aria-valuetext={`${completed} of ${steps.length} stages complete`}
-          className="hidden w-40 gap-0.5 border border-border bg-background p-0.5 sm:flex"
-          role="progressbar"
-        >
-          {steps.map((step, index) => (
-            <span
-              aria-hidden="true"
-              className={cn("h-2 flex-1", index < completed ? "bg-primary" : "bg-muted")}
-              key={step.kind}
-            />
-          ))}
-        </span>
-        <span className="text-muted-foreground tabular-nums">
-          {completed} of {steps.length}
-        </span>
-        <Button
-          aria-label="Dismiss onboarding progress"
-          onClick={() => {
-            try {
-              localStorage.setItem(storageKey, "1");
-            } catch {}
-            setDismissed(true);
-          }}
-          size="icon-sm"
-          variant="ghost"
-        >
-          <Icon.close />
-        </Button>
-      </span>
-    </section>
-  );
-}
-
-function CapabilitiesSection({
-  graph,
-  isLoading,
-  error,
-  projectId,
-  projectName,
-}: {
-  graph?: AgentGraph;
-  isLoading: boolean;
-  error: Error | null;
-  projectId: string;
-  projectName?: string;
-}) {
-  const capabilities: CapabilityList[] = graph?.capabilities ?? [];
-  if (isLoading) return <LoadingState fullPage label="Loading agent" />;
-  if (error && !graph)
-    return <Alert variant="destructive">Failed to load capabilities: {error.message}</Alert>;
-  if (!capabilities.length)
-    return (
-      <div className="grid min-w-0 flex-1 place-items-center">
-        <QuickstartEmbed projectId={projectId} projectName={projectName} />
-      </div>
-    );
-  return (
-    <div className="min-w-0 space-y-4">
-      <OnboardingStrip projectId={projectId} />
-      <CapabilityBrowser capabilities={capabilities} projectId={projectId} />
-    </div>
-  );
-}
-
-function AgentPage() {
+import { SearchInput } from "@/components/ui/search-input";
+import type { ExperimentList, ExperimentSource } from "@/openapi";
+export const Route = createFileRoute("/_auth/")({ component: HomePage });
+function HomePage() {
+  const { projectId, createProject } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const search = Route.useSearch();
-  const graphQuery = useQuery({
-    enabled: !!search.projectId,
-    queryFn: () => apiClient.agent.agentRetrieve({ project: search.projectId! }),
-    queryKey: ["agent-graph", search.projectId],
-    refetchInterval: 30_000,
-  });
-  const { isGuest } = useAuthContext();
-  const {
-    data: projectsData,
-    isLoading: projectsLoading,
-    error: projectsError,
-  } = useProjectsList({ pollWhileEmpty: true });
-  const projects = projectsData?.projects ?? [];
   const [createOpen, setCreateOpen] = useState(false);
-
-  const { createProject } = search;
-
   useEffect(() => {
-    if (!isGuest || search.projectId) return;
-    const guestProjectId = getGuestProjectId();
-    if (!guestProjectId) return;
-    void navigate({
-      replace: true,
-      search: (prev) => ({ ...prev, projectId: guestProjectId }),
-    });
-  }, [isGuest, navigate, search.projectId]);
-
-  useEffect(() => {
-    if (!createProject) {
-      return;
-    }
+    if (!createProject) return;
     setCreateOpen(true);
-    navigate({
-      replace: true,
-      search: (prev) => ({
-        ...prev,
-        createProject: undefined,
-        message: undefined,
-      }),
-      to: "/",
-    });
+    void navigate({ replace: true, search: (prev) => ({ ...prev, createProject: undefined }) });
   }, [createProject, navigate]);
-
-  const createProjectDialog = (
-    <CreateProjectDialog onOpenChange={setCreateOpen} open={createOpen} />
-  );
-  const header = <AgentHeader graph={graphQuery.data} />;
-
-  if (projectsLoading) {
-    return (
-      <PageShell header={header} variant="scroll">
-        <LoadingState fullPage label="Loading projects" />
-      </PageShell>
-    );
-  }
-
-  if (projectsError && !projectsData) {
-    return (
-      <PageShell header={header} variant="scroll">
-        <Alert variant="destructive">
-          {errorMessage(projectsError, "Couldn't load your projects.")}
-        </Alert>
-      </PageShell>
-    );
-  }
-
-  if (projects.length === 0) {
-    return (
-      <PageShell
-        className="flex min-h-full flex-col gap-6 space-y-0"
-        header={header}
-        variant="scroll"
-      >
-        <div className="grid min-w-0 flex-1 place-items-center">
-          <QuickstartEmbed />
-        </div>
-        {createProjectDialog}
-      </PageShell>
-    );
-  }
-
-  if (!search.projectId) {
-    return (
-      <PageShell header={header} variant="scroll">
-        <ProjectRequiredEmptyState />
-        {createProjectDialog}
-      </PageShell>
-    );
-  }
-
   return (
-    <PageShell
-      className="flex min-h-full flex-col gap-6 space-y-0"
-      header={header}
-      variant="scroll"
-    >
-      <CapabilitiesSection
-        error={graphQuery.error}
-        graph={graphQuery.data}
-        isLoading={graphQuery.isLoading}
-        key={search.projectId}
-        projectId={search.projectId}
-        projectName={projects.find((project) => project.id === search.projectId)?.name}
+    <>
+      {projectId ? (
+        <ResearchHome key={projectId} projectId={projectId} />
+      ) : (
+        <PageShell header={null} variant="full">
+          <ProjectRequiredEmptyState />
+        </PageShell>
+      )}
+      <CreateProjectDialog onOpenChange={setCreateOpen} open={createOpen} />
+    </>
+  );
+}
+
+const columns: ColumnDef<ExperimentList>[] = [
+  {
+    accessorKey: "name",
+    cell: ({ row }) => (
+      <span className="truncate font-mono text-sm text-foreground" title={row.original.name}>
+        {row.original.name}
+      </span>
+    ),
+    header: "Name",
+    minSize: 160,
+    size: 320,
+  },
+  {
+    accessorKey: "state",
+    cell: ({ row }) => (
+      <span className="text-sm text-muted-foreground">
+        {row.original.state === "draft" ? "Draft" : row.original.state.replaceAll("_", " ")}
+      </span>
+    ),
+    header: "Status",
+    minSize: 120,
+    size: 120,
+  },
+  {
+    accessorKey: "version",
+    cell: ({ row }) => (
+      <span className="text-sm text-muted-foreground">{row.original.version}</span>
+    ),
+    header: "Version",
+    minSize: 100,
+    size: 100,
+  },
+  {
+    accessorKey: "updatedAt",
+    cell: ({ row }) => (
+      <DateTime
+        className="whitespace-nowrap text-sm text-muted-foreground"
+        value={row.original.updatedAt}
       />
-      {createProjectDialog}
-    </PageShell>
+    ),
+    header: "Updated",
+    minSize: 110,
+    size: 110,
+  },
+];
+export function ResearchHome({ projectId }: { projectId: string }) {
+  const navigate = Route.useNavigate();
+  const client = useQueryClient();
+  const [expanded, setExpanded] = useState(false);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const request = useRef({ identity: "", key: "" });
+  const inventory = useQuery({
+    queryFn: () =>
+      apiClient.researchExperiments.researchExperimentsList({
+        page,
+        pageSize,
+        project: projectId,
+        search,
+      }),
+    queryKey: ["research-experiments", projectId, search, page, pageSize],
+    refetchInterval: 10000,
+  });
+  const submit = useMutation({
+    mutationFn: async ({
+      objective,
+      sources,
+    }: {
+      objective: string;
+      sources: ExperimentSource[];
+    }) => {
+      const identity = JSON.stringify([objective, sources.map((s) => s.id)]);
+      if (identity !== request.current.identity)
+        request.current = { identity, key: crypto.randomUUID() };
+      return apiClient.researchExperiments.researchExperimentsCreate({
+        experimentCreateRequest: {
+          cells: sources.map((s) => s.id),
+          name: objective.split("\n")[0].slice(0, 120),
+          objective,
+          project: projectId,
+          requestKey: request.current.key,
+        },
+      });
+    },
+    onSuccess: (saved) => {
+      void client.invalidateQueries({ queryKey: ["research-experiments", projectId] });
+      void navigate({
+        params: { experimentId: saved.id },
+        search: { projectId },
+        to: "/experiments/$experimentId",
+        viewTransition: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      });
+    },
+  });
+  return (
+    <WorkshopLanding
+      collection="Experiments"
+      composer={
+        <ExperimentComposer
+          onSubmit={(objective, sources) =>
+            submit.mutateAsync({ objective, sources }).then(() => {})
+          }
+          projectId={projectId}
+        />
+      }
+      count={inventory.data?.count}
+      focused={expanded}
+      icon={Icon.gitBranch}
+      label="Research engineer"
+      onFocusChange={setExpanded}
+      title="Ready to explore"
+      toolbar={
+        <ListToolbar
+          hasActiveFilters={!!search}
+          onClearFilters={() => {
+            setSearch("");
+            setPage(1);
+          }}
+          search={
+            <SearchInput
+              className="min-w-[200px] flex-1"
+              label="Search experiments"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              onClear={() => {
+                setSearch("");
+                setPage(1);
+              }}
+              placeholder="Search experiments"
+              value={search}
+            />
+          }
+        />
+      }
+    >
+      <DataTable
+        className="min-h-0 flex-1"
+        columns={columns}
+        data={inventory.data}
+        emptyState={<EmptyState icon={Icon.gitBranch} title="No experiments yet" />}
+        error={inventory.error}
+        isLoading={inventory.isLoading}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        onRetry={() => void inventory.refetch()}
+        onRowClick={(row) =>
+          void navigate({
+            params: { experimentId: row.id },
+            search: { projectId },
+            to: "/experiments/$experimentId",
+          })
+        }
+        page={page}
+        pageSize={pageSize}
+        rowClassName={() => "h-10"}
+        storageKey="experiments-table"
+      />
+    </WorkshopLanding>
   );
 }

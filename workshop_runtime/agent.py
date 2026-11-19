@@ -26,9 +26,10 @@ from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.tools import ToolDefinition
 
-from workshop_runtime import session, skills
-from workshop_runtime.mailbox import alive, exchange, private, read_json
-from workshop_runtime.observations import observation
+from agent_runtime import session
+from agent_runtime.mailbox import alive, exchange, private, read_json
+from agent_runtime.observations import observation
+from workshop_runtime import skills
 from workshop_runtime.presentation import MAX_BYTES, validate
 from workshop_runtime.presentation import prepare as prepare_presentation
 from workshop_runtime.replay import replay
@@ -269,7 +270,7 @@ class Runner:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
-            "workshop_runtime.session",
+            "agent_runtime.session",
             "--root",
             str(self.root),
             "file",

@@ -15,7 +15,7 @@ from django.core.cache import cache
 
 from overbae.core import async_loop
 from overbae.innermind import admission, generation, runs, signals, span_processor, trajectory
-from overbae.models import EvalRun, EvalRunRow, Span
+from overbae.models import EvalRunRow, Span
 
 logger = logging.getLogger(__name__)
 
@@ -224,24 +224,22 @@ def generate_row(self, *, row_id: str) -> str:
         return row_id
     try:
         row = EvalRunRow.objects.select_related("run__cell", "run__model_ref").get(pk=row_id)
-        generation.generate(row)
+        generation.generate(row, self.request.id)
     except generation.GenerationStoppedError:
         pass
     except SoftTimeLimitExceeded:
-        record_row_error(row_id, "generation timed out (exceeded soft_time_limit)")
+        record_row_error(row_id, self.request.id, "generation timed out (exceeded soft_time_limit)")
     except Exception as exc:  # noqa: BLE001 — the row records the failure; the run carries on
         logger.exception("generation failed for row %s", row_id)
-        record_row_error(row_id, str(exc))
+        record_row_error(row_id, self.request.id, str(exc))
     finally:
         generation.finish(row_id, self.request.id)
         wake_generation_dispatcher()
     return row_id
 
 
-def record_row_error(row_id: str, error: str) -> None:
-    EvalRunRow.objects.filter(pk=row_id).exclude(run__status__in=EvalRun.TERMINAL).update(
-        error=error
-    )
+def record_row_error(row_id: str, task_id: str, error: str) -> None:
+    generation.active_attempt(row_id, task_id).update(error=error)
 
 
 @shared_task(
@@ -254,7 +252,7 @@ def score_eval_run(self, *, eval_run_id: str) -> dict:
     try:
         scored = runs.score(eval_run_id, self.request.id)
     except SoftTimeLimitExceeded:
-        runs.fail(eval_run_id, "scoring timed out")
+        runs.fail(eval_run_id, "scoring timed out", scoring_token=self.request.id)
         scored = False
     return {"scored": scored}
 

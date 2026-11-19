@@ -14,12 +14,17 @@ logger = logging.getLogger(__name__)
 # No-op in production, where the vars are injected.
 load_dotenv(BASE_DIR / ".env")
 
+RESEARCH_TELEMETRY_API_KEY = os.environ.get("RESEARCH_TELEMETRY_API_KEY", "")
+RESEARCH_TELEMETRY_API_URL = os.environ.get("RESEARCH_TELEMETRY_API_URL", "")
+RESEARCH_TELEMETRY_PROJECT_ID = os.environ.get("RESEARCH_TELEMETRY_PROJECT_ID", "")
+
 SECRET_KEY = os.environ.get(
     "DJANGO_SECRET_KEY",
     "django-insecure-ittjx5jmh&^k%)8k@ux6h7)6xlz**!bh$7c1o=r4h3tmg$ivnu",
 )
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "False") == "True"
+
 
 WORKSHOP_PROJECT_CONCURRENCY = int(os.environ.get("WORKSHOP_PROJECT_CONCURRENCY", "2"))
 WORKSHOP_CACHE_BYTES = max(0, int(os.environ.get("WORKSHOP_CACHE_BYTES", str(2 * 1024**3))))
@@ -425,6 +430,13 @@ LIVE_SCORING_MAX_IN_FLIGHT = int(os.environ.get("LIVE_SCORING_MAX_IN_FLIGHT", "1
 LIVE_SCORING_MAX_PER_PROJECT = int(os.environ.get("LIVE_SCORING_MAX_PER_PROJECT", "2"))
 
 CELERY_TASK_ROUTES = {
+    "overbae.tasks.research.dispatch_wakes": {"queue": "control"},
+    "overbae.tasks.research.advance": {"queue": "interactive"},
+    "overbae.tasks.research.advance_flow": {"queue": "interactive"},
+    "overbae.tasks.research.qualify": {"queue": "batch"},
+    "overbae.tasks.research.predict_row": {"queue": "batch"},
+    "overbae.tasks.research.execute_component": {"queue": "batch"},
+    "overbae.tasks.context_graph.refresh_project": {"queue": "batch"},
     "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
     "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
     "overbae.tasks.training_experiments.prepare_experiment": {"queue": "batch"},
@@ -434,6 +446,8 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.native_evaluation.advance_plan": {"queue": "batch"},
     "overbae.tasks.native_evaluation.refresh_monitor": {"queue": "batch"},
     "overbae.tasks.training_preparation.inspect_preparation": {"queue": "io"},
+    "overbae.tasks.training_agent.run_episode": {"queue": "interactive"},
+    "overbae.tasks.training_campaigns.advance": {"queue": "interactive"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
     # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
@@ -508,6 +522,22 @@ CELERY_BEAT_SCHEDULE = {
     },
     "training-preparation": {
         "task": "overbae.tasks.training_preparation.reconcile",
+        "schedule": 15.0,
+    },
+    "refresh-context-graph": {
+        "task": "overbae.tasks.context_graph.refresh_projects",
+        "schedule": 600.0,
+    },
+    "training-agent": {
+        "task": "overbae.tasks.training_agent.reconcile",
+        "schedule": 15.0,
+    },
+    "research-assignments": {
+        "task": "overbae.tasks.research.reconcile",
+        "schedule": 5.0,
+    },
+    "training-campaigns": {
+        "task": "overbae.tasks.training_campaigns.reconcile",
         "schedule": 15.0,
     },
     # Observe remote training independently of its submitting worker.
@@ -746,7 +776,9 @@ SANDBOX_TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 _REQUIRED_KEYS = {
     "SANDBOX_URL": "the isolated Workshop sandbox",
     "SANDBOX_TOKEN": "the isolated Workshop sandbox",
-    "OPENROUTER_API_KEY": "judges, evals, trace scoring and Data Workshop",
+    "OPENAI_API_KEY"
+    if os.environ.get("LLM_PROVIDER") == "openai"
+    else "OPENROUTER_API_KEY": "the configured model provider",
     "MODAL_TOKEN_ID": "Modal training and serving workers",
     "MODAL_TOKEN_SECRET": "Modal training and serving workers",
     "INFERENCE_API_URL": "the Modal serving endpoint",

@@ -9,11 +9,12 @@ from contextlib import suppress
 from pathlib import Path
 from uuid import UUID
 
+from agent_runtime import session
 from modal_shared.decisions import decision_line, decision_request
 from overbae.services.datasets import package_contract, partition_assignment, pipeline_graph
 from overbae.services.datasets.partition import inherit_provenance
 from overbae.services.datasets.row_values import normalize_json_rows
-from workshop_runtime import data, session
+from workshop_runtime import data
 from workshop_runtime.environment import identity
 
 

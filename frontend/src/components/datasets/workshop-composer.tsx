@@ -4,16 +4,15 @@ import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
   type ThreadMessageLike,
-  ThreadPrimitive,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import api from "@/client";
 import { Attachment } from "@/components/datasets/attachment";
+import { WorkshopPrompt } from "@/components/datasets/workshop-prompt";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,7 +27,6 @@ import {
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { useDatasetUploads } from "@/hooks/use-uploads";
 import { errorMessage } from "@/lib/notify";
-import { cn } from "@/lib/utils";
 import type { Dataset, WorkshopStartRequest } from "@/openapi";
 
 type Submission = Omit<WorkshopStartRequest, "project">;
@@ -179,211 +177,193 @@ export function WorkshopComposer({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root asChild>
-        <Card
-          className={cn(
-            "workshop-chat-surface workshop-composer w-full p-1.5",
-            dragging && "border-ring"
-          )}
-        >
-          <ComposerPrimitive.Root
-            aria-label="Prepare data with the Workshop agent"
-            className="workshop-chat-inner flex min-w-0 flex-col border border-border/70 bg-muted"
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-                setDragging(false);
-            }}
-            onDragOver={(event) => {
-              event.preventDefault();
-              if (!locked) setDragging(true);
-            }}
-            onDrop={(event) => {
-              event.preventDefault();
+      <WorkshopPrompt
+        dragging={dragging}
+        formProps={{
+          "aria-label": "Prepare data with the Workshop agent",
+          onDragLeave: (event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null))
               setDragging(false);
-              addFiles(Array.from(event.dataTransfer.files));
-            }}
-            onSubmit={guard()}
+          },
+          onDragOver: (event) => {
+            event.preventDefault();
+            if (!locked) setDragging(true);
+          },
+          onDrop: (event) => {
+            event.preventDefault();
+            setDragging(false);
+            addFiles(Array.from(event.dataTransfer.files));
+          },
+          onSubmit: guard(),
+        }}
+        inputProps={{
+          "aria-label": "What would you like to train?",
+          disabled: locked,
+          id: "workshop-intent",
+          onKeyDown: (event) => {
+            if (event.key === "Enter") guard()(event);
+          },
+          onPaste: (event) => {
+            if (event.clipboardData.files.length) {
+              event.preventDefault();
+              addFiles(Array.from(event.clipboardData.files));
+            }
+          },
+          placeholder: "What would you like to train?",
+        }}
+      >
+        {failure && <Alert className="mx-3 mb-2 w-auto">{failure}</Alert>}
+        {submission && failure && (
+          <div
+            aria-live="polite"
+            className="flex items-center gap-2 px-4 pb-2 text-xs text-muted-foreground"
           >
-            <span aria-hidden="true" className="workshop-prompt-mark">
-              &gt;
-            </span>
-            <ComposerPrimitive.Input
-              addAttachmentOnPaste={false}
-              aria-label="What would you like to train?"
-              cancelOnEscape={false}
-              className="workshop-chat-input block w-full outline-none min-h-28 max-h-56 resize-none border-0 bg-transparent px-4 py-4 text-sm focus-visible:ring-0 md:text-sm"
-              disabled={locked}
-              id="workshop-intent"
-              maxLength={16000}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") guard()(event);
-              }}
-              onPaste={(event) => {
-                if (event.clipboardData.files.length) {
-                  event.preventDefault();
-                  addFiles(Array.from(event.clipboardData.files));
-                }
-              }}
-              placeholder="What would you like to train?"
-            />
-            {failure && <Alert className="mx-3 mb-2 w-auto">{failure}</Alert>}
-            {submission && failure && (
-              <div
-                aria-live="polite"
-                className="flex items-center gap-2 px-4 pb-2 text-xs text-muted-foreground"
+            <span>Request retained</span>
+            {start.isError && (
+              <Button
+                onClick={() => start.mutate(submission)}
+                size="xs"
+                type="button"
+                variant="secondary"
               >
-                <span>Request retained</span>
-                {start.isError && (
-                  <Button
-                    onClick={() => start.mutate(submission)}
-                    size="xs"
-                    type="button"
-                    variant="secondary"
-                  >
-                    Retry
-                  </Button>
-                )}
-                {source.isError && (
-                  <Button
-                    onClick={() => void source.refetch()}
-                    size="xs"
-                    type="button"
-                    variant="secondary"
-                  >
-                    Retry
-                  </Button>
-                )}
-                <Button
-                  className="ml-auto"
-                  onClick={() => onStarted(submission.dataset)}
-                  size="xs"
-                  type="button"
-                  variant="secondary"
-                >
-                  Open dataset
-                  <Icon.forward />
-                </Button>
-              </div>
+                Retry
+              </Button>
             )}
-            <div className="flex min-w-0 items-center gap-2 px-3 pb-3 pt-1">
-              <input
-                accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
-                aria-label="Attach dataset files"
-                className="hidden"
-                disabled={locked}
-                multiple
-                onChange={(event) => {
-                  addFiles(Array.from(event.target.files ?? []));
-                  event.target.value = "";
-                }}
-                ref={fileInput}
-                type="file"
-              />
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    aria-label="Attach files"
-                    disabled={locked}
-                    onClick={guard(() => fileInput.current?.click())}
-                    size="icon-sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    <Icon.add />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Attach files</TooltipContent>
-              </Tooltip>
-              <ul
-                aria-label="Attached data"
-                className="workshop-attachments flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
-                ref={attachments}
+            {source.isError && (
+              <Button
+                onClick={() => void source.refetch()}
+                size="xs"
+                type="button"
+                variant="secondary"
               >
-                {datasets.map((dataset, index) => (
-                  <li
-                    className="workshop-attachment flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-sm border border-border/70 bg-card pl-1.5 pr-0.5 text-xs text-muted-foreground"
-                    key={dataset.id}
-                  >
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <button
-                          aria-label={`Dataset details: ${datasetDisplayName(dataset)}`}
-                          className="flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                          type="button"
-                        >
-                          <Icon.dataset className="size-3.5 shrink-0 text-cat-2" />
-                          <span className="truncate">{datasetDisplayName(dataset)}</span>
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        align="start"
-                        className="w-64 space-y-2 p-3 text-xs"
-                        side="top"
-                      >
-                        <p className="break-words font-medium">{datasetDisplayName(dataset)}</p>
-                        <p className="text-muted-foreground">
-                          {dataset.activeVersion} · {dataset.rows.toLocaleString()} rows
-                        </p>
-                        <p className="text-muted-foreground">
-                          {index === 0 && !upload.files.length
-                            ? "Working dataset"
-                            : "Reference dataset"}
-                        </p>
-                      </PopoverContent>
-                    </Popover>
-                    <Button
-                      aria-label={`Remove ${datasetDisplayName(dataset)} from chat`}
-                      className="workshop-attachment-remove text-muted-foreground transition-opacity"
-                      disabled={locked}
-                      onClick={() => onRemoveDataset?.(dataset.id)}
-                      size="icon-xs"
+                Retry
+              </Button>
+            )}
+            <Button
+              className="ml-auto"
+              onClick={() => onStarted(submission.dataset)}
+              size="xs"
+              type="button"
+              variant="secondary"
+            >
+              Open dataset
+              <Icon.forward />
+            </Button>
+          </div>
+        )}
+        <div className="flex min-w-0 items-center gap-2 px-3 pb-3 pt-1">
+          <input
+            accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
+            aria-label="Attach dataset files"
+            className="hidden"
+            disabled={locked}
+            multiple
+            onChange={(event) => {
+              addFiles(Array.from(event.target.files ?? []));
+              event.target.value = "";
+            }}
+            ref={fileInput}
+            type="file"
+          />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                aria-label="Attach files"
+                disabled={locked}
+                onClick={guard(() => fileInput.current?.click())}
+                size="icon-sm"
+                type="button"
+                variant="outline"
+              >
+                <Icon.add />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Attach files</TooltipContent>
+          </Tooltip>
+          <ul
+            aria-label="Attached data"
+            className="workshop-attachments flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
+            ref={attachments}
+          >
+            {datasets.map((dataset, index) => (
+              <li
+                className="workshop-attachment flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-sm border border-border/70 bg-card pl-1.5 pr-0.5 text-xs text-muted-foreground"
+                key={dataset.id}
+              >
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      aria-label={`Dataset details: ${datasetDisplayName(dataset)}`}
+                      className="flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                       type="button"
-                      variant="ghost"
                     >
-                      <Icon.close />
-                    </Button>
-                  </li>
-                ))}
-                {upload.files.map((entry) => (
-                  <Attachment
-                    compact
-                    disabled={locked}
-                    entry={entry}
-                    key={entry.id}
-                    onRemove={() => upload.remove(entry.id)}
-                    onRetry={() => upload.retry(entry)}
-                  />
-                ))}
-              </ul>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span
-                    aria-label="Send"
-                    className="inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                    role="group"
-                    tabIndex={sendDisabled ? 0 : undefined}
+                      <Icon.dataset className="size-3.5 shrink-0 text-cat-2" />
+                      <span className="truncate">{datasetDisplayName(dataset)}</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-64 space-y-2 p-3 text-xs" side="top">
+                    <p className="break-words font-medium">{datasetDisplayName(dataset)}</p>
+                    <p className="text-muted-foreground">
+                      {dataset.activeVersion} · {dataset.rows.toLocaleString()} rows
+                    </p>
+                    <p className="text-muted-foreground">
+                      {index === 0 && !upload.files.length
+                        ? "Working dataset"
+                        : "Reference dataset"}
+                    </p>
+                  </PopoverContent>
+                </Popover>
+                <Button
+                  aria-label={`Remove ${datasetDisplayName(dataset)} from chat`}
+                  className="workshop-attachment-remove text-muted-foreground transition-opacity"
+                  disabled={locked}
+                  onClick={() => onRemoveDataset?.(dataset.id)}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Icon.close />
+                </Button>
+              </li>
+            ))}
+            {upload.files.map((entry) => (
+              <Attachment
+                compact
+                disabled={locked}
+                entry={entry}
+                key={entry.id}
+                onRemove={() => upload.remove(entry.id)}
+                onRetry={() => upload.retry(entry)}
+              />
+            ))}
+          </ul>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                aria-label="Send"
+                className="inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                role="group"
+                tabIndex={sendDisabled ? 0 : undefined}
+              >
+                <ComposerPrimitive.Send asChild>
+                  <Button
+                    className="disabled:text-muted-foreground"
+                    disabled={sendDisabled}
+                    onClick={guard()}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
                   >
-                    <ComposerPrimitive.Send asChild>
-                      <Button
-                        className="disabled:text-muted-foreground"
-                        disabled={sendDisabled}
-                        onClick={guard()}
-                        size="sm"
-                        type="button"
-                        variant="secondary"
-                      >
-                        {locked || uploading ? <Spinner size="sm" /> : <Icon.send />}
-                        Send
-                      </Button>
-                    </ComposerPrimitive.Send>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>{sendHint}</TooltipContent>
-              </Tooltip>
-            </div>
-          </ComposerPrimitive.Root>
-        </Card>
-      </ThreadPrimitive.Root>
+                    {locked || uploading ? <Spinner size="sm" /> : <Icon.send />}
+                    Send
+                  </Button>
+                </ComposerPrimitive.Send>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>{sendHint}</TooltipContent>
+          </Tooltip>
+        </div>
+      </WorkshopPrompt>
     </AssistantRuntimeProvider>
   );
 }

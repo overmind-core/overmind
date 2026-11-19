@@ -12,7 +12,8 @@ from pathlib import Path, PurePosixPath
 
 from daytona import Daytona, DaytonaConfig, FileDownloadRequest, FileUpload
 
-from overbae.models import Cell, WorkshopAction, WorkshopWorkspace
+from overbae.models import Cell, ContextSnapshot, WorkshopAction, WorkshopWorkspace
+from overbae.services import context_graph
 from overbae.services.datasets import context, paths, review, rows
 from overbae.services.datasets.context import CONSUMERS
 from overbae.services.workshop_agent import briefing, conversation, lifecycle, reference, transfer
@@ -110,7 +111,7 @@ def task_root(task):
 def runtime_call(task, payload=None, *, operation="request", reconcile=False, sandbox=None):
     sandbox = sandbox or attach(task, reconcile=reconcile)
     command = (
-        "/opt/overmind-runtime/venv/bin/python -m workshop_runtime.session --root "
+        "/opt/overmind-runtime/venv/bin/python -m agent_runtime.session --root "
         + shlex.quote(task_root(task))
         + " "
         + operation
@@ -169,6 +170,14 @@ def prepare(task, action):
         cell = task.dataset.active_cell
         if cell is None or cell.state != "ok" or not cell.fingerprint:
             raise ValueError("A landed, fingerprinted source cell is required before reasoning.")
+        context_graph.refresh_operational(task.project)
+        graph = context_graph.capture(
+            task.project,
+            roots=[f"dataset:{task.dataset_id}"],
+            purpose="workshop",
+            request_key=f"workshop:{task.pk}",
+            depth=2,
+        )
         pinned = {
             "dataset": str(task.dataset_id),
             "cell": str(cell.pk),
@@ -200,6 +209,11 @@ def prepare(task, action):
                     },
                 },
                 "capability_context": context.preparation_context(task.dataset.capability),
+                "shared_context": {
+                    "snapshot": str(graph.pk),
+                    "fingerprint": graph.fingerprint,
+                    "path": "shared-context.json",
+                },
                 "workshop": {
                     key: value
                     for key, value in context.workshop_context(
@@ -297,6 +311,8 @@ def prepare(task, action):
         "# Task workspace\n\n"
         "The source is already staged at data/input.parquet. Retained original bytes and hashes "
         "are listed in input.json. Read context.json for the source and capability snapshot. "
+        "Its shared_context reference locates the retained upstream/downstream project graph. "
+        "Training execution and monitoring are owned by Training, not this workspace. "
         "input.json also lists any attached context_datasets, with their pinned versions, names, "
         "schemas and local read-only Parquet and original-file paths. Explore these directly "
         "alongside the working source. These are reference inputs, not an implicit concatenation "
@@ -421,6 +437,9 @@ def prepare(task, action):
         "taxonomy.json": json.dumps(reference.section("taxonomy"), indent=2),
         "research.json": json.dumps(reference.section("research"), indent=2),
     }
+    if shared := pinned["context"].get("shared_context"):
+        graph = ContextSnapshot.objects.get(pk=shared["snapshot"], project_id=task.project_id)
+        files["shared-context.json"] = json.dumps(graph.manifest, indent=2)
     directory = path(task, "runtime.json").rsplit("/", 1)[0]
     setup = sandbox.process.exec(
         "mkdir -p "

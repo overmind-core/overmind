@@ -12,10 +12,10 @@ from django.core.files.storage import default_storage
 from fakes.daytona import DaytonaAPI
 from mcp_fixtures import mcp_context
 
+from agent_runtime import mailbox, session
 from overbae.models import Dataset, WorkshopAction, WorkshopTask, WorkshopWorkspace
 from overbae.services.workshop_agent import cache, cache_files, lifecycle, workspace
 from overbae.services.workshop_agent.contracts import StartTask
-from workshop_runtime import mailbox, session
 
 pytestmark = pytest.mark.covers("work-once")
 

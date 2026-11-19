@@ -11,10 +11,8 @@ from overbae.services.datasets.package_contract import schema as schema
 from sandbox.packages import runtime_id
 
 
-def validate_manifest(manifest, files, *, require_runtime=True):
-    return package_contract.validate_manifest(
-        manifest, files, runtime=runtime_id() if require_runtime else None
-    )
+def validate_manifest(manifest, files, *, runtime=None):
+    return package_contract.validate_manifest(manifest, files, runtime=runtime or runtime_id())
 
 
 def inspect_bytes(data, *, require_runtime=True):
@@ -90,9 +88,11 @@ def authoring_contract():
         "download": "overmind dataset pipeline-download PACKAGE --project-id PROJECT --output pipeline.zip --json",
         "max_bytes": MAX_BYTES,
         "max_files": MAX_FILES,
+        "archive": "UTF-8 ZIP with manifest.json at the root and each declared Python entrypoint at its relative path. No enclosing directory.",
+        "parameters": 'The manifest declares parameter types, for example {"seed": "integer"}; provide values separately when validating or running the pipeline.',
         "manifest": {
             "version": 1,
-            "runtime": "sha256:<approved immutable image ID>",
+            "runtime": runtime_id(),
             "parameters": {},
             "steps": [
                 {

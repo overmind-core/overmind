@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 
 import { Handle, Position, useNodeConnections } from "@xyflow/react";
 
@@ -485,7 +485,34 @@ function FitChip({
   );
 }
 
-export function NotebookCell({
+export function NotebookCell(props: ComponentProps<typeof NotebookCellContent>) {
+  const incoming = useNodeConnections({ handleType: "target" });
+  const outgoing = useNodeConnections({ handleType: "source" });
+  return (
+    <NotebookCellContent
+      {...props}
+      connections={
+        <>
+          <Handle
+            className={cn("!size-2 !border-border !bg-card", !incoming.length && "invisible")}
+            position={Position.Top}
+            type="target"
+          />
+          <Handle
+            className={cn("!size-2 !border-border !bg-card", !outgoing.length && "invisible")}
+            position={Position.Bottom}
+            type="source"
+          />
+        </>
+      }
+      terminal={outgoing.length === 0 || props.active}
+    />
+  );
+}
+
+export function NotebookCellContent({
+  collapsed = false,
+  defaultTableOpen = true,
   datasetId,
   cell,
   intent,
@@ -499,7 +526,13 @@ export function NotebookCell({
   sourceDetails,
   preparationActions,
   roleLabel,
+  connections,
+  terminal = true,
 }: {
+  collapsed?: boolean;
+  defaultTableOpen?: boolean;
+  connections?: ReactNode;
+  terminal?: boolean;
   datasetId: string;
   roleLabel?: string;
   cell: Cell;
@@ -510,7 +543,7 @@ export function NotebookCell({
   editable: boolean;
   selected: boolean;
   onSelect: () => void;
-  actions: CellActions;
+  actions: Pick<CellActions, "onExport" | "onUse"> & Partial<CellActions>;
   sourceDetails?: ReactNode;
   preparationActions?: ReactNode;
 }) {
@@ -519,12 +552,9 @@ export function NotebookCell({
   const hasScript = !source && !attachment && !!cell.script;
   const ran = cell.state === "ok" && !!cell.fingerprint;
   const frozen = !!cell.frozen;
-  const incoming = useNodeConnections({ handleType: "target" });
-  const outgoing = useNodeConnections({ handleType: "source" });
   const [scriptOpen, setScriptOpen] = useState(!ran);
-  const [tableOpen, setTableOpen] = useState(true);
+  const [tableOpen, setTableOpen] = useState(defaultTableOpen);
   const [metricsOpen, setMetricsOpen] = useState(false);
-  const terminal = outgoing.length === 0 || active;
   useEffect(() => {
     if (cell.state === "failed" || cell.state === "queued") setScriptOpen(true);
   }, [cell.state]);
@@ -548,7 +578,10 @@ export function NotebookCell({
     <article
       aria-current={selected ? "true" : undefined}
       aria-label={cell.title}
-      className="group/cell relative px-3 py-3 outline-none focus-visible:bg-wash-raised"
+      className={cn(
+        "group/cell relative outline-none focus-visible:bg-wash-raised",
+        collapsed ? "py-1" : "px-3 py-3"
+      )}
       id={`cell-${cell.id}`}
       onClick={onSelect}
       onFocus={onSelect}
@@ -558,7 +591,12 @@ export function NotebookCell({
     >
       {/* The chip sticks to the top of the scroll while its cell is in view; the frame
           starts half a chip lower so the border runs through the chip's middle. */}
-      <div className="pointer-events-none sticky top-1 z-20 flex flex-wrap items-center justify-between gap-2 px-2.5">
+      <div
+        className={cn(
+          "pointer-events-none z-20 flex flex-wrap items-center justify-between gap-2",
+          !collapsed && "sticky top-1 px-2.5"
+        )}
+      >
         <div className="pointer-events-auto flex items-center gap-1 bg-card">
           <span
             className={cn(
@@ -618,152 +656,153 @@ export function NotebookCell({
         </div>
         {preparationActions}
       </div>
-      <div
-        className={cn(
-          "relative -mt-3 w-full min-w-0 rounded-md border bg-card pt-3 transition-colors duration-200 motion-reduce:transition-none",
-          stateTone
-        )}
-        data-cell-frame
-        style={{ borderWidth: frameBorderWidth }}
-      >
-        <Handle
-          className={cn("!size-2 !border-border !bg-card", !incoming.length && "invisible")}
-          position={Position.Top}
-          style={{ top: -frameBorderWidth / 2 }}
-          type="target"
-        />
-        <Handle
-          className={cn("!size-2 !border-border !bg-card", !outgoing.length && "invisible")}
-          position={Position.Bottom}
-          style={{ bottom: -frameBorderWidth / 2 }}
-          type="source"
-        />
-        {hasScript && (
-          <SectionHeader
-            label={
-              cell.transformation.execution === "platform_operations" ? "Operations" : "Script"
-            }
-            meta={
-              cell.transformation.execution === "isolated_container" ||
-              cell.transformation.execution === "platform_operations"
-                ? "Executed by Overmind"
-                : "Execution not recorded"
-            }
-            onToggle={() => setScriptOpen((o) => !o)}
-            open={scriptOpen}
-          />
-        )}
-        {hasScript && scriptOpen && <CellScript cell={cell} key={cell.id} />}
-        {cell.transformation.execution === "external_import" && (
-          <p
-            className="px-3 pt-1 pb-2 text-xs text-muted-foreground"
-            title={cell.transformation.provenance}
-          >
-            External import · execution not verified by Overmind
-          </p>
-        )}
-        {attachment && <p className="px-3 pt-1 pb-2 text-xs text-muted-foreground">{cell.note}</p>}
-        {source && sourceDetails}
-        {cell.state === "failed" && cell.error && (
-          <div className="mx-3 mb-2.5 flex flex-col gap-1">
-            <span className="pixel-label flex items-center gap-1 text-xs text-muted-foreground">
-              <Icon.warning className="size-3" />
-              Error
-            </span>
-            <pre className="whitespace-pre-wrap break-words rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground">
-              {cell.error}
-            </pre>
-          </div>
-        )}
-
-        {ran ? (
-          <div className={cn(!source && (hasScript || attachment) && "border-t border-border/70")}>
+      {!collapsed && (
+        <div
+          className={cn(
+            "relative -mt-3 w-full min-w-0 rounded-md border bg-card pt-3 transition-colors duration-200 motion-reduce:transition-none",
+            stateTone
+          )}
+          data-cell-frame
+          style={{ borderWidth: frameBorderWidth }}
+        >
+          {connections}
+          {hasScript && (
             <SectionHeader
-              alerts={
-                terminal && !metricsOpen ? <AnalyticsAlerts report={cell.analytics} /> : undefined
+              label={
+                cell.transformation.execution === "platform_operations" ? "Operations" : "Script"
               }
-              label="Data"
-              meta={`${cell.rows.toLocaleString()} rows × ${columns}`}
-              onToggle={() => setTableOpen((o) => !o)}
-              open={tableOpen}
+              meta={
+                cell.transformation.execution === "isolated_container" ||
+                cell.transformation.execution === "platform_operations"
+                  ? "Executed by Overmind"
+                  : "Execution not recorded"
+              }
+              onToggle={() => setScriptOpen((o) => !o)}
+              open={scriptOpen}
             />
-            {tableOpen && (
-              <RowsGrid
-                cellId={cell.id}
-                datasetId={datasetId}
-                diff={!source}
-                initialColumns={columnsOf(cell)}
-                pageSize={10}
+          )}
+          {hasScript && scriptOpen && <CellScript cell={cell} key={cell.id} />}
+          {cell.transformation.execution === "external_import" && (
+            <p
+              className="px-3 pt-1 pb-2 text-xs text-muted-foreground"
+              title={cell.transformation.provenance}
+            >
+              External import · execution not verified by Overmind
+            </p>
+          )}
+          {attachment && (
+            <p className="px-3 pt-1 pb-2 text-xs text-muted-foreground">{cell.note}</p>
+          )}
+          {source && sourceDetails}
+          {cell.state === "failed" && cell.error && (
+            <div className="mx-3 mb-2.5 flex flex-col gap-1">
+              <span className="pixel-label flex items-center gap-1 text-xs text-muted-foreground">
+                <Icon.warning className="size-3" />
+                Error
+              </span>
+              <pre className="whitespace-pre-wrap break-words rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground">
+                {cell.error}
+              </pre>
+            </div>
+          )}
+
+          {ran ? (
+            <div
+              className={cn(!source && (hasScript || attachment) && "border-t border-border/70")}
+            >
+              <SectionHeader
+                alerts={
+                  terminal && !metricsOpen ? <AnalyticsAlerts report={cell.analytics} /> : undefined
+                }
+                label="Data"
+                meta={`${cell.rows.toLocaleString()} rows × ${columns}`}
+                onToggle={() => setTableOpen((o) => !o)}
+                open={tableOpen}
               />
-            )}
-            {terminal && (
-              <div className="border-t border-border/70">
-                <SectionHeader
-                  label="Metrics"
-                  meta={
-                    cell.analytics?.status === "completed" ? "Measured by Overmind" : "Not measured"
-                  }
-                  onToggle={() => setMetricsOpen((open) => !open)}
-                  open={metricsOpen}
+              {tableOpen && (
+                <RowsGrid
+                  cellId={cell.id}
+                  datasetId={datasetId}
+                  diff={!source}
+                  initialColumns={columnsOf(cell)}
+                  pageSize={10}
                 />
-                {metricsOpen && <AnalyticsDetails report={cell.analytics} />}
-              </div>
-            )}
-            {active && (
-              <footer className="flex min-h-8 flex-wrap items-center gap-1 border-t border-border/70 px-2.5 py-1 [&>*]:shrink-0">
-                <span className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-success/40 bg-success/10 px-1.5 text-xs text-success">
-                  <Icon.success className="size-3" />
-                  {intent === "train" ? "Training output" : "Active"}
-                </span>
-                <FitChip
-                  actions={editable && !frozen ? actions : undefined}
-                  capabilities={capabilities}
-                  capabilityName={capabilityName}
-                  cell={cell}
-                  intent={intent}
-                />
-                <span className="flex-1" />
-                {intent === "train" && (
-                  <Button
-                    className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
-                    disabled={!fit.ok}
-                    onClick={() => actions.onUse("train")}
-                    size="xs"
-                    variant="outline"
-                  >
-                    <Icon.training />
-                    Train a model
-                  </Button>
-                )}
-                {intent === "eval" && (
-                  <>
+              )}
+              {terminal && (
+                <div className="border-t border-border/70">
+                  <SectionHeader
+                    label="Metrics"
+                    meta={
+                      cell.analytics?.status === "completed"
+                        ? "Measured by Overmind"
+                        : "Not measured"
+                    }
+                    onToggle={() => setMetricsOpen((open) => !open)}
+                    open={metricsOpen}
+                  />
+                  {metricsOpen && <AnalyticsDetails report={cell.analytics} />}
+                </div>
+              )}
+              {active && (
+                <footer className="flex min-h-8 flex-wrap items-center gap-1 border-t border-border/70 px-2.5 py-1 [&>*]:shrink-0">
+                  <span className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-success/40 bg-success/10 px-1.5 text-xs text-success">
+                    <Icon.success className="size-3" />
+                    {intent === "train" ? "Training output" : "Active"}
+                  </span>
+                  <FitChip
+                    actions={
+                      editable && !frozen && actions.onIntent && actions.onCapability
+                        ? { onCapability: actions.onCapability, onIntent: actions.onIntent }
+                        : undefined
+                    }
+                    capabilities={capabilities}
+                    capabilityName={capabilityName}
+                    cell={cell}
+                    intent={intent}
+                  />
+                  <span className="flex-1" />
+                  {intent === "train" && (
                     <Button
                       className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
                       disabled={!fit.ok}
-                      onClick={() => actions.onUse("optimise")}
-                      size="xs"
-                      variant="outline"
-                    >
-                      <Icon.optimiser />
-                      Run the optimiser
-                    </Button>
-                    <Button
-                      className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
-                      disabled={!fit.ok}
-                      onClick={() => actions.onUse("train_eval")}
+                      onClick={() => actions.onUse("train")}
                       size="xs"
                       variant="outline"
                     >
                       <Icon.training />
-                      Use in a training job
+                      Train a model
                     </Button>
-                  </>
-                )}
-              </footer>
-            )}
-          </div>
-        ) : null}
-      </div>
+                  )}
+                  {intent === "eval" && (
+                    <>
+                      <Button
+                        className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+                        disabled={!fit.ok}
+                        onClick={() => actions.onUse("optimise")}
+                        size="xs"
+                        variant="outline"
+                      >
+                        <Icon.optimiser />
+                        Run the optimiser
+                      </Button>
+                      <Button
+                        className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+                        disabled={!fit.ok}
+                        onClick={() => actions.onUse("train_eval")}
+                        size="xs"
+                        variant="outline"
+                      >
+                        <Icon.training />
+                        Use in a training job
+                      </Button>
+                    </>
+                  )}
+                </footer>
+              )}
+            </div>
+          ) : null}
+        </div>
+      )}
     </article>
   );
 }

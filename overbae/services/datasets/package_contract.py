@@ -113,13 +113,18 @@ def validate_manifest(manifest, files, *, runtime=None):
             raise error(
                 "batch_rows must be an integer between 1 and 100000. Only declare it for independent row transformations."
             )
-        if step.get("consumer") not in {
-            None,
-            "decision_train",
-            "decision_eval",
-            "chat_train",
-            "model_eval",
-        }:
+        consumer = step.get("consumer")
+        if consumer is not None and (
+            not isinstance(consumer, str)
+            or consumer
+            not in {
+                None,
+                "decision_train",
+                "decision_eval",
+                "chat_train",
+                "model_eval",
+            }
+        ):
             raise error("Consumer must be decision_train, decision_eval, chat_train or model_eval.")
         checks = step.get("checks", {})
         if not isinstance(checks, dict) or set(checks) - {"min_rows", "max_rows", "preserve_rows"}:
@@ -189,11 +194,19 @@ def inspect_bytes(data, *, runtime=None):
             validate_manifest(manifest, files, runtime=runtime)
     except DatasetError:
         raise
+    except SyntaxError as exc:
+        raise error(
+            f"Invalid Python in {exc.filename} at line {exc.lineno}, column {exc.offset}: {exc.msg}."
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise error(
+            f"Invalid manifest.json at line {exc.lineno}, column {exc.colno}: {exc.msg}."
+        ) from exc
+    except KeyError as exc:
+        raise error("The ZIP must contain manifest.json at its root.") from exc
     except (
         zipfile.BadZipFile,
-        KeyError,
         UnicodeError,
-        SyntaxError,
         ValueError,
         RuntimeError,
     ) as exc:

@@ -62,10 +62,11 @@ const DYNAMIC_PARENTS = new Set([
   "observability",
   "datasets",
   "optimiser",
+  "experiments",
   "inference",
 ]);
 
-const HIDDEN_BREADCRUMB_PATHS = new Set(["/evaluations/runs"]);
+const HIDDEN_BREADCRUMB_PATHS = new Set(["/evaluations/runs", "/experiments"]);
 
 // Not a CSS `capitalize` class: that title-cases every word and cannot keep
 // acronyms and product names canonical (Trace ID, Langfuse).
@@ -113,6 +114,13 @@ function useCachedName(
     select: (dataset) => dataset.name?.trim() || `Dataset ${dataset.id.slice(0, 8)}`,
   });
 
+  const researchNameQuery = useQuery({
+    enabled: kind === "experiments" && !!slug,
+    queryFn: () => apiClient.researchExperiments.researchExperimentsRetrieve({ id: slug ?? "" }),
+    queryKey: ["research-experiment", slug],
+    select: (experiment) => experiment.name,
+  });
+
   const experimentNameQuery = useQuery({
     enabled: kind === "optimiser" && !!slug,
     queryFn: () => apiClient.optimizerExperiments.optimizerExperimentsRetrieve({ id: slug ?? "" }),
@@ -153,6 +161,7 @@ function useCachedName(
   if (kind === "projects") return projectNameQuery.data;
   if (kind === "datasets") return datasetNameQuery.data;
   if (kind === "optimiser") return experimentNameQuery.data;
+  if (kind === "experiments") return researchNameQuery.data;
   if (kind === "inference") return deployedModelNameQuery.data;
   return undefined;
 }
@@ -211,7 +220,9 @@ function useBreadcrumbs(): BreadcrumbInfo {
     const isDynamicSlug = dynamic && i === dynamic.slugIdx;
     const label = isDynamicSlug && cachedName ? cachedName : prettifySegment(seg);
 
-    crumbs.push({ label, path: builtPath });
+    crumbs.push(
+      seg === "capabilities" ? { label: "Agent", path: "/agent" } : { label, path: builtPath }
+    );
   }
 
   if (ftGroupId) {
@@ -470,7 +481,7 @@ function RouteComponent() {
       <Navigate
         replace
         search={{ projectId: projectId ?? getGuestProjectId() ?? undefined }}
-        to="/"
+        to="/agent"
       />
     );
   }

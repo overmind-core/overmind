@@ -26,6 +26,7 @@ import { Icon } from "@/components/ui/icons";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { notify } from "@/lib/notify";
 import type { Cell } from "@/openapi";
+import { workshopCellWidth } from "./cell-layout";
 import { type CellMotion, CellMotionFrame, type CompleteCellMotion } from "./cell-motion";
 
 import "@xyflow/react/dist/style.css";
@@ -124,7 +125,7 @@ function Canvas({
     const observer = new ResizeObserver(() => {
       const container = Math.min(1280, element.clientWidth);
       const padding = window.innerWidth >= 640 ? 16 : 8;
-      setWidth(Math.max(1, container - 40 - padding));
+      setWidth(workshopCellWidth(element.clientWidth, window.innerWidth < 640));
       setInset(padding + (element.clientWidth - container) / 2);
     });
     observer.observe(element);

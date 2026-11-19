@@ -68,7 +68,7 @@ def call(task, operation, payload, *, sandbox=None):
         raise ValueError("The native run belongs to a fenced workspace generation")
     sandbox = sandbox or workspace.attach(task, reconcile=True)
     encoded = base64.b64encode(json.dumps(payload).encode()).decode()
-    entry = "workshop_runtime.mailbox" if operation == "exchange" else "workshop_runtime.agent"
+    entry = "agent_runtime.mailbox" if operation == "exchange" else "workshop_runtime.agent"
     operation_arg = "" if operation == "exchange" else f" {operation}"
     command = f"/opt/overmind-runtime/venv/bin/python -m {entry} --root {shlex.quote(workspace.task_root(task))}{operation_arg} --payload {shlex.quote(encoded)}"
     reply = sandbox.process.exec(command, timeout=60)

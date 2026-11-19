@@ -153,7 +153,7 @@ def settle(root, inspect_agent, request_kernel):
             request_kernel(root, {"operation": "close"})
             pid = health["supervisor_pid"]
             command = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
-            if b"workshop_runtime.session" not in command or str(root).encode() not in command:
+            if b"agent_runtime.session" not in command or str(root).encode() not in command:
                 raise ValueError("Kernel supervisor identity changed")
             os.kill(pid, signal.SIGTERM)
             deadline = time.monotonic() + 10

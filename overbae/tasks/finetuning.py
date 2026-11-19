@@ -182,6 +182,7 @@ def _validate_jsonl_or_fail(jsonl_path: str) -> None:
 
 def _record_event(job, event_type: str, message: str = "", data: dict | None = None) -> None:
     from overbae.models import FinetuningJobEvent
+    from overbae.services import research_wakes
 
     FinetuningJobEvent.objects.create(
         job=job,
@@ -189,6 +190,8 @@ def _record_event(job, event_type: str, message: str = "", data: dict | None = N
         message=message or "",
         data=data or {},
     )
+
+    research_wakes.training(job.pk)
 
 
 def _charge_modal_finetuning(job) -> None:
@@ -411,9 +414,14 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
         result_blob.update(
             objective=job.hyperparameters["objective"],
             inference_contract="typed_probabilities",
-            **(snap.raw.get("native_artifact") or {}),
+        )
+    if native_artifact := snap.raw.get("native_artifact"):
+        result_blob.update(
+            **native_artifact,
             checkpoint_selection=snap.raw.get("checkpoint_selection"),
         )
+    trial = getattr(job, "trial", None)
+    completed_status = FinetuningJob.Status.SUCCEEDED if trial else FinetuningJob.Status.DEPLOYING
     claimed = FinetuningJob.objects.filter(
         pk=job.pk,
         status__in=(
@@ -422,7 +430,8 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
             FinetuningJob.Status.QUEUED,
         ),
     ).update(
-        status=FinetuningJob.Status.DEPLOYING,
+        status=completed_status,
+        **({"completed_at": timezone.now()} if trial else {}),
         model_weights_location=snap.weights_url,
         output_model_name=snap.output_model_name,
         progress=progress,
@@ -436,10 +445,12 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
     _record_event(
         job,
         "status_change",
-        message="Fine-tuning completed — deploying model",
-        data={"status": FinetuningJob.Status.DEPLOYING},
+        message="Training trial completed" if trial else "Fine-tuning completed — deploying model",
+        data={"status": completed_status},
     )
     _charge_modal_finetuning(job)
+    if trial:
+        return {"status": completed_status, "job_id": remote}
     try:
         from overbae.services.finetuning_eval import tick_job_evals
 
@@ -463,6 +474,13 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
     max_retries=0,
 )
 def run_finetuning(*, job_id: str) -> dict[str, Any]:
+    with acquire_task_lock(f"training_submission:{job_id}", timeout=30, renew=True) as acquired:
+        if not acquired:
+            return {"status": "skipped", "reason": "submission_driver_active"}
+        return _run_finetuning(job_id=job_id)
+
+
+def _run_finetuning(*, job_id: str) -> dict[str, Any]:
     from django.conf import settings
 
     from overbae.models import FinetuningJob
@@ -506,6 +524,9 @@ def run_finetuning(*, job_id: str) -> dict[str, Any]:
 
     # An existing remote id means this is a re-drive — skip submission, go to polling.
     existing_remote_id = _remote_id(job)
+
+    if not existing_remote_id and job.provider_submission:
+        return {"status": "submission_unknown", "job_id": str(job.id)}
 
     if not existing_remote_id:
         try:
@@ -558,6 +579,13 @@ def run_finetuning(*, job_id: str) -> dict[str, Any]:
                     "context_length": preparation.config["context_length"],
                 }
                 FinetuningJob.objects.filter(pk=job.pk).update(hyperparameters=job.hyperparameters)
+                from overbae.services import native_training
+
+                if native_training.author(job) is None:
+                    training_submission.record_preparation_stage(
+                        job, "authoring_training_program", "Authoring training program"
+                    )
+                    return {"status": "authoring", "job_id": str(job.pk)}
             FinetuningJob.objects.filter(pk=job.pk).update(error_message="")
             if job.status != FinetuningJob.Status.PREPARING:
                 _transition(job, FinetuningJob.Status.PREPARING, message="Preparing dataset")
@@ -667,9 +695,20 @@ def run_finetuning(*, job_id: str) -> dict[str, Any]:
                 FinetuningJob.Status.RUNNING,
                 message=f"Submitted (remote_id={result.remote_id})",
             )
+        except training_submission.SubmissionUnresolvedError:
+            job.refresh_from_db(fields=["status"])
+            return {"status": job.status, "job_id": str(job.id)}
         except Exception as exc:  # noqa: BLE001
             logger.exception("Fine-tuning submission failed for job %s", job_id)
-            _handle_failure(job, str(exc))
+            with transaction.atomic():
+                current = FinetuningJob.objects.select_for_update().get(pk=job.pk)
+                if (
+                    current.status not in {"queued", "preparing"}
+                    or current.provider_submission
+                    or current.remote_job_id
+                ):
+                    return {"status": current.status, "job_id": str(current.pk)}
+                _handle_failure(current, str(exc))
             return {"status": "failed", "error": str(exc)}
 
     # Submitted (or already had a remote id). The beat observes the FunctionCall;
@@ -753,7 +792,7 @@ def observe_finetuning_job(job) -> dict[str, Any]:
         progress["observe"] = observe
         FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
         job.progress = progress
-        if errors >= POLL_ERROR_LIMIT:
+        if errors >= POLL_ERROR_LIMIT and not remote.startswith("training:"):
             return _fail_and_cancel(job, runner, remote, f"Provider polling kept failing: {exc}")
         return {"status": "poll_error", "error": str(exc)}
 
@@ -783,7 +822,9 @@ def observe_finetuning_job(job) -> dict[str, Any]:
         _enqueue_baseten_cost_sync(job)
         return {"status": "cancelled"}
 
-    if _stalled(job.progress if isinstance(job.progress, dict) else {}):
+    if not remote.startswith("training:") and _stalled(
+        job.progress if isinstance(job.progress, dict) else {}
+    ):
         return _fail_and_cancel(job, runner, remote, "Fine-tuning stalled — no progress")
 
     return {"status": "running", "job_id": remote}
@@ -807,7 +848,9 @@ def _handle_failure(job, error: str) -> None:
             "error",
             message=f"retry {job.retry_count + 1}/{job.max_retries}: {error}",
         )
-        run_finetuning(job_id=str(job.id))
+        transaction.on_commit(
+            lambda: run_finetuning.apply_async(kwargs={"job_id": str(job.id)}, countdown=15)
+        )
         return
 
     _transition(job, FinetuningJob.Status.FAILED, error=error)

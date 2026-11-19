@@ -1,0 +1,54 @@
+from django.db import transaction
+
+from overbae.core.errors import InputValidationError
+from overbae.services import training_campaigns, training_execution
+from overbae.services.training_campaign_contract import TrialProposal
+from overbae.tasks.training_campaigns import advance as advance_campaign
+
+
+def advance(action, node):
+    campaign = action.agent.assignment.campaigns.filter(pk=action.result.get("id")).first()
+    if campaign is None:
+        raise InputValidationError("The admitted training campaign is unavailable")
+    values = {**node["config"]["trial"], "base_model": action.experiment_inputs["model"]["model"]}
+    if binding := action.experiment_inputs.get("program"):
+        if binding["manifest"]["runtime"] != campaign.runtime:
+            raise InputValidationError("The connected program targets a different training runtime")
+        program = training_execution.retain_program(
+            campaign.project,
+            context=campaign.context,
+            files=binding["files"],
+            manifest=binding["manifest"],
+        )
+        if values.get("program") not in {None, str(program.pk)}:
+            raise InputValidationError("Trial program differs from its connected source")
+        values["program"] = str(program.pk)
+    proposal = TrialProposal.model_validate(values)
+    trial = training_campaigns.propose(
+        campaign,
+        proposal=proposal.model_dump(mode="json", exclude_unset=True),
+        request_key=f"flow-trial:{action.pk}",
+        up_to=True,
+    )
+    if trial.job.status not in training_campaigns.TERMINAL_JOBS:
+        transaction.on_commit(lambda: advance_campaign.delay(str(campaign.pk)), robust=True)
+        return {"state": trial.job.status, "outputs": {}}
+    if trial.job.status != "succeeded":
+        return {"state": "failed", "outputs": {}, "error": trial.job.error_message}
+    selected = training_campaigns.selection_evidence(trial, campaign.specification["metric"])
+    if not selected["eligible"]:
+        raise InputValidationError(selected["reason"])
+    campaign = training_campaigns.select(campaign, trial_id=trial.pk)
+    return {
+        "state": "completed",
+        "outputs": {
+            "model": {
+                "kind": "model",
+                "model": trial.job.base_model,
+                "job": str(trial.job_id),
+                "campaign": str(campaign.pk),
+                "fingerprint": selected["checkpoint"]["identity"],
+                "checkpoint": selected["checkpoint"],
+            },
+        },
+    }

@@ -52,14 +52,18 @@ def _reconcile() -> dict:
     observed = 0
     for job in orphaned_jobs:
         training_transfer.observe(job)
+        job.refresh_from_db()
+        if job.status not in _ACTIVE_STATUSES:
+            continue
         if job.celery_task_id and job.celery_task_id in running_task_ids:
             continue
+        restaged = False
         if (
             job.status in {"preparing", "submission_unknown"}
             and inventory_known
             and (timezone.now() - job.updated_at).total_seconds() >= 120
         ):
-            training_submission.restage(job)
+            restaged = training_submission.restage(job)
         if job.status == "submission_unknown":
             from overbae.services.training_submission import recover
 
@@ -75,6 +79,8 @@ def _reconcile() -> dict:
                 logger.exception("Provider observation failed for %s", job.id)
             else:
                 observed += 1
+            continue
+        if not restaged and (timezone.now() - job.updated_at).total_seconds() < 120:
             continue
         if job.status == "preparing" and not job.remote_job_id:
             if not inventory_known or (timezone.now() - job.updated_at).total_seconds() < 120:

@@ -5,11 +5,15 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 
 import httpx
-from django.conf import settings
 from openai import OpenAI
 from pydantic_core import from_json
 
-from overbae.core.model_registry import TaskType, resolve_model, resolve_openrouter_slug
+from overbae.core.model_registry import (
+    TaskType,
+    completion_provider,
+    resolve_model,
+    resolve_openrouter_slug,
+)
 from overbae.models import WorkshopTask
 from overbae.services.workshop_agent.conversation import emit
 
@@ -20,6 +24,8 @@ class UnknownResponseError(Exception):
 
 def configured_model():
     name = os.environ.get("WORKSHOP_AGENT_MODEL") or resolve_model(TaskType.WORKSHOP_AGENT)
+    if completion_provider().name == "openai":
+        return name.removeprefix("openai/")
     return name if "/" in name else resolve_openrouter_slug(name)
 
 
@@ -40,10 +46,11 @@ def matches_retained(value, retained):
 
 
 class ModelStream:
-    def __init__(self, *, url="https://openrouter.ai/api/v1", api_key=None):
+    def __init__(self, *, url=None, api_key=None):
+        provider = completion_provider()
         self.client = OpenAI(
-            base_url=url,
-            api_key=api_key or settings.OPENROUTER_API_KEY,
+            base_url=url or provider.base_url,
+            api_key=api_key or provider.key(),
             max_retries=0,
             timeout=httpx.Timeout(150, connect=15),
         )

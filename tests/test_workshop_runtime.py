@@ -2,10 +2,10 @@ import json
 
 import pytest
 
+from agent_runtime.observations import observation
 from overbae.services.datasets import store
 from overbae.services.datasets.row_values import normalize_json_rows
 from workshop_runtime.data import read_frame, records, stage, validate
-from workshop_runtime.observations import observation
 from workshop_runtime.replay import canonical, read_rows, write_rows
 
 pytestmark = pytest.mark.covers("work-once")

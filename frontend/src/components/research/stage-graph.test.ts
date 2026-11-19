@@ -1,0 +1,95 @@
+// covers: console-logic
+import { expect, it } from "vitest";
+
+import { fromEditorBlock, toEditorBlock } from "./canvas-document";
+import type { ExperimentBlock, ExperimentDocument, NodeReceipt } from "./document";
+import { stageGraph, stageMembers, stageRun } from "./stage-graph";
+
+const block = (id: string, kind: ExperimentBlock["kind"]): ExperimentBlock => ({
+  config: { model: id },
+  id,
+  kind,
+  notes: "",
+  operation: null,
+  position: { x: 0, y: 0 },
+  title: id,
+});
+const document: ExperimentDocument = {
+  edges: [
+    { input: "data", output: "data", source: "data", target: "prediction-a" },
+    { input: "data", output: "data", source: "data", target: "prediction-b" },
+    { input: "predictions", output: "predictions", source: "prediction-a", target: "score-a" },
+    { input: "predictions", output: "predictions", source: "prediction-b", target: "score-b" },
+    { input: "scores", output: "scores", source: "score-a", target: "compare" },
+    { input: "baseline", output: "scores", source: "score-b", target: "compare" },
+    { input: "scores", output: "scores", source: "compare", target: "deploy" },
+  ],
+  nodes: [
+    block("data", "data"),
+    block("train", "train"),
+    block("prediction-a", "predict"),
+    block("prediction-b", "predict"),
+    block("score-a", "evaluate"),
+    block("score-b", "evaluate"),
+    block("compare", "compare"),
+    block("deploy", "publish"),
+  ],
+};
+it("folds variants into one stage without merging their execution records or connections", () => {
+  const snapshot = structuredClone(document);
+  const view = stageGraph(document);
+  expect(view.steps.filter((step) => step.id === "evaluate")).toHaveLength(1);
+  expect(
+    view.edges.filter((edge) => edge.source === "data" && edge.target === "predict")
+  ).toHaveLength(1);
+  expect(stageMembers(document, "evaluate").map((node) => node.id)).toEqual(["score-a", "score-b"]);
+  expect(document).toEqual(snapshot);
+  const edit = toEditorBlock(document.nodes[2]);
+  edit.parameters = '{"temperature":0.1}';
+  const next = {
+    ...document,
+    nodes: document.nodes.map((node) => (node.id === edit.id ? fromEditorBlock(edit) : node)),
+  };
+  expect(next.nodes[3]).toEqual(snapshot.nodes[3]);
+  expect(next.edges).toEqual(snapshot.edges);
+  expect(stageGraph(next).steps.map((step) => step.id)).toEqual(view.steps.map((step) => step.id));
+});
+it("keeps a connected training program visible and inspectable", () => {
+  const view = stageGraph({
+    edges: [{ input: "program", output: "program", source: "code", target: "fit" }],
+    nodes: [block("code", "program"), block("fit", "train")],
+  });
+  expect(view.steps.map((step) => step.id)).toEqual(["program", "train"]);
+  expect(view.edges).toEqual([{ id: "program:train", source: "program", target: "train" }]);
+});
+it("does not present a stage as complete using stale or partial evidence", () => {
+  const nodes = document.nodes.filter((node) => node.kind === "evaluate");
+  const receipt = (node: string, current: boolean, state: string): NodeReceipt => ({
+    action: node,
+    arguments: {},
+    completed_at: null,
+    current,
+    identity: node,
+    node,
+    outputs: {},
+    result: {},
+    revision: 1,
+    started_at: null,
+    state,
+    tool: "training",
+  });
+  expect(
+    stageRun(nodes, [receipt("score-a", true, "completed"), receipt("score-b", false, "completed")])
+  ).toBeUndefined();
+  expect(
+    stageRun(nodes, [receipt("score-a", true, "completed"), receipt("score-b", true, "running")])
+  ).toEqual({ status: "running" });
+  for (const state of ["accepted", "awaiting_output"]) {
+    expect(
+      stageRun(nodes, [receipt("score-a", true, "completed"), receipt("score-b", true, state)])
+    ).toMatchObject({ status: "running" });
+  }
+  expect(
+    stageRun(nodes, [receipt("score-a", true, "completed"), receipt("score-b", true, "completed")])
+  ).toEqual({ status: "done" });
+});

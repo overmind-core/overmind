@@ -2,15 +2,18 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import timedelta
 
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
+from fakes.llm import tool_call
 
 from overbae.innermind import generation, runs
 from overbae.models import EvalGenerationScheduler, EvalRun, EvalRunRow, Project
+from overbae.tasks.innermind import record_row_error
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("capacity")]
 
@@ -124,6 +127,81 @@ def test_a_stale_task_id_cannot_claim_the_row(limits):
     assert generation.claim(row_id, task_id) is False
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("loss", ["expired", "replaced", "cancelled", "deadline"])
+@pytest.mark.parametrize("strategy", ["single_completion", "replay"])
+def test_generation_cannot_publish_or_continue_after_losing_its_attempt(fake_llm, loss, strategy):
+    run = make_run(count=1)
+    dataset = frozen_dataset(run.project, EVAL_ROWS, contract="eval")
+    run.dataset, run.cell = dataset, dataset.active_cell
+    run.params = {"generation_strategy": strategy}
+    run.save(update_fields=["dataset", "cell", "params"])
+    published = Published()
+    published.tick()
+    row_id, task_id = published.rows[0]
+    assert generation.claim(row_id, task_id)
+    row = EvalRunRow.objects.select_related("run__cell").get(pk=row_id)
+
+    def lose_ownership():
+        close_old_connections()
+        try:
+            if loss == "cancelled":
+                EvalRun.objects.filter(pk=run.pk).update(status=EvalRun.Status.CANCELLED)
+            elif loss == "deadline":
+                EvalRunRow.objects.filter(pk=row_id).update(
+                    expires_at=timezone.now() - timedelta(seconds=1)
+                )
+            else:
+                EvalRunRow.objects.filter(pk=row_id).update(
+                    state=EvalRunRow.State.UNKNOWN
+                    if loss == "expired"
+                    else EvalRunRow.State.RUNNING,
+                    task_id=task_id if loss == "expired" else str(uuid.uuid4()),
+                    error="original attempt outcome unknown",
+                )
+        finally:
+            close_old_connections()
+
+    def response(_):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(lose_ownership).result(timeout=5)
+        return {"tool_calls": [tool_call("lookup", {})]} if strategy == "replay" else "late answer"
+
+    fake_llm.on(lambda _: True, response)
+    with (
+        pytest.raises(generation.GenerationStoppedError) if strategy == "replay" else nullcontext()
+    ):
+        generation.generate(row, task_id)
+    generation.finish(row_id, task_id)
+    row.refresh_from_db()
+    assert row.output is None
+    assert row.metadata == {}
+    assert row.state != EvalRunRow.State.DONE
+    assert len(fake_llm.requests) == 1
+
+
+def test_worker_cannot_adopt_a_replacement_attempt_from_its_reloaded_row(fake_llm):
+    run = make_run(count=1)
+    published = Published()
+    published.tick()
+    row_id, stale_token = published.rows[0]
+    assert generation.claim(row_id, stale_token)
+    replacement = str(uuid.uuid4())
+    run.rows.update(task_id=replacement, output="retained replacement", error="replacement error")
+    row = EvalRunRow.objects.select_related("run").get(pk=row_id)
+    with pytest.raises(generation.GenerationStoppedError):
+        generation.generate(row, stale_token)
+    record_row_error(row_id, stale_token, "late old-worker exception")
+    assert generation.finish(row_id, stale_token) == 0
+    row.refresh_from_db()
+    assert (row.output, row.error, row.task_id) == (
+        "retained replacement",
+        "replacement error",
+        replacement,
+    )
+    assert not fake_llm.requests
+
+
 def test_lost_running_work_is_recorded_unknown_and_not_replayed(limits):
     make_run(count=1)
     published = Published()
@@ -153,6 +231,47 @@ def test_a_saved_result_survives_worker_loss_without_replay(limits):
 
     row = EvalRunRow.objects.get(pk=row_id)
     assert (row.state, row.output, row.error) == (EvalRunRow.State.DONE, "answer", "")
+    assert len(published.rows) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_reaper_classifies_the_committed_result_after_waiting_for_publication():
+    make_run(count=1)
+    published = Published()
+    published.tick()
+    row_id, task_id = published.rows[0]
+    assert generation.claim(row_id, task_id)
+    EvalRunRow.objects.filter(pk=row_id).update(expires_at=timezone.now() - timedelta(seconds=1))
+    started, backend = threading.Event(), []
+
+    def reap():
+        close_old_connections()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                backend.append(cursor.fetchone()[0])
+            started.set()
+            return published.tick()
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            EvalRunRow.objects.select_for_update().get(pk=row_id)
+            future = pool.submit(reap)
+            assert started.wait(5)
+            deadline = time.monotonic() + 5
+            while True:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", backend)
+                    if cursor.fetchone()[0]:
+                        break
+                assert time.monotonic() < deadline, "reaper never reached the publishing row"
+                time.sleep(0.01)
+            EvalRunRow.objects.filter(pk=row_id).update(output="retained answer")
+        assert future.result(timeout=5)["expired"] == 1
+    row = EvalRunRow.objects.get(pk=row_id)
+    assert (row.state, row.output, row.error) == (EvalRunRow.State.DONE, "retained answer", "")
     assert len(published.rows) == 1
 
 

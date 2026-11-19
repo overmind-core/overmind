@@ -87,7 +87,7 @@ def trained(job, fake_modal) -> dict:
     job.refresh_from_db()
     return {
         "status": result["status"],
-        "gpu": [n for n in fake_modal.spawns() if n.startswith("sft_")],
+        "gpu": list(fake_modal.sandboxes),
     }
 
 

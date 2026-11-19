@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from workshop_runtime.session import ensure, request
+from agent_runtime.session import ensure, request
 
 pytestmark = pytest.mark.covers("work-once")
 

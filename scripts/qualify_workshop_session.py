@@ -28,7 +28,7 @@ c = Daytona(
 s = c.get(args.sandbox)
 run = str(uuid4())
 root = "/home/daytona/overmind/" + run
-prefix = "/opt/overmind-runtime/venv/bin/python -m workshop_runtime.session --root " + shlex.quote(
+prefix = "/opt/overmind-runtime/venv/bin/python -m agent_runtime.session --root " + shlex.quote(
     root
 )
 report = {"sandbox": s.id, "root": root, "checks": []}

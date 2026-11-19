@@ -27,8 +27,7 @@ dependencies = [
     "boto3>=1.38.0",
     "psycopg2-binary>=2.9.10",
     "clerk-backend-api>=5.0.6",
-    # Overmind OTel SDK — internal pipeline observability (code analysis agent tracing)
-    "overmind>=0.1.97",
+    "overmind[tracing]>=0.1.120",
     "pandas>=2.2.0",
     "openpyxl>=3.1.5",
     "scikit-learn>=1.5.0",
@@ -78,6 +77,10 @@ dependencies = [
     "daytona==0.227.0",
     "pydantic-ai-slim[openai]==1.70.0",
     "temporalio==1.35.0",
+    "rouge-score==0.1.2",
+    "langgraph>=1.2.22",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary]>=3.3.9",
 ]
 description = "Overbae — unified Django API for the Overclaw / Overmind platform"
 license = { text = "AGPL-3.0" }
@@ -94,7 +97,7 @@ requires      = ["hatchling"]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["overbae", "modal_shared", "sandbox", "workshop_runtime"]
+packages = ["overbae", "modal_shared", "sandbox", "workshop_runtime", "training_runtime", "agent_runtime"]
 
 [dependency-groups]
 dev = [
@@ -104,8 +107,9 @@ dev = [
     "modal>=0.64",
 ]
 test = [
-    "overmind[tracing]>=0.1.97",
+    "ipykernel>=7.4.0",
     "jinja2>=3.1.0",
+    "jupyter-client>=8.10.0",
     "playwright>=1.63.0",
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",

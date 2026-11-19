@@ -25,6 +25,7 @@ from overbae.api.billing import (
 )
 from overbae.api.capabilities import AgentGraphView, CapabilityViewSet
 from overbae.api.completions import chat_completions, model_detail, models_list
+from overbae.api.context_graph import ContextGraphViewSet, ContextSnapshotViewSet
 from overbae.api.data_exploration import DataExplorationViewSet
 from overbae.api.data_partitions import DataPartitionViewSet
 from overbae.api.dataset_transfers import DatasetTransferViewSet
@@ -45,6 +46,7 @@ from overbae.api.eval_views import (
     EvalSetViewSet,
     ModelCatalogView,
 )
+from overbae.api.experiment_assets import ExperimentAssetViewSet
 from overbae.api.guest import GuestClaimView, GuestStartView
 from overbae.api.health import health_check
 from overbae.api.inference_requests import (
@@ -58,9 +60,13 @@ from overbae.api.optimizer import OptimizerCandidateViewSet, OptimizerExperiment
 from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
+from overbae.api.research import ResearchViewSet
+from overbae.api.research_experiments import ResearchExperimentViewSet
 from overbae.api.robots import robots_txt
 from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
 from overbae.api.sync import SyncView
+from overbae.api.training_agent import TrainingAgentRunViewSet, TrainingExecutionViewSet
+from overbae.api.training_campaigns import TrainingCampaignViewSet
 from overbae.api.training_experiments import TrainingExperimentViewSet
 from overbae.api.training_plans import TrainingPlanViewSet
 from overbae.api.training_preparation import TrainingPreparationViewSet
@@ -84,6 +90,12 @@ from overbae.api.workbench import (
 from overbae.api.workshop_agent import WorkshopTaskViewSet
 
 router = DefaultRouter()
+router.register("research-assignments", ResearchViewSet, basename="research-assignment")
+router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
+router.register("experiment-assets", ExperimentAssetViewSet, basename="experiment-asset")
+router.register("training-campaigns", TrainingCampaignViewSet, basename="training-campaign")
+router.register("training-executions", TrainingExecutionViewSet, basename="training-execution")
+router.register("training-agent-runs", TrainingAgentRunViewSet, basename="training-agent-run")
 router.register("dataset-transfers", DatasetTransferViewSet, basename="dataset-transfer")
 router.register(
     "dataset-pipeline-packages", DatasetPipelinePackageViewSet, basename="dataset-pipeline-package"
@@ -96,6 +108,8 @@ router.register(
 # Must precede ``projects`` so ``…/memberships`` is not captured as a project id.
 router.register("data-explorations", DataExplorationViewSet, basename="data-exploration")
 router.register(r"training-experiments", TrainingExperimentViewSet, basename="training-experiment")
+router.register("context-graphs", ContextGraphViewSet, basename="context-graph")
+router.register("context-snapshots", ContextSnapshotViewSet, basename="context-snapshot")
 router.register(r"decision-jobs", DecisionJobViewSet, basename="decision-job")
 router.register("training-plans", TrainingPlanViewSet, basename="training-plan")
 router.register(

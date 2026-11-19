@@ -1051,7 +1051,7 @@ class TestOpenAIFormatValidator:
 
 
 class TestFinetuningValidationSerializer:
-    def test_serializer_rejects_eval_validation_dataset(self):
+    def test_serializer_rejects_validation_data_without_training_messages(self):
         u, p, a = _setup()
         train_ds = _dataset_with_messages(a, n=5)
         eval_ds = frozen_dataset(p, EVAL_ROWS, capability=a)
@@ -1069,7 +1069,8 @@ class TestFinetuningValidationSerializer:
             )
 
         assert r.status_code == 400
-        assert "train" in str(r.json()["validation_dataset"]).lower()
+        assert "validation_dataset" in r.json()
+        assert not FinetuningJob.objects.filter(project=p).exists()
 
     def test_serializer_rejects_invalid_validation_split_ratio(self):
         u, p, a = _setup()
@@ -1517,11 +1518,12 @@ class TestBasetenContextLengthPersistence:
         run_finetuning(job_id=str(job.id))
 
         names = [name for _, name, _, _ in fake_modal.log]
-        gpu = next(n for n in names if n.startswith("sft_"))
+        gpu = next(n for kind, n, _, _ in fake_modal.log if kind == "sandbox")
         assert names.index("fetch_base_model") < names.index(gpu)
         [(_, _, _, fetched)] = [e for e in fake_modal.log if e[1] == "fetch_base_model"]
-        [(_, _, args, kwargs)] = [e for e in fake_modal.log if e[1] == gpu]
-        env = kwargs.get("env") or args[1]
+        [sandbox] = fake_modal.sandboxes.values()
+        package = sandbox.options["volumes"]["/execution"].name
+        env = json.loads(fake_modal.files[f"{package}:execution.json"])["engine_environment"]
         assert fetched["base_model"] == get_hf_base(job.base_model)
         assert env["MODEL_ID"] == "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B"
 
