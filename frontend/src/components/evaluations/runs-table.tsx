@@ -37,6 +37,7 @@ import { notify } from "@/lib/notify";
 import type { EvaluationsSearch } from "@/lib/schemas";
 import { clearUnseenCompletion, useUnseenCompletionKeys } from "@/lib/unseen-job-completions";
 import { cn } from "@/lib/utils";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import type { EvalRunProgress, EvaluationActivity } from "@/openapi";
 import { EvalRunsActivityListStatusEnum } from "@/openapi";
 
@@ -578,6 +579,18 @@ export function RunsTable({
       onRowMouseEnter={(r) => {
         if (r.id) clearUnseenCompletion(`eval:${r.id}`);
       }}
+      onRowOpenInTab={(r) =>
+        navigate({
+          params: { runId: r.id! },
+          resetScroll: false,
+          search: (prev) => ({
+            ...prev,
+            format: r.kind === "decision" ? "decision" : undefined,
+            workspaceTab: newWorkspaceTab("/evaluations"),
+          }),
+          to: "/evaluations/runs/$runId",
+        })
+      }
       ordering={ordering || undefined}
       page={page}
       pageSize={pageSize}

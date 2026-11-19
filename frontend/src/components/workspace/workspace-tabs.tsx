@@ -5,29 +5,49 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { useSidebar } from "@/components/ui/sidebar";
+import { workspaceTabId } from "@/lib/workspace-navigation";
+
+export { workspaceTabId } from "@/lib/workspace-navigation";
+
 import { useAuthContext } from "@/contexts/auth-context";
 import { nextSessionTab, orderSessionTabs, type SessionTab, SessionTabs } from "./session-tabs";
 
+function workspaceIcon(href: string) {
+  const pathname = href.split("?")[0];
+  if (pathname === "/observability/integrations")
+    return <Icon.integrations aria-hidden className="size-4 shrink-0" />;
+  const section = pathname.split("/")[1];
+  const marks: Record<string, typeof Icon.finetuning> = {
+    evaluations: Icon.evaluations,
+    inference: Icon.inferenceTitle,
+    observability: Icon.observabilityTitle,
+    optimiser: Icon.optimiserTitle,
+    training: Icon.finetuning,
+  };
+  const glyphs: Record<string, typeof Icon.home> = {
+    agent: Icon.agent,
+    capabilities: Icon.capability,
+    datasets: Icon.dataset,
+    experiments: Icon.ai,
+    projects: Icon.project,
+    settings: Icon.settings,
+  };
+  const Mark = marks[section];
+  const Glyph = glyphs[section] ?? Icon.home;
+  return Mark ? (
+    <Mark aria-hidden className="size-4 shrink-0 [image-rendering:pixelated] invert" />
+  ) : (
+    <Glyph aria-hidden className="size-4 shrink-0" />
+  );
+}
+
 export interface WorkspaceTab extends SessionTab {
   href: string;
-  renamed?: boolean;
-}
-export function workspaceTabId(pathname: string, search: Record<string, unknown>) {
-  if (pathname === "/")
-    return typeof search.workspace === "string" ? `chat:${search.workspace}` : "home";
-  return (
-    pathname.replace(/\/$/, "") + (typeof search.groupId === "string" ? `:${search.groupId}` : "")
-  );
 }
 export function visitWorkspaceTab(tabs: WorkspaceTab[], tab: WorkspaceTab) {
   const previous = tabs.find((t) => t.id === tab.id);
-  if (previous?.href === tab.href && (previous.renamed || previous.title === tab.title))
-    return tabs;
-  return previous
-    ? tabs.map((t) =>
-        t.id === tab.id ? { ...tab, renamed: t.renamed, title: t.renamed ? t.title : tab.title } : t
-      )
-    : [...tabs, tab];
+  if (previous?.href === tab.href && previous.title === tab.title) return tabs;
+  return previous ? tabs.map((t) => (t.id === tab.id ? tab : t)) : [...tabs, tab];
 }
 export function readWorkspaceTabs(raw: string | null, home: WorkspaceTab): WorkspaceTab[] {
   try {
@@ -53,7 +73,6 @@ export function readWorkspaceTabs(raw: string | null, home: WorkspaceTab): Works
         href: item.href,
         id: item.id,
         pinned: item.id === "home",
-        renamed: item.id !== "home" && item.renamed === true,
         title: item.id === "home" ? "Home" : item.title.slice(0, 100),
       });
     }
@@ -139,16 +158,9 @@ export function WorkspaceTabs({
           onNew={() =>
             void navigate({ search: { projectId, workspace: crypto.randomUUID() }, to: "/" })
           }
-          onRename={(id, name) =>
-            setTabs(
-              visible.map((t) =>
-                t.id === id && !t.pinned ? { ...t, renamed: true, title: name } : t
-              )
-            )
-          }
           onReorder={(ids) => setTabs(orderSessionTabs(visible, ids))}
           onSelect={select}
-          sessions={visible}
+          sessions={visible.map((tab) => ({ ...tab, icon: workspaceIcon(tab.href) }))}
         />
       </div>
     </div>

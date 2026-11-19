@@ -1,22 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 
-import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { motion, useReducedMotion } from "motion/react";
 
-import apiClient from "@/client";
-import { AssistantComposer } from "@/components/assistant/assistant-composer";
+import { AssistantComposer, type ComposerHandle } from "@/components/assistant/assistant-composer";
 import { ConnectionBackground } from "@/components/connection-scene";
 import { CreateProjectDialog } from "@/components/create-project";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
-import { ExperimentAgent } from "@/components/research/agent";
-import type { ExperimentRecord } from "@/components/research/document";
-import { Alert } from "@/components/ui/alert";
+import { HomeQuickstart } from "@/components/quickstart/home-quickstart";
 import { PageHeader } from "@/components/ui/page-header";
-import { LoadingState } from "@/components/ui/spinner";
 import { useProjectDatasetsQuery } from "@/hooks/use-datasets";
 import { datasetWorkspaces } from "@/lib/dataset-workspaces";
-import { errorMessage } from "@/lib/notify";
 
 interface HomeSearch {
   projectId?: string;
@@ -26,10 +20,11 @@ interface HomeSearch {
 }
 export function HomeWorkspace({ search, active }: { search: HomeSearch; active: boolean }) {
   const navigate = useNavigate();
+  const composer = useRef<ComposerHandle>(null);
   const isActive = useRef(active);
   isActive.current = active;
   const { projectId, createProject } = search;
-  const [experiment, setExperiment] = useState(search.experiment);
+  const [composerKey, setComposerKey] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const query = useProjectDatasetsQuery(projectId);
   const datasets = datasetWorkspaces(query.data ?? []);
@@ -46,23 +41,35 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
         <div className="relative flex flex-1 p-6">
           <ProjectRequiredEmptyState />
         </div>
-      ) : experiment ? (
-        <HomeConversation experimentId={experiment} key={experiment} projectId={projectId} />
       ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-7 overflow-y-auto px-5 py-10">
+        <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-7 overflow-y-auto px-5 py-10">
           <HomeHeading active={active} />
-          <div className="w-full max-w-3xl space-y-3">
+          <div className="w-full max-w-3xl shrink-0 space-y-4">
             <AssistantComposer
               datasets={datasets.filter((d) => selected.includes(d.id))}
-              key={projectId}
+              key={`${projectId}:${composerKey}`}
               onAddDataset={(dataset) =>
                 setSelected((old) => (old.includes(dataset.id) ? old : [...old, dataset.id]))
               }
               onRemoveDataset={(id) => setSelected((old) => old.filter((value) => value !== id))}
               onStarted={(experimentId) => {
-                setExperiment(experimentId);
+                setSelected([]);
+                setComposerKey((key) => key + 1);
                 if (isActive.current)
-                  void navigate({ search: { ...search, experiment: experimentId }, to: "/" });
+                  void navigate({
+                    params: { experimentId },
+                    search: { projectId, workspaceTab: `/experiments:${experimentId}` },
+                    to: "/experiments/$experimentId",
+                  });
+              }}
+              projectId={projectId}
+              ref={composer}
+            />
+            <HomeQuickstart
+              key={`quickstart:${projectId}`}
+              onPrompt={(draft) => {
+                if (draft.datasetId) setSelected([draft.datasetId]);
+                composer.current?.compose(draft);
               }}
               projectId={projectId}
             />
@@ -72,50 +79,7 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
     </div>
   );
 }
-function HomeConversation({
-  projectId,
-  experimentId,
-}: {
-  projectId: string;
-  experimentId: string;
-}) {
-  const navigate = useNavigate();
-  const query = useQuery({
-    queryFn: () => apiClient.researchExperiments.researchExperimentsRetrieve({ id: experimentId }),
-    queryKey: ["research-experiment", experimentId],
-    refetchInterval: 4000,
-  });
-  if (!query.data)
-    return query.error ? (
-      <Alert variant="destructive">{errorMessage(query.error)}</Alert>
-    ) : (
-      <LoadingState fullPage label="Loading experiment" />
-    );
-  if (query.data.project !== projectId)
-    return <Alert variant="destructive">This experiment belongs to another project.</Alert>;
-  const record = query.data.record as unknown as ExperimentRecord;
-  return (
-    <div className="relative flex min-h-0 flex-1 flex-col p-4">
-      <ExperimentAgent
-        beforeSend={async () => record.version}
-        connectionError={query.error}
-        fullScreen
-        messages={query.data.messages}
-        onSelect={() =>
-          void navigate({
-            params: { experimentId },
-            search: { projectId },
-            to: "/experiments/$experimentId",
-          })
-        }
-        readOnly={false}
-        record={record}
-      />
-    </div>
-  );
-}
-
-const HOME_ACTIONS = ["Test", "Train", "Build", "Experiment"] as const;
+const HOME_ACTIONS = ["test", "train", "build", "experiment"] as const;
 
 function HomeHeading({ active }: { active: boolean }) {
   const reduce = useReducedMotion();
@@ -144,13 +108,13 @@ function HomeHeading({ active }: { active: boolean }) {
       className="workspace-home-heading justify-center text-center"
       title={
         <motion.span
-          aria-label={`Ready To ${reduce ? HOME_ACTIONS[0] : word}`}
+          aria-label={`Ready to ${reduce ? HOME_ACTIONS[0] : word}`}
           className="inline-block whitespace-nowrap"
           layout={reduce ? false : "position"}
           transition={{ layout: { damping: 30, stiffness: 220, type: "spring" } }}
         >
           <span aria-hidden="true">
-            Ready To{" "}
+            Ready to{" "}
             <span className="inline-block whitespace-pre">
               {reduce ? HOME_ACTIONS[0] : word.slice(0, typing.length)}
               {!reduce && <span className="home-typing-cursor" data-active={active} />}

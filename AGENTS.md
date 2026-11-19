@@ -2,7 +2,7 @@
 
 Monorepo for the Overmind Console (`frontend/`, React), API (`overbae/`, Django + DRF + Celery) and SDK/CLI (`overmind/`). Agent improvement platform: observability → data workshop → evals → training and inference. The platform is AGPL-3.0; `overmind/` is MIT. There is no JavaScript SDK: a JavaScript app sends OpenTelemetry to `/api/v1/traces`, and `overmind chassis` scans TypeScript as well as Python.
 
-This file is the playbook every task needs; Claude Code, Codex and Cursor read it natively. Procedures and subsystem maps live in `.agents/skills/`, which each tool loads when a task matches. This file holds traps and rules only, so keep it under 16 KiB: change or delete a line rather than append a feature description.
+Agent rules live here; subsystem procedures live in `.agents/skills/`. Keep this file under 16 KiB.
 
 ## Branches
 
@@ -16,7 +16,7 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 - Backend (uv): `make test` (parallel pytest on the compose Postgres), `make test-journeys` (end-to-end journeys on the live ASGI app, a real Celery worker and compose Redis), `make test-serial`, `make lint-backend` (ruff), `make check-migrations` (after a model change, rebased on `origin/main`), `uv run <cmd>`.
 - SDK (uv): `make -C overmind test`, `make -C overmind lint-check`.
 - CI (`.github/workflows/ci.yml`) runs lint, frontend, test and journeys on `main` and ready PRs, plus migrations on ready PRs; draft PRs skip it. SDK CI runs on `overmind/` changes.
-- A local deployment already runs through `docker compose` with hot reload. Do not start dev servers to verify a change. Celery workers restart through watchmedo; `docker compose restart <worker>` if in doubt.
+- The tabbed workspace local deployment uses `docker compose -f docker-compose.local.yml` from this checkout; see `docker/local/README.md`. Application source comes only from this checkout, never scratch overlays. Do not start extra dev servers to verify a change. Celery workers restart through watchmedo; `docker compose restart <worker>` if in doubt.
 - After changing the backend API surface: `make generate_api_client` (api-endpoints skill).
 - Run `pre-commit run --files <changed files>` at the end of a multi-file task, before committing.
 

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { DATA_TABLE_PAGE_JUMP_ROWS, DataTable } from "@/components/ui/data-table";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 afterEach(cleanup);
 
@@ -363,4 +364,29 @@ it.each([0, 1])("offers a way back when a page disappears with %s remaining rows
   renderTable({ data: { count, results: [] }, onPageChange: changePage, page: 2 });
   fireEvent.click(screen.getByRole("button", { name: "First page" }));
   expect(changePage).toHaveBeenCalledWith(1);
+});
+
+it("opens a row in a separate tab only through its explicit action", () => {
+  const onRowClick = vi.fn();
+  const onRowOpenInTab = vi.fn();
+  render(
+    <TooltipProvider>
+      <DataTable
+        columns={COLUMNS}
+        data={ROWS}
+        onPageChange={() => {}}
+        onPageSizeChange={() => {}}
+        onRowClick={onRowClick}
+        onRowOpenInTab={onRowOpenInTab}
+        page={1}
+        pageSize={25}
+      />
+    </TooltipProvider>
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
+  expect(onRowOpenInTab).toHaveBeenCalledWith(ROWS.results[0]);
+  expect(onRowClick).not.toHaveBeenCalled();
+  fireEvent.click(dataRow());
+  expect(onRowClick).toHaveBeenCalledWith(ROWS.results[0]);
+  expect(onRowOpenInTab).toHaveBeenCalledTimes(1);
 });

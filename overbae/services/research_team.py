@@ -22,11 +22,12 @@ ROLES = {
     "research": "Investigate the assigned cross-domain scientific question. Separate observations, alternative explanations and falsifiable hypotheses. Return reproducible evidence and limitations to the lead; do not take over its orchestration or shared mutations.",
 }
 LEAD_TOOLS = {
-    "workshop",
+    "ask_user",
     "delegate",
     "manage_agent",
     "review_handoff",
     "retain_pipeline",
+    "workshop",
     "serving",
 }
 HELPER_CONSTRAINTS = {

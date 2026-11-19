@@ -34,6 +34,7 @@ import { usePersistedState } from "@/hooks/use-persisted-state";
 import { parseDrfOrdering } from "@/lib/drf-ordering";
 import type { OptimiserSearch } from "@/lib/schemas";
 import { clearUnseenCompletion, useUnseenCompletionKeys } from "@/lib/unseen-job-completions";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import type { OptimizerExperiment } from "@/openapi";
 import { OptimizerExperimentStatusEnum } from "@/openapi";
 
@@ -375,6 +376,14 @@ export function ExperimentsTable({
         })
       }
       onRowMouseEnter={(e) => clearUnseenCompletion(`optimizer:${e.id}`)}
+      onRowOpenInTab={(e) =>
+        navigate({
+          params: { experimentId: e.id },
+          resetScroll: false,
+          search: (prev) => ({ ...prev, workspaceTab: newWorkspaceTab("/optimiser") }),
+          to: "/optimiser/$experimentId",
+        })
+      }
       ordering={ordering || undefined}
       page={safePage}
       pageSize={pageSize}

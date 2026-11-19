@@ -90,7 +90,17 @@ class WorkshopMessageControlSerializer(serializers.Serializer):
     request_key = serializers.CharField(max_length=128)
 
 
+class ChatQuestionSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    question = serializers.CharField()
+    options = serializers.ListField(child=serializers.CharField())
+    multi_select = serializers.BooleanField()
+
+
 class WorkshopMessageSerializer(serializers.Serializer):
+    questions = ChatQuestionSerializer(many=True, required=False)
+    question = serializers.UUIDField(required=False)
+
     id = serializers.CharField()
     role = serializers.CharField()
     text = serializers.CharField(allow_blank=True)

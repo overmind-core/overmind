@@ -8,16 +8,18 @@ import pytest
 from django.utils import timezone
 from test_experiment_engine import checkpoint_schema as checkpoint_schema
 from test_experiment_engine import flow
+from test_research_experiments import setup_experiment, start
 from test_workshop_session import session as session
 from test_workshop_session import settle
 
 from agent_runtime.session import ensure, file_request, request
-from overbae.models import Cell
+from overbae.models import Cell, DatasetPipelinePackage
 from overbae.services import (
     experiment_artifacts,
     experiment_engine,
     experiment_execution,
     research,
+    research_agent,
     research_experiments,
     research_workspace,
 )
@@ -51,6 +53,46 @@ def native_workspace(fake_modal, session):
 
     fake_modal.sandbox_exec_handler = local_transport
     return session
+
+
+def test_unplanned_agent_executes_python_and_retains_transformation_package(native_workspace):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    lead = run.agents.get(parent__isnull=True)
+
+    def invoke(key, tool, arguments):
+        action = research.claim(lead, key, tool, arguments)
+        assert research_agent.run_tools(lead)
+        action.refresh_from_db()
+        assert action.state == "completed", action.result
+        return action
+
+    source = invoke("inspect", "inspect_source", {"cell": str(dataset.active_cell.pk)})
+    package = invoke("contract", "retain_pipeline", {"describe": True}).result
+    manifest = package["manifest"]
+    manifest["steps"] = [{"name": "Preserve", "entrypoint": "transform.py"}]
+    execution = invoke(
+        "author",
+        "workspace",
+        {
+            "operation": "python",
+            "code": (
+                "import json, zipfile\n"
+                f"rows = json.loads({json.dumps(source.result['rows'])!r})\n"
+                "assert rows and all(row['expected_output'] == 'yes' for row in rows)\n"
+                "with zipfile.ZipFile('transform.zip', 'w') as archive:\n"
+                f"    archive.writestr('manifest.json', {json.dumps(manifest)!r})\n"
+                f"    archive.writestr('transform.py', {package['starter_script']!r})\n"
+            ),
+        },
+    )
+    assert settle(native_workspace, str(execution.pk))["exit_code"] == 0
+    retained = invoke("retain", "retain_pipeline", {"path": "transform.zip"})
+    saved = DatasetPipelinePackage.objects.get(pk=retained.result["id"])
+    assert saved.project_id == dataset.project_id
+    assert saved.manifest["steps"] == manifest["steps"]
+    assert not experiment.revisions.get(number=1).document["outputs"]
+    assert experiment.revisions.count() == 1
 
 
 @pytest.mark.parametrize("produces_output", [True, False])

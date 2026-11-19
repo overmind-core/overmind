@@ -112,7 +112,7 @@ interface JobsHistoryProps {
   pageSize: number;
   filters: RunFilters;
   onSearchChange: (updates: Partial<RunFilters> & { page?: number; page_size?: number }) => void;
-  onMonitorRun: (run: FinetuningJobRun) => void;
+  onMonitorRun: (run: FinetuningJobRun, newTab?: boolean) => void;
   onPeekJob: (jobId: string) => void;
 }
 
@@ -479,6 +479,7 @@ export function JobsHistory({
       onRowMouseEnter={(run) => {
         for (const key of finetuningUnseenKeys(run.jobs)) clearUnseenCompletion(key);
       }}
+      onRowOpenInTab={(run) => onMonitorRun(run, true)}
       ordering={ordering}
       page={page}
       pageSize={pageSize}

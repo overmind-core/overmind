@@ -56,6 +56,7 @@ export * from './CellStateEnum';
 export * from './CellTransformation';
 export * from './ChangeEnum';
 export * from './ChangeMessageRequest';
+export * from './ChatQuestion';
 export * from './CheckoutSessionResponse';
 export * from './CheckpointFile';
 export * from './ColumnStat';

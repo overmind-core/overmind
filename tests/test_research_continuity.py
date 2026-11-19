@@ -232,6 +232,27 @@ def test_working_context_archives_old_turns_before_the_hard_window_limit():
     assert len(compacted) < len(history)
 
 
+def test_tool_schema_growth_preserves_recent_execution_receipts():
+    history = [
+        {"role": "system", "content": "Prepare the data"},
+        {"role": "user", "content": "Retain the transformed dataset"},
+    ]
+    for index in range(4):
+        history += [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": str(index), "function": {"name": "inspect_action", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": str(index), "content": "source receipt " * 200},
+        ]
+    tools = [
+        {"type": "function", "function": {"name": "platform", "description": "schema " * 7000}}
+    ]
+    assert research_continuity.fit(history, tools, target=4000, limit=12000) == history
+
+
 def test_model_discovery_returns_decision_models_and_preserves_requested_pages():
     _, lead = assignment()
     result = invoke(lead, "platform", {"name": "get_model_catalog", "arguments": {"query": "clef"}})

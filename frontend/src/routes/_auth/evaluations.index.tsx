@@ -67,6 +67,7 @@ function EvaluationsPage() {
               />
             }
             title="Evaluations"
+            variant="workspace"
           />
         }
         variant="full"
@@ -107,6 +108,7 @@ function EvaluationsPage() {
             />
           }
           title="Evaluations"
+          variant="workspace"
         />
       }
       variant="full"

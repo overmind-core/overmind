@@ -26,6 +26,7 @@ const INFERENCE_HEADER = (
       />
     }
     title="Inference"
+    variant="workspace"
   />
 );
 

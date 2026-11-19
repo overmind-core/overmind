@@ -323,48 +323,38 @@ const ENTER_CLASS =
 const THEME_VARS =
   "[--tool-call-done:var(--success)] [--tool-call-error:var(--destructive)] [--tool-call-approval:var(--warning)] [--tool-call-key:var(--cat-1)] [--tool-call-string:var(--cat-2)] [--tool-call-number:var(--cat-3)] [--tool-call-literal:var(--cat-4)]";
 
-const ROOT_CLASS =
-  "flex w-full max-w-full min-w-0 flex-col rounded-md bg-card p-2 text-card-foreground  transition-shadow duration-150 ease-out ";
+const ROOT_CLASS = "flex w-full max-w-full min-w-0 flex-col text-muted-foreground";
 
-const STATUS_META: Record<
-  ToolCallStatus,
-  { icon: IconSvgElement; label: string; tone: string; well: string }
-> = {
+const STATUS_META: Record<ToolCallStatus, { icon: IconSvgElement; label: string; tone: string }> = {
   approval: {
     icon: ShieldKeyIcon,
     label: "Needs approval",
     tone: "text-(--tool-call-approval)",
-    well: "bg-[color-mix(in_oklab,var(--tool-call-approval)_14%,transparent)]",
   },
   denied: {
     icon: UnavailableIcon,
     label: "Denied",
     tone: "text-muted-foreground",
-    well: "bg-accent",
   },
   done: {
     icon: Tick02Icon,
     label: "Finished",
     tone: "text-(--tool-call-done)",
-    well: "bg-[color-mix(in_oklab,var(--tool-call-done)_12%,transparent)]",
   },
   error: {
     icon: AlertCircleIcon,
     label: "Failed",
     tone: "text-(--tool-call-error)",
-    well: "bg-[color-mix(in_oklab,var(--tool-call-error)_12%,transparent)]",
   },
   running: {
     icon: Loading03Icon,
     label: "Running",
     tone: "text-muted-foreground",
-    well: "bg-accent",
   },
   streaming: {
     icon: Loading03Icon,
     label: "Preparing",
     tone: "text-muted-foreground",
-    well: "bg-accent",
   },
 };
 
@@ -453,8 +443,7 @@ const StatusIcon = ({ status }: { status: ToolCallStatus }) => {
   return (
     <span
       className={cn(
-        "relative inline-flex size-5 flex-none items-center justify-center rounded-md transition-colors duration-200 ease-out motion-reduce:transition-none",
-        meta.well,
+        "relative inline-flex size-4 flex-none items-center justify-center transition-colors duration-200 ease-out motion-reduce:transition-none",
         meta.tone
       )}
       data-slot="tool-call-status"
@@ -744,7 +733,7 @@ const rowSummary = (call: ToolCall, summary: ToolCallSummary | undefined): strin
 };
 
 const TOGGLE_CLASS =
-  "h-7 min-w-0 cursor-pointer items-center rounded-md border-0 bg-transparent py-0 pr-1.5 pl-1 text-left transition-colors duration-150 ease-out hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50  focus-visible:outline-none focus-visible:ring-inset motion-reduce:transition-none";
+  "h-7 min-w-0 cursor-pointer items-center rounded-sm border-0 bg-transparent p-0 text-left transition-colors duration-150 ease-out hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset motion-reduce:transition-none";
 
 const ToolCallRow = ({
   call,

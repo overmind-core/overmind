@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
@@ -30,13 +30,24 @@ const stripExtension = (name: string) => name.replace(/(\.[a-z0-9]+){1,2}$/i, ""
 
 const MAX_REFERENCES = 30;
 
+export interface ComposerDraft {
+  datasetId?: string;
+  prompt: string;
+  attach?: boolean;
+}
+export interface ComposerHandle {
+  compose: (draft: ComposerDraft) => void;
+}
+
 export function AssistantComposer({
+  ref,
   projectId,
   datasets,
   onRemoveDataset,
   onAddDataset,
   onStarted,
 }: {
+  ref?: Ref<ComposerHandle>;
   projectId: string;
   datasets: Dataset[];
   onRemoveDataset: (id: string) => void;
@@ -54,6 +65,15 @@ export function AssistantComposer({
   const upload = useDatasetUploads();
   const fileInput = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
+  useImperativeHandle(ref, () => ({
+    compose: (draft) => {
+      if (start.isPending) return;
+      setText(draft.prompt);
+      setReferences([]);
+      if (draft.attach) fileInput.current?.click();
+      else document.getElementById("assistant-intent")?.focus();
+    },
+  }));
   const [references, setReferences] = useState<MentionRange[]>([]);
   const [expanded, setExpanded] = useState(false);
   const reduce = useReducedMotion();

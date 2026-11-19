@@ -1519,22 +1519,13 @@ def test_experiment_chat_is_project_scoped():
     assert not ResearchAssignment.objects.exists()
 
 
-def test_lead_saves_connected_draft_before_investigation_without_claiming_outputs():
+def test_lead_can_investigate_before_planning_but_cannot_launch_jobs():
     from overbae.services import research_agent
 
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     lead = run.agents.get(parent__isnull=True)
     available = research_agent.definitions(lead)
-    assert {tool["function"]["name"] for tool in available} == {
-        "experiment",
-        "platform",
-        "training",
-        "history",
-        "explore_context",
-        "inspect_source",
-        "benchmark",
-    }
     assert (
         "execute" not in available[0]["function"]["parameters"]["properties"]["operation"]["enum"]
     )
@@ -1551,16 +1542,25 @@ def test_lead_saves_connected_draft_before_investigation_without_claiming_output
     assert source.state == "completed"
     assert source.result["rows"]
     assert source.result["schema"]
-    exported = research.claim(
+    workbench = research.claim(
         lead,
-        "premature-export",
-        "inspect_source",
-        {"cell": str(dataset.active_cell.pk), "export": True},
+        "existing-pipelines",
+        "platform",
+        {"name": "inspect_dataset_workbench", "arguments": {"dataset": str(dataset.pk)}},
     )
     assert research_agent.run_tools(lead)
-    exported.refresh_from_db()
-    assert exported.state == "failed"
-    assert not lead.actions.filter(tool="workspace_lease").exists()
+    workbench.refresh_from_db()
+    assert workbench.state == "completed", workbench.result
+    publication = research.claim(
+        lead,
+        "premature-pipeline",
+        "platform",
+        {"name": "run_dataset_pipeline", "arguments": {}},
+    )
+    assert research_agent.run_tools(lead)
+    publication.refresh_from_db()
+    assert publication.state == "failed"
+    assert "experiment.plan" in publication.result["error"]
     contract = research.claim(lead, "benchmark-catalogue", "benchmark", {"operation": "catalog"})
     assert research_agent.run_tools(lead)
     contract.refresh_from_db()
@@ -2168,3 +2168,45 @@ def test_run_phase_tracks_drafting_execution_and_verification_from_owned_flow():
     run.state = "unmet"
     run.save(update_fields=["state"])
     assert client.get(path).data["state"] == "unmet"
+
+
+def test_chat_accepts_duplicate_partition_source_as_metadata_only():
+    experiment, user, dataset = setup_experiment()
+    partition = partition_plans.request_plan(
+        dataset.project,
+        name="Retained split",
+        request_key="retained-split",
+        source_cell=dataset.active_cell,
+        recipe={"seed": 12, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
+    )
+    partition_plans.build(partition.pk)
+    duplicate = Dataset.objects.create(project=dataset.project, name="Reimport", intent="train")
+    land.land_rows(duplicate, [{"input": f"case {i}", "expected_output": "yes"} for i in range(40)])
+    duplicate.refresh_from_db()
+    assert duplicate.active_cell.fingerprint == dataset.active_cell.fingerprint
+    experiment = research_experiments.create(
+        dataset.project,
+        user,
+        name="Reimport chat",
+        objective="Explore training data",
+        cells=[duplicate.active_cell.pk],
+        request_key="reimport-chat",
+    )
+    run = research_experiments.start(
+        experiment,
+        user,
+        revision=1,
+        request_key="chat",
+        budget={},
+        scoped=True,
+    )
+    available = research_tools.input_partitions(run)
+    assert [item["partition"] for item in available] == [str(partition.pk)]
+    for member in partition.members.select_related("cell"):
+        if member.role == "final":
+            with pytest.raises(InputValidationError, match="Sealed"):
+                research_tools.source_cell(run, member.cell_id)
+        else:
+            assert research_tools.source_cell(run, member.cell_id).pk == member.cell_id
+    with pytest.raises(InputValidationError, match="Sealed"):
+        research_tools.source_cell(run, duplicate.active_cell.pk)

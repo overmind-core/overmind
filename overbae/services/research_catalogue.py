@@ -54,10 +54,14 @@ def planning_schema(name):
         "training",
         "benchmark",
         "history",
+        "inspect_action",
         "explore_context",
         "inspect_source",
+        "workspace",
+        "retain_pipeline",
         "workshop",
         "wait",
+        "ask_user",
     }:
         return None
     schema = TOOLS[name].schema(execute=set() if name == "training" else None)
@@ -65,16 +69,13 @@ def planning_schema(name):
         schema["properties"]["operation"]["enum"] = ["inspect", "plan"]
     elif name == "platform":
         schema = research_services.tool_schema(
-            research_services.OPERATIONS, execute={"get_model_catalog"}
+            research_services.OPERATIONS, execute=set(research_services.READS)
         )
     elif name == "training":
         schema["properties"]["describe"] = {"const": True}
         schema["required"] = [*schema.get("required", []), "describe"]
     elif name == "benchmark":
         schema["properties"]["operation"]["enum"] = ["catalog"]
-    elif name == "inspect_source":
-        schema["properties"]["export"] = {"const": False}
-        schema["properties"]["original"] = {"type": "null"}
     return schema
 
 
@@ -97,7 +98,7 @@ def definitions(agent):
         names = (
             ["request_scope"]
             if scope["mode"] == "pending"
-            else ["platform", "experiment", "history", "inspect_action", "finish"]
+            else ["platform", "experiment", "history", "inspect_action", "ask_user", "finish"]
         )
         result = []
         for name in names:
@@ -170,7 +171,7 @@ def definitions(agent):
                 if research_team.permits(agent, "platform", {"name": operation})
             }
             if planning:
-                execute &= {"get_model_catalog"}
+                execute &= set(research_services.READS)
             else:
                 execute &= set(research_services.READS) | resolved_operations(agent, name)
             schema = research_services.tool_schema(allowed, execute=execute)

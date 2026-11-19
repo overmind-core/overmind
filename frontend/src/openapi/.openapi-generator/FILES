@@ -108,6 +108,7 @@ models/CellStateEnum.ts
 models/CellTransformation.ts
 models/ChangeEnum.ts
 models/ChangeMessageRequest.ts
+models/ChatQuestion.ts
 models/CheckoutSessionResponse.ts
 models/CheckpointFile.ts
 models/ColumnStat.ts

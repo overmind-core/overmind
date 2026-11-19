@@ -38,6 +38,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { TablePagination } from "@/components/ui/table-pagination";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cycleDrfOrdering, parseDrfOrdering } from "@/lib/drf-ordering";
 import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
@@ -156,6 +157,7 @@ export interface DataTableProps<T> {
   /** Persist column widths in localStorage under this key. */
   storageKey?: string;
   onRowClick?: (row: T) => void;
+  onRowOpenInTab?: (row: T) => void;
   onRowMouseEnter?: (row: T) => void;
   getRowId?: (row: T, index: number) => string;
   emptyState?: ReactNode;
@@ -207,6 +209,7 @@ export function DataTable<T>({
   onOrderingChange,
   storageKey,
   onRowClick,
+  onRowOpenInTab,
   onRowMouseEnter,
   getRowId,
   emptyState,
@@ -249,7 +252,42 @@ export function DataTable<T>({
   const showError = !unsettled && error != null && rows.length === 0;
   const showEmpty = !unsettled && !showError && rows.length === 0;
 
-  const cappedColumns = useMemo(() => capColumnDefs(columns), [columns]);
+  const cappedColumns = useMemo(
+    () =>
+      capColumnDefs(
+        onRowOpenInTab
+          ? [
+              ...columns,
+              {
+                cell: ({ row }) => (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        aria-label="Open in new tab"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onRowOpenInTab(row.original);
+                        }}
+                        size="icon-xs"
+                        variant="ghost"
+                      >
+                        <Icon.externalLink />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>Open in new tab</TooltipContent>
+                  </Tooltip>
+                ),
+                enableHiding: false,
+                enableResizing: false,
+                header: () => <span className="sr-only">Open in new tab</span>,
+                id: "open-in-tab",
+                size: 40,
+              },
+            ]
+          : columns
+      ),
+    [columns, onRowOpenInTab]
+  );
 
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({});
   useEffect(() => {

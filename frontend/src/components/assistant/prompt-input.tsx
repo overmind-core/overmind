@@ -4,6 +4,7 @@ import { type ComponentProps, useLayoutEffect, useRef } from "react";
 
 import { motion, useReducedMotion } from "motion/react";
 
+import { useGhostCompletion } from "@/components/ai-components/ghost-completion";
 import { cn } from "@/lib/utils";
 import { MentionTextarea } from "./mention-textarea";
 
@@ -12,6 +13,7 @@ export function PromptInput({
   containerClassName,
   value,
   onKeyDown,
+  onValueChange,
   onExpandedChange,
   projectId,
   references,
@@ -23,6 +25,7 @@ export function PromptInput({
   onExpandedChange: (expanded: boolean) => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const ghost = useGhostCompletion(value, onValueChange);
   const measure = useRef<HTMLSpanElement>(null);
   const reduce = useReducedMotion();
   useLayoutEffect(() => {
@@ -54,7 +57,7 @@ export function PromptInput({
   }, [value, onExpandedChange]);
   return (
     <motion.div
-      className={cn("relative min-w-0", containerClassName)}
+      className={cn("relative min-w-0 home-ghost", containerClassName)}
       data-slot="prompt-input"
       data-variant="Rounded"
       layout={!reduce}
@@ -67,9 +70,13 @@ export function PromptInput({
       >
         {value}
       </span>
+      {ghost.layer}
+      {ghost.hint}
       <MentionTextarea
+        {...ghost.inputProps}
         onMention={onMention}
         onReferencesChange={onReferencesChange}
+        onValueChange={onValueChange}
         projectId={projectId}
         references={references}
         {...props}

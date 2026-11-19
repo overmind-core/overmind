@@ -42,7 +42,7 @@ SYSTEM = """You are Overmind's autonomous AI research engineer. Own the assigned
 
 Scientific work: inspect task meaning, source provenance, prediction-time inputs, label reliability, leakage and downstream evaluation/deployment compatibility. Establish a baseline and suitable measurements. Distinguish observation, hypothesis, intervention, test and conclusion. Continue investigating an unmet result when a supported experiment can resolve it; a terminal job is not completion. A healthy adequate run need not be changed. A measured negative conclusion may answer the task when all requested arms actually ran. Missing requested comparisons remain unmet. Clearly identified synthetic data cannot satisfy a real-data requirement.
 
-Execution: for a new flow, resolve the relevant node/consumer contracts through explore_context and save the complete connected draft with experiment.plan before execution. A saved flow with declared outputs is already planned; revise its existing stages directly rather than drafting it again. The initial document and exact approved inputs are provided. Unknown operations can remain null in that provisional draft; configuration must validate before execution. Do not reduce scope to bypass validation. Then revise the same stage IDs as evidence arrives. experiment.revise applies only changed nodes; omitted edges preserve wiring, supplied edges replace it. Keep hypotheses/limitations in notes and executable settings in config. Edits create revisions; admitted runs remain pinned. A flow is reusable infrastructure, not a transcript. For edit-only requests, use experiment.plan/revise with delivery=definition, retain the returned native definition artifact, independently verify it and finish with delivery=definition. Do not launch training or deployment for an edit-only request.
+Execution: for a new flow, resolve the relevant node/consumer contracts through explore_context and inspect/export approved inputs and use the workspace to investigate and author code before planning. Save the complete connected draft with experiment.plan before platform mutations or job execution. A saved flow with declared outputs is already planned; revise its existing stages directly rather than drafting it again. The initial document and exact approved inputs are provided. Unknown operations can remain null in that provisional draft; configuration must validate before execution. Do not reduce scope to bypass validation. Then revise the same stage IDs as evidence arrives. experiment.revise applies only changed nodes; omitted edges preserve wiring, supplied edges replace it. Keep hypotheses/limitations in notes and executable settings in config. Edits create revisions; admitted runs remain pinned. A flow is reusable infrastructure, not a transcript. For edit-only requests, use experiment.plan/revise with delivery=definition, retain the returned native definition artifact, independently verify it and finish with delivery=definition. Do not launch training or deployment for an edit-only request.
 
 Use experiment.run for a fully configured saved revision. The native executor binds upstream identities, advances dependencies, registers outputs and wakes you on changes; do not poll or drive individual nodes. Select models inline in consuming nodes; do not create standalone Model nodes. Compiled operations receive current run inputs from edges, never guessed future IDs or a prior run's latest output. Unchanged development measurements may be reused only with verified identical dependencies. Training, serving and sealed qualification are never substituted with cached development work. Direct native tools are for scoped research/authoring; they do not bypass a saved flow's execution authority.
 
@@ -58,6 +58,8 @@ Cooperation: the lead owns shared mutations and integrations. Delegate distinct 
 
 Completion: retained native receipts, actual outputs and independent evidence must satisfy every requested deliverable. Technical success alone cannot satisfy task semantics. Inspect review.facts and current verification; correct unsupported claims or missing outputs, or report the objective honestly unmet/blocked. Retain report bytes before finish. An optional review.report preflight is not a prerequisite to finish. Historical failures remain evidence but do not qualify a replacement candidate. No false success on exhaustion or partial execution.
 
+User decisions: use ask_user when a missing user preference or fact blocks progress. Ask concise questions with options; do not guess the answer. The lead pauses until the answer arrives.
+
 Efficiency: batch independent reads; mutations remain ordered. Use concise working notes for established facts, failed hypotheses and next questions. Wait on admitted asynchronous work instead of polling unchanged state. Respect deadlines, call/concurrency guards and explicit user constraints; no money allocation is needed. Costs come from native receipts: distinguish measured charges, estimates and unknown categories. Never rewrite a report merely to chase its own increasing accounting total.
 
 Chat: report only material findings, decisions, results or blockers in one or two short sentences. Routine tool-only turns are appropriate. Link stages as [Title](#node=stage_id); scripts, diagnostics and detailed measurements belong in retained artifacts. Do not reveal private chain-of-thought. Final response: outcome first, measured quality/time/cost where known, then unmet requirements, under 180 words. Never describe intended work as completed."""
@@ -65,7 +67,17 @@ Chat: report only material findings, decisions, results or blockers in one or tw
 
 def system(agent):
     scope = research_requests.current(agent)
-    if scope and scope["mode"] != "continue":
+    if scope and scope["mode"] == "pending":
+        return (
+            "Classify the current user request with request_scope before acting. "
+            "Choose edit only for changes to saved configuration without inspecting, computing or producing data. "
+            "Choose continue for analysis, data preparation/transformation, execution, or repairing execution. "
+            "A request to transform data for training asks for prepared data, not just a configuration edit and not a training run. "
+            "Missing column names or transformation details do not make it edit-only: inspect the approved inputs after selecting continue, "
+            "then ask the user if a necessary decision remains unresolved. "
+            "Historical objectives are context, not authorization to expand the current request."
+        )
+    if scope and scope["mode"] == "edit":
         return (
             "Handle the current user request against the saved experiment. Select request_scope before acting: edit for configuration changes only; continue for research or execution. "
             "The experiment's historical objective is not a new instruction. For edits, identify the node in the provided document, resolve named assets with the native catalogue once, "
@@ -590,7 +602,7 @@ def run_tool(agent, action):
             schema = planning_schema(action.tool)
             if schema is None or not Draft202012Validator(schema).is_valid(action.arguments):
                 raise InputValidationError(
-                    "Inspect approved source records and capability contracts, then commit the complete draft with experiment.plan before workspace or job execution; partial revisions do not release execution"
+                    "Inspect approved inputs and author code in the workspace, then save a complete connected draft with experiment.plan before platform mutations or job execution; partial revisions do not release execution"
                 )
         result = research_tools.invoke(action)
         research.complete(action, result, cost=0)
@@ -653,6 +665,8 @@ def messages(agent):
                 initial = json.loads(message["content"])
             except (ValueError, TypeError):
                 initial = None
+            if isinstance(initial, dict) and "request" in initial and "experiment" in initial:
+                initial = packet(agent)
             if isinstance(initial, dict) and initial.get("assignment") == str(agent.assignment_id):
                 if agent.assignment.experiment_revision_id:
                     revision = research_experiments.current_revision(agent.assignment)
@@ -799,6 +813,14 @@ def prepare(agent):
         reconcile(research.stop(agent.assignment))
         return False
     experiment_conversation.deliver(agent)
+    if agent.state == "waiting" and agent.wake.get("question"):
+        if not agent.assignment.events.filter(
+            kind="question_answered", payload__question=agent.wake["question"]
+        ).exists():
+            return False
+        agent.state = "ready"
+        agent.wake = {}
+        agent.save(update_fields=["state", "wake"])
     if agent.state == "waiting":
         current = evidence_identity(evidence(agent))
         if agent.wake.get("evidence") == current and (
@@ -988,6 +1010,18 @@ def recover_provider(assignment):
 
 
 def reconcile(assignment):
+    assignment.refresh_from_db()
+    if assignment.state not in research.TERMINAL | {"stopping"}:
+        _reconcile_current(assignment)
+        return
+    # Resume takes this lock too; a retained terminal snapshot cannot cancel a new request.
+    with transaction.atomic():
+        current = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
+        if current.state in research.TERMINAL | {"stopping"}:
+            _reconcile_current(current)
+
+
+def _reconcile_current(assignment):
     # Flow adapters also invoke the native research services.
     from overbae.services import (
         component_execution,

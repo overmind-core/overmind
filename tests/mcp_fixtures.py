@@ -18,6 +18,7 @@ MAX_MANIFEST_BYTES = 126 * 1024
 asgi_db = pytest.mark.django_db(transaction=True)
 
 EXPECTED_TOOL_NAMES = {
+    "answer_research_question",
     "start_research_assignment",
     "inspect_research_assignment",
     "resume_research_assignment",

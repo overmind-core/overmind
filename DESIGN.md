@@ -203,7 +203,8 @@ In short:
 
 - Warm neutral throughout: near-black canvas, near-white ink, muted warm borders.
 - Flat surfaces, with a subtle drop shadow reserved for confirmation dialogs.
-- Pixel geometry: a 1px / 2px / 3px radius ramp. Workspace tabs use 2px chip corners and active shoulders; Home chat composers match the 2px button corners. The Home heading uses Mondwest at twice the page-title size, typing and deleting Test, Train, Build and Experiment after Ready To with a CLI cursor; the current text stays centred as its width changes.
+- Workspace navigation: section pages and their detail views share a tab by default. Navigable table rows expose an explicit Open in new tab action; these independent tabs retain their own URL and filters. Home stays pinned.
+- Pixel geometry: a 1px / 2px / 3px radius ramp. Workspace tabs use 2px chip corners and active shoulders; Home chat composers match the 2px button corners. The Home heading uses Redaction 50 Regular (400) at twice the page-title size, typing and deleting test, train, build and experiment after Ready to with a CLI cursor; the current text stays centred as its width changes.
 - Mondwest for main page titles, Geist Pixel for other content, NeueBit for navigation.
 - Sentence case everywhere; uppercase and wide tracking are banned.
 - The copper eye carries the brand, so nothing else has to.
@@ -361,7 +362,10 @@ card, dialog, sheet, section and empty-state headings use Geist Pixel.
 - **Display / `title-hero`** (Geist Pixel, 400, 36px, 40px line): Hero and empty-state
   headlines. At most one per screen.
 - **Headline / `page-title`** (Mondwest, 700, ~29px, 32.4px line): The single page header.
-  Use the `PageHeader` component; never hand-roll it.
+  Use the `PageHeader` component; never hand-roll it. Section pages use
+  `variant="workspace"`: their title and icon live in the workspace tab, while
+  page actions, counts and metadata remain in the content toolbar. Home and
+  editable detail headings retain their page presentation.
 - **Title / `title-section`** (Geist Pixel, 400, 20px, 28px line): A section heading within a
   page.
 - **Title-card / `title-card`** (Geist Pixel, 400, 18px, 24px line): Card, dialog, sheet and
@@ -531,8 +535,8 @@ a scale transform or hover lift.
 
 ## Shapes
 
-Pixels only. A corner exists to stop an edge reading as a hard cut, not to
-soften the shape. Three steps, and nothing above them:
+The app shell and controls use pixel corners. A corner exists to stop an edge
+reading as a hard cut. The default ramp has three steps:
 
 - **`rounded-xs` (1px)**: anything under ~8px: status dots, progress bars,
   switch, slider.
@@ -545,6 +549,11 @@ The ramp is by size, not importance. An 8px dot at 2px radius is a third
 round; a card at 2px is barely nicked. Small things take a smaller corner to look
 equally sharp. A status dot is a rounded square, a progress bar has squared ends,
 and the switch is a rectangle.
+
+Chat content is the exception: user bubbles use the scoped 16px
+`--chat-thread-bubble-radius`, and reply tables and code blocks use the 8px
+`--chat-thread-result-radius`. Assistant prose stays unboxed. Composers and chat
+controls retain the default ramp.
 
 The pixel logic extends past radius. The sidebar's sub-item connector is drawn as
 a stepped staircase in SVG mask data rather than a smooth elbow. Icons are
@@ -1144,14 +1153,14 @@ detached chips; the active tab joins the workspace
 through curved shoulders. Home starts flush with the workspace's left edge.
 There is no global header. Home is
 pinned first and cannot close, rename or move. Other tabs follow routes, retain
-their search URLs, and support close, rename and drag or keyboard reordering.
+their search URLs, and support close and drag or keyboard reordering. Tab titles follow their page or request and cannot be renamed.
 The eye in the sidebar swaps to the sidebar toggle on hover or keyboard focus.
 The sidebar keeps search and workflow navigation at the top, with Notifications
 and Settings grouped below. Docs, Discord and Feedback share a compact support row.
 Usage, project selection and profile form the footer, with the project directly
 above the profile. In the collapsed rail, these controls retain their order and
 use icons with tooltips; usage remains available in Settings.
-Home hosts the native research experiment agent and the same full-opacity comet background as Datasets. The compact composer pins attached dataset versions, waits for uploaded sources to land, and creates one request-keyed experiment. Its conversation stays in the Home tab; referenced experiment nodes open the experiment canvas in a workspace tab.
+Home hosts the native research experiment agent and the same full-opacity comet background as Datasets. The compact composer pins attached dataset versions, waits for uploaded sources to land, and creates one request-keyed experiment. Each submitted request opens its experiment canvas and conversation in a separate workspace tab; Home remains the starting page.
 A shallow fade is confined to the selected tab's footprint;
 Agent lives at `/agent`. Closing tabs shrink and fade while neighbours slide into place.
 Home uses the shared research experiment API for creation, follow-ups, queue controls and stopping. The corresponding research and training MCP operations remain available.
@@ -1187,3 +1196,5 @@ the notification tray is 352px wide. Two-line attachment chips are 36px high
 with 24px file marks, retaining the 12px text floor. Completion toast marks use
 28px tiles with 16px glyphs. The starting prompt and its measurement layer share
 12px text and 16px line height.
+
+Canvas chat opens from a single-line prompt bar at the bottom of the canvas. The bar shows the current activity as its placeholder, with a spinner while running or a tick when idle, and an open-chat button on the right. Hovering does not expand the bar; typing replaces the activity line with an editable draft. Thinking and tool activity sit directly in the expanded thread as unboxed icon-and-text rows, with no filled status tiles. Tool details, Python source, and interrupted or cancelled replies remain available. Questions persist until answered or cancelled; answers wake the waiting lead. Inline ghost suggestions use recent user prompts and local action phrases, with Tab to accept, Alt/Control Right for one word and Escape to dismiss. All chat controls retain the shared compact type and button scale.

@@ -30,6 +30,13 @@ class ResumeResearch(MCPModel):
     max_model_calls: int | None = Field(default=None, ge=1, le=1000)
 
 
+class AnswerResearchQuestion(MCPModel):
+    assignment: UUID
+    question: UUID
+    text: str = Field(min_length=1, max_length=8000)
+    request_key: str = Field(min_length=1, max_length=48)
+
+
 class QualifyResearch(MCPModel):
     assignment: UUID
     artifact: UUID

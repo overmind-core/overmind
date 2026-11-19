@@ -7,6 +7,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import {
@@ -16,6 +17,7 @@ import {
   ThreadPrimitive,
 } from "@assistant-ui/react";
 
+import { CHAT_COMPLETIONS, useGhostCompletion } from "@/components/ai-components/ghost-completion";
 import { PromptInput } from "@/components/ai-components/prompt-input";
 import {
   WORKSHOP_PANEL_WIDTH,
@@ -40,6 +42,8 @@ export function WorkspaceChat({
   runtime,
   fullScreen = false,
   conversation,
+  collapsedActivity,
+  completions = CHAT_COMPLETIONS,
   queue,
   selection,
   references = [],
@@ -63,6 +67,8 @@ export function WorkspaceChat({
   fullScreen?: boolean;
   runtime: AssistantRuntime;
   conversation: ReactNode;
+  collapsedActivity?: string;
+  completions?: string[];
   queue?: ReactNode;
   selection?: ReactNode;
   references?: ChatReference[];
@@ -84,6 +90,15 @@ export function WorkspaceChat({
   ref?: Ref<WorkspaceChatHandle>;
 }) {
   const guard = useGuestGate();
+  const text = useSyncExternalStore(
+    runtime.thread.composer.subscribe,
+    () => runtime.thread.composer.getState().text
+  );
+  const ghost = useGhostCompletion(
+    text,
+    (value) => runtime.thread.composer.setText(value),
+    completions
+  );
   const [expanded, setExpanded] = useState(initiallyOpen);
   const [panel, setPanel] = useState(initiallyOpen);
   const [panelWidth, setPanelWidth] = useState(WORKSHOP_PANEL_WIDTH);
@@ -93,6 +108,7 @@ export function WorkspaceChat({
   const bodyId = useId();
   const panelId = useId();
   const focusOnExpansion = useRef(false);
+  const compact = !panel && collapsedActivity !== undefined;
   useEffect(() => {
     if (expanded && focusOnExpansion.current) {
       focusOnExpansion.current = false;
@@ -135,6 +151,7 @@ export function WorkspaceChat({
           <Card
             aria-label={label}
             className="workshop-chat-surface workshop-dock absolute bottom-3 z-20 flex min-h-0 flex-col gap-2 overflow-hidden bg-muted p-1.5"
+            data-compact={compact}
             data-expanded={expanded}
             data-fullscreen={fullScreen}
             data-panel={panel}
@@ -155,7 +172,7 @@ export function WorkspaceChat({
                 setExpanded(false);
             }}
             onFocusCapture={(event) => {
-              if (event.target.closest("[data-workshop-view-toggle]")) return;
+              if (compact || event.target.closest("[data-workshop-view-toggle]")) return;
               if (!expanded && event.target.closest(".workshop-dock-footer"))
                 focusOnExpansion.current = true;
               setExpanded(true);
@@ -166,7 +183,9 @@ export function WorkspaceChat({
                 collapse();
               }
             }}
-            onMouseEnter={() => setExpanded(true)}
+            onMouseEnter={() => {
+              if (!compact) setExpanded(true);
+            }}
             onMouseLeave={(event) => {
               if (
                 !panel &&
@@ -185,148 +204,215 @@ export function WorkspaceChat({
                 {errorMessage(failure, "Could not load the conversation.")}
               </Alert>
             )}
-            <div className="workshop-composer-stack flex min-w-0 shrink-0 flex-col gap-1">
-              {expanded && queue}
-              <PromptInput asChild className="workshop-chat-inner shrink-0">
-                <ComposerPrimitive.Root aria-label={`${inputLabel} composer`} onSubmit={guard()}>
-                  <span aria-hidden="true" className="workshop-prompt-mark">
-                    &gt;
-                  </span>
-                  <div className="workshop-dock-body" id={bodyId} inert={!expanded}>
-                    <div className="min-h-0 overflow-hidden">
-                      <ComposerPrimitive.Input
-                        aria-label={inputLabel}
-                        cancelOnEscape={false}
-                        className="workshop-chat-input block w-full outline-none min-h-10 max-h-24 resize-none border-0 bg-transparent px-2 py-1 text-xs leading-4 focus-visible:ring-0 md:text-xs"
-                        disabled={sending}
-                        maxLength={maxLength}
-                        onKeyDown={(event) => {
-                          if (
-                            event.key === "Tab" &&
-                            !event.shiftKey &&
-                            !event.altKey &&
-                            !event.ctrlKey &&
-                            !event.metaKey &&
-                            !event.nativeEvent.isComposing &&
-                            suggestion &&
-                            !event.currentTarget.value
-                          ) {
-                            event.preventDefault();
-                            runtime.thread.composer.setText(suggestion);
-                          }
-                          if (event.key === "Enter") guard()(event);
-                        }}
-                        placeholder={suggestion || (queueing ? "Queue a follow-up…" : placeholder)}
-                        ref={textarea}
-                      />
-                    </div>
-                  </div>
-                  <div className="workshop-dock-footer flex min-w-0 items-center gap-2">
-                    {expanded ? (
-                      <>
-                        {panel && !fullScreen && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                aria-label="Close full conversation"
-                                onClick={collapse}
-                                size="icon-xs"
-                                type="button"
-                                variant="ghost"
-                              >
-                                <Icon.collapse />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>Minimize conversation</TooltipContent>
-                          </Tooltip>
-                        )}
-                        <WorkspaceChatReferences
-                          items={references}
-                          onOpenChange={setReferenceOpen}
-                        />
-                        <div className="min-w-0 flex-1">{selection}</div>
-                        {active && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <ComposerPrimitive.Cancel asChild>
-                                <Button
-                                  aria-label={stopping ? "Stopping…" : "Stop"}
-                                  disabled={controlling || stopping}
-                                  onClick={guard()}
-                                  size="icon-xs"
-                                  type="button"
-                                  variant="ghost"
-                                >
-                                  {stopping ? <Spinner size="sm" /> : <Icon.stop />}
-                                </Button>
-                              </ComposerPrimitive.Cancel>
-                            </TooltipTrigger>
-                            <TooltipContent>Stop run</TooltipContent>
-                          </Tooltip>
-                        )}
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span>
-                              <ComposerPrimitive.Send asChild>
-                                <Button
-                                  aria-label={queueing ? "Queue" : "Send"}
-                                  className="px-2"
-                                  disabled={sendDisabled}
-                                  onClick={guard()}
-                                  size="xs"
-                                  type="button"
-                                  variant="ghost"
-                                >
-                                  {sending ? <Spinner size="sm" /> : <Icon.send />}
-                                  {!queueing && "Send"}
-                                </Button>
-                              </ComposerPrimitive.Send>
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>{sendHint}</TooltipContent>
-                        </Tooltip>
-                      </>
+            {compact ? (
+              <PromptInput
+                asChild
+                className="workshop-compact-input flex-row items-center gap-2 border-0 bg-transparent"
+              >
+                <ComposerPrimitive.Root
+                  aria-label={`${inputLabel} composer`}
+                  className="px-2 py-1"
+                  onSubmit={guard()}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
+                  >
+                    {active || sending ? (
+                      <Spinner size="sm" />
                     ) : (
+                      <Icon.success className="size-4" />
+                    )}
+                  </span>
+                  <span className="sr-only" role="status">
+                    {collapsedActivity}
+                  </span>
+                  <div className="relative min-w-0 flex-1 overflow-hidden">
+                    {ghost.layer}
+                    {ghost.hint}
+                    <ComposerPrimitive.Input
+                      {...ghost.inputProps}
+                      aria-label={inputLabel}
+                      cancelOnEscape={false}
+                      className="block min-h-7 max-h-40 w-full resize-none border-0 bg-transparent px-1 py-1.5 text-xs leading-4 text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 md:text-xs"
+                      disabled={sending}
+                      maxLength={maxLength}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") guard()(event);
+                      }}
+                      placeholder={collapsedActivity}
+                      ref={textarea}
+                      rows={1}
+                    />
+                  </div>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
                       <Button
-                        aria-controls={bodyId}
-                        aria-expanded={false}
-                        aria-label={`Expand ${label}`}
-                        className="min-w-0 flex-1 justify-start border-0 bg-transparent text-muted-foreground"
+                        aria-label="Open chat"
+                        data-workshop-view-toggle
                         onClick={() => {
-                          focusOnExpansion.current = true;
+                          setPanel(true);
                           setExpanded(true);
                         }}
-                        size="xs"
+                        size="icon-xs"
                         type="button"
-                        variant="outline"
+                        variant="ghost"
                       >
-                        <span className="min-w-0 flex-1 truncate text-left">{status}</span>
+                        <Icon.expand />
                       </Button>
-                    )}
-                    {!panel && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            aria-label="Open full conversation"
-                            data-workshop-view-toggle
-                            onClick={() => {
-                              setPanel(true);
-                              setExpanded(true);
-                            }}
-                            size="icon-xs"
-                            type="button"
-                            variant="ghost"
-                          >
-                            <Icon.expand />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>Open conversation</TooltipContent>
-                      </Tooltip>
-                    )}
-                  </div>
+                    </TooltipTrigger>
+                    <TooltipContent>Open chat</TooltipContent>
+                  </Tooltip>
                 </ComposerPrimitive.Root>
               </PromptInput>
-            </div>
+            ) : (
+              <div className="workshop-composer-stack flex min-w-0 shrink-0 flex-col gap-1">
+                {expanded && queue}
+                <PromptInput asChild className="workshop-chat-inner shrink-0">
+                  <ComposerPrimitive.Root aria-label={`${inputLabel} composer`} onSubmit={guard()}>
+                    <div className="workshop-dock-body" id={bodyId} inert={!expanded}>
+                      <div className="relative min-h-0 overflow-hidden workspace-ghost">
+                        {ghost.layer}
+                        {ghost.hint}
+                        <ComposerPrimitive.Input
+                          {...ghost.inputProps}
+                          aria-label={inputLabel}
+                          cancelOnEscape={false}
+                          className="workshop-chat-input block w-full outline-none min-h-0 max-h-40 resize-none border-0 bg-transparent px-2 py-1 text-xs leading-4 focus-visible:ring-0 md:text-xs"
+                          disabled={sending}
+                          maxLength={maxLength}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Tab" &&
+                              !event.shiftKey &&
+                              !event.altKey &&
+                              !event.ctrlKey &&
+                              !event.metaKey &&
+                              !event.nativeEvent.isComposing &&
+                              suggestion &&
+                              !event.currentTarget.value
+                            ) {
+                              event.preventDefault();
+                              runtime.thread.composer.setText(suggestion);
+                            }
+                            if (event.key === "Enter") guard()(event);
+                          }}
+                          placeholder={
+                            suggestion || (queueing ? "Queue a follow-up…" : placeholder)
+                          }
+                          ref={textarea}
+                          rows={1}
+                        />
+                      </div>
+                    </div>
+                    <div className="workshop-dock-footer flex min-w-0 items-center gap-2">
+                      {expanded ? (
+                        <>
+                          <WorkspaceChatReferences
+                            items={references}
+                            onOpenChange={setReferenceOpen}
+                          />
+                          {!panel && <div className="min-w-0 flex-1">{selection}</div>}
+                          {active && (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <ComposerPrimitive.Cancel asChild>
+                                  <Button
+                                    aria-label={stopping ? "Stopping…" : "Stop"}
+                                    disabled={controlling || stopping}
+                                    onClick={guard()}
+                                    size="icon-xs"
+                                    type="button"
+                                    variant="ghost"
+                                  >
+                                    {stopping ? <Spinner size="sm" /> : <Icon.stop />}
+                                  </Button>
+                                </ComposerPrimitive.Cancel>
+                              </TooltipTrigger>
+                              <TooltipContent>Stop run</TooltipContent>
+                            </Tooltip>
+                          )}
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span>
+                                <ComposerPrimitive.Send asChild>
+                                  <Button
+                                    aria-label={queueing ? "Queue" : "Send"}
+                                    className="px-2"
+                                    disabled={sendDisabled}
+                                    onClick={guard()}
+                                    size="xs"
+                                    type="button"
+                                    variant="ghost"
+                                  >
+                                    {sending ? <Spinner size="sm" /> : <Icon.send />}
+                                    {!panel && !queueing && "Send"}
+                                  </Button>
+                                </ComposerPrimitive.Send>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>{sendHint}</TooltipContent>
+                          </Tooltip>
+                        </>
+                      ) : (
+                        <Button
+                          aria-controls={bodyId}
+                          aria-expanded={false}
+                          aria-label={`Expand ${label}`}
+                          className="min-w-0 flex-1 justify-start border-0 bg-transparent text-muted-foreground"
+                          onClick={() => {
+                            focusOnExpansion.current = true;
+                            setExpanded(true);
+                          }}
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                        >
+                          <span className="min-w-0 flex-1 truncate text-left">{status}</span>
+                        </Button>
+                      )}
+                      {panel && !fullScreen && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              aria-label="Minimize chat"
+                              data-workshop-view-toggle
+                              onClick={collapse}
+                              size="icon-xs"
+                              type="button"
+                              variant="ghost"
+                            >
+                              <Icon.collapse />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>Minimize chat</TooltipContent>
+                        </Tooltip>
+                      )}
+                      {!panel && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              aria-label="Open full conversation"
+                              data-workshop-view-toggle
+                              onClick={() => {
+                                setPanel(true);
+                                setExpanded(true);
+                              }}
+                              size="icon-xs"
+                              type="button"
+                              variant="ghost"
+                            >
+                              <Icon.expand />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>Open conversation</TooltipContent>
+                        </Tooltip>
+                      )}
+                    </div>
+                  </ComposerPrimitive.Root>
+                </PromptInput>
+              </div>
+            )}
             {panel && !fullScreen && (
               <WorkshopPanelResize
                 onResizingChange={setResizing}

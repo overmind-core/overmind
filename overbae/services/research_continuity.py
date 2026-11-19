@@ -97,7 +97,8 @@ def token_count(history, tools):
 
 
 def fit(history, tools, *, limit=120000, target=24000):
-    target = min(target, limit)
+    # Fixed tool schemas must not displace the recent execution receipts on every turn.
+    target = min(target + token_count([], tools), limit)
     if token_count(history, tools) <= target:
         return history
     # Retain the objective and current brief verbatim; prune only complete tool-call turns.

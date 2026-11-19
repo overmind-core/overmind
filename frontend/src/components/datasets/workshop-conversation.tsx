@@ -8,11 +8,11 @@ import {
 import type { UIMessage } from "ai";
 import { Streamdown } from "streamdown";
 
-import { ChatThread } from "@/components/ai-components/chat-thread";
+import { ChatThread, ChatThreadUserMessage } from "@/components/ai-components/chat-thread";
+import { CursorQuestionsPanel } from "@/components/ai-components/cursor-questions-panel";
 import { InterruptedReply } from "@/components/ai-components/interrupted-reply";
 import { MessageActions } from "@/components/ai-components/message-actions";
 import { quoteReply, SelectionActions } from "@/components/ai-components/selection-actions";
-import { ThinkingState } from "@/components/ai-components/thinking-state";
 import { type ToolCall, ToolCallGroup } from "@/components/ai-components/tool-call-card";
 import { ScriptCode } from "@/components/datasets/notebook/script-code";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import { Icon } from "@/components/ui/icons";
 import { workshopCode } from "@/lib/code-highlighting";
 import { PROSE } from "@/lib/typography";
 import type { Cell, WorkshopCellReference, WorkshopInteraction, WorkshopMessage } from "@/openapi";
+import { ActivityLines, activityIcon } from "./chat-activity";
 import { useWorkspaceChatDraft } from "./workspace-chat-draft";
 
 const WorkshopPresentationView = lazy(() => import("./workshop-presentation"));
@@ -45,7 +46,7 @@ function MessageText({ text, streaming = false }: { text: string; streaming?: bo
   const { cells, nodes, onSelect, onNode } = useContext(References);
   return (
     <Streamdown
-      className={`${PROSE} workshop-message-text text-sm leading-relaxed`}
+      className={`${PROSE} workshop-message-text text-xs leading-relaxed`}
       components={{
         a: ({ href, children }) => {
           const node = href?.startsWith("#node=") ? href.slice(6) : null;
@@ -96,7 +97,7 @@ function ActivityGroup({ steps, active }: { steps: WorkshopMessage[]; active: bo
   const [open, setOpen] = useState<boolean | undefined>();
   const calls: ToolCall[] = steps.map((step) => {
     const python = step.tool === "python" || step.tool === "execute_python";
-    const Glyph = python ? Icon.python : step.tool === "present" ? Icon.chart : Icon.terminal;
+    const Glyph = Icon[step.tool === "present" ? "chart" : activityIcon(step.tool)];
     const status =
       step.status === "failed"
         ? "error"
@@ -129,16 +130,19 @@ function ActivityGroup({ steps, active }: { steps: WorkshopMessage[]; active: bo
     };
   });
   return (
-    <ToolCallGroup
-      calls={calls}
-      onOpenChange={setOpen}
-      open={
-        open ??
-        (calls.some((call) => ["streaming", "running"].includes(call.status)) ||
-          (active && calls.at(-1)?.status === "error"))
-      }
-      summary=""
-    />
+    <div className="space-y-2">
+      <ActivityLines messages={steps} />
+      <ToolCallGroup
+        calls={calls}
+        onOpenChange={setOpen}
+        open={
+          open ??
+          (calls.some((call) => ["streaming", "running"].includes(call.status)) ||
+            (active && calls.at(-1)?.status === "error"))
+        }
+        summary=""
+      />
+    </div>
   );
 }
 
@@ -198,6 +202,8 @@ export function groupMessages(messages: WorkshopMessage[]): ConversationMessage[
       continue;
     const previous = result.at(-1);
     if (
+      !message.questions &&
+      !previous?.questions &&
       message.role !== "user" &&
       previous?.role !== "user" &&
       previous?.entries &&
@@ -232,7 +238,11 @@ export function WorkshopConversation({
   onCell,
   nodes,
   onNode,
+  onAnswer,
+  readOnly = false,
 }: {
+  onAnswer?: (question: string, text: string) => Promise<void>;
+  readOnly?: boolean;
   nodes?: { id: string; title: string }[];
   onNode?: (id: string) => void;
   activity?: string;
@@ -274,7 +284,7 @@ export function WorkshopConversation({
           onAsk={({ message }) => draft?.(message)}
         >
           <ChatThread
-            classNames={{ content: "gap-6 px-3 pt-4 pb-10", turn: "gap-4" }}
+            classNames={{ content: "gap-8 px-3 pt-4 pb-10", turn: "gap-4" }}
             empty={
               <p className="text-xs text-muted-foreground">
                 Conversation history will appear here.
@@ -286,9 +296,24 @@ export function WorkshopConversation({
             messages={thread}
             renderMessage={(value) => {
               const message = grouped.find((item) => item.id === value.id);
-              if (!message)
+              if (!message) return <ActivityLines label={activity} messages={messages} />;
+              if (message.questions && message.question)
                 return (
-                  <ThinkingState label={activity} showTimer={false} steps={[]} variant="inline" />
+                  <CursorQuestionsPanel
+                    disabled={readOnly || !onAnswer}
+                    key={message.id}
+                    onSubmit={(text) =>
+                      onAnswer ? onAnswer(message.question!, text) : Promise.reject()
+                    }
+                    questions={message.questions}
+                    state={
+                      message.status === "question_pending"
+                        ? "pending"
+                        : message.status === "question_answered"
+                          ? "answered"
+                          : "cancelled"
+                    }
+                  />
                 );
               const user = message.role === "user";
               const chunks: WorkshopMessage[][] = [];
@@ -304,47 +329,51 @@ export function WorkshopConversation({
                   className="min-w-0"
                   data-role={message.role}
                 >
-                  <div className={user ? "workshop-user-prompt" : "flex min-w-0 flex-col gap-4"}>
-                    {chunks.map((entries) =>
-                      entries[0].role === "activity" ? (
-                        <ActivityGroup
-                          active={
-                            !!activeTaskId &&
-                            message.id === grouped.at(-1)?.id &&
-                            entries === chunks.at(-1)
-                          }
-                          key={entries[0].id}
-                          steps={entries}
-                        />
-                      ) : (
-                        entries.map((entry) =>
-                          entry.presentation ? (
-                            <Suspense
-                              fallback={
-                                <p className="text-xs text-muted-foreground">Loading result…</p>
-                              }
-                              key={entry.id}
-                            >
-                              <WorkshopPresentationView
-                                message={entry}
-                                messages={messages}
-                                onCell={onCell}
-                                onSend={onSend}
+                  {user ? (
+                    <ChatThreadUserMessage message={value} />
+                  ) : (
+                    <div className="flex min-w-0 flex-col gap-3" data-slot="chat-thread-assistant">
+                      {chunks.map((entries) =>
+                        entries[0].role === "activity" ? (
+                          <ActivityGroup
+                            active={
+                              !!activeTaskId &&
+                              message.id === grouped.at(-1)?.id &&
+                              entries === chunks.at(-1)
+                            }
+                            key={entries[0].id}
+                            steps={entries}
+                          />
+                        ) : (
+                          entries.map((entry) =>
+                            entry.presentation ? (
+                              <Suspense
+                                fallback={
+                                  <p className="text-xs text-muted-foreground">Loading result…</p>
+                                }
+                                key={entry.id}
+                              >
+                                <WorkshopPresentationView
+                                  message={entry}
+                                  messages={messages}
+                                  onCell={onCell}
+                                  onSend={onSend}
+                                />
+                              </Suspense>
+                            ) : (
+                              <MessageText
+                                key={entry.id}
+                                streaming={entry.status === "streaming"}
+                                text={entry.text}
                               />
-                            </Suspense>
-                          ) : (
-                            <MessageText
-                              key={entry.id}
-                              streaming={entry.status === "streaming"}
-                              text={entry.text}
-                            />
+                            )
                           )
                         )
-                      )
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                   {!message.presentation && !!message.cells?.length && (
-                    <div className="mt-2 flex flex-wrap gap-1">
+                    <div className={`mt-2 flex flex-wrap gap-1 ${user ? "justify-end" : ""}`}>
                       {message.cells.map((reference) => (
                         <Button
                           aria-label={`Show ${reference.name || "dataset"} cell`}
@@ -385,24 +414,24 @@ export function WorkshopConversation({
                         />
                       </div>
                     )}
-                  {message.status === "cancelled" && (
-                    <p className="mt-1 text-xs text-muted-foreground">
+                  {user && message.status === "cancelled" && (
+                    <p className="mt-1 text-right text-xs text-muted-foreground">
                       Not delivered · task cancelled
                     </p>
                   )}
-                  {message.status === "interrupted" && !message.steps?.length && (
+                  {!user && ["interrupted", "cancelled"].includes(message.status) && (
                     <InterruptedReply
                       className="mt-2"
                       continueLabel="Draft follow-up"
                       onContinue={
-                        !activeTaskId && draft && message.id === grouped.at(-1)?.id
+                        !readOnly && !activeTaskId && draft && message.id === grouped.at(-1)?.id
                           ? () =>
                               draft(
                                 "Continue from the interrupted response, checking the retained results first."
                               )
                           : undefined
                       }
-                      reason="error"
+                      reason={message.status === "cancelled" ? "stopped" : "error"}
                     />
                   )}
                 </article>

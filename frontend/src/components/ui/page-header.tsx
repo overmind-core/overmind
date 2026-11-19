@@ -15,6 +15,7 @@ function PageHeader({
   icon,
   meta,
   className,
+  variant = "page",
 }: {
   title: ReactNode;
   description?: ReactNode;
@@ -24,10 +25,29 @@ function PageHeader({
   /** Chips and stats under the title. Inside the title column, so it indents with it. */
   meta?: ReactNode;
   className?: string;
+  variant?: "page" | "workspace";
 }) {
+  if (variant === "workspace") {
+    const hasControls = actions || meta || typeof count === "number";
+    return hasControls ? (
+      <div
+        className={cn("flex shrink-0 items-center justify-between gap-4", className)}
+        data-slot="page-header"
+      >
+        <h1 className="sr-only">{title}</h1>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          {typeof count === "number" ? <CountChip count={count} /> : null}
+          {meta}
+        </div>
+        {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+      </div>
+    ) : (
+      <h1 className="sr-only">{title}</h1>
+    );
+  }
   return (
     <div
-      className={cn("flex items-start justify-between gap-4", className)}
+      className={cn("flex shrink-0 items-start justify-between gap-4", className)}
       data-slot="page-header"
     >
       <div className="min-w-0 space-y-1">

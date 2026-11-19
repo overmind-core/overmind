@@ -7,6 +7,7 @@ import type { ChatStatus, UIMessage } from "ai";
 
 import { Icon as AppIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
+import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 import { ComponentIcon, type IconSvgElement } from "./component-icon";
 
@@ -65,7 +66,7 @@ const FOCUS_CLASS = "focus-visible:ring-2 focus-visible:ring-ring/50  focus-visi
 const ENTER_CLASS =
   "animate-in duration-300 ease-[cubic-bezier(0.19,1,0.22,1)] fill-mode-both fade-in-0 slide-in-from-bottom-2 motion-reduce:animate-none";
 
-const TEXT_CLASS = "text-sm leading-[1.6]  [overflow-wrap:anywhere] whitespace-pre-wrap";
+const TEXT_CLASS = `${PROSE} text-xs leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap`;
 
 type Part = UIMessage["parts"][number];
 
@@ -146,7 +147,13 @@ const Files = ({ files, end }: { files: FilePart[]; end: boolean }) => (
 const filesOf = (message: UIMessage): FilePart[] =>
   message.parts.flatMap((part) => (part.type === "file" ? [part as FilePart] : []));
 
-const UserMessage = ({ className, message }: { className?: string; message: UIMessage }) => {
+export const ChatThreadUserMessage = ({
+  className,
+  message,
+}: {
+  className?: string;
+  message: UIMessage;
+}) => {
   const text = textOf(message);
   const files = filesOf(message);
   const body = useRef<HTMLDivElement>(null);
@@ -169,7 +176,7 @@ const UserMessage = ({ className, message }: { className?: string; message: UIMe
       {text ? (
         <div
           className={cn(
-            "max-w-[min(85%,36rem)] min-w-0 rounded-md bg-(--chat-thread-bubble) px-3.5 py-2 text-card-foreground",
+            "max-w-[min(85%,36rem)] min-w-0 bg-(--chat-thread-bubble) px-3.5 py-2 text-card-foreground",
             className
           )}
           data-slot="chat-thread-user"
@@ -293,7 +300,7 @@ const Row = memo(({ animate, classNames, last, message, renderMessage, streaming
   let body: ReactNode = custom;
   if (custom === undefined) {
     if (message.role === "user") {
-      body = <UserMessage className={classNames?.user} message={message} />;
+      body = <ChatThreadUserMessage className={classNames?.user} message={message} />;
     } else if (message.role === "assistant") {
       body = message.parts.some(isVisible) ? (
         <AssistantMessage classNames={classNames} message={message} />

@@ -284,7 +284,7 @@ def revise(experiment, *, expected_version, document, request_key, note="", agen
 @transaction.atomic
 def start(experiment, user, *, revision, request_key, budget, instructions="", scoped=False):
     # Research tools dispatch flow edits through this document service.
-    from overbae.services.research_tools import denied_cells, source_cell
+    from overbae.services.research_tools import source_boundary, source_cell
 
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
     version = experiment.revisions.filter(number=revision).first()
@@ -294,8 +294,19 @@ def start(experiment, user, *, revision, request_key, budget, instructions="", s
     roots = [
         f"cell:{n['config']['cell']}" for n in version.document["nodes"] if n["kind"] == "data"
     ]
-    sealed, denied = denied_cells(ResearchAssignment(project=experiment.project, specification={}))
-    if any(root.split(":", 1)[1] in sealed for root in roots):
+    sealed, denied, denied_hashes, sealed_hashes = source_boundary(
+        ResearchAssignment(project=experiment.project, specification={})
+    )
+    source_hashes = dict(
+        Cell.objects.filter(pk__in=[root.split(":", 1)[1] for root in roots]).values_list(
+            "pk", "fingerprint"
+        )
+    )
+    if any(
+        root.split(":", 1)[1] in sealed
+        or source_hashes[UUID(root.split(":", 1)[1])] in sealed_hashes
+        for root in roots
+    ):
         raise InputValidationError("Sealed qualification data cannot be a research input")
     request = {
         "request_key": key,
@@ -327,7 +338,10 @@ def start(experiment, user, *, revision, request_key, budget, instructions="", s
     )
     for root in roots:
         # Sealed ancestors remain metadata-only; the lead can select readable training descendants.
-        if root.split(":", 1)[1] not in denied:
+        if (
+            root.split(":", 1)[1] not in denied
+            and source_hashes[UUID(root.split(":", 1)[1])] not in denied_hashes
+        ):
             source_cell(assignment, root.split(":", 1)[1])
     if assignment.experiment_revision_id is None:
         assignment.experiment_revision = version

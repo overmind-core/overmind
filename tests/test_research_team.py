@@ -77,6 +77,20 @@ def assignment(**budget):
     return work, work.agents.get(parent__isnull=True)
 
 
+def test_stale_cancelled_reconciliation_preserves_resumed_agent():
+    work, lead = assignment()
+    research_agent.reconcile(research.stop(work))
+    work.refresh_from_db()
+    assert work.state == "cancelled"
+    research.resume(work, request_key="retry", instructions="Continue the investigation")
+    research_agent.reconcile(work)
+    lead.refresh_from_db()
+    work.refresh_from_db()
+    assert work.state == "running"
+    assert lead.state == "ready"
+    assert lead.completed_at is None
+
+
 def test_empty_deployment_lookup_is_retained_in_agent_history():
     _, lead = assignment()
     action = research.claim(lead, "inspect-serving", "serving", {"operation": "inspect"})

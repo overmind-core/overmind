@@ -269,6 +269,7 @@ def source_cell(assignment, identifier, *, boundary=None):
             raise InputValidationError("A derived source includes sealed qualification data")
     roots = assignment.specification.get("context_roots", [])
     approved = [root for root in roots if root.startswith(("cell:", "dataset:"))]
+    approved_hashes = approved_source_hashes(assignment)
     pipelines, partitions = owned_work(assignment)
     published = {run.output_id for run in pipelines.filter(state="completed")} | {
         member.cell_id
@@ -288,6 +289,7 @@ def source_cell(assignment, identifier, *, boundary=None):
         and f"dataset:{cell.dataset_id}" not in approved
         and cell.pk not in published
         and not any(f"cell:{identifier}" in approved for identifier in visited)
+        and not any(current.fingerprint in approved_hashes for current in lineage)
     ):
         raise InputValidationError(
             "The source is outside this assignment's approved input identities"
@@ -313,6 +315,16 @@ def visible_context(assignment, request):
     return context_query.execute(assignment.project, request, denied=denied, sealed=sealed)
 
 
+def approved_source_hashes(assignment):
+    roots = assignment.specification.get("context_roots", [])
+    cells = [root.split(":", 1)[1] for root in roots if root.startswith("cell:")]
+    return set(
+        Cell.objects.filter(dataset__project=assignment.project, pk__in=cells)
+        .exclude(fingerprint="")
+        .values_list("fingerprint", flat=True)
+    )
+
+
 def input_partitions(assignment):
     result = []
     boundary = source_boundary(assignment)
@@ -321,6 +333,7 @@ def input_partitions(assignment):
         for root in assignment.specification.get("context_roots", [])
         if root.startswith(("cell:", "dataset:"))
     }
+    approved_hashes = approved_source_hashes(assignment)
     sources = {}
     plans = (
         DataPartitionPlan.objects.filter(project=assignment.project, state="completed")
@@ -335,7 +348,13 @@ def input_partitions(assignment):
                 for cell in source_lineage(plan.source_cell)
                 for reference in (f"cell:{cell.pk}", f"dataset:{cell.dataset_id}")
             }
-        if approved and not sources[plan.source_cell_id].intersection(approved):
+        if (
+            approved
+            and not sources[plan.source_cell_id].intersection(approved)
+            and not any(
+                cell.fingerprint in approved_hashes for cell in source_lineage(plan.source_cell)
+            )
+        ):
             continue
         members = list(plan.members.all())
         readable = []
@@ -990,6 +1009,10 @@ def invoke(action, *, workspace=None):
         return experiment_asset_tools.invoke(action, request)
     if action.tool == "workshop":
         return research_workshop.invoke(action, request)
+    if action.tool == "ask_user":
+        from overbae.services import research_questions  # Questions share research tool ownership.
+
+        return research_questions.ask(action, request)
     if action.tool == "experiment":
         return research_experiments.agent_operation(action, request)
     if action.tool == "review_handoff":

@@ -369,6 +369,31 @@ class Review(Contract):
     retry: bool = False
 
 
+class UserQuestion(Contract):
+    id: str = Field(min_length=1, max_length=80)
+    question: str = Field(min_length=1, max_length=500)
+    options: list[str] = Field(default_factory=list, max_length=6)
+    multi_select: bool = False
+
+    @model_validator(mode="after")
+    def valid_options(self):
+        if any(not value.strip() or len(value) > 200 for value in self.options) or len(
+            set(self.options)
+        ) != len(self.options):
+            raise ValueError("Options must be unique, nonempty and at most 200 characters")
+        return self
+
+
+class AskUser(Contract):
+    questions: list[UserQuestion] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def unique_questions(self):
+        if len({item.id for item in self.questions}) != len(self.questions):
+            raise ValueError("Question IDs must be unique")
+        return self
+
+
 class Wait(Contract):
     reason: str = Field(min_length=1, max_length=2000)
     seconds: int = Field(default=30, ge=5, le=600)
@@ -376,7 +401,7 @@ class Wait(Contract):
 
 class RequestScope(Contract):
     mode: Literal["edit", "continue"] = Field(
-        description="edit saves configuration only. continue resumes the experiment's research/execution objective. Select from the latest user request, not historical obligations."
+        description="edit changes saved configuration only. continue performs analysis, data preparation/transformation or execution within the latest user request. Preparing data for training does not authorize a training run."
     )
 
 
@@ -565,7 +590,7 @@ def platform_effect(arguments):
 TOOLS = {
     "request_scope": ToolDefinition(
         request=RequestScope,
-        description="Resolve a new follow-up's scope before acting. A request to change a node is edit-only; a request to run, continue or repair execution continues research. Historical experiment goals are context, not automatic authorization for a new request.",
+        description="Resolve the current request's scope before acting. Use edit only to change saved configuration. Use continue to inspect/analyse data, author and execute transformations, run work or repair execution. Missing transformation details require investigation or a user question, not edit-only scope. Historical goals do not authorize work beyond the current request.",
         returns="Request scope and permitted native operations.",
     ),
     "asset": ToolDefinition(
@@ -710,7 +735,7 @@ TOOLS = {
     ),
     "inspect_source": ToolDefinition(
         request=Source,
-        description="Read the actual schema and exact rows of an approved dataset before planning; do not infer native fields from its title. After planning, export an approved cell into this agent's workspace. Exports retain the source fingerprint and row identities.",
+        description="Read the actual schema and exact rows of an approved dataset; do not infer native fields from its title. Export approved cells into the workspace to investigate and author transformations before planning. Exports retain the source fingerprint and row identities.",
         effect_factory=lambda args: (
             "workspace" if args.get("export") or args.get("original") else "read"
         ),
@@ -801,6 +826,11 @@ TOOLS = {
             "inspect": Operation(required=("campaign",), payload=NoArguments),
             "stop": Operation(required=("campaign",), payload=NoArguments),
         },
+    ),
+    "ask_user": ToolDefinition(
+        request=AskUser,
+        description="Ask one to three concise questions when a user decision or missing fact blocks progress. Offer short options where useful; free text is always available. This pauses the lead until the user replies. Do not use for routine implementation decisions or facts available in the project. Call alone, after completing any independent work.",
+        returns="Retained questions and awaiting_answer state. The reply arrives as a user message.",
     ),
     "wait": ToolDefinition(
         request=Wait,

@@ -24,6 +24,12 @@ export interface ExperimentMessageInputRequest {
      * @type {string}
      * @memberof ExperimentMessageInputRequest
      */
+    question?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentMessageInputRequest
+     */
     text: string;
     /**
      *
@@ -52,6 +58,7 @@ export function ExperimentMessageInputRequestFromJSONTyped(json: any, ignoreDisc
     }
     return {
 
+        'question': json['question'] == null ? undefined : json['question'],
         'text': json['text'],
         'requestKey': json['request_key'],
     };
@@ -68,6 +75,7 @@ export function ExperimentMessageInputRequestToJSONTyped(value?: ExperimentMessa
 
     return {
 
+        'question': value['question'],
         'text': value['text'],
         'request_key': value['requestKey'],
     };

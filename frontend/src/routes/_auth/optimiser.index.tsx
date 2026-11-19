@@ -67,6 +67,7 @@ function OptimiserPage() {
               />
             }
             title="Optimiser"
+            variant="workspace"
           />
         }
         variant="full"
@@ -88,6 +89,7 @@ function OptimiserPage() {
             />
           }
           title="Optimiser"
+          variant="workspace"
         />
       }
       variant="full"

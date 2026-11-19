@@ -24,7 +24,7 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 
 ## Shared primitives
 
-- Page title: `<PageHeader title description count actions icon meta/>`, never a raw `<h1>`. Page scaffold: `<PageShell variant="scroll|full" header/>`.
+- Page title: `<PageHeader title description count actions icon meta/>`, never a raw `<h1>`. Section pages use `variant="workspace"` to keep their title and icon in the workspace tab, retaining only actions, counts and metadata in the page. Page scaffold: `<PageShell variant="scroll|full" header/>`.
 - Loading: `<LoadingState label fullPage/>` for initial pages, `<LoadingState label/>` for unknown-layout regions, `Skeleton` only for slots whose real dimensions are known. Keep loaded content mounted during background refreshes. Pending actions and live jobs use `<Spinner size/>`, never a hand-rolled `animate-spin`. See DESIGN.md § Loading and live updates.
 - Empty state: `<EmptyState icon title description action size/>`. Titled card: `<SectionCard title …>`; otherwise `<Card>`. Don't hand-roll `rounded-lg border` surfaces.
 - Destructive confirm: `<ConfirmDialog destructive onConfirm/>`, never `window.confirm`. Dialog Cancel is `variant="secondary"`.
@@ -34,7 +34,7 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 ## Geometry, type, icons
 
 - Flat surfaces: `shadow-*` utilities are disabled. Depth is surface layering plus 1px borders. Shared confirmation dialogs alone use `shadow-confirmation`.
-- Radii: `rounded-sm` for interactive primitives, `rounded-md` for containers, `rounded-xs` only for elements smaller than about 8px. `rounded-lg` and larger are off-system including workspace tab chips and active tab shoulders, which use 2px.
+- Radii: `rounded-sm` for interactive primitives, `rounded-md` for containers, `rounded-xs` only for elements smaller than about 8px. `rounded-lg` and larger are off-system including workspace tab chips and active tab shoulders, which use 2px. Chat content alone uses the scoped `--chat-thread-bubble-radius` (16px user bubbles) and `--chat-thread-result-radius` (8px tables and code blocks); assistant prose stays unboxed.
 - Main page titles use `TITLE.page` (Mondwest); every other heading uses its `TITLE` role in Geist Pixel. `font-mono` also resolves to Geist Pixel.
 - Icons come only from `import { Icon } from "@/components/ui/icons"` → `<Icon.name className="size-4" />`. The pixelarticons paths are vendored in `ui/icons/glyphs.ts`; app code never imports it or `lucide-react` (`check:design` fails). One concept, one glyph. Provider and coding-agent logos are the exception: `model-provider-chip.tsx` and `coding-agent-icon.tsx` import `@lobehub/icons`. To add a glyph, add `name: glyph("<svg-name>")` to `ui/icons/index.ts`, then run `bun run icons:vendor` with `PIXELARTICONS_LICENSE_KEY` set (or `--source <svg dir>`). Sizes: `size-4` in buttons, `size-[17px]` in nav, `size-3` in dense chips.
 

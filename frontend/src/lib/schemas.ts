@@ -9,6 +9,7 @@ export const projectIdSearchSchema = z.object({
   message: z.string().optional(),
   projectId: z.string().optional(),
   workspace: z.string().uuid().optional(),
+  workspaceTab: z.string().optional(),
 });
 
 /**

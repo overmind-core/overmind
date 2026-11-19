@@ -31,6 +31,7 @@ class ExperimentCreateSerializer(serializers.Serializer):
 
 
 class ExperimentMessageInputSerializer(serializers.Serializer):
+    question = serializers.UUIDField(required=False)
     text = serializers.CharField(max_length=8000)
     request_key = serializers.CharField(max_length=48)
 

@@ -155,7 +155,7 @@ it("retains keyboard drafts and allows follow-ups while the task runs", async ()
   expect(screen.queryByText("Checking missing values")).toBeNull();
   expect(screen.queryByRole("button", { name: "Expand Workshop chat" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
-  fireEvent.click(screen.getByRole("button", { name: "Close full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
   expect(screen.getByText("Checking missing values")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
   fireEvent.keyDown(input, { key: "Escape" });
@@ -185,7 +185,7 @@ it("shows live activity before prose and collapses settled tools during an activ
     status: "running",
     text: "Inspecting column types",
   });
-  await screen.findByText("Inspecting column types");
+  await screen.findByRole("button", { name: /Inspecting column types.*Running/ });
   publish({
     id: "task:scan",
     role: "activity",
@@ -285,7 +285,7 @@ it("resizes within its bounds and retains the chosen width when the panel is reo
   const wider = Number(handle.getAttribute("aria-valuenow"));
   expect(wider).toBeGreaterThan(initial);
   expect(dock.style.getPropertyValue("--workshop-panel-width")).toBe(`${wider}px`);
-  fireEvent.click(screen.getByRole("button", { name: "Close full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
   expect(screen.queryByRole("separator")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
   const reopened = screen.getByRole("separator", { name: "Chat panel width" });
@@ -371,8 +371,7 @@ it("groups consecutive tool calls, keeps their details, and separates later turn
   ).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Show Clean dates cell" }));
   expect(select).toHaveBeenCalledWith("cell");
-  fireEvent.click(screen.getByText("Check source identities"));
-  expect(screen.getAllByText("Check source identities")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /Check source identities.*Running/ }));
   expect(
     screen
       .getByText(
@@ -560,7 +559,7 @@ it("renders retained Tool UI results and submits a source-bound answer without c
   fireEvent.change(screen.getByLabelText("Context *"), {
     target: { value: "Use pre-departure facts" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Close full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
   fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
   fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
   expect(((await screen.findByLabelText("Context *")) as HTMLInputElement).value).toBe(

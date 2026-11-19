@@ -1,6 +1,6 @@
 // Adapted from AI SDK Agents Session Tabs: https://www.aisdkagents.com/ai-components/session-tabs
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { AnimatePresence, Reorder, useReducedMotion } from "motion/react";
 
@@ -14,6 +14,7 @@ export interface SessionTab {
   id: string;
   title: string;
   pinned?: boolean;
+  icon?: ReactNode;
 }
 export function nextSessionTab(sessions: readonly SessionTab[], id: string) {
   const at = sessions.findIndex((session) => session.id === id);
@@ -33,7 +34,6 @@ export function SessionTabs({
   onSelect,
   onClose,
   onNew,
-  onRename,
   onReorder,
 }: {
   sessions: readonly SessionTab[];
@@ -41,11 +41,9 @@ export function SessionTabs({
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onNew: () => void;
-  onRename: (id: string, title: string) => void;
   onReorder: (ids: string[]) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
-  const [renaming, setRenaming] = useState<string | null>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
   const reduce = useReducedMotion();
   const ids = sessions.map((s) => s.id);
@@ -131,7 +129,7 @@ export function SessionTabs({
               as="div"
               className={styles.tab}
               data-active={session.id === activeId}
-              dragListener={!session.pinned && !renaming}
+              dragListener={!session.pinned}
               exit={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
               initial={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
               key={session.id}
@@ -139,94 +137,72 @@ export function SessionTabs({
               transition={{ duration: reduce ? 0 : 0.2, ease: [0.4, 0, 0.2, 1] }}
               value={session.id}
             >
-              {renaming === session.id ? (
-                <RenameField
-                  onFinish={(title) => {
-                    if (title) onRename(session.id, title);
-                    setRenaming(null);
-                    focus(session.id);
-                  }}
-                  title={session.title}
-                />
-              ) : (
-                <>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        aria-controls="workspace-panel"
-                        aria-selected={session.id === activeId}
-                        className={styles.select}
-                        data-tab-id={session.id}
-                        onAuxClick={(e) => {
-                          if (e.button === 1 && !session.pinned) {
-                            e.preventDefault();
-                            onClose(session.id);
-                          }
-                        }}
-                        onClick={() => onSelect(session.id)}
-                        onDoubleClick={() => {
-                          if (!session.pinned) setRenaming(session.id);
-                        }}
-                        onKeyDown={(e) => {
-                          const at = ids.indexOf(session.id);
-                          if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-                            e.preventDefault();
-                            const to = at + (e.key === "ArrowLeft" ? -1 : 1);
-                            if (session.pinned || to < 1 || to >= ids.length) return;
-                            const next = [...ids];
-                            next.splice(at, 1);
-                            next.splice(to, 0, session.id);
-                            onReorder(next);
-                            focus(session.id);
-                            return;
-                          }
-                          const target = (
-                            {
-                              ArrowLeft: ids[at - 1],
-                              ArrowRight: ids[at + 1],
-                              End: ids.at(-1),
-                              Home: ids[0],
-                            } as Record<string, string | undefined>
-                          )[e.key];
-                          if (target) {
-                            e.preventDefault();
-                            onSelect(target);
-                            focus(target);
-                          } else if (
-                            !session.pinned &&
-                            (e.key === "Delete" || e.key === "Backspace")
-                          ) {
-                            e.preventDefault();
-                            focus(nextSessionTab(sessions, session.id));
-                            onClose(session.id);
-                          } else if (!session.pinned && e.key === "F2") {
-                            e.preventDefault();
-                            setRenaming(session.id);
-                          }
-                        }}
-                        role="tab"
-                        tabIndex={session.id === activeId ? 0 : -1}
-                        type="button"
-                      >
-                        {session.pinned && <Icon.home className="size-4 shrink-0" />}
-                        <span className="truncate">{session.title}</span>
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>{session.title}</TooltipContent>
-                  </Tooltip>
-                  {!session.pinned && (
-                    <Button
-                      aria-label={`Close ${session.title}`}
-                      className={cn(styles.close, "shrink-0")}
-                      onClick={() => onClose(session.id)}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      size="icon-xs"
-                      variant="ghost"
-                    >
-                      <Icon.close />
-                    </Button>
-                  )}
-                </>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    aria-controls="workspace-panel"
+                    aria-selected={session.id === activeId}
+                    className={styles.select}
+                    data-tab-id={session.id}
+                    onAuxClick={(e) => {
+                      if (e.button === 1 && !session.pinned) {
+                        e.preventDefault();
+                        onClose(session.id);
+                      }
+                    }}
+                    onClick={() => onSelect(session.id)}
+                    onKeyDown={(e) => {
+                      const at = ids.indexOf(session.id);
+                      if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+                        e.preventDefault();
+                        const to = at + (e.key === "ArrowLeft" ? -1 : 1);
+                        if (session.pinned || to < 1 || to >= ids.length) return;
+                        const next = [...ids];
+                        next.splice(at, 1);
+                        next.splice(to, 0, session.id);
+                        onReorder(next);
+                        focus(session.id);
+                        return;
+                      }
+                      const target = (
+                        {
+                          ArrowLeft: ids[at - 1],
+                          ArrowRight: ids[at + 1],
+                          End: ids.at(-1),
+                          Home: ids[0],
+                        } as Record<string, string | undefined>
+                      )[e.key];
+                      if (target) {
+                        e.preventDefault();
+                        onSelect(target);
+                        focus(target);
+                      } else if (!session.pinned && (e.key === "Delete" || e.key === "Backspace")) {
+                        e.preventDefault();
+                        focus(nextSessionTab(sessions, session.id));
+                        onClose(session.id);
+                      }
+                    }}
+                    role="tab"
+                    tabIndex={session.id === activeId ? 0 : -1}
+                    type="button"
+                  >
+                    {session.icon ?? (session.pinned && <Icon.home className="size-4 shrink-0" />)}
+                    <span className="truncate">{session.title}</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>{session.title}</TooltipContent>
+              </Tooltip>
+              {!session.pinned && (
+                <Button
+                  aria-label={`Close ${session.title}`}
+                  className={cn(styles.close, "shrink-0")}
+                  onClick={() => onClose(session.id)}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  size="icon-xs"
+                  variant="ghost"
+                >
+                  <Icon.close />
+                </Button>
               )}
             </Reorder.Item>
           ))}
@@ -242,35 +218,5 @@ export function SessionTabs({
         <Icon.add />
       </Button>
     </div>
-  );
-}
-function RenameField({ title, onFinish }: { title: string; onFinish: (title?: string) => void }) {
-  const field = useRef<HTMLInputElement>(null),
-    done = useRef(false);
-  useEffect(() => {
-    field.current?.focus();
-    field.current?.select();
-  }, []);
-  const finish = (save: boolean) => {
-    if (done.current) return;
-    done.current = true;
-    onFinish(save ? field.current?.value.trim() : undefined);
-  };
-  return (
-    <input
-      aria-label="Tab title"
-      className="m-1 min-w-0 flex-1 rounded-sm border border-border bg-card px-2 text-sm"
-      defaultValue={title}
-      maxLength={100}
-      onBlur={() => finish(true)}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === "Enter" || e.key === "Escape") {
-          e.preventDefault();
-          finish(e.key === "Enter");
-        }
-      }}
-      ref={field}
-    />
   );
 }

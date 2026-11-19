@@ -20,7 +20,7 @@ export function ProbabilityEvaluationPage({ id }: { id: string }) {
   });
   const plan = query.data;
   return (
-    <PageShell header={<PageHeader title="Evaluations" />} variant="full">
+    <PageShell header={<PageHeader title="Evaluations" variant="workspace" />} variant="full">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto pb-4">
         <Failure error={query.error} />
         {query.isPending && <LoadingState label="Loading evaluation" />}

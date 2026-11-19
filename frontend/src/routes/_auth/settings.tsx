@@ -69,6 +69,7 @@ function SettingsPage() {
           }
           icon={<Icon.settings aria-hidden className="size-6 shrink-0" />}
           title="Settings"
+          variant="workspace"
         />
       }
       variant="scroll"

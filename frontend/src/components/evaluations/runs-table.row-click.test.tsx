@@ -67,6 +67,7 @@ vi.mock("@/hooks/use-persisted-state", () => ({
   usePersistedState: (_k: string, initial: string) => [initial, vi.fn()],
 }));
 
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunsTable } from "./runs-table";
 
 beforeEach(() => {
@@ -199,7 +200,9 @@ function render(children: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderComponent(children, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
     ),
   });
 }

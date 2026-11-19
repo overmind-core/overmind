@@ -4,6 +4,7 @@ import type { AppendMessage } from "@assistant-ui/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import api from "@/client";
+import { CHAT_COMPLETIONS } from "@/components/ai-components/ghost-completion";
 import {
   useWorkshopRuntime,
   WorkshopConversation,
@@ -81,6 +82,19 @@ export function ExperimentAgent({
       request.current = { key: "", text: "" };
       refresh(saved);
     },
+  });
+  const answerRequest = useRef({ identity: "", key: "" });
+  const answer = useMutation({
+    mutationFn: ({ question, text }: { question: string; text: string }) => {
+      const identity = JSON.stringify({ question, text });
+      if (answerRequest.current.identity !== identity)
+        answerRequest.current = { identity, key: crypto.randomUUID() };
+      return api.researchExperiments.researchExperimentsMessagesCreate({
+        experimentMessageInputRequest: { question, requestKey: answerRequest.current.key, text },
+        id: record.id,
+      });
+    },
+    onSuccess: refresh,
   });
   const stop = useMutation({
     mutationFn: () =>
@@ -170,11 +184,21 @@ export function ExperimentAgent({
         message.role === "activity" &&
         ["running", "preparing"].includes(message.status)
     );
-  const phase = runLabel(run);
-  const status = active && activity ? `${phase} · ${activity.text}` : phase;
+  const waiting = messages.some((message) => message.status === "question_pending");
+  const phase = waiting ? "Waiting for your answer" : runLabel(run);
+  const status = active && activity && !waiting && !stopping ? activity.text : phase;
   return (
     <WorkspaceChat
       active={active}
+      collapsedActivity={run ? status : "Ask about the experiment or describe a change…"}
+      completions={[
+        ...messages
+          .filter((message) => message.role === "user")
+          .slice(-10)
+          .reverse()
+          .map((message) => message.text),
+        ...CHAT_COMPLETIONS,
+      ]}
       controlling={stop.isPending}
       conversation={
         <WorkshopConversation
@@ -183,15 +207,20 @@ export function ExperimentAgent({
           cells={emptyCells}
           messages={messages}
           nodes={record.document.nodes}
+          onAnswer={async (question, text) => {
+            if (readOnly) return;
+            await answer.mutateAsync({ question, text });
+          }}
           onCell={noop}
           onNode={onSelect}
           onSelect={noop}
           onSend={send}
+          readOnly={readOnly || stopping}
         />
       }
-      failure={start.error || stop.error || change.error || connectionError}
+      failure={start.error || stop.error || change.error || answer.error || connectionError}
       fullScreen={fullScreen}
-      initiallyOpen
+      initiallyOpen={fullScreen}
       inputLabel="Research follow-up"
       label="Experiment chat"
       maxLength={8000}
@@ -206,7 +235,7 @@ export function ExperimentAgent({
           />
         )
       }
-      queueing={active}
+      queueing={active && !waiting}
       ref={chat}
       references={record.document.nodes.map((node) => {
         const appearance = referenceIcons[node.kind] ?? {

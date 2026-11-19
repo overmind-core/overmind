@@ -6,6 +6,7 @@ import {
   Navigate,
   Outlet,
   redirect,
+  retainSearchParams,
   useRouterState,
 } from "@tanstack/react-router";
 
@@ -26,6 +27,7 @@ import { useOnboardingStatus } from "@/hooks/use-query";
 import { emitGuestUpgrade, getGuestProjectId, isGuestAllowedPath } from "@/lib/guest";
 import { sentenceCase } from "@/lib/label-case";
 import { projectIdSearchSchema } from "@/lib/schemas";
+import { workspaceSection } from "@/lib/workspace-navigation";
 import { AppSidebar } from "../components/app-sidebar";
 import { CommandPalette } from "../components/command-palette";
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
@@ -34,6 +36,13 @@ import { useProjectSearchSync } from "../hooks/use-project-search-sync";
 import { cn } from "../lib/utils";
 export const Route = createFileRoute("/_auth")({
   beforeLoad: ({ context, location }) => {
+    const workspaceTab = (location.search as { workspaceTab?: string }).workspaceTab;
+    if (workspaceTab && !workspaceTab.startsWith(`${workspaceSection(location.pathname)}:`)) {
+      const url = new URL(location.href, "http://workspace.local");
+      url.searchParams.delete("workspaceTab");
+      throw redirect({ href: `${url.pathname}${url.search}${url.hash}`, replace: true });
+    }
+
     // Until auth resolves the component renders its loading state; the bridge in
     // AuthRouter invalidates once it does, which re-runs this check.
     if (!context.auth.isLoaded || context.auth.isSignedIn) return;
@@ -44,6 +53,7 @@ export const Route = createFileRoute("/_auth")({
     });
   },
   component: RouteComponent,
+  search: { middlewares: [retainSearchParams(["workspaceTab"])] },
   validateSearch: projectIdSearchSchema,
 });
 

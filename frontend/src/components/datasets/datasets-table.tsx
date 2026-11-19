@@ -38,6 +38,7 @@ import type { WorkspaceDataset } from "@/lib/dataset-workspaces";
 import { parseDrfOrdering } from "@/lib/drf-ordering";
 import { ResolvedStatusBadge, resolveStatus } from "@/lib/job-status";
 import { cn } from "@/lib/utils";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import type { Dataset } from "@/openapi";
 
 /** What a dataset is for, from its intent: the one value the Role column shows. */
@@ -647,6 +648,17 @@ export function DatasetsBrowser({
         navigate({
           params: { datasetId: ds.id },
           search: (prev) => ({ ...prev, ...(rowSearch ?? {}) }),
+          to: "/datasets/$datasetId",
+        })
+      }
+      onRowOpenInTab={(ds) =>
+        navigate({
+          params: { datasetId: ds.id },
+          search: (prev) => ({
+            ...prev,
+            ...(rowSearch ?? {}),
+            workspaceTab: newWorkspaceTab("/datasets"),
+          }),
           to: "/datasets/$datasetId",
         })
       }

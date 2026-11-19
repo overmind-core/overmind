@@ -1,3 +1,4 @@
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 // Filter params follow django-filter conventions (`field` eq, `field__lookup`
 // otherwise), so the URL doubles as the DRF query.
 
@@ -372,11 +373,14 @@ function TracesPage() {
   }, []);
 
   const handleTraceClick = useCallback(
-    (clickedTraceId: string) => {
+    (clickedTraceId: string, newTab = false) => {
       navigate({
         params: { traceId: clickedTraceId },
         resetScroll: false,
-        search: { ...search },
+        search: {
+          ...search,
+          workspaceTab: newTab ? newWorkspaceTab("/observability") : search.workspaceTab,
+        },
         to: "/observability/$traceId",
       });
     },
@@ -409,6 +413,7 @@ function TracesPage() {
         />
       }
       title="Observability"
+      variant="workspace"
     />
   );
 
@@ -515,6 +520,20 @@ function TracesPage() {
               view: "roots",
             })
           }
+          onRowOpenInTab={(row) =>
+            navigate({
+              search: {
+                ...search,
+                ordering: undefined,
+                page: 1,
+                session: row.id,
+                signal_event: undefined,
+                view: "roots",
+                workspaceTab: newWorkspaceTab("/observability"),
+              },
+              to: "/observability",
+            })
+          }
           ordering={sessionOrdering}
           page={page}
           pageSize={pageSize}
@@ -582,6 +601,7 @@ function TracesPage() {
           onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
           onRetry={() => refetch()}
           onRowClick={(row) => handleTraceClick(row.traceId)}
+          onRowOpenInTab={(row) => handleTraceClick(row.traceId, true)}
           onRowSelectionChange={handleRowSelectionChange}
           ordering={tracesOrdering}
           page={page}

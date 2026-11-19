@@ -152,6 +152,15 @@ def save_pipeline(
             if pipeline
             else None
         )
+        if pipeline and parent is None:
+            revision = DatasetPipeline.objects.filter(project=project, pk=pipeline).first()
+            if revision is not None:
+                raise DatasetError(
+                    f"pipeline must be the family pipeline_id {revision.family} when saving a revision; "
+                    f"{revision.pk} is an immutable revision ID for validation and execution. "
+                    "Inspect that family for the current expected_revision.",
+                    code="revision_conflict",
+                )
         if pipeline and (parent is None or parent.revision != expected_revision):
             raise DatasetError(
                 "Inspect the current revision before updating this pipeline.",

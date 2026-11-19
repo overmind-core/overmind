@@ -40,7 +40,6 @@ function Tabs() {
           setTabs(tabs.filter((t) => t.id !== id));
         }}
         onNew={() => setTabs([...tabs, { id: "new", title: "New chat" }])}
-        onRename={(id, title) => setTabs(tabs.map((t) => (t.id === id ? { ...t, title } : t)))}
         onReorder={(ids) => setTabs(orderSessionTabs(tabs, ids))}
         onSelect={setActive}
         sessions={tabs}
@@ -63,28 +62,42 @@ describe("Workspace navigation", () => {
     fireEvent.keyDown(screen.getByRole("tab", { name: "Evaluation" }), { key: "Home" });
     expect(home.getAttribute("aria-selected")).toBe("true");
   });
-  it("renames a tab without losing it and prevents reordering ahead of Home", () => {
+  it("does not rename tabs on double-click or F2 and keeps Home first", () => {
     render(<Tabs />);
     fireEvent.doubleClick(screen.getByRole("tab", { name: "Data" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Tab title" }), {
-      target: { value: "Source data" },
-    });
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Tab title" }), { key: "Enter" });
-    expect(screen.getByRole("tab", { name: "Source data" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Data" }), { key: "F2" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Data" })).toBeTruthy();
     expect(orderSessionTabs(initial, ["eval", "data", "home"]).map((t) => t.id)).toEqual([
       "home",
       "eval",
       "data",
     ]);
   });
-  it("updates filter URLs in place while retaining distinct training runs and chat tabs", () => {
+  it("keeps section drill-down in one tab and separates only explicitly opened tabs", () => {
     const tab = { href: "/observability?page=1", id: "/observability", title: "Observability" };
     expect(visitWorkspaceTab([tab], { ...tab, href: "/observability?page=2" })).toEqual([
       { ...tab, href: "/observability?page=2" },
     ]);
-    expect(workspaceTabId("/training", { groupId: "one" })).not.toBe(
+    expect(workspaceTabId("/training", { groupId: "one" })).toBe(
       workspaceTabId("/training", { groupId: "two" })
     );
+    expect(workspaceTabId("/datasets/one", {})).toBe(workspaceTabId("/datasets", {}));
+    expect(workspaceTabId("/capabilities/one", {})).toBe(workspaceTabId("/agent", {}));
+    const explicit = { workspaceTab: "/training:independent" };
+    expect(workspaceTabId("/training", { ...explicit, groupId: "one" })).toBe(
+      explicit.workspaceTab
+    );
+    expect(workspaceTabId("/training", explicit)).not.toBe(workspaceTabId("/training", {}));
+    expect(workspaceTabId("/datasets", explicit)).toBe("/datasets");
+    const list = { href: "/training?page=2", id: "/training", title: "Training" };
+    const detail = {
+      href: "/training?groupId=one",
+      id: workspaceTabId("/training", { groupId: "one" }),
+      title: "Run one",
+    };
+    expect(visitWorkspaceTab([list], detail)).toEqual([detail]);
+    expect(visitWorkspaceTab([list], { ...detail, id: explicit.workspaceTab })).toHaveLength(2);
     expect(workspaceTabId("/", {})).toBe("home");
     expect(workspaceTabId("/", { workspace: "one" })).not.toBe("home");
     expect(nextSessionTab(initial, "missing")).toBeUndefined();

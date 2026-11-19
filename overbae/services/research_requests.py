@@ -40,7 +40,7 @@ def permits(agent, tool, arguments):
         return arguments.get("name") == "get_model_catalog"
     if tool == "experiment":
         return arguments.get("operation") in {"inspect", "patch"}
-    return tool in {"history", "inspect_action", "finish"}
+    return tool in {"history", "inspect_action", "ask_user", "finish"}
 
 
 @transaction.atomic

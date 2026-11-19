@@ -38,6 +38,41 @@ from tests.workshop_script_fixtures import (
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("data-logic")]
 
 
+def test_pipeline_update_rejects_revision_identity_and_returns_its_family():
+    project, _, context = workspace()
+    recipe = call(
+        context,
+        "save_dataset_pipeline",
+        name="Preserve",
+        request_key="identity-source",
+        package=retained_package(project, context.user, [select_script(["value"])]),
+    )["pipeline"]
+    rejected = call_tool(
+        "save_dataset_pipeline",
+        {
+            "name": "Revised",
+            "request_key": "identity-revision",
+            "pipeline": recipe["id"],
+            "expected_revision": 1,
+            "package": recipe["package"],
+        },
+        context,
+    )
+    assert rejected.isError
+    assert recipe["pipeline_id"] in str(rejected.structuredContent["error"])
+    revised = call(
+        context,
+        "save_dataset_pipeline",
+        name="Revised",
+        request_key="identity-revision",
+        pipeline=recipe["pipeline_id"],
+        expected_revision=1,
+        package=recipe["package"],
+    )["pipeline"]
+    assert revised["revision"] == 2
+    assert revised["parent"] == recipe["id"]
+
+
 @pytest.mark.parametrize("eligible", [[True, False, True], [True, True], [False, False]])
 def test_branch_fan_in_retains_every_observation_and_exact_parents(eligible):
     project, client, context = workspace()

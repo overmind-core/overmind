@@ -45,6 +45,7 @@ function AgentHeader({ graph }: { graph?: AgentGraph }) {
           />
         }
         title="Agent"
+        variant="workspace"
       />
     </header>
   );

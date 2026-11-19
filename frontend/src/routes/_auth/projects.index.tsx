@@ -177,6 +177,7 @@ function ProjectsPage() {
       description="Create and manage workspace projects."
       icon={<Icon.project aria-hidden className="size-6 shrink-0 [image-rendering:pixelated]" />}
       title="Projects"
+      variant="workspace"
     />
   );
 

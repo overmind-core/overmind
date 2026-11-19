@@ -455,7 +455,10 @@ and owns publication and paid work. `inspect_research_assignment` reports each r
 responsibility, predecessor dependencies and handoff review. A completed specialist
 attempt is separate from an accepted deliverable; successful research completion
 requires independent evaluation of the exact candidate outputs. Reports of unmet or
-blocked objectives preserve their evidence and limitations.
+blocked objectives preserve their evidence and limitations. A `user_question` event
+means the lead is waiting for the user. Return the user's actual response through
+`answer_research_question` with the assignment, exact question ID, text and a stable
+request key; never infer an answer. Answering retains the existing run and deadline.
 
 The native team executes code in isolated persistent workspaces and calls internal
 dataset, training, monitoring and artifact services directly. MCP exposes assignment

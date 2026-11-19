@@ -23,3 +23,6 @@ Additional chat adaptations:
 - https://www.aisdkagents.com/ai-components/interrupted-reply — retained interruption notice with explicit follow-up draft. Automatic continuation disabled.
 
 Ratings, message branches and model switching are omitted because this conversation does not persist those operations. Selection actions and follow-ups edit the existing composer draft; they never dispatch work themselves.
+
+- https://www.aisdkagents.com/ai-components/cursor-questions-panel — sequential choices and free-text answers, persisted by native research questions.
+- https://www.aisdkagents.com/ai-components/ghost-completion — inline suffix, Tab/word acceptance and dismissal, using local prompt candidates without model requests.

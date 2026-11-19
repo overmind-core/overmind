@@ -209,6 +209,7 @@ function NavLink({
           onClick={handleClick}
           search={(e) => ({
             projectId: e.projectId,
+            workspaceTab: undefined,
             ...(to === "/observability" ? { view: "sessions" } : {}),
           })}
           to={to}
@@ -272,7 +273,7 @@ function NavGroupItem({
                   <SidebarMenuSubButton asChild isActive={active}>
                     <Link
                       onClick={isGuestAllowedPath(item.to) ? undefined : guard()}
-                      search={(e) => ({ projectId: e.projectId })}
+                      search={(e) => ({ projectId: e.projectId, workspaceTab: undefined })}
                       to={item.to}
                     >
                       <ItemIcon className="!size-[15px]" />

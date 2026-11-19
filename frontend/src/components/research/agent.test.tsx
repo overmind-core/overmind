@@ -96,14 +96,16 @@ function setup(shownRecord = record) {
       </TooltipProvider>
     </QueryClientProvider>
   );
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   return { beforeSend, client };
 }
 it("shows real activity, restores a rejected follow-up, and stops the run", async () => {
   api.send.mockRejectedValue(new Error("Request could not be saved"));
   api.stop.mockResolvedValue({ id: "experiment" });
   const { client, beforeSend } = setup();
-  expect(await screen.findByText("Inspecting the source")).toBeTruthy();
-  expect(screen.getByLabelText("Experiment phase").textContent).toBe("Drafting");
+  expect(
+    await screen.findByRole("button", { name: /Inspecting the source.*Running/ })
+  ).toBeTruthy();
   expect(screen.getByText("Also compare latency")).toBeTruthy();
   fireEvent.change(screen.getByRole("textbox", { name: "Research follow-up" }), {
     target: { value: "Compare accuracy too" },
@@ -124,9 +126,9 @@ it("shows real activity, restores a rejected follow-up, and stops the run", asyn
       id: "experiment",
     })
   );
-  fireEvent.click(screen.getByRole("button", { name: "Close full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
   expect(screen.queryByText("Compare models")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   expect(screen.getByText("Compare models")).toBeTruthy();
   client.clear();
 });
@@ -140,7 +142,6 @@ it("keeps the controller chat and stop action when its newer child flow is execu
       { ...record.runs[0], flow_run: "child", phase: "executing" },
     ],
   });
-  expect(screen.getByLabelText("Experiment phase").textContent).toBe("Executing");
   expect(screen.getByText("Also compare latency")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() =>

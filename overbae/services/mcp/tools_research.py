@@ -3,8 +3,14 @@ from django.db import transaction
 
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAssignment
-from overbae.services import research, research_qualification
+from overbae.services import (
+    experiment_conversation,
+    research,
+    research_qualification,
+    research_questions,
+)
 from overbae.services.mcp.contracts.research import (
+    AnswerResearchQuestion,
     InspectResearch,
     QualifyResearch,
     ResearchReceipt,
@@ -33,7 +39,18 @@ def invoke(name, payload, context):
                 raise MCPError(
                     "research_not_found", "The research assignment is unavailable in this project"
                 )
-            if name == "stop_research_assignment":
+            if name == "answer_research_question":
+                with transaction.atomic():
+                    values = payload.model_dump(exclude={"assignment"})
+                    if assignment.experiment_revision_id:
+                        experiment_conversation.send(
+                            assignment.experiment_revision.experiment, context.user, **values
+                        )
+                    else:
+                        research_questions.answer(assignment, **values)
+                    owner = assignment.agents.get(parent__isnull=True)
+                    transaction.on_commit(lambda: advance.delay(str(owner.pk)), robust=True)
+            elif name == "stop_research_assignment":
                 assignment = research.stop(assignment)
             elif name == "resume_research_assignment":
                 with transaction.atomic():
@@ -73,6 +90,12 @@ def register_research_tools(catalog):
             InspectResearch,
             "Read research progress, specialist responsibilities, handoff reviews and dependencies, measured receipts, retained artifacts and remaining shared budget.",
             True,
+        ),
+        (
+            "answer_research_question",
+            AnswerResearchQuestion,
+            "Answer a pending user_question from inspect_research_assignment events with its exact question ID and the user's response. Wakes the waiting lead within the existing run's authority and deadline. Never invent the user's answer.",
+            False,
         ),
         (
             "resume_research_assignment",

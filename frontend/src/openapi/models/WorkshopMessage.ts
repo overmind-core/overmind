@@ -27,6 +27,13 @@ import {
     WorkshopPresentationToJSON,
     WorkshopPresentationToJSONTyped,
 } from './WorkshopPresentation';
+import type { ChatQuestion } from './ChatQuestion';
+import {
+    ChatQuestionFromJSON,
+    ChatQuestionFromJSONTyped,
+    ChatQuestionToJSON,
+    ChatQuestionToJSONTyped,
+} from './ChatQuestion';
 import type { WorkshopInteraction } from './WorkshopInteraction';
 import {
     WorkshopInteractionFromJSON,
@@ -41,6 +48,18 @@ import {
  * @interface WorkshopMessage
  */
 export interface WorkshopMessage {
+    /**
+     *
+     * @type {Array<ChatQuestion>}
+     * @memberof WorkshopMessage
+     */
+    questions?: Array<ChatQuestion>;
+    /**
+     *
+     * @type {string}
+     * @memberof WorkshopMessage
+     */
+    question?: string;
     /**
      *
      * @type {string}
@@ -136,6 +155,8 @@ export function WorkshopMessageFromJSONTyped(json: any, ignoreDiscriminator: boo
     }
     return {
 
+        'questions': json['questions'] == null ? undefined : ((json['questions'] as Array<any>).map(ChatQuestionFromJSON)),
+        'question': json['question'] == null ? undefined : json['question'],
         'id': json['id'],
         'role': json['role'],
         'text': json['text'],
@@ -162,6 +183,8 @@ export function WorkshopMessageToJSONTyped(value?: WorkshopMessage | null, ignor
 
     return {
 
+        'questions': value['questions'] == null ? undefined : ((value['questions'] as Array<any>).map(ChatQuestionToJSON)),
+        'question': value['question'],
         'id': value['id'],
         'role': value['role'],
         'text': value['text'],

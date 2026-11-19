@@ -13,7 +13,13 @@ from overbae.models import (
     ResearchExperimentMessage,
     TrainingTrial,
 )
-from overbae.services import context_graph, research, research_experiments, research_requests
+from overbae.services import (
+    context_graph,
+    research,
+    research_experiments,
+    research_questions,
+    research_requests,
+)
 
 
 def message_record(message):
@@ -28,9 +34,11 @@ def message_record(message):
 
 
 @transaction.atomic
-def send(experiment, user, *, text, request_key):
+def send(experiment, user, *, text, request_key, question=None):
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
-    identity = context_graph.fingerprint({"text": text})
+    identity = context_graph.fingerprint(
+        {"text": text, **({"question": str(question)} if question else {})}
+    )
     previous = experiment.messages.filter(request_key=request_key).first()
     if previous:
         if previous.fingerprint != identity:
@@ -43,6 +51,8 @@ def send(experiment, user, *, text, request_key):
         .order_by("-created_at")
         .first()
     )
+    if question and run is None:
+        raise InputValidationError("This question is no longer waiting for an answer")
     initial = run is None
     resumed = False
     budget = {}
@@ -59,6 +69,8 @@ def send(experiment, user, *, text, request_key):
         research.event(run, "request_received", {"instructions": text, "request_key": request_key})
     else:
         run = ResearchAssignment.objects.select_for_update().get(pk=run.pk)
+        if question and run.state != "running":
+            raise InputValidationError("This question is no longer waiting for an answer")
         if run.state == "stopping":
             raise InputValidationError("Wait for the run to stop before sending another message")
         if run.state in research.TERMINAL:
@@ -66,6 +78,13 @@ def send(experiment, user, *, text, request_key):
             run = research.resume(
                 run, request_key=request_key, instructions=text, renewal_budget=budget
             )
+    answering = question or (
+        entry.payload["question"]
+        if (entry := research_questions.pending(run)) and run.state == "running"
+        else None
+    )
+    if answering:
+        research_questions.answer(run, question=answering, text=text, request_key=request_key)
     position = (run.user_messages.aggregate(last=Max("position"))["last"] or 0) + 1
     ResearchExperimentMessage.objects.create(
         experiment=experiment,
@@ -75,7 +94,7 @@ def send(experiment, user, *, text, request_key):
         fingerprint=identity,
         text=text,
         position=position,
-        state="delivered" if initial or resumed else "pending",
+        state="delivered" if initial or resumed or answering else "pending",
     )
     return run
 
@@ -245,6 +264,7 @@ def conversation(experiment):
             args.get("describe")
             or action.tool
             in {
+                "ask_user",
                 "remember",
                 "inbox",
                 "message_agent",
@@ -296,6 +316,32 @@ def conversation(experiment):
             )
         )
     for run in runs:
+        pending_question = research_questions.pending(run)
+        answered = set(
+            run.events.filter(kind="question_answered").values_list("payload__question", flat=True)
+        )
+        for entry in run.events.filter(kind="user_question"):
+            question = entry.payload["question"]
+            rows.append(
+                (
+                    entry.created_at,
+                    2,
+                    {
+                        "id": f"{run.pk}:{question}:question",
+                        "role": "assistant",
+                        "text": "Questions",
+                        "questions": entry.payload["questions"],
+                        "question": question,
+                        "status": "question_answered"
+                        if question in answered
+                        else "question_cancelled"
+                        if run.state in research.TERMINAL
+                        or pending_question is None
+                        or pending_question.pk != entry.pk
+                        else "question_pending",
+                    },
+                )
+            )
         if hasattr(run, "execution"):
             for node in run.execution.nodes.filter(scope__parent__isnull=True).select_related(
                 "scope", "action"
@@ -369,7 +415,11 @@ def conversation(experiment):
                 ),
                 None,
             )
-            if previous and previous.strip() == str(text).strip():
+            if (
+                run.state not in {"cancelled", "blocked", "exhausted"}
+                and previous
+                and previous.strip() == str(text).strip()
+            ):
                 continue
             rows.append(
                 (
@@ -381,7 +431,11 @@ def conversation(experiment):
                         else f"{run.pk}:outcome",
                         "role": "assistant",
                         "text": str(text),
-                        "status": "completed",
+                        "status": "cancelled"
+                        if run.state == "cancelled"
+                        else "interrupted"
+                        if run.state in {"blocked", "exhausted"}
+                        else "completed",
                     },
                 )
             )

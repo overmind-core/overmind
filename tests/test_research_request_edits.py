@@ -1,9 +1,10 @@
+import json
 from copy import deepcopy
 from uuid import uuid4
 
 import pytest
 from test_experiment_preflight import training_document
-from test_research_experiments import setup_experiment, start
+from test_research_experiments import setup_experiment, split_document, start
 
 from overbae.core.errors import InputValidationError
 from overbae.models import FinetuningJob, ResearchAssignment
@@ -193,6 +194,26 @@ def test_new_research_request_retains_independent_verification():
     lead = run.agents.get(parent__isnull=True)
     invoke(lead, "request_scope", {"mode": "continue"})
     assert run.agents.filter(role="evaluation").count() == 1
+
+
+def test_execution_scope_replaces_classification_snapshot_with_current_flow():
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text="Transform this data for training", request_key="prepare"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    lead.messages = research_agent.messages(lead)
+    lead.save(update_fields=["messages"])
+    invoke(lead, "request_scope", {"mode": "continue"})
+    document = split_document(experiment)
+    document["nodes"][0]["title"] = "Inspected source"
+    document["outputs"] = {"training": {"node": "split", "port": "train"}}
+    invoke(lead, "experiment", {"operation": "plan", "revision": 1, "document": document})
+    initial = json.loads(research_agent.messages(lead)[1]["content"])
+    assert initial["assignment"] == str(run.pk)
+    assert initial["experiment"]["revision"] == 2
+    assert initial["experiment"]["document"]["nodes"][0]["title"] == "Inspected source"
+    assert "request" not in initial
 
 
 def test_model_edit_removes_equal_executor_binding_without_changing_recipe():

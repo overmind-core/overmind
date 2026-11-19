@@ -626,6 +626,7 @@ function IntegrationsPage() {
           description="Connect third-party observability platforms to pull traces into Overmind automatically."
           icon={<Icon.integrations aria-hidden className="size-6 shrink-0" />}
           title="Integrations"
+          variant="workspace"
         />
       }
       variant="scroll"

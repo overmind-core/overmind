@@ -206,6 +206,7 @@ export function MentionTextarea({
         onSelect={(event) => {
           const node = event.currentTarget;
           setCaret(node.selectionStart === node.selectionEnd ? node.selectionStart : null);
+          props.onSelect?.(event);
         }}
         ref={field}
         role="combobox"
