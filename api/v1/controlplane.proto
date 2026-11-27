@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package api.v1;
+
+service ControlPlaneService {
+  rpc GetControlPlane(GetControlPlaneRequest) returns (GetControlPlaneResponse);
+}
+
+message GetControlPlaneRequest {
+  string id = 1;
+}
+
+message GetControlPlaneResponse {}
