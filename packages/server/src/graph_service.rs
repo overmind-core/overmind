@@ -12,7 +12,7 @@ use graph::{
 use otel::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 use tokio::sync::Semaphore;
 
-use crate::pb::otel::graph::v1::{
+use crate::pb::{
     CodebaseContext as PbCodebaseContext, GetGraphRequest, GetGraphResponse, GetPathDetailRequest,
     GetPathDetailResponse, GraphEdge as PbGraphEdge, GraphNode as PbGraphNode,
     GraphPath as PbGraphPath, GraphService, ListPathsRequest, ListPathsResponse,

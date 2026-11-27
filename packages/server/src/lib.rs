@@ -28,8 +28,15 @@ pub mod service;
 pub use project_pool::{ProjectContext, ProjectPoolConfig, ProjectStorePool};
 
 pub mod pb {
-    connectrpc::include_generated!();
-    pub use self::otel::signals::v1::*;
+    pub mod messages {
+        pub mod api {
+            pub mod v1 {
+                include!(concat!(env!("OUT_DIR"), "/buffa/api.v1.mod.rs"));
+            }
+        }
+    }
+    include!(concat!(env!("OUT_DIR"), "/connect/api.v1.mod.rs"));
+    pub use messages::api::v1::*;
 }
 
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;

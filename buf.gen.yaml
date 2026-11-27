@@ -1,43 +1,26 @@
 version: v2
 clean: true
-
 inputs:
   - directory: api
-
 managed:
   enabled: true
-  override:
-    - file_option: go_package_prefix
-      value: github.com/overmind/pkg/api/apiv1
-
   disable:
     - file_option: go_package
-      module: buf.build/bufbuild/protovalidate
-
-    - file_option: go_package
-      module: buf.build/googleapis/googleapis
-
+      module: buf.build/protocolbuffers/wellknowntypes
+  override:
+    - file_option: go_package_prefix
+      value: github.com/overmind/tracing/api/apiv1
 plugins:
   - remote: buf.build/protocolbuffers/go:v1.36.12
     out: pkg/api/apiv1
     opt:
       - paths=source_relative
-
   - remote: buf.build/connectrpc/go:v2.0.2
     out: pkg/api/apiv1
-    opt: paths=source_relative
-
+    opt:
+      - paths=source_relative
   - remote: buf.build/bufbuild/es:v2.17.0
-    out: api/apiv1/es
+    out: ui/src/gen
     include_imports: true
     opt:
       - target=ts
-
-  # - remote: buf.build/community/neoeinstein-prost
-  #   out: api/apiv1/rust
-
-  - remote: buf.build/connectrpc/rust:v0.9.0
-    out: api/apiv1/rust
-  # connectrpc/rust depends on anthropics/buffa
-  - remote: buf.build/anthropics/buffa:v0.9.1
-    out: api/apiv1/rust
