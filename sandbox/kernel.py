@@ -362,17 +362,21 @@ def cell(work: str, data: str, limits: dict) -> None:
     try:
         reply = exchange(path, request)
     except (OSError, ValueError, KeyError, TypeError):
+        # The kernel's own deadline did not fire: it is stuck outside Python, or dead.
+        stop(work)
         reply = None
     print(json.dumps({"reply": reply, "restarted": restarted}))
 
 
 def stop(work: str) -> None:
     name = os.path.basename(work)
-    with contextlib.suppress(OSError, ValueError), open(f"/tmp/kernel-{name}.pid") as pid:
-        os.killpg(int(pid.read()), signal.SIGKILL)
-    for path in (f"/tmp/kernel-{name}.pid", os.path.join(work, SOCKET)):
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(path)
+    # The lock a start holds: a kernel started meanwhile keeps its names.
+    with _locked(f"/tmp/kernel-{name}.lock"):
+        with contextlib.suppress(OSError, ValueError), open(f"/tmp/kernel-{name}.pid") as pid:
+            os.killpg(int(pid.read()), signal.SIGKILL)
+        for path in (f"/tmp/kernel-{name}.pid", os.path.join(work, SOCKET)):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
 
 
 if __name__ == "__main__":
