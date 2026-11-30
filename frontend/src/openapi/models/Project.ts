@@ -87,6 +87,12 @@ export interface Project {
      * @memberof Project
      */
     readonly updatedAt: Date;
+    /**
+     *
+     * @type {number}
+     * @memberof Project
+     */
+    readonly owner: number | null;
 }
 
 
@@ -102,6 +108,7 @@ export function instanceOfProject(value: object): value is Project {
     if (!('slug' in value) || value['slug'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     if (!('updatedAt' in value) || value['updatedAt'] === undefined) return false;
+    if (!('owner' in value) || value['owner'] === undefined) return false;
     return true;
 }
 
@@ -125,6 +132,7 @@ export function ProjectFromJSONTyped(json: any, ignoreDiscriminator: boolean): P
         'settings': json['settings'] == null ? undefined : json['settings'],
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
+        'owner': json['owner'],
     };
 }
 
@@ -132,7 +140,7 @@ export function ProjectToJSON(json: any): Project {
     return ProjectToJSONTyped(json, false);
 }
 
-export function ProjectToJSONTyped(value?: Omit<Project, 'id'|'member_count'|'member_emails'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function ProjectToJSONTyped(value?: Omit<Project, 'id'|'member_count'|'member_emails'|'created_at'|'updated_at'|'owner'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

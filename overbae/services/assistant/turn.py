@@ -25,13 +25,18 @@ from overbae.models import (
     AssistantEvent,
     AssistantInput,
     AssistantThread,
-    BillingService,
     Cell,
     Dataset,
 )
 from overbae.models.assistant import STALE
+from overbae.services import workspaces
 from overbae.services.assistant import log, presentation, prompt, threads, tools
-from overbae.services.billing_ledger import InsufficientCredits, charge_llm_usage, ensure_credits
+from overbae.services.billing_ledger import (
+    InsufficientCredits,
+    charge_assistant_call,
+    charge_generation_later,
+    ensure_credits,
+)
 from overbae.services.datasets import heartbeat
 
 logger = logging.getLogger(__name__)
@@ -262,6 +267,7 @@ def _turn(thread) -> None:
 
 def _answer(thread, deadline: float) -> None:
     """Model calls and tool calls until the model replies without calls or asks a question."""
+    warmed = False
     while True:
         if not _alive(thread):
             raise _StoppedError
@@ -277,13 +283,21 @@ def _answer(thread, deadline: float) -> None:
         if user is None:
             _status(thread, "failed", "The sender of the last message is not a project member.")
             return
+        payer = get_user_model().objects.filter(owned_projects__id=thread.project_id).first()
+        if payer is None:
+            _status(thread, "failed", "The project has no owner to charge.")
+            return
         try:
-            ensure_credits(user)
+            ensure_credits(payer)
         except InsufficientCredits:
             _status(thread, "failed", "Credits are needed to continue.")
             return
-        _compact(thread, user)
-        reply = _model_call(thread, user)
+        if not warmed:
+            # Ready by the time the model asks for a cell.
+            workspaces.provider().warm(str(thread.project_id))
+            warmed = True
+        _compact(thread, payer)
+        reply = _model_call(thread, payer)
         if reply is None or not reply.payload["calls"]:
             return
         asked = False
@@ -297,7 +311,7 @@ def _answer(thread, deadline: float) -> None:
 
 def _actor(thread):
     """The sender of the newest message, while still a member of the project: the turn acts
-    with their access and credits."""
+    with their access. The project's owner pays for it."""
     sender = (
         thread.events.filter(kind=Kind.USER)
         .order_by("-sequence")
@@ -368,25 +382,27 @@ def _window(thread) -> list[AssistantEvent]:
     return list(thread.events.filter(sequence__gt=covered or 0).defer("presentation"))
 
 
-def _charge(thread, user, stats, sequence) -> None:
-    charge_llm_usage(
-        user,
+def _charge(thread, payer, stats, sequence) -> None:
+    generation = stats.get("provider_request_id")
+    charge_assistant_call(
+        payer,
+        thread.project_id,
         stats,
-        service=BillingService.DATA_WORKSHOP,
-        project_id=thread.project_id,
-        idempotency_key=f"assistant:{thread.pk}:{sequence}",
+        idempotency_key=f"openrouter:{generation}"
+        if generation
+        else f"assistant:{thread.pk}:{sequence}",
     )
 
 
-def _record(thread, user, kind, payload) -> AssistantEvent:
+def _record(thread, payer, kind, payload) -> AssistantEvent:
     """Save what a model call produced and charge it, both or neither."""
     with transaction.atomic():
         event = log.append(thread, kind, payload, turn=thread.turn)
-        _charge(thread, user, payload["usage"], event.sequence)
+        _charge(thread, payer, payload["usage"], event.sequence)
     return event
 
 
-def _compact(thread, user) -> None:
+def _compact(thread, payer) -> None:
     """Summarize the older conversation once the last reply's prompt grew too large. The
     cut falls before a user message or a reply, so no tool call loses its result."""
     window = _window(thread)
@@ -420,7 +436,7 @@ def _compact(thread, user) -> None:
         logger.warning("assistant summary failed for thread %s: %s", thread.pk, exc)
         return
     _record(
-        thread, user, Kind.SUMMARY, {"text": text, "through": older[-1].sequence, "usage": stats}
+        thread, payer, Kind.SUMMARY, {"text": text, "through": older[-1].sequence, "usage": stats}
     )
 
 
@@ -500,9 +516,14 @@ def messages(thread, events) -> list[dict]:
     return out
 
 
-def _model_call(thread, user) -> AssistantEvent | None:
+def _model_call(thread, payer) -> AssistantEvent | None:
     published = time.monotonic()
     shown = None
+    generation = None
+
+    def started(value):
+        nonlocal generation
+        generation = value
 
     def progress(text, calls):
         nonlocal published, shown
@@ -523,6 +544,7 @@ def _model_call(thread, user) -> AssistantEvent | None:
             model=chain[0],
             fallback_models=chain[1:],
             on_progress=progress,
+            on_generation=started,
         )
     except IncompleteCompletionError as exc:
         # The provider charged for the reply it cut off.
@@ -536,15 +558,20 @@ def _model_call(thread, user) -> AssistantEvent | None:
                 },
                 turn=thread.turn,
             )
-            _charge(thread, user, exc.stats, event.sequence)
+            _charge(thread, payer, exc.stats, event.sequence)
         return None
-    except (RuntimeError, TimeoutError) as exc:
+    except BaseException as exc:
+        # The provider bills a stream that started, also one cut off by a stop or a failure.
+        if generation is not None:
+            charge_generation_later(payer, thread.project_id, generation)
+        if not isinstance(exc, RuntimeError | TimeoutError):
+            raise
         logger.warning("assistant model call failed for thread %s: %s", thread.pk, exc)
         _status(thread, "failed", "The model did not answer. Send a message to continue.")
         return None
     return _record(
         thread,
-        user,
+        payer,
         Kind.ASSISTANT,
         {
             "text": text,

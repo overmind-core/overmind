@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import responses
@@ -119,13 +120,15 @@ class FakeLLM:
         self._scripts.clear()
         self._failures.clear()
 
-    def stream_rounds(self, rounds, *, reasoning: str = "") -> None:
-        """Script the streamed tool-calling replies of an agent, one ``(calls, text)`` per round."""
+    def stream_rounds(self, rounds, *, reasoning: str = "", cost: float | None = 0.01) -> None:
+        """Script the streamed tool-calling replies of an agent, one ``(calls, text)`` per round.
+        A ``cost`` of None leaves it out of the usage, as a provider may."""
         replies = iter(rounds)
 
         def reply(request: LLMRequest) -> dict[str, Any]:
             calls, text = next(replies)
-            message: dict[str, Any] = {"content": None, "usage": {"cost": 0.01}}
+            usage = {} if cost is None else {"cost": cost}
+            message: dict[str, Any] = {"content": None, "usage": usage}
             if calls:
                 message["tool_calls"] = calls
             if isinstance(text, list):
@@ -159,6 +162,8 @@ class FakeLLM:
     output_limits: dict[str, int] = field(default_factory=dict)
     catalog_payload: list[dict[str, Any]] | None = None
     catalog_reads: list[dict[str, str]] = field(default_factory=list)
+    # What OpenRouter billed for each generation id; one not listed is not priced yet.
+    generations: dict[str, float] = field(default_factory=dict)
 
     def catalog(self) -> list[dict[str, Any]]:
         from overbae.core.model_registry import OPENROUTER_MODEL_SLUGS
@@ -356,6 +361,12 @@ class FakeLLM:
                 "usage": {"input_tokens": 10, "output_tokens": 1, "cost": self.decision_cost},
             }
             return 200, {"content-type": "application/json"}, json.dumps(payload).encode()
+        if method == "GET" and "/generation?" in url:
+            generation = parse_qs(urlsplit(url).query).get("id", [""])[0]
+            if generation not in self.generations:
+                return 404, {"content-type": "application/json"}, b'{"error": "not found"}'
+            payload = {"data": {"id": generation, "total_cost": self.generations[generation]}}
+            return 200, {"content-type": "application/json"}, json.dumps(payload).encode()
         if method == "GET" and url.rstrip("/").endswith("/models"):
             with self._lock:
                 self.catalog_reads.append({k.lower(): v for k, v in (headers or {}).items()})
@@ -386,7 +397,7 @@ class Network:
         self.vendors: list[Any] = []
         self._respx = respx.mock(assert_all_called=False, assert_all_mocked=True)
         self._responses = responses.RequestsMock(assert_all_requests_are_fired=False)
-        # Vendor SDKs generated from OpenAPI (Daytona) send through urllib3 directly.
+        # SDKs that send through urllib3 directly, such as botocore.
         self._urllib3 = [
             mock.patch.object(manager, "urlopen", self._pool(manager.urlopen))
             for manager in (urllib3.PoolManager, urllib3.ProxyManager)

@@ -57,6 +57,7 @@ def start_guest_session() -> tuple[User, Project, str, str]:
             name="My product",
             slug=f"guest-{suffix[:12]}",
             integration_type=IntegrationType.SDK,
+            owner=user,
         )
         ProjectMembership.objects.create(user=user, project=project)
         UserOnboarding.objects.create(user=user, status="completed")
@@ -92,6 +93,7 @@ def claim_guest(*, guest: User, clerk_token: str) -> tuple[User, Project]:
             raise PermissionDenied("No workspace to claim.")
         for membership in memberships:
             ProjectMembership.objects.get_or_create(user=owner, project=membership.project)
+            Project.objects.filter(pk=membership.project_id, owner=guest).update(owner=owner)
         ProjectMembership.objects.filter(user=guest).delete()
         guest.is_active = False
         guest.save(update_fields=["is_active"])

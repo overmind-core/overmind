@@ -8,11 +8,14 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+import httpx
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, Count, Q, Sum, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
+from overbae.core.model_registry import OPENROUTER_BASE_URL
 from overbae.models import BillingService, BillingTelemetry, FinetuningJob, User
 from overbae.services import model_catalog
 from overbae.services.billing_provider import get_billing
@@ -221,6 +224,54 @@ def charge_llm_usage(
             getattr(user, "pk", None),
         )
         return None
+
+
+def charge_assistant_call(
+    user: User, project_id: UUID | str, stats: dict[str, Any], *, idempotency_key: str
+) -> BillingTelemetry | None:
+    """Charge one model call of the assistant at what the provider billed. A failure
+    raises: the call's event and its charge are kept together or not at all. A call whose
+    usage carried no cost is charged once the provider prices its generation."""
+    cost = stats.get("response_cost")
+    if cost is None:
+        generation = stats.get("provider_request_id")
+        if generation:
+            charge_generation_later(user, project_id, generation)
+        else:
+            logger.warning("assistant call has no cost and no generation id: %s", idempotency_key)
+        return None
+    return charge_credits(
+        user,
+        Decimal(str(cost)),
+        BillingService.ASSISTANT,
+        project_id=project_id,
+        idempotency_key=idempotency_key,
+        metadata={"llm_usage": stats},
+    )
+
+
+def charge_generation_later(user: User, project_id: UUID | str, generation: str) -> None:
+    # Lazy: tasks import services.
+    from overbae.tasks.assistant import charge_generation
+
+    transaction.on_commit(
+        lambda: charge_generation.delay(str(user.pk), str(project_id), generation)
+    )
+
+
+def generation_cost(generation: str) -> Decimal | None:
+    """What OpenRouter billed for a generation; None while it has not priced it yet."""
+    response = httpx.get(
+        f"{OPENROUTER_BASE_URL}/generation",
+        params={"id": generation},
+        headers={"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"},
+        timeout=30,
+    )
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    cost = response.json()["data"].get("total_cost")
+    return None if cost is None else Decimal(str(cost))
 
 
 def project_credit_report(

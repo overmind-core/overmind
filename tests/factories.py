@@ -48,6 +48,8 @@ def api_key_client(user: User, project: Project | None = None) -> APIClient:
 
 def make_project(name: str = "P", *, member: User | None = None, **fields: Any) -> Project:
     fields.setdefault("slug", f"p-{uuid.uuid4().hex[:8]}")
+    # Its first member created it, and owns it.
+    fields.setdefault("owner", member)
     project = Project.objects.create(name=name, **fields)
     if member is not None:
         make_member(member, project)

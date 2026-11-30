@@ -700,6 +700,7 @@ class Command(BaseCommand):
             name="Support Copilot",
             slug=SLUG,
             integration_type="sdk",
+            owner=owner,
             settings={
                 "default_timezone": "UTC",
                 "repo_summary": (
@@ -3936,8 +3937,8 @@ class Command(BaseCommand):
                 user=owner,
                 project=project,
                 amount=Decimal("-" + amt),
-                service=BillingService.DATA_WORKSHOP,
-                idempotency_key=f"data-workshop:{ds.pk}:seed",
+                service=BillingService.ASSISTANT,
+                idempotency_key=f"assistant:{ds.pk}:seed",
                 metadata={
                     "dataset_id": str(ds.pk),
                     "engine": "openrouter",

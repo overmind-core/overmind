@@ -1,14 +1,18 @@
 """A persistent Python namespace, one cell at a time, and the limits untrusted code runs
 under. Both workspace providers run cells through ``run``, so this file imports the
-standard library only: the native sandbox serves it behind a Unix socket, and a Daytona
-interpreter context loads it from the snapshot.
+standard library only: the native sandbox serves it behind a Unix socket, and a Modal
+sandbox, which has no server, reaches it with one ``cell`` process for each cell.
 
     kernel.py serve <socket> [limits-json]     hold the namespace and answer requests
+    kernel.py cell <work> <data> <limits-json> run the request on stdin in the conversation's
+                                               kernel, starting one when it has none
+    kernel.py stop <work>                      end the conversation's kernel
 """
 
 import ast
 import contextlib
 import ctypes
+import fcntl
 import io
 import json
 import linecache
@@ -17,11 +21,20 @@ import resource
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 import traceback
 
 OUTPUT_CHARS = 60_000
+# What a kernel may answer: its bounded output and error, as JSON. The kernel runs the
+# tenant's code, so its caller holds it to this size itself.
+MAX_REPLY_BYTES = 1024**2
+REPLY_GRACE_SECONDS = 15
+START_SECONDS = 20
+SOCKET = ".kernel.sock"
+# Uids of conversation kernels in a sandbox that has no server to hand them out.
+FIRST_UID = 20000
 
 # Landlock file rights by ABI version: each version adds rights after the 13 of the first.
 _FS_RIGHTS = {1: 13, 2: 14, 3: 15, 4: 15, 5: 16}
@@ -222,5 +235,151 @@ def serve(path, limits):
             stream.write(json.dumps(reply).encode())
 
 
+def _text(value) -> str:
+    # A lone surrogate is valid in a Python string and in no JSON a caller will send on.
+    return str(value).encode("utf-8", "replace").decode()
+
+
+def exchange(path: str, request: dict) -> dict:
+    """One cell and its reply, within one deadline and one size. The kernel runs the
+    tenant's code: nothing it sends is taken on trust."""
+    deadline = time.monotonic() + request["timeout"] + REPLY_GRACE_SECONDS
+    received = bytearray()
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(REPLY_GRACE_SECONDS)
+        connection.connect(path)
+        connection.sendall(json.dumps(request).encode() + b"\n")
+        while True:
+            connection.settimeout(max(0.01, deadline - time.monotonic()))
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            received += chunk
+            if len(received) > MAX_REPLY_BYTES or time.monotonic() > deadline:
+                raise ValueError("The kernel's reply passed its limits.")
+    reply = json.loads(received)
+    return {
+        "ok": reply["ok"] is True,
+        "output": _text(reply["output"]),
+        "error": _text(reply["error"]),
+        "truncated": reply["truncated"] is True,
+        "seconds": float(reply["seconds"]),
+    }
+
+
+def answers(path: str) -> bool:
+    with socket.socket(socket.AF_UNIX) as probe:
+        try:
+            probe.connect(path)
+        except OSError:
+            return False
+    return True
+
+
+@contextlib.contextmanager
+def _locked(path: str):
+    with open(path, "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield handle
+
+
+def _uid(work: str) -> int:
+    """The conversation's own uid, kept beside the conversations: a kernel of another
+    sandbox that mounts the same folders runs under the same uid."""
+    with _locked(os.path.join(os.path.dirname(work), ".uids")) as registry:
+        os.chmod(registry.name, 0o600)
+        registry.seek(0)
+        uids = json.loads(registry.read() or "{}")
+        name = os.path.basename(work)
+        if name not in uids:
+            uids[name] = FIRST_UID + len(uids)
+            registry.seek(0)
+            registry.truncate()
+            registry.write(json.dumps(uids))
+            registry.flush()
+            os.fsync(registry.fileno())
+        return uids[name]
+
+
+def _launch(work: str, data: str, limits: dict) -> bool:
+    """Start the conversation's kernel under its own uid; whether an earlier kernel of the
+    conversation existed."""
+    uid = _uid(work)
+    existed = os.path.isdir(work)
+    os.makedirs(work, exist_ok=True)
+    os.chown(work, uid, uid)
+    os.chmod(work, 0o700)
+    # A mount is a link to the provider's own path, so a relative link would leave it.
+    link = os.path.join(work, "data")
+    if not os.path.islink(link) or os.readlink(link) != data:
+        with contextlib.suppress(FileNotFoundError, IsADirectoryError):
+            os.unlink(link)
+        with contextlib.suppress(FileExistsError):
+            os.symlink(data, link)
+    path = os.path.join(work, SOCKET)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    name = os.path.basename(work)
+    with open(f"/tmp/kernel-{name}.err", "ab") as errors:
+        process = subprocess.Popen(
+            [sys.executable, "-I", os.path.abspath(__file__), "serve", SOCKET, json.dumps(limits)],
+            cwd=work,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=errors,
+            start_new_session=True,
+            user=uid,
+            group=uid,
+            extra_groups=[],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": work,
+                "TMPDIR": work,
+                "MPLCONFIGDIR": work,
+                **{k: v for k, v in os.environ.items() if k == "TIKTOKEN_CACHE_DIR"},
+            },
+        )
+    with open(f"/tmp/kernel-{name}.pid", "w") as pid:
+        pid.write(str(process.pid))
+    deadline = time.monotonic() + START_SECONDS
+    while not answers(path):
+        if process.poll() is not None or time.monotonic() > deadline:
+            process.kill()
+            raise SystemExit("The kernel did not start.")
+        time.sleep(0.05)
+    return existed
+
+
+def cell(work: str, data: str, limits: dict) -> None:
+    """Run the request on stdin and print ``{"reply", "restarted"}``: a reply of null is a
+    kernel that ended during the cell."""
+    request = json.loads(sys.stdin.read())
+    path = os.path.join(work, SOCKET)
+    restarted = False
+    with _locked(f"/tmp/kernel-{os.path.basename(work)}.lock"):
+        if not answers(path):
+            restarted = _launch(work, data, limits)
+    try:
+        reply = exchange(path, request)
+    except (OSError, ValueError, KeyError, TypeError):
+        reply = None
+    print(json.dumps({"reply": reply, "restarted": restarted}))
+
+
+def stop(work: str) -> None:
+    name = os.path.basename(work)
+    with contextlib.suppress(OSError, ValueError), open(f"/tmp/kernel-{name}.pid") as pid:
+        os.killpg(int(pid.read()), signal.SIGKILL)
+    for path in (f"/tmp/kernel-{name}.pid", os.path.join(work, SOCKET)):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+
+
 if __name__ == "__main__":
-    serve(sys.argv[2], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
+    mode = sys.argv[1]
+    if mode == "serve":
+        serve(sys.argv[2], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
+    elif mode == "cell":
+        cell(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
+    elif mode == "stop":
+        stop(sys.argv[2])
