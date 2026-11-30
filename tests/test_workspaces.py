@@ -170,6 +170,34 @@ def test_a_modal_workspace_that_outlasts_its_removal_is_reported(modal_workspace
     assert fake_modal.volumes == {} and modal_workspaces.projects() == []
 
 
+def test_a_modal_sandbox_that_cannot_be_prepared_serves_no_cell(modal_workspaces, fake_modal):
+    project = str(uuid.uuid4())
+    fake_modal.exec_answer = (1, "", "denied")
+    with pytest.raises(WorkspaceUnavailableError):
+        modal_workspaces.put_data(project, "a.parquet", io.BytesIO(b"rows"))
+    (sandbox,) = fake_modal.sandboxes.values()
+    assert sandbox.ended_at is not None
+    assert WorkspaceSandbox.objects.get().sandbox_id == sandbox.object_id
+
+
+@pytest.mark.covers("ledger")
+def test_a_window_another_run_charged_meanwhile_is_not_charged_again(modal_workspaces, fake_modal):
+    owner = make_user()
+    sandbox = started(modal_workspaces, fake_modal, str(make_project(member=owner).pk))
+    start = WorkspaceSandbox.objects.get().billed_until - timedelta(hours=1)
+    sandbox.created_at = start
+    WorkspaceSandbox.objects.update(billed_until=start)
+    measure = sandbox._experimental_stats
+
+    def measured_while_another_run_charges(*, since, until):
+        WorkspaceSandbox.objects.update(billed_until=until)
+        return measure(since=since, until=until)
+
+    sandbox._experimental_stats = measured_while_another_run_charges
+    assert modal_workspaces.bill() == 0
+    assert not BillingTelemetry.objects.filter(service=BillingService.WORKSPACE).exists()
+
+
 @pytest.mark.covers("ledger")
 def test_a_modal_sandbox_is_charged_to_its_owner_once_for_each_window(modal_workspaces, fake_modal):
     owner = make_user()
@@ -211,9 +239,7 @@ def test_a_modal_sandbox_of_no_project_is_never_charged(modal_workspaces, fake_m
     assert WorkspaceSandbox.objects.get().finished and not BillingTelemetry.objects.exists()
 
 
-def test_a_workspace_its_project_has_not_used_for_a_week_is_removed(db, provider, monkeypatch):
-    removed = []
-    monkeypatch.setattr(assistant_tasks.remove_workspace, "delay", removed.append)
+def test_a_workspace_its_project_has_not_used_for_a_week_is_removed(db, provider):
     user = make_user()
     recent, old = (
         threads.open_thread(frozen_dataset(make_project(member=user), user=user)) for _ in range(2)
@@ -226,8 +252,9 @@ def test_a_workspace_its_project_has_not_used_for_a_week_is_removed(db, provider
             provider.put_data(project, "a.parquet", io.BytesIO(b"rows"))
         assert set(held) <= set(provider.projects())
         assistant_tasks.sweep_idle_workspaces()
-        assert str(old.project_id) in removed and unused in removed
-        assert str(recent.project_id) not in removed
+        kept = set(provider.projects())
+        assert str(recent.project_id) in kept
+        assert str(old.project_id) not in kept and unused not in kept
     finally:
         for project in held:
             provider.remove(project)

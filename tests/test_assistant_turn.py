@@ -128,6 +128,17 @@ def test_a_call_the_provider_did_not_price_is_charged_at_its_generation_cost(
     assert charge.amount == Decimal("-0.02") and str(charge.user_id) == payer == str(user.pk)
 
 
+@pytest.mark.covers("ledger")
+def test_a_generation_of_a_deleted_project_is_still_charged_to_its_owner(fake_llm, user):
+    project = make_project(member=user)
+    project_id = str(project.pk)
+    project.delete()
+    fake_llm.generations["gen-gone"] = 0.03
+    assistant_tasks.charge_generation(str(user.pk), project_id, "gen-gone")
+    (charge,) = BillingTelemetry.objects.filter(service=BillingService.ASSISTANT)
+    assert charge.amount == Decimal("-0.03") and charge.project_id is None and charge.user == user
+
+
 # The workspace starts in a thread of its own, on its own connection.
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.covers("workspaces")

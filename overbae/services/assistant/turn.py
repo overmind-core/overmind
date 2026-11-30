@@ -395,10 +395,17 @@ def _charge(thread, payer, stats, sequence) -> None:
 
 
 def _record(thread, payer, kind, payload) -> AssistantEvent:
-    """Save what a model call produced and charge it, both or neither."""
-    with transaction.atomic():
-        event = log.append(thread, kind, payload, turn=thread.turn)
-        _charge(thread, payer, payload["usage"], event.sequence)
+    """Save what a model call produced and charge it, both or neither. A reply that cannot
+    be saved, as when a newer turn took the thread, is still charged: the provider billed it."""
+    try:
+        with transaction.atomic():
+            event = log.append(thread, kind, payload, turn=thread.turn)
+            _charge(thread, payer, payload["usage"], event.sequence)
+    except BaseException:
+        generation = payload["usage"].get("provider_request_id")
+        if generation:
+            charge_generation_later(payer, thread.project_id, generation)
+        raise
     return event
 
 
@@ -548,17 +555,22 @@ def _model_call(thread, payer) -> AssistantEvent | None:
         )
     except IncompleteCompletionError as exc:
         # The provider charged for the reply it cut off.
-        with transaction.atomic():
-            event = log.append(
-                thread,
-                Kind.STATUS,
-                {
-                    "state": "failed",
-                    "detail": "The model reached its output limit before it finished.",
-                },
-                turn=thread.turn,
-            )
-            _charge(thread, payer, exc.stats, event.sequence)
+        try:
+            with transaction.atomic():
+                event = log.append(
+                    thread,
+                    Kind.STATUS,
+                    {
+                        "state": "failed",
+                        "detail": "The model reached its output limit before it finished.",
+                    },
+                    turn=thread.turn,
+                )
+                _charge(thread, payer, exc.stats, event.sequence)
+        except BaseException:
+            if generation is not None:
+                charge_generation_later(payer, thread.project_id, generation)
+            raise
         return None
     except BaseException as exc:
         # The provider bills a stream that started, also one cut off by a stop or a failure.

@@ -191,7 +191,9 @@ def _copy_command(path: str, copy: str) -> str:
     return (
         f'[ ! -L {path} ] && [ -f {path} ] && [ "$(stat -c %h {path})" = 1 ] '
         f'&& [ "$(stat -c %s {path})" -le {MAX_FILE_BYTES} ] '
-        f"&& cp -P {path} {copy} && [ ! -L {copy} ] && [ -f {copy} ]"
+        f"&& cp -P {path} {copy} && [ ! -L {copy} ] && [ -f {copy} ] "
+        # And the copy: the cell may have grown the file after the check.
+        f'&& [ "$(stat -c %s {copy})" -le {MAX_FILE_BYTES} ]'
     )
 
 
@@ -272,16 +274,24 @@ class ModalProvider:
             except modal.exception.TimeoutError:
                 sandbox.terminate(wait=True)
                 return None
-        owner = Project.objects.filter(pk=project).values_list("owner_id", flat=True).first()
-        WorkspaceSandbox.objects.create(
-            sandbox_id=sandbox.object_id,
-            project_id=project if owner is not None else None,
-            user_id=owner,
-            billed_until=timezone.now(),
-        )
-        code, _, err = _exec(sandbox, f"chmod 755 {DATA} && chmod 711 {CONVERSATIONS}", timeout=60)
-        if code:
-            raise WorkspaceUnavailableError(f"The workspace did not start: {err.strip()}")
+        try:
+            owner = Project.objects.filter(pk=project).values_list("owner_id", flat=True).first()
+            WorkspaceSandbox.objects.create(
+                sandbox_id=sandbox.object_id,
+                project_id=project if owner is not None else None,
+                user_id=owner,
+                billed_until=timezone.now(),
+            )
+            code, _, err = _exec(
+                sandbox, f"chmod 755 {DATA} && chmod 711 {CONVERSATIONS}", timeout=60
+            )
+            if code:
+                raise WorkspaceUnavailableError(f"The workspace did not start: {err.strip()}")
+        except BaseException:
+            # Unregistered or unprepared, it must not serve cells. A registered one is still
+            # charged to its end.
+            sandbox.terminate()
+            raise
         return sandbox
 
     def warm(self, project: str) -> None:
@@ -304,17 +314,26 @@ class ModalProvider:
         waits for the next charge."""
         until = timezone.now() - BILLING_LAG
         charged = 0
-        for row in WorkspaceSandbox.objects.filter(finished=False, billed_until__lt=until):
+        rows = WorkspaceSandbox.objects.filter(finished=False, billed_until__lt=until)
+        for since, pk, sandbox_id in rows.values_list("billed_until", "pk", "sandbox_id"):
             try:
-                sandbox = modal.Sandbox.from_id(row.sandbox_id)
-                usage = sandbox._experimental_stats(since=row.billed_until, until=until)
+                sandbox = modal.Sandbox.from_id(sandbox_id)
+                usage = sandbox._experimental_stats(since=since, until=until)
                 ended = sandbox.poll() is not None
             except modal.exception.Error as exc:
-                logger.warning("usage of sandbox %s is not available: %s", row.sandbox_id, exc)
+                logger.warning("usage of sandbox %s is not available: %s", sandbox_id, exc)
                 continue
             if usage.cost is None and not ended:
                 continue
             with transaction.atomic():
+                row = (
+                    WorkspaceSandbox.objects.select_for_update(of=("self",))
+                    .select_related("user")
+                    .get(pk=pk)
+                )
+                # Another run charged this window since it was measured.
+                if row.billed_until != since:
+                    continue
                 if usage.cost and row.user_id is not None:
                     charge_credits(
                         row.user,

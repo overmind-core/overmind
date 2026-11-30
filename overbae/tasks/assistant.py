@@ -1,9 +1,13 @@
+import logging
 from datetime import timedelta
 from uuid import UUID
 
+import httpx
 from celery import shared_task
 from django.db.models import Max
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 # A workspace holds copies of customer data: one its project has not used for this long is
 # deleted, files and all. The next cell creates it again and copies in what it reads.
@@ -68,14 +72,14 @@ def remove_workspace(project_id):
 
 @shared_task(
     name="overbae.tasks.assistant.charge_generation",
-    autoretry_for=(NotPricedError,),
+    autoretry_for=(NotPricedError, httpx.HTTPError),
     retry_backoff=30,
     max_retries=12,
 )
 def charge_generation(user_id, project_id, generation):
     """Charge a model call of the assistant whose usage carried no cost, at what the provider
     billed for its generation."""
-    from overbae.models import BillingService, User
+    from overbae.models import BillingService, Project, User
     from overbae.services import billing_ledger
 
     cost = billing_ledger.generation_cost(generation)
@@ -85,7 +89,8 @@ def charge_generation(user_id, project_id, generation):
         User.objects.get(pk=user_id),
         cost,
         BillingService.ASSISTANT,
-        project_id=project_id,
+        # The project may be deleted by now; the charge stays its owner's.
+        project_id=project_id if Project.objects.filter(pk=project_id).exists() else None,
         idempotency_key=f"openrouter:{generation}",
         metadata={"generation": generation},
     )
@@ -104,8 +109,9 @@ def sweep_idle_workspaces():
     from overbae.models import AssistantThread
     from overbae.services import workspaces
 
+    provider = workspaces.provider()
     held = {}
-    for project in workspaces.provider().projects():
+    for project in provider.projects():
         try:
             held[project] = UUID(project)
         except ValueError:
@@ -118,6 +124,20 @@ def sweep_idle_workspaces():
     )
     cutoff = timezone.now() - IDLE_WORKSPACE
     idle = [project for project, key in held.items() if used.get(key, cutoff) <= cutoff]
+    removed = 0
     for project in idle:
-        remove_workspace.delay(project)
-    return {"removed": len(idle)}
+        # A turn may have started since the read above: it keeps the workspace.
+        if (
+            held[project]
+            and AssistantThread.objects.filter(
+                project_id=held[project], updated_at__gt=timezone.now() - IDLE_WORKSPACE
+            ).exists()
+        ):
+            continue
+        try:
+            provider.remove(project)
+        except workspaces.WorkspaceUnavailableError as exc:
+            logger.warning("idle workspace %s is not removed yet: %s", project, exc)
+            continue
+        removed += 1
+    return {"removed": removed}
