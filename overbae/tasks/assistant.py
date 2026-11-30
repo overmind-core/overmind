@@ -4,6 +4,7 @@ from uuid import UUID
 
 import httpx
 from celery import shared_task
+from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
@@ -85,15 +86,20 @@ def charge_generation(user_id, project_id, generation):
     cost = billing_ledger.generation_cost(generation)
     if cost is None:
         raise NotPricedError(generation)
-    billing_ledger.charge_credits(
-        User.objects.get(pk=user_id),
-        cost,
-        BillingService.ASSISTANT,
-        # The project may be deleted by now; the charge stays its owner's.
-        project_id=project_id if Project.objects.filter(pk=project_id).exists() else None,
-        idempotency_key=f"openrouter:{generation}",
-        metadata={"generation": generation},
-    )
+    with transaction.atomic():
+        # The project may be deleted by now; the charge stays its owner's. Its row is held
+        # until the charge is written, so a delete waits for it.
+        held = (
+            Project.objects.select_for_update().filter(pk=project_id).values_list("pk", flat=True)
+        )
+        billing_ledger.charge_credits(
+            User.objects.get(pk=user_id),
+            cost,
+            BillingService.ASSISTANT,
+            project_id=project_id if list(held) else None,
+            idempotency_key=f"openrouter:{generation}",
+            metadata={"generation": generation},
+        )
 
 
 @shared_task(name="overbae.tasks.assistant.bill_workspaces")
@@ -126,7 +132,9 @@ def sweep_idle_workspaces():
     idle = [project for project, key in held.items() if used.get(key, cutoff) <= cutoff]
     removed = 0
     for project in idle:
-        # A turn may have started since the read above: it keeps the workspace.
+        # A turn may have started since the read above: it keeps the workspace. One that
+        # starts during the removal itself loses what it wrote in those seconds; a lock that
+        # every cell holds against the removal would close that.
         if (
             held[project]
             and AssistantThread.objects.filter(

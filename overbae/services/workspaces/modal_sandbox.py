@@ -184,19 +184,6 @@ def _exec(sandbox: modal.Sandbox, command, *, timeout: int, stdin: str | None = 
     return process.wait(), out, err
 
 
-def _copy_command(path: str, copy: str) -> str:
-    """Copies a regular file with one link and at most MAX_FILE_BYTES, never a link's
-    target: ``cp -P`` opens the source without following it."""
-    path, copy = shlex.quote(path), shlex.quote(copy)
-    return (
-        f'[ ! -L {path} ] && [ -f {path} ] && [ "$(stat -c %h {path})" = 1 ] '
-        f'&& [ "$(stat -c %s {path})" -le {MAX_FILE_BYTES} ] '
-        f"&& cp -P {path} {copy} && [ ! -L {copy} ] && [ -f {copy} ] "
-        # And the copy: the cell may have grown the file after the check.
-        f'&& [ "$(stat -c %s {copy})" -le {MAX_FILE_BYTES} ]'
-    )
-
-
 class ModalProvider:
     _lock = threading.Lock()
     # Sandbox of each project, and when it was last looked up.
@@ -450,13 +437,21 @@ class ModalProvider:
             sandbox = self._sandbox(project, create=False)
             if sandbox is None:
                 return self._read_volume(project, conversation, name)
-            # The kernel controls the name: it can be a link out of its folder, which root
-            # would follow. A copy that does not follow it is read, also while a cell writes.
+            # Copied first: the cell may still write the file while it is read.
             copy = f"/tmp/overmind-read-{uuid.uuid4().hex}"
             try:
                 status, _, _ = _exec(
                     sandbox,
-                    _copy_command(f"{CONVERSATIONS}/{conversation}/{name}", copy),
+                    [
+                        "python",
+                        "-I",
+                        "-S",
+                        KERNEL_PATH,
+                        "copy",
+                        f"{CONVERSATIONS}/{conversation}/{name}",
+                        copy,
+                        str(MAX_FILE_BYTES),
+                    ],
                     timeout=60,
                 )
                 if status != 0:

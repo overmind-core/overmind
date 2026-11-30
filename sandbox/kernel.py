@@ -7,6 +7,8 @@ sandbox, which has no server, reaches it with one ``cell`` process for each cell
     kernel.py cell <work> <data> <limits-json> run the request on stdin in the conversation's
                                                kernel, starting one when it has none
     kernel.py stop <work>                      end the conversation's kernel
+    kernel.py copy <path> <copy> <max-bytes>   copy a regular file the kernel wrote, never
+                                               a link's target, refusing more than max-bytes
 """
 
 import ast
@@ -20,6 +22,7 @@ import os
 import resource
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -359,24 +362,55 @@ def cell(work: str, data: str, limits: dict) -> None:
     with _locked(f"/tmp/kernel-{os.path.basename(work)}.lock"):
         if not answers(path):
             restarted = _launch(work, data, limits)
+        used = _pid(work)
     try:
         reply = exchange(path, request)
     except (OSError, ValueError, KeyError, TypeError):
         # The kernel's own deadline did not fire: it is stuck outside Python, or dead.
-        stop(work)
+        stop(work, only=used)
         reply = None
     print(json.dumps({"reply": reply, "restarted": restarted}))
 
 
-def stop(work: str) -> None:
+def _pid(work: str) -> int | None:
+    with (
+        contextlib.suppress(OSError, ValueError),
+        open(f"/tmp/kernel-{os.path.basename(work)}.pid") as pid,
+    ):
+        return int(pid.read())
+    return None
+
+
+def stop(work: str, *, only: int | None = None) -> None:
+    """End the conversation's kernel; with ``only``, that kernel alone, leaving one that
+    started since and its names."""
     name = os.path.basename(work)
     # The lock a start holds: a kernel started meanwhile keeps its names.
     with _locked(f"/tmp/kernel-{name}.lock"):
-        with contextlib.suppress(OSError, ValueError), open(f"/tmp/kernel-{name}.pid") as pid:
-            os.killpg(int(pid.read()), signal.SIGKILL)
-        for path in (f"/tmp/kernel-{name}.pid", os.path.join(work, SOCKET)):
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(path)
+        current = _pid(work)
+        target = current if only is None else only
+        if target is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(target, signal.SIGKILL)
+        if only is None or current == only:
+            for path in (f"/tmp/kernel-{name}.pid", os.path.join(work, SOCKET)):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+
+
+def copy(path: str, target: str, limit: int) -> None:
+    """The kernel controls the name, and the file while it is read: open it without
+    following a link, as one regular file with one name, and read no more than ``limit``."""
+    source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(source, "rb") as opened:
+        status = os.fstat(opened.fileno())
+        if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1:
+            raise SystemExit("Not one regular file.")
+        content = opened.read(limit + 1)
+    if len(content) > limit:
+        raise SystemExit("The file is too large.")
+    with open(target, "xb") as out:
+        out.write(content)
 
 
 if __name__ == "__main__":
@@ -387,3 +421,5 @@ if __name__ == "__main__":
         cell(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
     elif mode == "stop":
         stop(sys.argv[2])
+    elif mode == "copy":
+        copy(sys.argv[2], sys.argv[3], int(sys.argv[4]))
