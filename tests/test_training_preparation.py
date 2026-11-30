@@ -138,33 +138,26 @@ def test_export_format_changes_invalidate_cached_preprocessing(cell, monkeypatch
 
 
 def test_worker_reconnects_to_existing_call_without_spawning_again(
-    cell, monkeypatch, preparation_volume
+    cell, fake_modal, preparation_volume
 ):
     prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
-    spawn = Mock(return_value=SimpleNamespace(object_id="fc-prep"))
-    monkeypatch.setattr(
-        preparation.modal.Function, "from_name", Mock(return_value=SimpleNamespace(spawn=spawn))
+    fake_modal.deploy(
+        prep.config["runtime"]["app"],
+        "prepare_" + preparation.train_function_name(prep.config["stack"]),
+        lambda *args: {"ready": True, "tokens": 20},
+        held=True,
     )
-    poll = Mock(side_effect=[TimeoutError(), {"ready": True, "tokens": 20}])
-    monkeypatch.setattr(
-        preparation.modal.FunctionCall, "from_id", Mock(return_value=SimpleNamespace(get=poll))
-    )
-    with patch.object(
-        preparation.TrainingPreparation.objects,
-        "select_for_update",
-        wraps=preparation.TrainingPreparation.objects.select_for_update,
-    ) as lock:
-        preparation.advance(prep.id)
-    lock.assert_called_once_with(of=("self",))
     preparation.advance(prep.id)
+    call = next(iter(fake_modal.calls.values()))
+    preparation.advance(prep.id)
+    call.run()
     preparation.advance(prep.id)
     prep.refresh_from_db()
-    assert spawn.call_count == 1 and prep.state == "ready" and prep.remote_id == "fc-prep"
+    assert len(fake_modal.calls) == 1 and prep.state == "ready" and prep.remote_id == call.object_id
     assert prep.report["tokens"] == 20
-    assert len(preparation_volume) == 1
-    request = spawn.call_args.args[1]
+    request = call.args[1]
     assert "rows" not in request and request["rows_sha256"]
-    assert request["rows_path"].endswith(preparation_volume[0][0])
+    assert request["rows_path"].removeprefix("/data") in fake_modal.files
 
 
 def test_preparation_reports_exported_rows_before_upload(cell, monkeypatch):
@@ -192,7 +185,7 @@ def test_preparation_reports_exported_rows_before_upload(cell, monkeypatch):
         "from_name",
         Mock(
             return_value=SimpleNamespace(
-                spawn=Mock(return_value=SimpleNamespace(object_id="fc-prep"))
+                spawn=Mock(return_value=SimpleNamespace(object_id="fc-prep")), info=lambda: None
             )
         ),
     )
@@ -240,7 +233,7 @@ def test_volume_layer_limit_is_retried_for_the_same_preparation(cell, monkeypatc
     monkeypatch.setattr(
         preparation.modal.Function,
         "from_name",
-        Mock(return_value=SimpleNamespace(spawn=spawn)),
+        Mock(return_value=SimpleNamespace(spawn=spawn, info=lambda: None)),
     )
 
     preparation.advance(prep.id)
@@ -308,25 +301,22 @@ def test_other_upload_errors_still_fail_the_preparation(cell, monkeypatch):
         preparation.retry_preparation(prep)
 
 
-def test_layer_limit_on_a_running_call_keeps_the_remote_id(cell, monkeypatch):
+def test_layer_limit_on_a_running_call_keeps_the_remote_id(cell, fake_modal):
     prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
-    prep.state, prep.remote_id = "running", "fc-live"
+    call = fake_modal.adopt("fc-live", unreachable=RuntimeError("too many layers in volume"))
+    prep.state, prep.remote_id = "running", call.object_id
     prep.save(update_fields=["state", "remote_id"])
-    call = SimpleNamespace(
-        get=Mock(side_effect=RuntimeError("too many layers in volume. Please wait and retry.")),
-        cancel=Mock(),
-    )
-    monkeypatch.setattr(
-        preparation.modal.FunctionCall,
-        "from_id",
-        Mock(return_value=call),
-    )
     preparation.advance(prep.id)
     prep.refresh_from_db()
-    assert prep.state == "failed" and prep.remote_id == "fc-live"
-    assert prep.report["retryable"] is True and call.cancel.call_count == 0
+    assert prep.state == "running" and prep.remote_id == "fc-live"
+    with pytest.raises(ValueError, match="safely"):
+        preparation.retry_preparation(prep)
+    call.unreachable, call.error, call.state = None, RuntimeError("worker failed"), "failed"
+    preparation.advance(prep.id)
+    prep.refresh_from_db()
+    assert prep.state == "failed" and prep.report["retryable"] is True
     assert preparation.retry_preparation(prep).state == "queued"
-    call.cancel.assert_called_once()
+    assert not fake_modal.cancelled
 
 
 def test_uncertain_submission_and_expired_operations_fail_closed(cell):
@@ -336,7 +326,7 @@ def test_uncertain_submission_and_expired_operations_fail_closed(cell):
     )
     preparation.advance(prep.id)
     prep.refresh_from_db()
-    assert prep.state == "failed" and "acknowledgement" in prep.error
+    assert prep.state == "starting" and prep.submission["historical"]
     with pytest.raises(ValueError, match="safely"):
         preparation.retry_preparation(prep)
     other = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 8192)
@@ -367,6 +357,7 @@ def test_expired_preparation_terminates_its_provider_containers(cell, fake_modal
 def test_preparation_persists_a_deadline_with_or_without_a_money_cap(cell, fake_modal, cost_limit):
     prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
     user = User.objects.create_user(email="preparation-budget@example.test")
+    ProjectMembership.objects.create(project=cell.dataset.project, user=user)
     FinetuningJob.objects.create(
         project=cell.dataset.project,
         dataset=cell.dataset,
@@ -403,16 +394,12 @@ def test_preparation_persists_a_deadline_with_or_without_a_money_cap(cell, fake_
     ],
 )
 def test_preparation_distinguishes_worker_failures_from_incompatible_data(
-    cell, monkeypatch, report, state, error
+    cell, fake_modal, report, state, error
 ):
     prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
     prep.state, prep.remote_id = "running", "fc-prep"
     prep.save()
-    monkeypatch.setattr(
-        preparation.modal.FunctionCall,
-        "from_id",
-        Mock(return_value=SimpleNamespace(get=Mock(return_value=report))),
-    )
+    fake_modal.adopt("fc-prep", state="done", result=report)
     preparation.advance(prep.id)
     prep.refresh_from_db()
     assert prep.state == state and error in prep.error
@@ -435,17 +422,20 @@ def test_processor_update_does_not_reuse_failed_preparation(cell, monkeypatch):
     assert previous.state == "failed"
 
 
-def test_retry_cancels_confirmed_remote_attempt_and_preserves_uncertain_failures(cell, monkeypatch):
+def test_retry_retains_confirmed_remote_exit_and_rejects_uncertain_failure(cell, fake_modal):
     prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
     prep.state, prep.remote_id, prep.report = "failed", "fc-old", {"retryable": True}
+    prep.submission = {"attempt": "retained", "intent_at": timezone.now().isoformat()}
     prep.save()
-    cancel = Mock()
-    monkeypatch.setattr(
-        preparation.modal.FunctionCall, "from_id", Mock(return_value=SimpleNamespace(cancel=cancel))
-    )
+    with pytest.raises(ValueError, match="safely"):
+        preparation.retry_preparation(prep)
+    fake_modal.adopt("fc-old", state="failed", error=RuntimeError("worker failed"))
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
     preparation.retry_preparation(prep)
-    cancel.assert_called_once()
     assert prep.state == "queued" and not prep.remote_id and not prep.report
+    assert prep.submission["history"][-1]["provider_id"] == "fc-old"
+    assert not fake_modal.cancelled
 
 
 def test_preparation_api_is_project_scoped_and_does_not_start_training(cell, monkeypatch):
@@ -610,20 +600,15 @@ def retry_job(cell, monkeypatch, settings):
     return job, client, queue, reset_evals
 
 
-def test_training_retry_recovers_cached_missing_function_failure(retry_job, monkeypatch):
+def test_training_retry_recovers_cached_missing_function_failure(retry_job, fake_modal):
     job, client, queue, _ = retry_job
     prep = preparation.for_job(job)
     old_deadline = prep.deadline
-    spawn = Mock(side_effect=NotFoundError("prepare_sft_u2026_8_18 not found"))
-    monkeypatch.setattr(
-        preparation.modal.Function, "from_name", Mock(return_value=SimpleNamespace(spawn=spawn))
-    )
     preparation.advance(prep.id)
     prep.refresh_from_db()
     assert prep.state == "failed" and prep.report["retryable"]
-    assert not prep.remote_id
+    assert not prep.remote_id and not fake_modal.calls
     assert preparation.for_job(job).id == prep.id
-
     response = client.post(f"/api/finetuning-jobs/{job.id}/retry/")
     assert response.status_code == 200, response.data
     prep.refresh_from_db()
@@ -632,13 +617,16 @@ def test_training_retry_recovers_cached_missing_function_failure(retry_job, monk
     assert prep.deadline > old_deadline
     assert job.status == "queued" and not job.error_message
     queue.assert_called_once_with(kwargs={"job_id": str(job.id)})
-
-    spawn.side_effect = None
-    spawn.return_value = SimpleNamespace(object_id="fc-prepared")
+    fake_modal.deploy(
+        prep.config["runtime"]["app"],
+        "prepare_" + preparation.train_function_name(prep.config["stack"]),
+        lambda *args: {},
+        held=True,
+    )
     preparation.advance(prep.id)
     prep.refresh_from_db()
-    assert prep.state == "running" and prep.remote_id == "fc-prepared"
-    assert spawn.call_count == 2
+    assert prep.state == "running" and prep.remote_id in fake_modal.calls
+    assert len(fake_modal.calls) == 1
 
 
 @pytest.mark.parametrize("state", ["ready", "queued", "starting", "running"])
@@ -968,3 +956,169 @@ def test_exact_preparation_never_expands_an_explicit_frozen_recipe(retry_job):
     first.state, first.report = "incompatible", {"max_tokens": 7190, "incompatible_rows": 3}
     first.save()
     assert preparation.for_job(job).id == first.id
+
+
+def test_accepted_preparation_without_acknowledgement_never_releases_or_resubmits(cell, fake_modal):
+    prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
+    fake_modal.deploy(
+        prep.config["runtime"]["app"],
+        "prepare_" + preparation.train_function_name(prep.config["stack"]),
+        lambda *args: {},
+        held=True,
+    )
+
+    def lose_acknowledgement(call):
+        raise TimeoutError("accepted call response was lost")
+
+    fake_modal.function_spawn_acknowledger = lose_acknowledgement
+    preparation.advance(prep.pk)
+    prep.__class__.objects.filter(pk=prep.pk).update(
+        touched_at=timezone.now() - timedelta(minutes=31),
+        deadline=timezone.now() - timedelta(seconds=1),
+    )
+    for _ in range(3):
+        preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "starting"
+    assert len(fake_modal.calls) == 1 and not prep.remote_id
+    assert preparation.pending(prep.__class__.objects.filter(pk=prep.pk)).exists()
+    with pytest.raises(ValueError, match="safely"):
+        preparation.retry_preparation(prep)
+
+
+def test_late_preparation_ack_is_retained_after_deadline_until_actual_exit(cell, fake_modal):
+    prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
+    fake_modal.deploy(
+        prep.config["runtime"]["app"],
+        "prepare_" + preparation.train_function_name(prep.config["stack"]),
+        lambda *args: {},
+        held=True,
+    )
+
+    def expire_before_acknowledgement(call):
+        call.cancel_deferred = True
+        prep.__class__.objects.filter(pk=prep.pk).update(
+            deadline=timezone.now() - timedelta(seconds=1)
+        )
+        preparation.advance(prep.pk)
+
+    fake_modal.function_spawn_acknowledger = expire_before_acknowledgement
+    preparation.advance(prep.pk)
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    call = next(iter(fake_modal.calls.values()))
+    assert prep.remote_id == call.object_id
+    assert prep.state == "running" and call.state == "pending"
+    assert preparation.pending(prep.__class__.objects.filter(pk=prep.pk)).exists()
+    with pytest.raises(ValueError, match="safely"):
+        preparation.retry_preparation(prep)
+    call.state = "cancelled"
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "failed" and prep.submission["exit_confirmed_at"]
+    preparation.retry_preparation(prep)
+    assert prep.submission["history"][-1]["provider_id"] == call.object_id
+    assert len(fake_modal.calls) == 1
+
+
+@pytest.mark.parametrize("outcome", ["returned", "cancelled", "timeout", "empty_error"])
+def test_preparation_keeps_terminal_parent_pending_until_all_children_exit(
+    cell, fake_modal, outcome
+):
+    prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
+    call = fake_modal.adopt("fc-parent", state="done", result={"ready": True, "tokens": 12})
+    child = fake_modal.adopt("fc-child")
+    call.children.append(child)
+    if outcome == "cancelled":
+        call.state = "cancelled"
+    elif outcome == "timeout":
+        call.state, call.error = (
+            "timeout",
+            preparation.FunctionTimeoutError("Provider execution expired"),
+        )
+    elif outcome == "empty_error":
+        call.state, call.error = "failed", RuntimeError()
+    prep.state, prep.remote_id = "running", call.object_id
+    prep.save()
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "running" and not prep.submission.get("exit_confirmed_at")
+    child.state = "cancelled"
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == ("ready" if outcome == "returned" else "failed")
+    assert prep.submission["exit_confirmed_at"]
+    assert not preparation.pending(prep.__class__.objects.filter(pk=prep.pk)).exists()
+
+
+def test_preparation_identity_recovery_is_scoped_exact_idempotent_and_does_not_settle(
+    cell, fake_modal
+):
+    prep = preparation.request_preparation(cell, "Qwen/Qwen3-8B", 4096)
+    fake_modal.deploy(
+        prep.config["runtime"]["app"],
+        "prepare_" + preparation.train_function_name(prep.config["stack"]),
+        lambda *args: {},
+        held=True,
+    )
+
+    def lose_acknowledgement(call):
+        raise TimeoutError("Accepted but response lost")
+
+    fake_modal.function_spawn_acknowledger = lose_acknowledgement
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    call = next(iter(fake_modal.calls.values()))
+    user = User.objects.create_user(email="resolve-prep@example.test")
+    receipt = {
+        "source": "provider audit",
+        "provider_id": call.object_id,
+        **{
+            key: prep.submission[key]
+            for key in (
+                "preparation",
+                "attempt",
+                "signature",
+                "app",
+                "function",
+                "environment",
+                "rows_sha256",
+            )
+        },
+    }
+    with pytest.raises(ValueError, match="membership"):
+        preparation.resolve_intent(prep, provider_id=call.object_id, receipt=receipt, operator=user)
+    ProjectMembership.objects.create(project=cell.dataset.project, user=user)
+    for wrong in (
+        {**receipt, "attempt": "wrong"},
+        {**receipt, "rows_sha256": "wrong"},
+        {**receipt, "source": ""},
+        {**receipt, "source": "a" * 32769},
+    ):
+        with pytest.raises(ValueError):
+            preparation.resolve_intent(
+                prep, provider_id=call.object_id, receipt=wrong, operator=user
+            )
+    resolved = preparation.resolve_intent(
+        prep, provider_id=call.object_id, receipt=receipt, operator=user
+    )
+    replayed = preparation.resolve_intent(
+        prep, provider_id=call.object_id, receipt=receipt, operator=user
+    )
+    assert replayed.submission == resolved.submission and replayed.remote_id == call.object_id
+    assert preparation.pending(prep.__class__.objects.filter(pk=prep.pk)).exists()
+    with pytest.raises(ValueError, match="different"):
+        preparation.resolve_intent(
+            prep,
+            provider_id="fc-other",
+            receipt={**receipt, "provider_id": "fc-other"},
+            operator=user,
+        )
+    call.unreachable = NotFoundError("Provider observer unavailable")
+    preparation.advance(prep.pk)
+    assert preparation.pending(prep.__class__.objects.filter(pk=prep.pk)).exists()
+    call.unreachable, call.state = None, "cancelled"
+    preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert prep.state == "failed" and prep.submission["exit_confirmed_at"]
+    assert len(fake_modal.calls) == 1

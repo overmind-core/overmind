@@ -1,9 +1,23 @@
 from django.db import transaction
+from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.innermind import runs
-from overbae.models import EvalRun, PredictionEvaluation
-from overbae.services import context_graph, experiment_assets, experiment_predictions
+from overbae.models import (
+    EvalRun,
+    ExperimentAsset,
+    NativeEvaluationPlan,
+    PredictionEvaluation,
+    PredictionRow,
+    PredictionSet,
+    Project,
+)
+from overbae.services import (
+    context_graph,
+    experiment_assets,
+    experiment_predictions,
+    native_evaluation,
+)
 from overbae.services.datasets import rows
 
 
@@ -22,6 +36,7 @@ def describe(evaluation):
             threshold is None or summary.get("score") is not None and summary["score"] >= threshold
         )
     )
+    origin = evaluation.prediction_set.candidate.definition.get("native_source")
     return {
         "id": str(run.pk),
         "state": run.status,
@@ -31,7 +46,80 @@ def describe(evaluation):
         "fingerprint": evaluation.fingerprint,
         "report": summary,
         "accepted": accepted,
+        "native_source": origin,
+        "phase": origin["phase"] if origin else "development",
     }
+
+
+@transaction.atomic
+def score_native(assignment, evaluation_id, participant, suite_id, request_key):
+    Project.objects.select_for_update().get(pk=assignment.project_id)
+    assignment.refresh_from_db()
+    if not experiment_predictions.authorized(assignment):
+        raise InputValidationError("This assignment no longer has scoring authority")
+    plan = (
+        NativeEvaluationPlan.objects.select_related("final_cell__dataset")
+        .filter(pk=evaluation_id, project_id=assignment.project_id)
+        .first()
+    )
+    if plan is None:
+        raise InputValidationError("Select a native evaluation in this project")
+    suite = experiment_assets.get(assignment.project, suite_id, "suite")
+    snapshot = native_evaluation.prediction_snapshot(plan, participant)
+    origin = snapshot["origin"]
+    identity = context_graph.fingerprint({"native_source": origin, "suite": suite.fingerprint})
+    predictions = PredictionSet.objects.filter(
+        project_id=assignment.project_id, request_key=request_key
+    ).first()
+    if predictions is not None:
+        if predictions.fingerprint != identity or predictions.assignment_id != assignment.pk:
+            raise InputValidationError(
+                "This request key identifies different native scoring inputs"
+            )
+        return create(assignment, predictions.pk, suite.pk, request_key)
+    source_rows = list(rows.iter_rows(plan.final_cell))
+    if {str(row.index) for row in source_rows} != snapshot["rows"].keys():
+        raise InputValidationError("Native evidence does not cover the exact retained source rows")
+    candidate = ExperimentAsset.objects.create(
+        project_id=assignment.project_id,
+        created_by=assignment.created_by,
+        kind="candidate",
+        name=origin["participant"].get("name") or participant,
+        definition={"kind": "native_predictions", "native_source": origin},
+        fingerprint=context_graph.fingerprint(origin),
+        request_fingerprint=identity,
+        request_key=f"native:{request_key}",
+    )
+    predictions = PredictionSet.objects.create(
+        project_id=assignment.project_id,
+        candidate=candidate,
+        cell=plan.final_cell,
+        assignment=assignment,
+        fingerprint=identity,
+        request_key=request_key,
+        state="failed" if any(item["error"] for item in snapshot["rows"].values()) else "completed",
+        completed_at=timezone.now(),
+    )
+    PredictionRow.objects.bulk_create(
+        [
+            PredictionRow(
+                prediction_set=predictions,
+                index=row.index,
+                input={"value": row.input},
+                input_digest=context_graph.fingerprint(row.input),
+                state="failed" if snapshot["rows"][str(row.index)]["error"] else "completed",
+                output=snapshot["rows"][str(row.index)]["output"],
+                error=snapshot["rows"][str(row.index)]["error"],
+                trace={
+                    "native_evaluation": str(plan.pk),
+                    "participant": participant,
+                    "source_row": row.index,
+                },
+            )
+            for row in source_rows
+        ]
+    )
+    return create(assignment, predictions.pk, suite.pk, request_key)
 
 
 def get(project, identifier):
@@ -53,6 +141,9 @@ def create(assignment, prediction_set, suite_id, request_key):
     if not experiment_predictions.authorized(assignment):
         raise InputValidationError("This assignment no longer has scoring authority")
     predictions = experiment_predictions.get(assignment.project, prediction_set)
+    from overbae.services.research_tools import source_cell  # Native dispatch calls scoring.
+
+    source_cell(assignment, predictions.cell_id)
     suite = experiment_assets.get(assignment.project, suite_id, "suite")
     type(predictions).objects.select_for_update().get(pk=predictions.pk)
     identity = context_graph.fingerprint(
@@ -136,7 +227,7 @@ def reconcile(assignment):
     for evaluation in PredictionEvaluation.objects.filter(
         assignment=assignment, run__status__in=["pending", "running"]
     ).select_related("run"):
-        if not experiment_predictions.authorized(assignment):
+        if not experiment_predictions.authorized(assignment, continuation=True):
             runs.cancel(evaluation.run)
             continue
         if evaluation.run.status == "pending":

@@ -8,8 +8,8 @@ from django.utils import timezone
 
 from modal_shared.stacks import train_function_name
 from overbae.core.errors import InputValidationError
-from overbae.models import Cell, TrainingCampaignDecision
-from overbae.services import provider_pricing
+from overbae.models import Cell, ProjectMembership, TrainingCampaign, TrainingCampaignDecision
+from overbae.services import provider_pricing, training_campaigns
 from overbae.services.context_graph import canonical, fingerprint
 from overbae.services.datasets import rows
 
@@ -135,6 +135,7 @@ def stage(episode):
 
 @transaction.atomic
 def claim(episode, staged):
+    campaign = TrainingCampaign.objects.select_for_update().get(pk=episode.campaign_id)
     current = (
         TrainingCampaignDecision.objects.select_for_update()
         .select_related("campaign")
@@ -147,6 +148,7 @@ def claim(episode, staged):
         or current.campaign.state != "running"
     ):
         return None
+    training_campaigns.validate_continuation(campaign)
     saved["submission"] = {**staged, "intent_at": timezone.now().isoformat()}
     current.save(update_fields=["result"])
     return current
@@ -155,7 +157,12 @@ def claim(episode, staged):
 def store(episode, **changes):
     with transaction.atomic():
         current = TrainingCampaignDecision.objects.select_for_update().get(pk=episode.pk)
-        current.result["diagnostic"].update(changes)
+        if current.state != "executing":
+            return current
+        saved = current.result["diagnostic"]
+        if "submission" in changes:
+            changes["submission"] = {**changes["submission"], **saved.get("submission", {})}
+        saved.update(changes)
         current.save(update_fields=["result"])
     return current
 
@@ -177,13 +184,20 @@ def advance(episode):
     saved = episode.result["diagnostic"]
     submission = saved.get("submission")
     if not submission:
+        episode.campaign.refresh_from_db()
         if episode.campaign.state != "running":
-            return complete(episode, "cancelled", {})
+            return complete(episode, "cancelled", {}, unsubmitted=True)
+        try:
+            training_campaigns.validate_continuation(episode.campaign)
+        except InputValidationError as exc:
+            return complete(episode, "cancelled", {"error": str(exc)}, unsubmitted=True)
+        claimed = False
         try:
             staged = stage(episode)
             current = claim(episode, staged)
             if current is None:
                 return episode
+            claimed = True
             submission = current.result["diagnostic"]["submission"]
             volume = modal.Volume.from_name(
                 submission["volume"], environment_name=submission["environment"]
@@ -213,10 +227,16 @@ def advance(episode):
             episode = store(episode, submission={**submission, "provider_id": sandbox.object_id})
         except Exception as exc:
             episode.refresh_from_db()
-            if not episode.result["diagnostic"].get("submission") or isinstance(
-                exc, modal.exception.InvalidError
+            if isinstance(exc, InputValidationError) and not episode.result["diagnostic"].get(
+                "submission"
             ):
+                return complete(episode, "cancelled", {"error": str(exc)}, unsubmitted=True)
+            if not episode.result["diagnostic"].get("submission"):
+                return complete(episode, "failed", {"error": str(exc)[:2000]}, unsubmitted=True)
+            if claimed and isinstance(exc, modal.exception.InvalidError):
                 return complete(episode, "failed", {"error": str(exc)[:2000]})
+            if not claimed:
+                return episode
             return store(episode, transport_error=str(exc)[:1000])
     episode.refresh_from_db()
     saved = episode.result["diagnostic"]
@@ -229,10 +249,27 @@ def advance(episode):
                 submission["app"], submission["name"], environment_name=submission["environment"]
             )
         except modal.exception.NotFoundError:
-            # A lost creation acknowledgement cannot authorize another diagnostic.
-            return episode
+            recovery = saved.get("recovery", {})
+            return store(
+                episode,
+                recovery={
+                    **recovery,
+                    "state": "provider_intent_unresolved",
+                    "first_observed_at": recovery.get("first_observed_at")
+                    or timezone.now().isoformat(),
+                    "reason": "The provider creation acknowledgement is missing and name lookup found no live sandbox",
+                },
+            )
         submission = {**submission, "provider_id": sandbox.object_id}
-        episode = store(episode, submission=submission)
+        episode = store(
+            episode,
+            submission=submission,
+            recovery={
+                **saved.get("recovery", {}),
+                "state": "identity_recovered",
+                "recovered_at": timezone.now().isoformat(),
+            },
+        )
     episode.campaign.refresh_from_db()
     if episode.campaign.state != "running" and sandbox.poll() is None:
         sandbox.terminate(wait=True)
@@ -257,9 +294,77 @@ def advance(episode):
     return complete(episode, "completed", result)
 
 
-def complete(episode, state, result):
-    episode = store(episode, outcome={"state": state, **result})
-    episode.state = "completed"
-    episode.completed_at = timezone.now()
-    episode.save(update_fields=["state", "completed_at"])
+def complete(episode, state, result, *, unsubmitted=False):
+    with transaction.atomic():
+        TrainingCampaign.objects.select_for_update().get(pk=episode.campaign_id)
+        episode = TrainingCampaignDecision.objects.select_for_update().get(pk=episode.pk)
+        if (
+            episode.state != "executing"
+            or unsubmitted
+            and episode.result["diagnostic"].get("submission")
+        ):
+            return episode
+        episode.result["diagnostic"]["outcome"] = {"state": state, **result}
+        episode.state = "completed"
+        episode.completed_at = timezone.now()
+        episode.save(update_fields=["result", "state", "completed_at"])
+    from overbae.services import research_wakes  # Campaign reconciliation advances diagnostics.
+
+    research_wakes.campaign(episode.campaign_id)
     return episode
+
+
+@transaction.atomic
+def resolve_intent(episode, *, provider_id, receipt, operator):
+    current = (
+        TrainingCampaignDecision.objects.select_for_update()
+        .select_related("campaign")
+        .get(pk=episode.pk)
+    )
+    if not ProjectMembership.objects.filter(
+        project_id=current.campaign.project_id, user_id=operator.pk, user__is_active=True
+    ).exists():
+        raise InputValidationError("Intent resolution requires active project membership")
+    saved = current.result.get("diagnostic", {})
+    submission = saved.get("submission", {})
+    if not submission.get("intent_at") or not isinstance(receipt, dict):
+        raise InputValidationError("Resolve a retained diagnostic submission intent")
+    expected = {
+        "provider_id": provider_id,
+        **{name: submission[name] for name in ("name", "app", "environment")},
+    }
+    if any(receipt.get(name) != value for name, value in expected.items()) or not receipt.get(
+        "source"
+    ):
+        raise InputValidationError(
+            "The creation receipt must identify this exact provider intent and its source"
+        )
+    if len(canonical(receipt).encode()) > 32768:
+        raise InputValidationError("Creation receipts are limited to 32 KiB")
+    identity = fingerprint({"receipt": receipt, "operator": str(operator.pk)})
+    prior = saved.get("intent_resolution")
+    if prior:
+        if prior["fingerprint"] != identity:
+            raise InputValidationError("This intent already has a different retained resolution")
+        return current
+    if submission.get("provider_id") not in {None, provider_id}:
+        raise InputValidationError("A resolution cannot replace an acknowledged provider identity")
+    saved["submission"] = {**submission, "provider_id": provider_id}
+    saved["intent_resolution"] = {
+        "receipt": receipt,
+        "operator": str(operator.pk),
+        "fingerprint": identity,
+        "at": timezone.now().isoformat(),
+        "verification": "operator_attestation",
+    }
+    saved["recovery"] = {
+        **saved.get("recovery", {}),
+        "state": "identity_attached_pending_provider_confirmation",
+    }
+    current.save(update_fields=["result"])
+    from overbae.services import (
+        research_wakes,  # Provider polling owns settlement after identity recovery.
+    )
+
+    research_wakes.campaign(current.campaign_id)
+    return current

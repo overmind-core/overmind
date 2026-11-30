@@ -109,12 +109,12 @@ class ToolDefinition(BaseModel):
 
     def as_mcp_tool(self) -> types.Tool:
         schema = _compact_schema(self.input_model.model_json_schema(by_alias=True))
+        schema = _inline_single_use_definitions(schema)
         if self.receipt_supported:
             schema.setdefault("properties", {})["request_key"] = {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 128,
-                "description": "Identical retries reuse the completed result.",
             }
         if self.project_scoped:
             schema.setdefault("properties", {})["project_id"] = {
@@ -123,11 +123,47 @@ class ToolDefinition(BaseModel):
             }
         return types.Tool(
             name=self.name,
-            title=self.title,
             description=self.description,
             inputSchema=schema,
             annotations=annotations_for(self),
         )
+
+
+def _inline_single_use_definitions(schema):
+    definitions = schema.get("$defs", {})
+    references = {}
+
+    def count(value):
+        if isinstance(value, dict):
+            if "$ref" in value:
+                references[value["$ref"]] = references.get(value["$ref"], 0) + 1
+            for child in value.values():
+                count(child)
+        elif isinstance(value, list):
+            for child in value:
+                count(child)
+
+    count(schema)
+    candidates = {
+        f"#/$defs/{name}": name for name in definitions if references.get(f"#/$defs/{name}") == 1
+    }
+    replaced = set()
+
+    def inline(value, visiting=()):
+        if isinstance(value, list):
+            return [inline(child, visiting) for child in value]
+        if not isinstance(value, dict):
+            return value
+        ref = value.get("$ref")
+        if set(value) == {"$ref"} and ref in candidates and ref not in visiting:
+            replaced.add(candidates[ref])
+            return inline(definitions[candidates[ref]], (*visiting, ref))
+        return {key: inline(child, visiting) for key, child in value.items()}
+
+    # Only replace reachable definitions; recursive and shared declarations stay intact.
+    body = inline({key: value for key, value in schema.items() if key != "$defs"})
+    retained = {name: value for name, value in definitions.items() if name not in replaced}
+    return {**body, **({"$defs": retained} if retained else {})}
 
 
 def _compact_schema(value: Any) -> Any:
@@ -137,7 +173,9 @@ def _compact_schema(value: Any) -> Any:
         return value
 
     compacted = {
-        key: _compact_schema(item) for key, item in value.items() if key not in _SCHEMA_NOISE_KEYS
+        key: _compact_schema(item)
+        for key, item in value.items()
+        if key not in _SCHEMA_NOISE_KEYS and not (key == "additionalProperties" and item is True)
     }
     any_of = compacted.get("anyOf")
     if isinstance(any_of, list) and len(any_of) == 2:
@@ -387,3 +425,7 @@ register_training_agent_tools(CATALOG)
 from overbae.services.mcp.tools_research import register_research_tools  # noqa: E402
 
 register_research_tools(CATALOG)
+
+from overbae.services.mcp.tools_experiments import register_experiment_tools  # noqa: E402
+
+register_experiment_tools(CATALOG)

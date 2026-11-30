@@ -1171,10 +1171,11 @@ class TestFinetuningValidationSerializer:
         assert row["validation_dataset"] is None
 
 
-def _ft_job(project: Project, dataset: Dataset, **overrides) -> FinetuningJob:
+def _ft_job(project: Project, dataset: Dataset, *, triggered_by, **overrides) -> FinetuningJob:
     defaults = {
         "project": project,
         "dataset": dataset,
+        "triggered_by": triggered_by,
         "base_model": "meta-llama/Llama-3.2-3B-Instruct",
         "validation_enabled": True,
         "validation_split_ratio": 0.2,
@@ -1214,25 +1215,30 @@ class TestFinetuningMaterialisation:
         return selected["data"], selected.get("val"), event.data
 
     def test_a_split_holds_out_the_validation_rows(self, sft, fake_modal):
-        _, p, a = _setup()
-        job = _ft_job(p, _dataset_with_messages(a, n=10))
+        user, p, a = _setup()
+        job = _ft_job(p, _dataset_with_messages(a, n=10), triggered_by=user)
         train, validation, meta = self._submit(job, fake_modal)
         assert (len(train), len(validation)) == (8, 2)
         assert meta["validation_mode"] == "split"
         assert (meta["train_examples"], meta["val_examples"]) == (8, 2)
 
     def test_a_separate_validation_dataset_is_sent_whole(self, sft, fake_modal):
-        _, p, a = _setup()
+        user, p, a = _setup()
         job = _ft_job(
-            p, _dataset_with_messages(a, n=5), validation_dataset=_dataset_with_messages(a, n=3)
+            p,
+            _dataset_with_messages(a, n=5),
+            triggered_by=user,
+            validation_dataset=_dataset_with_messages(a, n=3),
         )
         train, validation, meta = self._submit(job, fake_modal)
         assert (len(train), len(validation)) == (5, 3)
         assert meta["validation_mode"] == "separate"
 
     def test_disabled_validation_sends_every_row_to_training(self, sft, fake_modal):
-        _, p, a = _setup()
-        job = _ft_job(p, _dataset_with_messages(a, n=5), validation_enabled=False)
+        user, p, a = _setup()
+        job = _ft_job(
+            p, _dataset_with_messages(a, n=5), triggered_by=user, validation_enabled=False
+        )
         train, validation, meta = self._submit(job, fake_modal)
         assert len(train) == 5
         assert all(f"Question {i}" in "".join(train) for i in range(5))
@@ -1507,10 +1513,11 @@ class TestBasetenContextLengthPersistence:
         from overbae.services.deployment import get_hf_base
         from overbae.tasks.finetuning import run_finetuning
 
-        _, p, a = _setup()
+        user, p, a = _setup()
         job = _ft_job(
             p,
             _dataset_with_messages(a, n=5),
+            triggered_by=user,
             base_model="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B",
             validation_enabled=False,
         )

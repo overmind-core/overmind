@@ -6,6 +6,26 @@ from modal_shared.training_release import identity
 from overbae.core.errors import InputValidationError
 
 
+class InputAccessChangedError(InputValidationError):
+    reason = "input_access_changed"
+
+    def __init__(self):
+        super().__init__("Training and development inputs are no longer readable.")
+
+
+def require_readable_inputs(project, cell_ids):
+    from overbae.services.research_tools import (
+        project_source_boundary,
+    )  # Research dispatch imports Training services.
+
+    identifiers = {str(identifier) for identifier in cell_ids if identifier is not None}
+    if not identifiers:
+        return
+    _, denied, _, _ = project_source_boundary(project)
+    if identifiers & denied:
+        raise InputAccessChangedError()
+
+
 def inspect_runtime(release, *, path=None, offset=0, limit=8000, query=None):
     root = Path(__file__).resolve().parents[2]
     if not release or identity(root)["release"] != release.get("release"):

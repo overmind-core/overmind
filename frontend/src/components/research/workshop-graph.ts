@@ -38,6 +38,30 @@ export function combinePreparations(preparations: DatasetPreparation[]): Dataset
   };
 }
 
+export function preparationLineage(
+  preparation: DatasetPreparation,
+  cells: Set<string>
+): DatasetPreparation {
+  const retained = new Set(cells);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of preparation.edges) {
+      if (retained.has(edge.target) && !retained.has(edge.source)) {
+        retained.add(edge.source);
+        changed = true;
+      }
+    }
+  }
+  return {
+    ...preparation,
+    edges: preparation.edges.filter(
+      (edge) => retained.has(edge.source) && retained.has(edge.target)
+    ),
+    nodes: preparation.nodes.filter((entry) => retained.has(entry.cell.id)),
+  };
+}
+
 export function workshopDeckOutput(
   preparation: DatasetPreparation,
   referencedCells: string[] = []

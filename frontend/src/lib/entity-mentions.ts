@@ -11,11 +11,11 @@ export interface MentionRange {
 }
 
 // Retain identities only for explicitly selected tokens, never for coincidentally matching names.
-export function editMentionRanges(
+export function editMentionRanges<T extends { start: number; end: number }>(
   before: string,
   after: string,
-  ranges: MentionRange[]
-): MentionRange[] {
+  ranges: T[]
+): T[] {
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start++;
   let end = before.length,
@@ -34,7 +34,10 @@ export function editMentionRanges(
   );
 }
 
-export function serializeMentions(text: string, ranges: MentionRange[]): string {
+export function serializeMentions(
+  text: string,
+  ranges: { start: number; end: number; entity: { href: string } }[]
+): string {
   let result = text;
   for (const range of [...ranges].sort((a, b) => b.start - a.start)) {
     const label = text.slice(range.start, range.end).replace(/[\\[\]]/g, "\\$&");

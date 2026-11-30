@@ -15,6 +15,16 @@ from training_runtime.procedures import resolve_procedure
 from training_runtime.recovery import restore
 
 
+def qualifying(environment):
+    """What the two qualifying steps change in the engine's environment. Monitoring is off;
+    its initial check still agrees with the baseline, or the decision engine refuses the pair."""
+    baseline = environment.get("DECISION_PRE_TRAINING_BASELINE", "1") == "1"
+    return {
+        "MAX_STEPS": "2",
+        "TRAINING_MONITORING": json.dumps({"mode": "off", "initial": baseline}),
+    }
+
+
 def train(*, procedure=None):
     session = Session()
     inputs = Path(session.contract["inputs"])
@@ -55,8 +65,7 @@ def train(*, procedure=None):
         environment["TRAINING_INITIAL_WEIGHTS"] = "/initialization"
         environment["TRAINING_INITIALIZATION"] = json.dumps(initialization)
     if session.contract.get("phase") == "qualification":
-        environment["MAX_STEPS"] = "2"
-        environment["TRAINING_MONITORING"] = json.dumps({"mode": "off"})
+        environment.update(qualifying(environment))
     recovery = restore(session)
     if recovery:
         environment["TRAINING_RESUME_FROM"] = recovery

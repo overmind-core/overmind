@@ -768,9 +768,15 @@ def _build_spans_for_resource(
         scope_name = scope_span.scope.name
         scope_version = scope_span.scope.version
         for span_proto in scope_span.spans:
-            spans.append(
-                _build_span(span_proto, project, resource_attrs, scope_name, scope_version)
-            )
+            span = _build_span(span_proto, project, resource_attrs, scope_name, scope_version)
+            # The account key's membership fallback must never reroute native agent payloads.
+            if (
+                span.service_name == "overmind-research"
+                and ("inputs" in span.attributes or "outputs" in span.attributes)
+                and span.attributes.get("research.project.id") != str(project.id)
+            ):
+                return JsonResponse({"error": "Research payload project mismatch."}, status=403)
+            spans.append(span)
     return spans, project
 
 

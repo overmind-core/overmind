@@ -3,8 +3,10 @@ import { toast } from "sonner";
 
 import { UsedVersionChip } from "@/components/datasets/badges";
 import { EntityRef } from "@/components/entity-ref";
+import { CriteriaCard } from "@/components/evaluations/criteria-card";
 import { GeneratedRunResults } from "@/components/evaluations/generated-run-results";
 import { ProbabilityEvaluationPage } from "@/components/evaluations/probability-evaluation-page";
+import { asRunSummary } from "@/components/evaluations/run-comparison";
 import { StatusBadge } from "@/components/evaluations/runs-table";
 import { HeaderStat } from "@/components/finetuning/finetuning-chrome";
 import { ModelProviderChip } from "@/components/model-provider-chip";
@@ -37,10 +39,13 @@ import {
 import { formatElapsed } from "@/lib/formatters";
 import { evaluationRunSearchSchema } from "@/lib/schemas";
 import { TITLE } from "@/lib/typography";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import type { EvalRun, EvalRunDetail } from "@/openapi";
+import { EvalCriterionFromJSON } from "@/openapi";
 
 export const Route = createFileRoute("/_auth/evaluations/runs/$runId")({
   component: EvaluationRunPage,
+  search: { middlewares: [retainWorkspaceTab("/evaluations")] },
   validateSearch: evaluationRunSearchSchema,
 });
 
@@ -119,13 +124,18 @@ function EvalRunDetailPage() {
           </div>
         ) : null}
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto scroll-fade-y">
           <h2 className={TITLE.card}>{groupTitle(run) || "Evaluation run"}</h2>
           <RunHeaderCard key={run.group || run.id} projectId={projectId} run={run} runs={runs} />
 
           {group.error && (
             <DetailErrorState error={group.error} fallback="Couldn't load the other runs." />
           )}
+          <CriteriaCard
+            criteria={Array.isArray(run.matrix) ? run.matrix.map(EvalCriterionFromJSON) : []}
+            name="Benchmark results"
+            summary={asRunSummary(run.summary)}
+          />
           <GeneratedRunResults runs={runs} />
         </div>
       </PageShell>

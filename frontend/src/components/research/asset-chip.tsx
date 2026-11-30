@@ -34,7 +34,6 @@ export function AssetChip({
   const content = model ? (
     <ModelProviderChip
       className="h-auto border-0 bg-transparent p-0"
-      color
       compact
       model={model}
       showProviderName={false}

@@ -333,6 +333,35 @@ For a native decision checkpoint, use `schedule_native_evaluation` with separate
 
 An unknown native forecast is not a zero-dollar quote. GPU ledger spend excludes unreported preparation, CPU/memory, evaluation and storage. Compare measured work and forecast ranges without describing them as a spending cap. Native checkpoints are probability artifacts and do not enter chat deployment or activation.
 
+### Scientific campaign supervision
+
+Use `inspect_training_campaign` to read the campaign's decision owner,
+supervision, trials and development evidence. A saved Train stage admits one
+configured trial and defaults to 40 decision calls; existing lower limits remain
+retained. A Research-owned campaign uses the admitted lead as its sole scientific
+writer. Observing another campaign's development evidence grants no control of it.
+
+Supervision has `scope=trial|search`, `authority=observe|act` and an explicit
+control list. Acting controls also require runtime support and must preserve
+fixed recipe constraints. Defaults remain editable. New learning-rate or clipping
+interventions require the current configuration revision, a complete cited
+development check and later comparable verification. An inconclusive verification
+cannot support a causal improvement claim.
+
+Routine status changes do not consume decision calls. At the decision limit,
+admitted bounded work can settle; missing usage remains unknown. Expired or
+revoked decisions cannot act even when their model response arrives later, and
+actual returned usage is still recorded. Use `stop_training_campaign` for a whole
+campaign and `cancel_finetune` for its individual job. Inspect stop acknowledgement;
+unresolved training, diagnostic or evaluation provider calls must be reconciled
+from their saved identities and never resubmitted.
+
+Final qualification settles all adaptive work in the Research experiment before
+freezing exact candidate/checkpoint, sealed input, protocol and development
+evidence. Later triggers cannot reopen that selection. Inspect scientific decision
+receipts with `inspect_experiment(..., decisions=true)` and automation with
+`automation=true`; keep development evidence separate from sealed final outcomes.
+
 ## Develop models from data
 
 For saved partitions, standalone decision comparisons, explicit training candidates or reproducible performance workloads, use the `develop-model-from-data` prompt and this section. The native coding agent interprets targets from evidence before consumers enforce their declared meaning. These workflows do not require a repository or activate a model. Creation is not paid launch; saved scope and receipts control continuation.

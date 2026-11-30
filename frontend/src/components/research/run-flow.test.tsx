@@ -6,9 +6,20 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { RunFlow } from "./run-flow";
 
-const api = vi.hoisted(() => ({ start: vi.fn() }));
+const api = vi.hoisted(() => ({ plan: vi.fn(), start: vi.fn() }));
 const scrollIntoView = Element.prototype.scrollIntoView;
 beforeEach(() => {
+  api.plan.mockImplementation(async ({ experimentPlanInputRequest: input }) => ({
+    ...input,
+    costNote: "",
+    costUsd: null,
+    entries: [],
+    fingerprint: "reviewed-fingerprint",
+    inputs: [],
+    jobNote: "",
+    nodeAttempts: 2,
+    resources: {},
+  }));
   Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal(
     "ResizeObserver",
@@ -20,7 +31,12 @@ beforeEach(() => {
   );
 });
 vi.mock("@/client", () => ({
-  default: { researchExperiments: { researchExperimentsRunCreate: api.start } },
+  default: {
+    researchExperiments: {
+      researchExperimentsPlanCreate: api.plan,
+      researchExperimentsRunCreate: api.start,
+    },
+  },
 }));
 afterEach(() => {
   cleanup();
@@ -53,8 +69,11 @@ it("retries an uncertain run with the same key and selects its receipt instead o
     </QueryClientProvider>
   );
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  expect(api.start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Review run" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Start reviewed run" }));
   await screen.findByText("Connection interrupted");
-  fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start reviewed run" }));
   await waitFor(() => expect(onStarted).toHaveBeenCalledWith(expect.anything(), "our-run"));
   expect(api.start.mock.calls[0][0].experimentRunInputRequest).toEqual(
     api.start.mock.calls[1][0].experimentRunInputRequest
@@ -77,7 +96,7 @@ it("rejects invalid structured parameters before saving or starting", async () =
   );
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   fireEvent.change(screen.getByLabelText("seed"), { target: { value: "not-a-number" } });
-  fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review run" }));
   await screen.findByText("seed: enter a valid integer");
   expect(save).not.toHaveBeenCalled();
   expect(api.start).not.toHaveBeenCalled();
@@ -151,7 +170,9 @@ it("reuses recorded results only when selected and sends the requested restart b
   fireEvent.click(choice);
   fireEvent.keyDown(screen.getByRole("combobox", { name: "Rerun from" }), { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: "Select model" }));
-  fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review run" }));
+  expect(api.start).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "Start reviewed run" }));
   await waitFor(() => expect(onStarted).toHaveBeenCalled());
   expect(api.start.mock.calls[0][0].experimentRunInputRequest).toMatchObject({
     rerunFrom: ["changed"],

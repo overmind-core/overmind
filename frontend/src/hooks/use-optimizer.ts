@@ -3,7 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import apiClient from "@/client";
 import { isExperimentLive } from "@/components/optimiser/experiment-status";
 
-export const useOptimizerExperimentsQuery = (projectId: string | undefined) =>
+export const useOptimizerExperimentsQuery = (
+  projectId: string | undefined,
+  idleRefetchInterval: number | false = false
+) =>
   useQuery({
     enabled: !!projectId,
     queryFn: async ({ signal }) => {
@@ -22,7 +25,7 @@ export const useOptimizerExperimentsQuery = (projectId: string | undefined) =>
       const rows = query.state.data?.results ?? [];
       return rows.some((e) => e.project === projectId && isExperimentLive(e.status))
         ? 5_000
-        : false;
+        : idleRefetchInterval;
     },
     select: (data) => ({
       ...data,

@@ -49,8 +49,8 @@ class CandidateDefinition(Contract):
                 {
                     "if": {"properties": {"kind": {"const": "checkpoint"}}},
                     "then": {
-                        "required": ["checkpoint"],
-                        "properties": {"checkpoint": {"minProperties": 1}},
+                        "required": ["job"],
+                        "properties": {"job": {"type": "string", "format": "uuid"}},
                     },
                 },
             ]
@@ -65,7 +65,17 @@ class CandidateDefinition(Contract):
     max_tokens: int = Field(default=2048, ge=16, le=32768)
     component: UUID | None = None
     parameters: dict = Field(default_factory=dict)
-    checkpoint: dict = Field(default_factory=dict)
+    job: UUID | None = Field(
+        default=None,
+        description="For a checkpoint candidate, the completed training job in this project. The platform pins its reload-verified published checkpoint.",
+    )
+    checkpoint_identity: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Optional exact checkpoint identity; reject publication if the job publishes a different checkpoint.",
+    )
     input_schema: dict = Field(default_factory=dict)
     output_schema: dict = Field(default_factory=dict)
 
@@ -79,8 +89,12 @@ class CandidateDefinition(Contract):
             raise ValueError("A catalogue model identity is required")
         if self.kind == "component" and self.component is None:
             raise ValueError("A retained execution component is required")
-        if self.kind == "checkpoint" and not self.checkpoint:
-            raise ValueError("A selected checkpoint binding is required")
+        if self.kind == "checkpoint" and self.job is None:
+            raise ValueError("A completed training job is required")
+        if self.kind != "checkpoint" and (
+            self.job is not None or self.checkpoint_identity is not None
+        ):
+            raise ValueError("Training job references apply only to checkpoint candidates")
         return self
 
 
@@ -112,10 +126,11 @@ class PredictionRequest(Contract):
 
 
 class ScoreRequest(Contract):
-    operation: Literal["run", "inspect", "cancel"]
+    operation: Literal["run", "native", "inspect", "cancel"]
     prediction_set: UUID | None = None
     suite: UUID | None = None
     evaluation: UUID | None = None
+    participant: str = Field(default="", max_length=48)
 
 
 class ComponentRequest(Contract):

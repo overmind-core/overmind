@@ -3,16 +3,11 @@
 install-hooks:
 	uv run pre-commit install
 
-# Local celery worker (macOS). --pool=solo because forking after the httpx Modal
-# warmup copies locked mDNS/getaddrinfo state into the child and SIGSEGVs. Solo
-# is concurrency 1, so a long landing or script run blocks everything else locally.
-# -Q lists every queue: this one process stands in for the whole compose fleet.
-# Data Workshop scripts need `make sandbox` running and SANDBOX_URL=http://127.0.0.1:8080
-# with the same SANDBOX_TOKEN in .env.
+# Linux prefork workers enforce execution deadlines; reconciliation has separate capacity.
 worker:
-	OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES TOGETHER_API_KEY=placeholder-local-dev \
-		uv run celery -A overbae worker -l info --pool=solo -n local@%h \
-		-Q control,io,assistant,io_traces,batch,landing,interactive
+	docker compose -p overmind-research-home -f docker-compose.local.yml up --no-deps \
+		celery-control-worker celery-io-worker celery-assistant-worker celery-traces-worker \
+		celery-batch-worker celery-landing-worker celery-interactive-worker
 
 # Runs scripts as your own user: no isolation, local development only.
 sandbox:
@@ -67,8 +62,9 @@ test-serial: ## Run all tests serially (for debugging)
 	uv run pytest tests/ -v $(test_args)
 
 test-journeys: ## Run end-to-end journeys on the live stack (needs compose Postgres and Redis)
-	TEST_REDIS_URL=redis://localhost:6379/15 OVERMIND_JOURNEY_XDIST=1 \
+	TEST_REDIS_URL=$${TEST_REDIS_URL:-redis://localhost:6379/15} OVERMIND_JOURNEY_XDIST=1 \
 		uv run pytest tests/journeys -m 'not load' -n $(WORKERS) --maxprocesses 6 --dist loadfile -v -o console_output_style=count --durations=10 $(test_args)
 
 test-load: ## Run the capacity checks with wall-clock bounds (needs compose Postgres and Redis)
-	TEST_REDIS_URL=redis://localhost:6379/15 uv run pytest tests/journeys tests/test_dataset_scale.py -m load -v $(test_args)
+	TEST_REDIS_URL=$${TEST_REDIS_URL:-redis://localhost:6379/15} uv run pytest tests/journeys -m load -v $(test_args)
+	env -u TEST_REDIS_URL uv run pytest tests/test_dataset_scale.py tests/test_research_capacity.py -m load -v $(test_args)

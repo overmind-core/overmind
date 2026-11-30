@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { motion, useReducedMotion } from "motion/react";
+import { useReducedMotion } from "motion/react";
 
 import { AssistantComposer, type ComposerHandle } from "@/components/assistant/assistant-composer";
 import { ConnectionBackground } from "@/components/connection-scene";
@@ -20,6 +21,7 @@ interface HomeSearch {
 }
 export function HomeWorkspace({ search, active }: { search: HomeSearch; active: boolean }) {
   const navigate = useNavigate();
+  const client = useQueryClient();
   const composer = useRef<ComposerHandle>(null);
   const isActive = useRef(active);
   isActive.current = active;
@@ -42,7 +44,7 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
           <ProjectRequiredEmptyState />
         </div>
       ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-7 overflow-y-auto px-5 py-10">
+        <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-7 overflow-y-auto scroll-fade-y px-5 py-10">
           <HomeHeading active={active} />
           <div className="w-full max-w-3xl shrink-0 space-y-4">
             <AssistantComposer
@@ -53,6 +55,7 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
               }
               onRemoveDataset={(id) => setSelected((old) => old.filter((value) => value !== id))}
               onStarted={(experimentId) => {
+                void client.invalidateQueries({ queryKey: ["research-experiments", projectId] });
                 setSelected([]);
                 setComposerKey((key) => key + 1);
                 if (isActive.current)
@@ -65,14 +68,16 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
               projectId={projectId}
               ref={composer}
             />
-            <HomeQuickstart
-              key={`quickstart:${projectId}`}
-              onPrompt={(draft) => {
-                if (draft.datasetId) setSelected([draft.datasetId]);
-                composer.current?.compose(draft);
-              }}
-              projectId={projectId}
-            />
+            {active && (
+              <HomeQuickstart
+                key={`quickstart:${projectId}`}
+                onPrompt={(draft) => {
+                  if (draft.datasetId) setSelected([draft.datasetId]);
+                  composer.current?.compose(draft);
+                }}
+                projectId={projectId}
+              />
+            )}
           </div>
         </div>
       )}
@@ -105,13 +110,11 @@ function HomeHeading({ active }: { active: boolean }) {
   }, [active, reduce, typing, word]);
   return (
     <PageHeader
-      className="workspace-home-heading justify-center text-center"
+      className="workspace-home-heading shrink-0 justify-center text-center"
       title={
-        <motion.span
+        <span
           aria-label={`Ready to ${reduce ? HOME_ACTIONS[0] : word}`}
           className="inline-block whitespace-nowrap"
-          layout={reduce ? false : "position"}
-          transition={{ layout: { damping: 30, stiffness: 220, type: "spring" } }}
         >
           <span aria-hidden="true">
             Ready to{" "}
@@ -120,7 +123,7 @@ function HomeHeading({ active }: { active: boolean }) {
               {!reduce && <span className="home-typing-cursor" data-active={active} />}
             </span>
           </span>
-        </motion.span>
+        </span>
       }
     />
   );

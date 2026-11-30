@@ -84,7 +84,10 @@ export function finetuningJobsPollInterval(
     : false;
 }
 
-export const useFinetuningJobsQuery = (projectId: string | undefined) =>
+export const useFinetuningJobsQuery = (
+  projectId: string | undefined,
+  idleRefetchInterval: number | false = false
+) =>
   useQuery({
     enabled: !!projectId,
     queryFn: () =>
@@ -94,7 +97,10 @@ export const useFinetuningJobsQuery = (projectId: string | undefined) =>
       }),
     queryKey: ["finetuning-jobs", projectId],
     refetchInterval: (q) =>
-      backoffPolling(q, () => finetuningJobsPollInterval(q.state.data?.results)),
+      backoffPolling(
+        q,
+        () => finetuningJobsPollInterval(q.state.data?.results) || idleRefetchInterval
+      ),
   });
 
 export interface FinetuningRunsQueryParams {

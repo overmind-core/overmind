@@ -4,7 +4,7 @@ import pytest
 from test_native_evaluation_plan import setup_plan
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Dataset, FinetuningJob, NativeEvaluationPlan, Project
+from overbae.models import NativeEvaluationPlan
 from overbae.services import native_evaluation
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
@@ -12,22 +12,17 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 @pytest.mark.parametrize("remote", ["training:execution-id", "old-run:provider-call"])
 def test_predictions_use_the_published_artifact_instead_of_the_execution_id(fake_modal, remote):
-    project = Project.objects.create(name="Artifact evaluation", slug="artifact-evaluation")
-    dataset = Dataset.objects.create(project=project, name="Training")
-    job = FinetuningJob.objects.create(
-        project=project,
-        dataset=dataset,
-        remote_job_id=remote,
-        result={"model": "modal/published-run/final"},
-    )
-    plan = NativeEvaluationPlan(
-        project=project,
-        config={
-            "runtime": {"app": "evaluation-fixture", "environment": "test"},
-            "participants": [{"key": "candidate", "kind": "trained", "job": str(job.pk)}],
-            "inference": {"batch_size": 8},
-        },
-    )
+    plan = setup_plan()
+    job = plan.job
+    job.remote_job_id = remote
+    job.result = {"model": "modal/published-run/final"}
+    job.save(update_fields=["remote_job_id", "result"])
+    plan.config = {
+        "runtime": {"app": "evaluation-fixture", "environment": "test"},
+        "participants": [{"key": "candidate", "kind": "trained", "job": str(job.pk)}],
+        "inference": {"batch_size": 8},
+    }
+    plan.save(update_fields=["config"])
     received = []
     fake_modal.deploy(
         "evaluation-fixture", "predict", lambda *args, **kwargs: received.append((args, kwargs))

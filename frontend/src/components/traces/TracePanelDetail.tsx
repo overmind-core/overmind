@@ -28,11 +28,9 @@ export function TracePanelDetail() {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex min-w-0 flex-col px-3 pb-3">
       {selectedSpan ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <SpanDetailView key={selectedSpan.spanId} span={selectedSpan} />
-        </div>
+        <SpanDetailView key={selectedSpan.spanId} span={selectedSpan} />
       ) : (
         <EmptyState
           description="Choose a span to inspect its input, output and recorded details."

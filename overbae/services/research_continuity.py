@@ -1,4 +1,5 @@
 import json
+from itertools import islice
 
 import tiktoken
 from django.db.models import Q
@@ -6,11 +7,22 @@ from django.db.models import Q
 from agent_runtime.observations import compact
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAction
-from overbae.services import context_graph
+from overbae.services import (
+    context_graph,
+    research_context_authorship,
+    research_evidence,
+    research_notes,
+    research_requests,
+)
 
 
 def brief(agent):
     assignment = agent.assignment
+    specification = research_context_authorship.project_record(
+        assignment,
+        f"research_assignment:{assignment.pk}",
+        {"specification": assignment.specification},
+    )["specification"]
     instructions = [
         {
             "event": event.pk,
@@ -20,15 +32,25 @@ def brief(agent):
             Q(kind="resumed") | Q(kind="agent_message", payload__sender="user")
         ).order_by("pk")
     ]
-    return {
-        "objective": assignment.specification["objective"],
-        "task": assignment.specification["task"],
-        "acceptance": assignment.specification["acceptance"],
-        "constraints": assignment.specification["constraints"],
-        "your_task": agent.task,
-        "user_instructions": instructions,
-        "working_notes": {"text": agent.notes, "authority": "agent_report"},
-    }
+    return research_notes.project_delegation(
+        assignment,
+        {
+            "delegation_provenance": research_notes.delegation(agent),
+            "objective": specification.get("objective", ""),
+            "current_request": research_requests.current(agent),
+            "task": specification.get("task", {}),
+            "acceptance": specification.get("acceptance", {}),
+            "constraints": specification.get("constraints", {}),
+            "your_task": agent.task,
+            "user_instructions": instructions,
+            "automation_evidence": list(
+                assignment.events.filter(kind="trigger_evidence")
+                .order_by("pk")
+                .values("id", "payload")
+            ),
+            "working_notes": research_notes.record(agent),
+        },
+    )
 
 
 def history(agent, request):
@@ -38,13 +60,26 @@ def history(agent, request):
     actions = actions.filter(tool=request.tool) if request.tool else actions.exclude(tool="model")
     if request.state:
         actions = actions.filter(state=request.state)
-    if request.query:
-        actions = actions.filter(
-            Q(arguments__icontains=request.query) | Q(result__icontains=request.query)
+    # History searches must match the current projection, never hidden retained values.
+    from overbae.services.research_tools import source_boundary
+
+    boundary = source_boundary(agent.assignment)
+    records = (
+        (
+            action,
+            research_evidence.action_arguments(agent.assignment, action, boundary=boundary),
+            research_evidence.action_result(agent.assignment, action, boundary=boundary),
         )
-    page = list(
-        actions.order_by("created_at", "pk")[request.offset : request.offset + request.limit + 1]
+        for action in actions.order_by("created_at", "pk").iterator()
     )
+    if request.query:
+        query = request.query.casefold()
+        records = (
+            (action, arguments, result)
+            for action, arguments, result in records
+            if query in context_graph.canonical([arguments, result]).casefold()
+        )
+    page = list(islice(records, request.offset, request.offset + request.limit + 1))
     return {
         "actions": [
             {
@@ -52,35 +87,26 @@ def history(agent, request):
                 "agent": str(action.agent_id),
                 "tool": action.tool,
                 "state": action.state,
-                "arguments": compact(action.arguments, text_limit=1000, items=8)
+                "arguments": compact(arguments, text_limit=1000, items=8)
                 if action.tool != "model"
                 else {"model": action.arguments.get("model")},
-                "result": compact(action.result, text_limit=2000, items=8),
+                "result": compact(
+                    result,
+                    text_limit=2000,
+                    items=8,
+                ),
             }
-            for action in page[: request.limit]
+            for action, arguments, result in page[: request.limit]
         ],
         "next_offset": request.offset + request.limit if len(page) > request.limit else None,
         "detail_tool": "inspect_action",
     }
 
 
-def journal(agent):
-    actions = agent.actions.exclude(tool__in={"model", "history", "inspect_action", "wait"})
-    failures = actions.filter(state__in={"failed", "unknown", "denied"}).order_by("-created_at")
-    return {
-        "retained_actions": actions.count(),
-        "recent_failures": [
-            {
-                "receipt": str(action.pk),
-                "tool": action.tool,
-                "operation": action.arguments.get("operation") or action.arguments.get("name"),
-                "state": action.state,
-                "error": compact(action.result, text_limit=800, items=5),
-            }
-            for action in failures[:8]
-        ],
-        "recall": "Use history to search retained actions by query, tool or state; inspect_action reads exact full receipts. Failed attempts remain evidence even after later success. Working notes are agent reports, not verified facts.",
-    }
+def tokens(text):
+    # Rows and transcripts may hold a tokenizer's control strings ("<|endoftext|>"): counted
+    # here as the text they are, never refused.
+    return len(tiktoken.get_encoding("o200k_base").encode(text, disallowed_special=()))
 
 
 def token_count(history, tools):
@@ -91,35 +117,90 @@ def token_count(history, tools):
         else message
         for message in history
     ]
-    return len(
-        tiktoken.get_encoding("o200k_base").encode(context_graph.canonical([projected, tools]))
-    )
+    return tokens(context_graph.canonical([projected, tools]))
 
 
-def fit(history, tools, *, limit=120000, target=24000):
-    # Fixed tool schemas must not displace the recent execution receipts on every turn.
-    target = min(target + token_count([], tools), limit)
-    if token_count(history, tools) <= target:
+ARCHIVED_ACTIONS = 200
+
+
+def archived(message):
+    if message.get("role") != "user":
+        return None
+    try:
+        value = json.loads(message["content"])
+    except (ValueError, TypeError):
+        return None
+    return value.get("archive") if isinstance(value, dict) else None
+
+
+def ledger(messages):
+    """One line per archived tool call: what ran, how it settled and where its receipt is."""
+    results = {}
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        try:
+            results[message["tool_call_id"]] = json.loads(message["content"])
+        except (ValueError, TypeError):
+            results[message["tool_call_id"]] = {}
+    entries = []
+    for message in messages:
+        for call in message.get("tool_calls", []):
+            result = results.get(call["id"], {})
+            try:
+                arguments = json.loads(call["function"]["arguments"])
+            except (ValueError, TypeError):
+                arguments = {}
+            entry = {
+                "tool": call["function"]["name"],
+                "operation": arguments.get("operation") or arguments.get("name"),
+                "status": result.get("status"),
+                "receipt": result.get("receipt"),
+            }
+            error = result.get("error")
+            if isinstance(error, dict) and error.get("message"):
+                entry["error"] = str(error["message"])[:200]
+            entries.append({key: value for key, value in entry.items() if value is not None})
+    return entries
+
+
+def fit(history, tools, *, limit=120000, target=60000):
+    """Keep the transcript append-only until it reaches ``limit``, then archive its oldest
+    complete turns down to ``target`` in one step.
+
+    The provider caches a request only as an extension of an earlier one, so trimming a
+    little on every turn would forfeit the cache on every turn.
+    """
+    if token_count(history, tools) <= limit:
         return history
-    # Retain the objective and current brief verbatim; prune only complete tool-call turns.
-    turns = [index for index, message in enumerate(history) if message.get("role") == "assistant"]
+    head, body = history[:2], history[2:]
+    previous = {"turns": 0, "omitted_actions": 0, "actions": []}
+    if body and archived(body[0]):
+        previous = archived(body[0])
+        body = body[1:]
+    turns = [index for index, message in enumerate(body) if message.get("role") == "assistant"]
     candidate = history
     for count, boundary in enumerate(turns[1:], 1):
+        actions = previous["actions"] + ledger(body[:boundary])
         candidate = (
-            history[:2]
+            head
             + [
                 {
                     "role": "user",
                     "content": json.dumps(
                         {
-                            "archived_turns": count,
-                            "history_tool": "history",
-                            "instruction": "Earlier turns remain in retained action receipts. Consult the current working brief and search history for previous decisions, implementations or failures before repeating work.",
+                            "archive": {
+                                "turns": previous["turns"] + count,
+                                "omitted_actions": previous["omitted_actions"]
+                                + max(0, len(actions) - ARCHIVED_ACTIONS),
+                                "actions": actions[-ARCHIVED_ACTIONS:],
+                            },
+                            "instruction": "These earlier turns left the transcript. Each receipt stays readable with inspect_action, and history searches all of them. Do not repeat completed work.",
                         }
                     ),
                 }
             ]
-            + history[boundary:]
+            + body[boundary:]
         )
         if token_count(candidate, tools) <= target:
             return candidate

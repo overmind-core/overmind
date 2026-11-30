@@ -6,7 +6,12 @@ from overbae.services import context_graph, research, research_team
 
 
 def pending(assignment):
-    boundary = assignment.events.filter(kind="resumed").order_by("-pk").first()
+    boundary = (
+        assignment.events.filter(kind="resumed")
+        .exclude(payload__has_key="automatic")
+        .order_by("-pk")
+        .first()
+    )
     answered = assignment.events.filter(kind="question_answered").values_list(
         "payload__question", flat=True
     )

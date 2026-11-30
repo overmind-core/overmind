@@ -186,7 +186,7 @@ def _eval_set_readiness(
         name=eval_set.name,
         capability=capability.slug,
         active=capability.active_eval_set_id == eval_set.id,
-        row_count=eval_set.rows.filter(enabled=True).count(),
+        row_count=len(eval_set.matrix_snapshot()),
     )
 
 

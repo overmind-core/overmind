@@ -10,15 +10,22 @@ from pydantic import ValidationError
 from rest_framework.exceptions import ValidationError as ServiceValidationError
 
 from overbae.core.errors import InputValidationError
-from overbae.models import ExperimentExecution, ExperimentNodeExecution, ResearchExperiment
+from overbae.models import (
+    Cell,
+    ExperimentExecution,
+    ExperimentNodeExecution,
+    ProjectMembership,
+    ResearchAssignment,
+    ResearchExperiment,
+)
 from overbae.services import (
     context_graph,
+    execution_mandates,
     experiment_artifacts,
     experiment_checkpoints,
     experiment_execution,
     experiment_interfaces,
     experiment_partitions,
-    experiment_preflight,
     experiment_research,
     experiment_reuse,
     experiment_scopes,
@@ -26,14 +33,18 @@ from overbae.services import (
     experiment_training,
     research,
     research_evidence,
+    research_science,
+    research_telemetry,
 )
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.experiment_catalog import resolved
-from overbae.services.experiment_compiler import compile_document
 from overbae.services.experiment_settings import CONTROL_SETTINGS, compare, matches
+from overbae.services.research_contract import ResearchBudget
 
 FINISHED = {"completed", "skipped", "failed", "cancelled"}
 FAILED = {"failed", "error", "denied", "cancelled", "stopped", "exhausted", "expired", "superseded"}
+# Native outcomes that were ended on request: the stage is cancelled, not failed.
+STOPPED = {"cancelled", "stopped"}
 
 
 class State(TypedDict):
@@ -55,30 +66,135 @@ def start(
     controller=None,
     reuse_run=None,
     rerun_from=None,
+    plan_fingerprint=None,
+    execution_mandate=None,
+    admission=None,
 ):
     # Both the native domain dispatcher and the document service call the executor.
-    from overbae.services import research_experiments, research_tools
+    from overbae.services import experiment_plans, research_tools
 
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
-    version = experiment.revisions.filter(number=revision).first()
-    if version is None:
-        raise InputValidationError("Select a saved experiment revision")
-    try:
-        document, bindings = compile_document(version.document, parameters or {})
-        document = research_experiments.validate_document(experiment.project, document)
-        document = experiment_scopes.pin(
-            experiment.project, document, ((str(experiment.pk), revision),)
+    if (
+        experiment.deleted_at
+        or not user
+        or not ProjectMembership.objects.filter(
+            project_id=experiment.project_id,
+            project__is_active=True,
+            user=user,
+            user__is_active=True,
+        ).exists()
+    ):
+        raise InputValidationError("Experiment authority has been revoked")
+    request_input = {
+        "revision": revision,
+        "parameters": parameters or {},
+        "budget": budget,
+        "instructions": instructions,
+        "reuse_run": str(reuse_run) if reuse_run else None,
+        "rerun_from": sorted(set(rerun_from or [])),
+        "plan": plan_fingerprint,
+        "controller": str(controller.pk) if controller else None,
+        "admission": admission,
+    }
+    supplied_identity = context_graph.fingerprint(request_input)
+    parsed_budget = ResearchBudget.model_validate(budget)
+    budget = parsed_budget.model_dump(mode="json")
+    request_identity = context_graph.fingerprint({**request_input, "budget": budget})
+    omitted_defaults_identity = context_graph.fingerprint(
+        {
+            **request_input,
+            "budget": parsed_budget.model_dump(mode="json", exclude_defaults=True),
+        }
+    )
+    existing = ResearchAssignment.objects.filter(
+        project=experiment.project, request_key=f"flow:{experiment.pk}:{request_key}"
+    ).first()
+    if existing:
+        if not research.authorized(existing):
+            raise InputValidationError("Run authority has been revoked")
+        task = existing.specification.get("task", {})
+        retained = task.get("admission_request")
+        if retained is not None:
+            matches = retained in {request_identity, supplied_identity, omitted_defaults_identity}
+        else:
+            # Historical runs retain their resolved request, without an admission envelope.
+            matches = (
+                task.get("revision") == revision
+                and task.get("parameters", {}) == (parameters or {})
+                and task.get("instructions", "") == instructions
+                and task.get("reuse_run") == (str(reuse_run) if reuse_run else None)
+                and task.get("rerun_from", []) == sorted(set(rerun_from or []))
+                and task.get("controller_action") == (str(controller.pk) if controller else None)
+            )
+        if not matches:
+            raise InputValidationError("This request key belongs to a different flow run")
+        if (
+            execution_mandate is not None
+            and execution_mandates.identity(execution_mandate) != existing.mandate_fingerprint
+        ):
+            raise InputValidationError("This request key has a different execution mandate")
+        return existing
+    reviewed_request = request_identity if plan_fingerprint else None
+    if plan_fingerprint:
+        plan = experiment_plans.resolve(
+            experiment,
+            revision=revision,
+            parameters=parameters,
+            reuse_run=reuse_run,
+            rerun_from=rerun_from,
         )
-        experiment_interfaces.validate(document, executable=True)
-        document = experiment_partitions.pin(experiment.project, document)
-        experiment_preflight.expansion(document)
-    except ValidationError as exc:
-        details = "; ".join(
-            f"{'.'.join(map(str, item['loc']))}: {item['msg']}"
-            for item in exc.errors(include_input=False, include_url=False)[:6]
-        )
-        raise InputValidationError(f"Complete the flow configuration: {details}") from exc
+        if plan["fingerprint"] != plan_fingerprint:
+            raise InputValidationError(
+                "The run plan changed. Review the current revision, inputs and reusable work before starting."
+            )
+    version, document, bindings = experiment_plans.definition(experiment, revision, parameters)
     roots = list(dict.fromkeys(experiment_scopes.data_roots(document)))
+    platform_sources = sorted(set(experiment_scopes.platform_sources(document)))
+    admitted_roots = list(dict.fromkeys([*roots, *(f"cell:{key}" for key in platform_sources)]))
+    mandate = (
+        execution_mandates.normalize(execution_mandate)
+        if execution_mandate
+        else execution_mandates.admission(
+            roots=admitted_roots,
+            sources=execution_mandates.flow_sources(experiment.project, document),
+            experiment=experiment.pk,
+            explicit={"local_platform_data_only": True},
+        )
+    )
+    if controller:
+        mandate = execution_mandates.intersect(
+            controller.agent.assignment.execution_mandate,
+            mandate,
+            parent_assignment=controller.agent.assignment,
+        )
+    required_sources = execution_mandates.flow_sources(experiment.project, document)
+    execution_mandates.intersect(
+        mandate, {**mandate, "sources": required_sources}, project=experiment.project
+    )
+    execution_mandates.require_flow(mandate, document)
+    for identifier in platform_sources:
+        cell = (
+            Cell.objects.select_related("dataset")
+            .filter(pk=identifier, dataset__project=experiment.project, state="ok")
+            .first()
+        )
+        if cell is None:
+            raise InputValidationError("The retained platform source is unavailable")
+        execution_mandates.require_cell(
+            mandate,
+            cell,
+            project=experiment.project,
+            assignment=controller.agent.assignment if controller else None,
+        )
+    scientific_admission = research_science.admit(
+        experiment,
+        controller=controller,
+        admission=admission,
+        revision=revision,
+        execution_fingerprint=context_graph.fingerprint(
+            {"document": document, "parameters": bindings}
+        ),
+    )
     assignment = research.initialize(
         experiment.project,
         user=user,
@@ -90,6 +206,10 @@ def start(
             "parameters": bindings,
             "instructions": instructions,
             "execution": "flow",
+            "admission_request": request_identity,
+            "scientific_admission": scientific_admission,
+            **({"reviewed_request": reviewed_request} if reviewed_request else {}),
+            "platform_sources": platform_sources,
             **(
                 {"reuse_run": str(reuse_run), "rerun_from": sorted(set(rerun_from or []))}
                 if reuse_run
@@ -109,11 +229,11 @@ def start(
         # Deterministic completion does not call a model. Adaptive children reserve
         # their own review budget inside their explicit node allowance.
         budget=budget,
+        execution_mandate=mandate,
     )
     if hasattr(assignment, "execution"):
         return assignment
-    experiment_scopes.validate_static(experiment.project, document)
-    experiment_preflight.validate(experiment.project, document)
+    experiment_plans.validate(experiment, document)
     reused = experiment_reuse.candidates(experiment.project, document, reuse_run, rerun_from or [])
     for root in roots:
         research_tools.source_cell(assignment, root.split(":", 1)[1])
@@ -149,6 +269,7 @@ def retry(assignment, *, request_key):
     # The parent dispatcher starts flows through this engine.
     from overbae.services import experiment_dispatch
 
+    research_science.experiment_for(assignment, lock=True)
     execution = (
         ExperimentExecution.objects.select_for_update()
         .select_related("assignment")
@@ -198,7 +319,12 @@ def retry(assignment, *, request_key):
             "nodes": [node.node for node in failed],
         },
     )
-    assignment.state, assignment.result, assignment.completed_at = "running", {}, None
+    scientific = {
+        key: value
+        for key, value in assignment.result.items()
+        if key in {"selection_locked", "scientific_lock"}
+    }
+    assignment.state, assignment.result, assignment.completed_at = "running", scientific, None
     assignment.save(update_fields=["state", "result", "completed_at"])
     assignment.agents.filter(parent__isnull=True).update(state="idle")
     return assignment
@@ -227,13 +353,6 @@ def inputs_for(scope, node, receipts):
             if node["kind"] == "join" and source.state in {"completed", "skipped"}:
                 continue
             raise InputValidationError("An upstream output is unavailable")
-        if (
-            binding.get("sealed")
-            and node["kind"] != "qualify"
-            and not (node["kind"] == "train" and edge["input"] == "final")
-            and not (node["kind"] == "split" and node["config"].get("_cached_partition"))
-        ):
-            raise InputValidationError("Sealed data can only enter qualification")
         if edge["input"] in resolved(node).many:
             inputs.setdefault(edge["input"], []).append(binding)
         else:
@@ -280,10 +399,42 @@ def retain(node, *, state, outputs=None, error=""):
     if state in FINISHED:
         node.completed_at = timezone.now()
     node.save(update_fields=["state", "outputs", "error", "completed_at"])
+    if state in FINISHED:
+        research_telemetry.node_retained(node)
 
 
 def workspace_busy(execution):
     return execution.nodes.filter(state="waiting", action__tool="workspace").exists()
+
+
+def downstream(document, start):
+    found, pending = set(), [start]
+    while pending:
+        current = pending.pop()
+        for edge in document["edges"]:
+            if edge["source"] == current and edge["target"] not in found:
+                found.add(edge["target"])
+                pending.append(edge["target"])
+    return found
+
+
+def precedes(document, node):
+    """Stages a stage waits for although no edge puts them before it."""
+    after = downstream(document, node["id"]) | {node["id"]}
+    if node["kind"] == "stop_deployment":
+        # Closing a deployment cancels the requests other stages have out on it: everything
+        # downstream of the stage that produced it goes first.
+        producers = {
+            edge["source"]
+            for edge in document["edges"]
+            if edge["target"] == node["id"] and edge["input"] == "deployment"
+        }
+        return set().union(*(downstream(document, producer) for producer in producers)) - after
+    if node["kind"] == "qualify":
+        # Reading sealed data ends selection for the whole investigation, so qualification
+        # is refused while any of its training still runs.
+        return {other["id"] for other in document["nodes"] if other["kind"] == "train"} - after
+    return set()
 
 
 def inspect_scope(scope):
@@ -368,31 +519,55 @@ def inspect_scope(scope):
             if observed["state"] == "completed":
                 retain(receipt, state="completed", outputs=observed["outputs"])
             elif observed["state"] in FAILED:
+                stopped = observed["state"] in STOPPED
+                # Serving returns its deployments as a list, which carries no error of its own.
+                recorded = receipt.action.result
                 retain(
                     receipt,
-                    state="failed",
+                    state="cancelled" if stopped else "failed",
                     error=observed.get("error")
-                    or receipt.action.result.get("error", "The native operation failed"),
+                    or (recorded.get("error") if isinstance(recorded, dict) else None)
+                    or ("Stopped before it finished" if stopped else "The native operation failed"),
                 )
     ready = []
     for node in scope.document["nodes"]:
         receipt = receipts[node["id"]]
         if receipt.state != "pending":
             continue
+        edges = [edge for edge in scope.document["edges"] if edge["target"] == node["id"]]
+        parents = [receipts[edge["source"]] for edge in edges]
+        if any(parent.state in {"failed", "cancelled"} for parent in parents):
+            retain(receipt, state="cancelled", error="Not run: an upstream stage did not complete")
+            continue
+        if node["kind"] == "qualify" and research_science.pending(
+            scope.execution.assignment, receipt
+        ):
+            continue
         if (node.get("operation") or {}).get("tool") == "workspace" and workspace_busy(
             scope.execution
         ):
             continue
-        edges = [edge for edge in scope.document["edges"] if edge["target"] == node["id"]]
-        parents = [receipts[edge["source"]] for edge in edges]
-        if any(parent.state in {"failed", "cancelled"} for parent in parents):
-            retain(receipt, state="cancelled", error="An upstream operation failed")
-        elif all(parent.state in {"completed", "skipped"} for parent in parents):
+        if any(receipts[other].state not in FINISHED for other in precedes(scope.document, node)):
+            continue
+        if all(parent.state in {"completed", "skipped"} for parent in parents):
             available = [
                 bool(receipts[edge["source"]].outputs.get(edge["output"])) for edge in edges
             ]
             if edges and (not any(available) if node["kind"] == "join" else not all(available)):
                 retain(receipt, state="skipped")
+            elif node["kind"] == "publish" and experiment_serving.stopping(
+                scope.execution.assignment,
+                next(
+                    (
+                        receipts[edge["source"]].outputs.get(edge["output"])
+                        for edge in edges
+                        if edge["input"] == "model"
+                    ),
+                    None,
+                ),
+            ):
+                # Its checkpoint's earlier deployment is still ending; this starts after it.
+                continue
             else:
                 ready.append(str(receipt.pk))
     if all(node.state in FINISHED for node in receipts.values()):
@@ -403,6 +578,11 @@ def inspect_scope(scope):
             scope.state = "completed"
         except InputValidationError as exc:
             scope.state, scope.error = "failed", str(exc)
+            scope.outputs = {
+                name: receipts[reference["node"]].outputs[reference["port"]]
+                for name, reference in scope.document.get("outputs", {}).items()
+                if reference["port"] in receipts[reference["node"]].outputs
+            }
         scope.save(update_fields=["outputs", "state", "error"])
     return ready
 
@@ -539,11 +719,25 @@ def execute(state):
                 retain(receipt, state="completed", outputs=builtin(execution, node, receipt.inputs))
             elif node.get("operation"):
                 action = experiment_execution.submit(
-                    principal, execution.revision, node, receipt.inputs, key=f"flow:{receipt.pk}"
+                    principal,
+                    execution.revision,
+                    node,
+                    receipt.inputs,
+                    key=f"flow:{receipt.pk}",
+                    node_receipt=receipt,
                 )
                 receipt.action = action
                 receipt.state = "waiting"
                 receipt.save(update_fields=["action", "state"])
+                execution.assignment.refresh_from_db(fields=["state"])
+                if execution.assignment.state in research.TERMINAL:
+                    # A stop settled while this operation was being submitted: it closed the
+                    # stages it saw, and this one and its work are closed here.
+                    from overbae.services import research_tools  # lazy: its tools start flows
+
+                    research_tools.stop_work(execution.assignment)
+                    settle_stop(execution.assignment)
+                    return {}
             else:
                 outputs = builtin(execution, node, receipt.inputs)
                 retain(receipt, state="completed", outputs=outputs)
@@ -570,22 +764,27 @@ def execute(state):
     return {}
 
 
+@transaction.atomic
 def finish(state):
     execution = ExperimentExecution.objects.select_related("assignment").get(pk=state["execution"])
+    assignment = ResearchAssignment.objects.select_for_update().get(pk=execution.assignment_id)
+    if assignment.state != "running":
+        return {"disposition": "end"}
     scope = execution.scopes.get(parent__isnull=True)
     receipts = latest_nodes(scope)
     failures = [node.node for node in receipts.values() if node.state in {"failed", "cancelled"}]
     outputs = {}
     for name, binding in execution.document.get("outputs", {}).items():
         output = receipts[binding["node"]].outputs.get(binding["port"])
-        if output is None:
+        if output is None and scope.state != "completed":
             failures.append(binding["node"])
-        else:
+        elif output is not None:
             outputs[name] = output
-    assignment = execution.assignment
     assignment.state = "unmet" if failures or scope.state != "completed" else "completed"
     assignment.completed_at = timezone.now()
+    assignment.refresh_from_db(fields=["result"])
     assignment.result = {
+        **assignment.result,
         "execution": "flow",
         "revision": execution.revision.number,
         "outputs": outputs,

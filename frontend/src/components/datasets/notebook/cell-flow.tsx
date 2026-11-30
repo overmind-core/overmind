@@ -79,6 +79,7 @@ const EDGE_TYPES = { cell: CellConnector };
 
 type Props = {
   cells: Cell[];
+  placeholder?: { id: string; title: string; content: ReactNode };
   edges: Edge[];
   storageKey: string;
   showMinimap: boolean;
@@ -90,6 +91,7 @@ type Props = {
 
 function Canvas({
   cells,
+  placeholder,
   edges,
   storageKey,
   showMinimap,
@@ -107,7 +109,7 @@ function Canvas({
   const initialized = useNodesInitialized();
   const measurements = nodes.map((node) => `${node.id}:${node.measured?.height ?? 500}`).join(",");
   const topology = JSON.stringify([
-    cells.map((cell) => cell.id),
+    [...cells.map((cell) => cell.id), placeholder?.id],
     edges.map((edge) => [edge.source, edge.target]),
   ]);
   const positioned = useRef(false);
@@ -134,14 +136,17 @@ function Canvas({
 
   useEffect(() => {
     setNodes((existing) =>
-      cells.map((cell, index) => {
+      [
+        ...cells.map((cell) => ({ content: renderCell(cell), id: cell.id, title: cell.title })),
+        ...(placeholder ? [placeholder] : []),
+      ].map((cell, index) => {
         const previous = existing.find((node) => node.id === cell.id);
         return {
           ...previous,
           ariaLabel: cell.title,
           data: {
             complete: onMotionComplete,
-            content: renderCell(cell),
+            content: cell.content,
             motion: motions.get(cell.id),
             ready: previous?.data.ready ?? false,
           },
@@ -153,7 +158,7 @@ function Canvas({
         };
       })
     );
-  }, [cells, width, renderCell, setNodes, motions, onMotionComplete]);
+  }, [cells, placeholder, width, renderCell, setNodes, motions, onMotionComplete]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: topology and measurements describe layout inputs without refitting for content-only updates.
   useEffect(() => {
@@ -162,7 +167,11 @@ function Canvas({
     let animationFrame = 0;
     const current = getNodes();
     const ids = new Set(current.map((node) => node.id));
-    if (cells.some((cell) => !ids.has(cell.id)) || current.some((node) => !node.measured?.height))
+    if (
+      cells.some((cell) => !ids.has(cell.id)) ||
+      (placeholder && !ids.has(placeholder.id)) ||
+      current.some((node) => !node.measured?.height)
+    )
       return;
     elk
       .layout({

@@ -89,7 +89,7 @@ export function AssistantComposer({
       if (progress.current?.request !== request)
         progress.current = { key: crypto.randomUUID(), request };
       const step = progress.current;
-      if (!step.dataset) {
+      if (!step.dataset && (uploads.length > 0 || datasets.length > 0)) {
         step.dataset = uploads.length
           ? (
               await apiClient.datasets.datasetsCreate({
@@ -104,7 +104,11 @@ export function AssistantComposer({
         invalidateDataset(qc);
       }
       const identifiers = Array.from(
-        new Set([step.dataset, ...datasets.map((dataset) => dataset.id)])
+        new Set(
+          [step.dataset, ...datasets.map((dataset) => dataset.id)].filter(
+            (id): id is string => !!id
+          )
+        )
       );
       const sources = await Promise.all(
         identifiers.map(async (id) => {
@@ -137,21 +141,18 @@ export function AssistantComposer({
   });
 
   const locked = start.isPending;
-  const hasData = ready.length > 0 || datasets.length > 0;
   const tooMany = datasets.length + (ready.length > 0 ? 1 : 0) > MAX_REFERENCES;
   const sendHint = locked
     ? "Starting"
     : uploading
       ? "Uploading"
-      : !hasData
-        ? "No data attached"
-        : tooMany
-          ? `At most ${MAX_REFERENCES} datasets`
-          : !text.trim()
-            ? "No message"
-            : "Send";
+      : tooMany
+        ? `At most ${MAX_REFERENCES} datasets`
+        : !text.trim()
+          ? "No message"
+          : "Send";
   const submit = guard(() => {
-    if (locked || uploading || !hasData || tooMany || !text.trim()) return;
+    if (locked || uploading || tooMany || !text.trim()) return;
     // Called only while this page is mounted: a start that ends later moves nobody.
     start.mutate(serializeMentions(text, references).trim(), { onSuccess: onStarted });
   });
@@ -284,11 +285,10 @@ export function AssistantComposer({
               >
                 <Button
                   aria-label="Send"
-                  className="disabled:text-muted-foreground"
-                  disabled={locked || uploading || !hasData || tooMany || !text.trim()}
+                  disabled={locked || uploading || tooMany || !text.trim()}
                   size="icon-sm"
                   type="submit"
-                  variant="secondary"
+                  variant="send"
                 >
                   {locked || uploading ? <Spinner size="sm" /> : <Icon.send />}
                 </Button>

@@ -64,10 +64,7 @@ export function WorkshopComposer({
       }),
     onSuccess: (task, request) => {
       invalidateDataset(qc, request.dataset);
-      qc.setQueryData(["workshop-agent", projectId, request.dataset], {
-        enabled: true,
-        tasks: [task],
-      });
+      qc.setQueryData(["workshop-agent", projectId, request.dataset], { tasks: [task] });
       onStarted(request.dataset);
     },
   });
@@ -212,11 +209,11 @@ export function WorkshopComposer({
           placeholder: "What would you like to train?",
         }}
       >
-        {failure && <Alert className="mx-3 mb-2 w-auto">{failure}</Alert>}
+        {failure && <Alert className="col-span-full mt-2 w-auto">{failure}</Alert>}
         {submission && failure && (
           <div
             aria-live="polite"
-            className="flex items-center gap-2 px-4 pb-2 text-xs text-muted-foreground"
+            className="col-span-full mt-2 flex items-center gap-2 text-xs text-muted-foreground"
           >
             <span>Request retained</span>
             {start.isError && (
@@ -251,7 +248,7 @@ export function WorkshopComposer({
             </Button>
           </div>
         )}
-        <div className="flex min-w-0 items-center gap-2 px-3 pb-3 pt-1">
+        <div className="contents">
           <input
             accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
             aria-label="Attach dataset files"
@@ -269,6 +266,7 @@ export function WorkshopComposer({
             <TooltipTrigger asChild>
               <Button
                 aria-label="Attach files"
+                className="col-start-1 row-start-1"
                 disabled={locked}
                 onClick={guard(() => fileInput.current?.click())}
                 size="icon-sm"
@@ -282,7 +280,7 @@ export function WorkshopComposer({
           </Tooltip>
           <ul
             aria-label="Attached data"
-            className="workshop-attachments flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
+            className="workshop-attachments col-span-full row-start-2 mt-2 flex min-w-0 items-center gap-1.5 overflow-x-auto empty:hidden"
             ref={attachments}
           >
             {datasets.map((dataset, index) => (
@@ -341,21 +339,20 @@ export function WorkshopComposer({
             <TooltipTrigger asChild>
               <span
                 aria-label="Send"
-                className="inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                className="col-start-3 row-start-1 inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                 role="group"
                 tabIndex={sendDisabled ? 0 : undefined}
               >
                 <ComposerPrimitive.Send asChild>
                   <Button
-                    className="disabled:text-muted-foreground"
+                    aria-label="Send"
                     disabled={sendDisabled}
                     onClick={guard()}
-                    size="sm"
+                    size="icon-sm"
                     type="button"
-                    variant="secondary"
+                    variant="send"
                   >
                     {locked || uploading ? <Spinner size="sm" /> : <Icon.send />}
-                    Send
                   </Button>
                 </ComposerPrimitive.Send>
               </span>

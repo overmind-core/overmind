@@ -1,7 +1,7 @@
 from asgiref.sync import sync_to_async
 
 from overbae.models import Capability
-from overbae.services.datasets import lifecycle, pipeline_bindings, workbench
+from overbae.services.datasets import lifecycle, pipeline_bindings, prepare, workbench
 from overbae.services.mcp.contracts.common import ResourceLinkContract
 from overbae.services.mcp.contracts.workbench import (
     BindingInput,
@@ -10,6 +10,7 @@ from overbae.services.mcp.contracts.workbench import (
     ImportInput,
     InspectInput,
     Output,
+    PrepareInput,
     RunInput,
     SaveBindingInput,
     SaveInput,
@@ -50,6 +51,10 @@ def invoke(name, payload, context):
                 result["run"] = workbench.run_record(run)
         elif name in {"run_dataset_pipeline", "import_dataset_version"}:
             result["run"] = workbench.run_record(workbench.submit(dataset, context.user, **args))
+        elif name == "prepare_dataset":
+            result["run"] = workbench.run_record(
+                prepare.prepare(dataset, context.user, **{**args, "spec": payload.spec})
+            )
         elif name == "update_dataset":
             if args.get("capability"):
                 capability = Capability.objects.filter(
@@ -181,6 +186,12 @@ def register_workbench_tools(catalog):
             "Run pinned revision/source in isolation. Preview bounds input, defers population limits; lineage/preserve_rows apply. Publish appends cells atomically. Semantics unmeasured. Poll after poll_after_seconds; retry same request_key.",
         ),
         (
+            "prepare_dataset",
+            PrepareInput,
+            False,
+            "Decision-training rows from a transform spec, no package: target + option per stored value; inputs/group_keys as scalar SQL over quoted source columns; other columns excluded with a reason. Misfit refused before running. Labels checked against source. Held-out ancestors allow only identical previously verified preparation; row-derived checks and errors stay private. Otherwise checks are in result.steps[-1].preparation. Poll job; retry same request_key.",
+        ),
+        (
             "validate_dataset_pipeline",
             ValidateInput,
             True,
@@ -246,6 +257,7 @@ def register_workbench_tools(catalog):
                 if name
                 in {
                     "run_dataset_pipeline",
+                    "prepare_dataset",
                     "import_dataset_version",
                     "run_dataset_pipeline_binding",
                 }
@@ -254,6 +266,7 @@ def register_workbench_tools(catalog):
                 if name
                 in {
                     "run_dataset_pipeline",
+                    "prepare_dataset",
                     "import_dataset_version",
                     "run_dataset_pipeline_binding",
                 }

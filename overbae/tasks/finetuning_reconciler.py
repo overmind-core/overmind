@@ -6,7 +6,12 @@ import logging
 from celery import shared_task
 from django.utils import timezone
 
-from overbae.services import operational_progress, training_submission, training_transfer
+from overbae.services import (
+    operational_progress,
+    training_provider,
+    training_submission,
+    training_transfer,
+)
 from overbae.tasks.utils.task_lock import with_task_lock
 
 logger = logging.getLogger(__name__)
@@ -17,11 +22,52 @@ _ACTIVE_STATUSES = {"queued", "preparing", "running", "submission_unknown"}
 _RUN_TASK = "overbae.tasks.finetuning.run_finetuning"
 
 
+def reconcile_job(job, *, active_task_ids=None, inventory_known=None):
+    from overbae.tasks.finetuning import observe_finetuning_job
+
+    if inventory_known is None:
+        inventory_known = active_task_ids is not None
+    training_transfer.observe(job)
+    job.refresh_from_db()
+    if job.status not in _ACTIVE_STATUSES:
+        return "settled"
+    if active_task_ids is not None and job.celery_task_id in active_task_ids:
+        return "driving"
+    stale = (timezone.now() - job.updated_at).total_seconds() >= 120
+    restaged = False
+    if job.status in {"preparing", "submission_unknown"} and inventory_known and stale:
+        restaged = training_submission.restage(job)
+    if job.status == "submission_unknown":
+        training_submission.recover(job)
+        job.refresh_from_db()
+    elif job.status == "preparing" and not job.remote_job_id and job.provider_submission:
+        if not inventory_known or not stale:
+            return "waiting"
+        training_submission.unknown(job, RuntimeError("Submission task disappeared"))
+        job.refresh_from_db()
+        training_submission.recover(job)
+        job.refresh_from_db()
+    if job.status == "submission_unknown":
+        return "submission_unknown"
+    if job.remote_job_id and job.status in {"running", "preparing", "queued"}:
+        observe_finetuning_job(job)
+        return "observed"
+    if not restaged and not stale:
+        return "waiting"
+    if job.status == "preparing" and not inventory_known:
+        return "waiting"
+    return "dispatch"
+
+
 def _reconcile() -> dict:
     from overbae.celery import get_celery_app
     from overbae.models.finetuning import FinetuningJob
-    from overbae.tasks.finetuning import observe_finetuning_job
+    from overbae.tasks.finetuning import settle_training_publication
 
+    for execution_id in (
+        training_provider.pending_publications().values_list("pk", flat=True).iterator()
+    ):
+        settle_training_publication.delay(str(execution_id))
     operational_progress.reconcile_training_terminals()
     celery_app = get_celery_app()
     inspect = celery_app.control.inspect(timeout=2)
@@ -51,59 +97,25 @@ def _reconcile() -> dict:
     kicked = 0
     observed = 0
     for job in orphaned_jobs:
-        training_transfer.observe(job)
-        job.refresh_from_db()
-        if job.status not in _ACTIVE_STATUSES:
+        try:
+            outcome = reconcile_job(
+                job, active_task_ids=running_task_ids, inventory_known=inventory_known
+            )
+        except Exception:
+            logger.exception("Training reconciliation failed for %s", job.pk)
             continue
-        if job.celery_task_id and job.celery_task_id in running_task_ids:
-            continue
-        restaged = False
-        if (
-            job.status in {"preparing", "submission_unknown"}
-            and inventory_known
-            and (timezone.now() - job.updated_at).total_seconds() >= 120
-        ):
-            restaged = training_submission.restage(job)
-        if job.status == "submission_unknown":
-            from overbae.services.training_submission import recover
-
-            try:
-                recover(job)
-            except Exception:
-                logger.exception("Provider submission reconciliation unavailable for %s", job.id)
-            continue
-        if job.remote_job_id and job.status in {"running", "preparing", "queued"}:
-            try:
-                observe_finetuning_job(job)
-            except Exception:
-                logger.exception("Provider observation failed for %s", job.id)
-            else:
-                observed += 1
-            continue
-        if not restaged and (timezone.now() - job.updated_at).total_seconds() < 120:
-            continue
-        if job.status == "preparing" and not job.remote_job_id:
-            if not inventory_known or (timezone.now() - job.updated_at).total_seconds() < 120:
-                continue
-            if job.provider_submission:
-                training_submission.unknown(job, RuntimeError("Submission task disappeared"))
-                job.refresh_from_db()
-                try:
-                    training_submission.recover(job)
-                except Exception:
-                    logger.exception("Lost submission could not yet be reconciled for %s", job.id)
-                continue
-        task_name = _RUN_TASK
-        logger.info(
-            "Reconciler: re-enqueuing %s for orphaned job %s (status=%s)",
-            task_name,
-            job.id,
-            job.status,
-        )
-        result = celery_app.send_task(task_name, kwargs={"job_id": str(job.id)})
-        job.celery_task_id = result.id
-        job.save(update_fields=["celery_task_id"])
-        kicked += 1
+        if outcome == "dispatch":
+            logger.info(
+                "Reconciler: re-enqueuing %s for orphaned job %s (status=%s)",
+                _RUN_TASK,
+                job.pk,
+                job.status,
+            )
+            result = celery_app.send_task(_RUN_TASK, kwargs={"job_id": str(job.pk)})
+            job.celery_task_id = result.id
+            job.save(update_fields=["celery_task_id"])
+            kicked += 1
+        observed += outcome == "observed"
 
     return {"orphaned_found": len(orphaned_jobs), "kicked": kicked, "observed": observed}
 

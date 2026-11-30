@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // covers: console-logic
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -27,13 +27,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function Chat({ activity, active = false }: { activity: string; active?: boolean }) {
+function Chat({
+  activity,
+  active = false,
+  completions,
+}: {
+  activity: string;
+  active?: boolean;
+  completions?: string[];
+}) {
   const runtime = useWorkshopRuntime([], { isRunning: active, onNew: async () => {} });
   return (
     <TooltipProvider>
       <WorkspaceChat
         active={active}
         collapsedActivity={activity}
+        completions={completions}
         controlling={false}
         conversation={<p>Conversation history</p>}
         queueing={false}
@@ -67,4 +76,16 @@ it("keeps the activity bar compact while typing and retains its draft across exp
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Explain the results");
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
   expect(screen.getByRole("textbox").getAttribute("placeholder")).toBe("Complete");
+});
+
+it("offers a contextual next step and accepts it with Tab without sending", async () => {
+  render(<Chat activity="Complete" completions={["Check the survival split for leakage."]} />);
+  const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.focus(field);
+  field.focus();
+  fireEvent.select(field);
+  await waitFor(() => expect(screen.getByText("Tab")).toBeTruthy());
+  expect(field.value).toBe("");
+  fireEvent.keyDown(field, { key: "Tab" });
+  expect(field.value).toBe("Check the survival split for leakage.");
 });

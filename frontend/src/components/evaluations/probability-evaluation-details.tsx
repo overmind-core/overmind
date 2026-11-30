@@ -1,5 +1,6 @@
 import { UsedVersionChip } from "@/components/datasets/badges";
 import { EntityRef } from "@/components/entity-ref";
+import { NativeEvaluationActions } from "@/components/evaluations/native-evaluation-actions";
 import { HeaderStat } from "@/components/finetuning/finetuning-chrome";
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { WorkflowState } from "@/components/model-workflows/common";
@@ -8,6 +9,7 @@ import { Card } from "@/components/ui/card";
 import { CountChip } from "@/components/ui/count-chip";
 import { DateTime } from "@/components/ui/datetime";
 import { StatusBadge } from "@/lib/job-status";
+import { evaluationCancelling } from "@/lib/native-evaluation";
 import type { NativeEvaluation, NativeEvaluationSuite } from "@/openapi";
 
 type Participant = { key: string; name: string; model?: string };
@@ -115,7 +117,8 @@ export function ProbabilityEvaluationDetails({ plan }: { plan: NativeEvaluation 
         <HeaderStat label="Graded against">Dataset references</HeaderStat>
       </div>
       <div className="flex flex-wrap items-center gap-2.5 border-t border-border/70 px-4 py-3">
-        {plan.results?.completion?.status === "completed_with_issues" ? (
+        {evaluationCancelling(plan) ? null : plan.results?.completion?.status ===
+          "completed_with_issues" ? (
           <Badge variant="warning">Completed with issues</Badge>
         ) : ["draft", "prepared", "waiting_for_checkpoint", "submission_unknown"].includes(
             plan.state
@@ -124,6 +127,9 @@ export function ProbabilityEvaluationDetails({ plan }: { plan: NativeEvaluation 
         ) : (
           <StatusBadge fallback="queued" status={plan.state} />
         )}
+        <div className="ml-auto">
+          <NativeEvaluationActions plan={plan} />
+        </div>
       </div>
     </Card>
   );

@@ -81,7 +81,10 @@ def command(operation, arguments, policy):
 
 def apply_configuration(configuration, operation, arguments):
     key = {"set_learning_rate": "learning_rate", "set_clip_norm": "max_grad_norm"}.get(operation)
-    return {**configuration, **({key: arguments["value"]} if key else {})}
+    updated = {**configuration, **({key: arguments["value"]} if key else {})}
+    if operation == "set_learning_rate" and "head_learning_rate" in configuration:
+        updated["head_learning_rate"] = arguments["value"]
+    return updated
 
 
 def artifact_manifest(value):

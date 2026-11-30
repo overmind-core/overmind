@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import type { ChatStatus, UIMessage } from "ai";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon as AppIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -15,7 +16,7 @@ const AlertCircleIcon = AppIcon.warning;
 const ArrowDown01Icon = AppIcon.chevronDown;
 const Tick02Icon = AppIcon.success;
 
-export type ThinkingStatus = "working" | "done" | "error";
+export type ThinkingStatus = "working" | "done" | "settled" | "error";
 export type ThinkingStepStatus = "pending" | "active" | "done" | "error";
 export type ThinkingStateVariant = "panel" | "inline";
 
@@ -31,6 +32,10 @@ export interface ThinkingStep {
   label: string;
   status?: ThinkingStepStatus;
   detail?: string;
+  icon?: ReactNode;
+  content?: ReactNode;
+  collapsible?: boolean;
+  stateLabel?: string;
   sources?: readonly ThinkingSource[];
 }
 
@@ -323,7 +328,7 @@ const resolveLabel = ({
   if (status === "error") {
     return label ?? "Stopped";
   }
-  if (status === "done") {
+  if (status === "done" || status === "settled") {
     if (label) {
       return label;
     }
@@ -335,6 +340,17 @@ const resolveLabel = ({
 
 const DashedRing = ({ spinning }: { spinning: boolean }) =>
   spinning ? <Spinner size="sm" /> : <AppIcon.circle className="size-3.5" />;
+
+const ThinkingEye = ({ blinking }: { blinking: boolean }) => (
+  <img
+    alt=""
+    className="thinking-eye size-4 object-contain"
+    data-slot="thinking-state-eye"
+    height={16}
+    src={blinking ? "/thinking-eye.gif?brand=2026-01" : "/favicon.png"}
+    width={16}
+  />
+);
 
 const GLYPH_TONE: Record<ThinkingStepStatus, string> = {
   active: "text-card-foreground",
@@ -381,31 +397,6 @@ const StatusGlyph = ({ status, className }: { status: ThinkingStepStatus; classN
   );
 };
 
-const Shimmer = ({ children }: { children: string }) => {
-  const reduce = useReducedMotion();
-  if (reduce) {
-    return <span>{children}</span>;
-  }
-  return (
-    <motion.span
-      animate={{ backgroundPosition: "-50% center" }}
-      className="bg-size-[200%_100%] bg-clip-text text-transparent"
-      initial={{ backgroundPosition: "150% center" }}
-      style={{
-        backgroundImage:
-          "linear-gradient(90deg, var(--muted-foreground) 35%, var(--card-foreground) 50%, var(--muted-foreground) 65%)",
-      }}
-      transition={{
-        duration: 1.8,
-        ease: "linear",
-        repeat: Number.POSITIVE_INFINITY,
-      }}
-    >
-      {children}
-    </motion.span>
-  );
-};
-
 const RollingLabel = ({
   className,
   label,
@@ -424,13 +415,13 @@ const RollingLabel = ({
       <AnimatePresence initial={false} mode="popLayout">
         <motion.span
           animate={{ filter: "blur(0px)", opacity: 1, y: 0 }}
-          className="block min-w-0 truncate"
+          className={cn("block min-w-0 truncate", shimmer && "status-shimmer")}
           exit={{ filter: "blur(3px)", opacity: 0, y: "-0.5em" }}
           initial={{ filter: "blur(3px)", opacity: 0, y: "0.5em" }}
           key={label}
           transition={{ duration: reduce ? 0 : 0.28, ease: EASE }}
         >
-          {shimmer ? <Shimmer>{label}</Shimmer> : label}
+          {label}
         </motion.span>
       </AnimatePresence>
     </span>
@@ -587,12 +578,14 @@ const STEP_LABEL_TONE: Record<ThinkingStepStatus, string> = {
 const ThinkingStepRow = ({
   classNames,
   favicons,
+  isFirst,
   isLast,
   maxSources,
   step,
 }: {
   classNames?: ThinkingStateClassNames;
   favicons: boolean;
+  isFirst: boolean;
   isLast: boolean;
   maxSources: number;
   step: ThinkingStep;
@@ -600,6 +593,15 @@ const ThinkingStepRow = ({
   const reduce = useReducedMotion();
   const status = stepStatus(step);
   const sources = step.sources ?? [];
+  const title = (
+    <>
+      <span className={cn("min-w-0 flex-1", status === "active" && "status-shimmer")}>
+        {step.label}
+      </span>
+      {step.stateLabel && <span className="shrink-0 text-muted-foreground">{step.stateLabel}</span>}
+    </>
+  );
+  const row = cn("flex min-h-6 items-center gap-2 text-xs leading-5", STEP_LABEL_TONE[status]);
   return (
     <motion.li
       animate={{
@@ -620,20 +622,50 @@ const ThinkingStepRow = ({
       }}
       transition={{ duration: reduce ? 0 : 0.3, ease: EASE }}
     >
-      <div className={cn("flex min-w-0 gap-2", isLast ? "pb-0" : "pb-2.5", classNames?.step)}>
-        <span className="relative flex w-6 flex-none justify-center pt-[3px]">
-          <StatusGlyph status={status} />
-          {isLast ? null : (
-            <span
-              aria-hidden="true"
-              className="absolute top-5 -bottom-2 left-1/2 w-px -translate-x-1/2 rounded-sm bg-foreground/12"
-            />
+      <div className={cn("flex min-w-0 gap-2", classNames?.step)}>
+        <span className="flex w-6 flex-none flex-col items-center">
+          <span
+            aria-hidden
+            className={cn("h-[3px] w-px shrink-0 bg-foreground/12", isFirst && "invisible")}
+          />
+          {step.icon ? (
+            <span className="relative flex size-5 items-center justify-center rounded-sm bg-wash-raised text-muted-foreground">
+              {step.icon}
+              {(status === "active" || status === "error") && (
+                <StatusGlyph
+                  className="absolute -right-1 -bottom-1 rounded-xs bg-card"
+                  status={status}
+                />
+              )}
+            </span>
+          ) : (
+            <StatusGlyph status={status} />
           )}
+          {isLast ? null : <span aria-hidden="true" className="w-px flex-1 bg-foreground/12" />}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <div className={cn("text-xs leading-5 text-pretty", STEP_LABEL_TONE[status])}>
-            {step.label}
-          </div>
+        <div className={cn("flex min-w-0 flex-1 flex-col gap-1.5", !isLast && "pb-2.5")}>
+          {step.content && step.collapsible ? (
+            <Collapsible defaultOpen={status === "active" || status === "error"}>
+              <CollapsibleTrigger
+                className={cn(
+                  row,
+                  "group w-full rounded-sm text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                )}
+              >
+                {title}
+                <AppIcon.chevronDown
+                  aria-hidden
+                  className="size-3 shrink-0 -rotate-90 text-muted-foreground transition-transform group-data-[state=open]:rotate-0 motion-reduce:transition-none"
+                />
+              </CollapsibleTrigger>
+              <CollapsibleContent className="pt-1.5">{step.content}</CollapsibleContent>
+            </Collapsible>
+          ) : (
+            <>
+              <div className={row}>{title}</div>
+              {step.content}
+            </>
+          )}
           {step.detail ? (
             <p
               className={cn(
@@ -656,13 +688,6 @@ const ThinkingStepRow = ({
       </div>
     </motion.li>
   );
-};
-
-const overallGlyph = (status: ThinkingStatus): ThinkingStepStatus => {
-  if (status === "working") {
-    return "active";
-  }
-  return status;
 };
 
 const Timer = ({
@@ -757,7 +782,7 @@ export const ThinkingState = ({
     status,
   });
   const text = resolveLabel({ elapsed, label, status, steps });
-  const glyph = overallGlyph(status);
+  const blinking = working && !reduce;
 
   if (variant === "inline") {
     return (
@@ -774,7 +799,7 @@ export const ThinkingState = ({
         data-variant="inline"
         style={style}
       >
-        <StatusGlyph status={glyph} />
+        <ThinkingEye blinking={blinking} />
         <output aria-live="polite" className={cn("flex min-w-0 font-medium", classNames?.label)}>
           <RollingLabel label={text} shimmer={working} />
         </output>
@@ -804,6 +829,7 @@ export const ThinkingState = ({
     >
       <button
         aria-expanded={hasSteps ? isOpen : undefined}
+        aria-label={text}
         className={cn(
           "relative flex h-6 w-full min-w-0 items-center gap-2 rounded-md border-0 bg-transparent p-0 text-left after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none ",
           hasSteps ? "cursor-pointer" : "cursor-default",
@@ -815,7 +841,7 @@ export const ThinkingState = ({
         type="button"
       >
         <span className="inline-flex size-6 flex-none items-center justify-center rounded-md bg-muted ">
-          <StatusGlyph status={glyph} />
+          <ThinkingEye blinking={blinking} />
         </span>
         <output
           aria-live="polite"
@@ -856,6 +882,7 @@ export const ThinkingState = ({
                 <ThinkingStepRow
                   classNames={classNames}
                   favicons={favicons}
+                  isFirst={index === 0}
                   isLast={index === steps.length - 1}
                   key={step.id}
                   maxSources={maxSources}

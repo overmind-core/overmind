@@ -149,7 +149,7 @@ def pipeline_download(
         response = client.get(base + "download/", timeout=60, allow_redirects=False, stream=True)
         if 300 <= response.status_code < 400:
             raise TransferError("The package endpoint redirected; no credentials were forwarded.")
-        _raise_for_status(response)
+        _raise_export_for_status(response, key)
         data = bytearray()
         for chunk in response.iter_content(65536):
             data.extend(chunk)
@@ -209,22 +209,6 @@ def _response_detail(response: requests.Response) -> str:
     return text[:400] or "request failed"
 
 
-def _raise_for_status(response: requests.Response) -> None:
-    if not response.ok:
-        raise DatasetUploadError(f"HTTP {response.status_code}: {_response_detail(response)}")
-
-
-def _json(response: requests.Response, operation: str) -> dict[str, Any]:
-    _raise_for_status(response)
-    try:
-        payload = response.json()
-    except (TypeError, ValueError) as exc:
-        raise DatasetUploadError(f"{operation} returned invalid JSON.") from exc
-    if not isinstance(payload, dict):
-        raise DatasetUploadError(f"{operation} returned invalid JSON.")
-    return payload
-
-
 def _required_int(payload: dict[str, Any], key: str, operation: str) -> int:
     value = payload.get(key)
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -282,11 +266,9 @@ def wait_until_ready(
     deadline = time.monotonic() + timeout
     try:
         while True:
-            try:
-                response = client.get(f"{api_url.rstrip('/')}/api/datasets/{dataset_id}/", timeout=30)
-            except requests.RequestException as exc:
-                raise DatasetUploadError(f"read dataset failed: {exc}") from exc
-            dataset = _json(response, "read dataset")
+            dataset = request_json(
+                client, "GET", f"{api_url.rstrip('/')}/api/datasets/{dataset_id}/", stage="read_dataset"
+            )
             state = str(dataset.get("state") or "")
             if state == "error":
                 raise DatasetUploadError(str(dataset.get("error") or "The dataset failed."))

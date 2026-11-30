@@ -20,7 +20,14 @@ export interface StatusMeta {
  * Glyph and wording only — colour comes from `domainStatus`, which every other
  * status surface reads too.
  */
+const RUNNING = {
+  icon: <Spinner className="text-current" size="sm" />,
+  label: "Running",
+  spinning: true,
+};
+
 const STATUS_FACE: Record<string, { icon: React.ReactNode; label: string; spinning?: boolean }> = {
+  accepted: RUNNING,
   awaiting_launch: { icon: <Icon.job className="size-3.5" />, label: "Awaiting launch" },
   awaiting_output: { icon: <Icon.job className="size-3.5" />, label: "Awaiting output" },
   blocked: { icon: <Icon.warning className="size-3.5" />, label: "Blocked" },
@@ -53,14 +60,15 @@ const STATUS_FACE: Record<string, { icon: React.ReactNode; label: string; spinni
   },
   queued: { icon: <Icon.job className="size-3.5" />, label: "Queued" },
   recorded: { icon: <Icon.job className="size-3.5" />, label: "Recorded" },
-  running: {
-    icon: <Spinner className="text-current" size="sm" />,
-    label: "Running",
-    spinning: true,
-  },
+  running: RUNNING,
   skipped: { icon: <Icon.warning className="size-3.5" />, label: "Skipped" },
   stale: { icon: <Icon.warning className="size-3.5" />, label: "Previous revision" },
   stopping: { icon: <Icon.stop className="size-3.5" />, label: "Stopping" },
+  submission_unknown: {
+    icon: <Spinner className="text-current" size="sm" />,
+    label: "Reconciling submission",
+    spinning: true,
+  },
   succeeded: { icon: <Icon.success className="size-3.5" />, label: "Succeeded" },
   superseded: { icon: <Icon.history className="size-3.5" />, label: "Superseded" },
   unknown: { icon: <Icon.warning className="size-3.5" />, label: "Awaiting confirmation" },
@@ -71,6 +79,7 @@ const STATUS_FACE: Record<string, { icon: React.ReactNode; label: string; spinni
     label: "Validating",
     spinning: true,
   },
+  waiting: RUNNING,
 };
 
 export function resolveStatus(status: string | null | undefined, fallback: string): StatusMeta {

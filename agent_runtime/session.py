@@ -18,8 +18,6 @@ from uuid import UUID, uuid4
 
 from jupyter_client import KernelManager
 
-from agent_runtime.mailbox import save
-
 MAX_OUTPUT = 16 * 1024 * 1024
 KERNEL_UID = 10001
 CONTEXT_FILES = (
@@ -39,6 +37,20 @@ CONTEXT_FILES = (
     "taxonomy.json",
     "research.json",
 )
+
+
+def save(path, value):
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w") as stream:
+        json.dump(value, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def seal(root):
@@ -246,31 +258,47 @@ class Session:
 
     def execute(self, record):
         path = self.record(record["execution"])
+        interruption = path.with_suffix(".interrupt")
+        reply = None
         try:
-            record.update(state="running", started_at=time.time())
-            save(path, record)
-            message = self.client.execute(record["code"], allow_stdin=False, stop_on_error=True)
-            record["message_id"] = message
-            save(path, record)
+            with self.lock:
+                if interruption.exists():
+                    raise RuntimeError("interrupted_before_dispatch")
+                record.update(state="running", started_at=time.time())
+                save(path, record)
+                message = self.client.execute(record["code"], allow_stdin=False, stop_on_error=True)
+                record["message_id"] = message
+                save(path, record)
             deadline = time.monotonic() + record["timeout"]
+            interrupt_deadline = None
+            manual_deadline = None
             interrupted = False
+            timed_out = False
+            executing = False
             size = 0
             idle = False
-            reply = None
             with path.with_suffix(".jsonl").open("a") as output:
                 while not (idle and reply is not None):
                     if not self.manager.is_alive():
                         raise RuntimeError("kernel_lost")
-                    if time.monotonic() > deadline:
-                        if interrupted:
-                            raise RuntimeError("interrupt_not_acknowledged")
-                        self.manager.interrupt_kernel()
-                        interrupted = True
-                        deadline = time.monotonic() + 10
+                    if manual_deadline is None and interruption.exists():
+                        manual_deadline = json.loads(interruption.read_text())["deadline"]
+                        interrupt_deadline = (
+                            manual_deadline
+                            if interrupt_deadline is None
+                            else min(interrupt_deadline, manual_deadline)
+                        )
+                    if not timed_out and time.monotonic() > deadline:
+                        timed_out = True
+                        interrupt_deadline = min(
+                            interrupt_deadline or float("inf"), time.monotonic() + 10
+                        )
                     try:
                         event = self.client.get_iopub_msg(timeout=0.1)
                         if event.get("parent_header", {}).get("msg_id") == message:
                             kind, content = event["msg_type"], event["content"]
+                            if kind == "execute_input":
+                                executing = True
                             if kind == "status" and content["execution_state"] == "idle":
                                 idle = True
                             if kind in {
@@ -298,15 +326,26 @@ class Session:
                             reply = event["content"]
                     except Empty:
                         pass
+                    if idle and reply is not None:
+                        break
+                    if interrupt_deadline is not None:
+                        if time.monotonic() >= interrupt_deadline:
+                            raise RuntimeError("interrupt_not_acknowledged")
+                        # execute_input belongs to this request; busy precedes signal readiness.
+                        if executing and not idle and reply is None and not interrupted:
+                            self.manager.interrupt_kernel()
+                            interrupted = True
             record.update(
                 state="completed",
                 exit_code=0 if reply["status"] == "ok" else 1,
                 error=reply.get("ename"),
-                timed_out=interrupted,
+                timed_out=timed_out,
             )
         except Exception as exc:
             self.fenced = True
             record.update(state="unknown", reason=str(exc))
+            if reply is not None:
+                record["reply"] = reply
             if self.manager and self.manager.is_alive():
                 self.manager.interrupt_kernel()
         finally:
@@ -316,9 +355,12 @@ class Session:
                 self.active = None
 
     def interrupt(self, execution):
+        execution = str(UUID(execution))
         with self.lock:
-            if self.active == str(UUID(execution)):
-                self.manager.interrupt_kernel()
+            if self.active == execution:
+                path = self.record(execution).with_suffix(".interrupt")
+                if not path.exists():
+                    save(path, {"requested_at": time.time(), "deadline": time.monotonic() + 10})
             return self.status(execution)
 
     def reset(self):

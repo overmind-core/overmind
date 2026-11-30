@@ -125,13 +125,15 @@ class EvalSetContract(MCPModel):
     capability: str | None
     active: bool
     row_count: int = Field(ge=0)
+    criteria: list[dict] | None = None
 
 
 class CreateEvalSetInput(MCPModel):
+    criteria: list[dict] | None = Field(default=None, max_length=200)
     name: str = Field(min_length=1, max_length=255)
     capability: str | None = Field(default=None, min_length=1, max_length=255)
     rows: list[str] = Field(
-        min_length=1, max_length=200, description="Eval matrix row ids or names."
+        default_factory=list, max_length=200, description="Eval matrix row ids or names."
     )
     activate: bool = Field(default=False, description="Make it the capability's active set.")
 

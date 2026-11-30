@@ -4,7 +4,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import modal
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 from pydantic import ValidationError as ContractError
 
@@ -16,10 +16,15 @@ from overbae.modal.model_registry import get_model_config_any_backend
 from overbae.modal.training_type import training_context_length
 from overbae.models import (
     Cell,
+    FinetuningJob,
     Project,
+    ProjectMembership,
     ResearchAction,
+    ResearchAssignment,
     TrainingCampaign,
     TrainingControl,
+    TrainingExecution,
+    TrainingPreparation,
     TrainingProgram,
     TrainingTrial,
 )
@@ -28,20 +33,213 @@ from overbae.services import (
     generation_evaluation,
     native_evaluation,
     training_cancellation,
+    training_monitoring,
+    training_preparation,
     training_provider,
     training_release,
+    training_sources,
 )
 from overbae.services.compute_costs import training_cost
 from overbae.services.datasets import use
+from overbae.services.evaluation_contract import InferenceSettings
 from overbae.services.finetuning_policy import validate_requested_context_length
 from overbae.services.training_campaign_contract import (
     CampaignRequest,
+    CampaignSupervision,
     TrainingRecipe,
     TrialProposal,
 )
 from overbae.services.training_contract import dataset_objective
 
 TERMINAL_JOBS = {"succeeded", "failed", "cancelled"}
+# Deployment holds a succeeded job in "deploying" until the model serves.
+TRAINED = {"succeeded", "deploying"}
+
+
+def qualification_protocol(campaign, retained=None):
+    job = campaign.selected_trial.job
+    generation = (
+        (
+            campaign.specification.get("qualification")
+            or job.hyperparameters.get("monitoring", {}).get("generation")
+        )
+        if dataset_objective(job.cell) not in DECISION_OBJECTIVES
+        else None
+    )
+    if retained:
+        if retained.get("generation") != generation:
+            raise InputValidationError(
+                "Qualification generation settings differ from the frozen protocol"
+            )
+        return {"generation": None, **retained}
+    return {
+        "generation": generation,
+        "baseline": "base",
+        "inference": InferenceSettings().model_dump(mode="json"),
+        "bootstrap_samples": 1000,
+        "seed": 73491,
+        "runtime": native_evaluation.runtime(),
+    }
+
+
+def supervision(campaign):
+    return CampaignSupervision.model_validate(
+        campaign.specification.get("supervision", {})
+    ).model_dump()
+
+
+def validate_principal(campaign):
+    if not ProjectMembership.objects.filter(
+        project_id=campaign.project_id,
+        project__is_active=True,
+        user_id=campaign.created_by_id,
+        user__is_active=True,
+    ).exists():
+        raise InputValidationError("Campaign execution authority was revoked")
+
+
+def require_readable_inputs(campaign):
+    if campaign.research_assignment_id:
+        # Research's dispatcher imports campaign admission.
+        from overbae.services.research_tools import sources_permitted
+
+        cells = {
+            campaign.specification["inputs"][role]["cell"] for role in ("train", "development")
+        }
+        if not sources_permitted(campaign.research_assignment, cells):
+            raise training_sources.InputAccessChangedError()
+    training_sources.require_readable_inputs(
+        campaign.project,
+        [campaign.specification["inputs"][role]["cell"] for role in ("train", "development")],
+    )
+
+
+@transaction.atomic
+def record_input_access_change(campaign, error):
+    current = TrainingCampaign.objects.select_for_update().get(pk=campaign.pk)
+    current.result = {
+        **current.result,
+        "stopped_reason": error.reason,
+        "error": str(error),
+    }
+    current.save(update_fields=["result"])
+
+
+def validate_mutation(campaign, *, family="train"):
+    validate_authority(campaign, family=family, continuation=False)
+    require_readable_inputs(campaign)
+
+
+def validate_continuation(campaign, *, family="train"):
+    validate_authority(campaign, family=family, continuation=True)
+    if family != "read":
+        require_readable_inputs(campaign)
+
+
+def validate_authority(campaign, *, family, continuation):
+    if campaign.state != "running" or campaign.deadline <= timezone.now():
+        raise InputValidationError("This campaign no longer admits scientific actions")
+    validate_principal(campaign)
+    if campaign.research_assignment_id:
+        from overbae.services import (
+            execution_mandates,
+        )  # Research contracts import campaign contracts.
+
+        authorize = (
+            execution_mandates.require_continuation if continuation else execution_mandates.require
+        )
+        authorize(campaign.research_assignment, family)
+
+
+def reconcilable(campaigns=None):
+    campaigns = TrainingCampaign.objects.all() if campaigns is None else campaigns
+    return campaigns.filter(
+        models.Q(state__in=["running", "selected", "evaluating", "stopping"])
+        | models.Q(decisions__state="running", decisions__lease_expires_at__lte=timezone.now())
+    ).distinct()
+
+
+@transaction.atomic
+def retire_expired_decisions(campaign):
+    campaign = TrainingCampaign.objects.select_for_update().get(pk=campaign.pk)
+    now = timezone.now()
+    for decision in campaign.decisions.select_for_update().filter(
+        state="running", lease_expires_at__lte=now
+    ):
+        decision.state = "failed"
+        decision.error = "Planner lease expired; usage remains reserved"
+        decision.result = {**decision.result, "reason": "lease_expired"}
+        decision.completed_at = now
+        decision.save(update_fields=["state", "error", "result", "completed_at"])
+
+
+def unsettled(campaign, *, decision=None):
+    active = campaign.decisions.filter(state="running", lease_expires_at__gt=timezone.now())
+    if decision:
+        active = active.exclude(pk=decision.pk)
+    return (
+        pending_preparations(TrainingCampaign.objects.filter(pk=campaign.pk)).exists()
+        or pending_publications(TrainingCampaign.objects.filter(pk=campaign.pk)).exists()
+        or active.exists()
+        or campaign.decisions.filter(state="executing").exists()
+        or campaign.trials.exclude(job__status__in=TERMINAL_JOBS).exists()
+        or pending_controls(TrainingCampaign.objects.filter(pk=campaign.pk)).exists()
+    )
+
+
+def pending_controls(campaigns):
+    return TrainingControl.objects.filter(execution__job__trial__campaign__in=campaigns).filter(
+        (
+            models.Q(state="requested")
+            & ~models.Q(
+                execution__state__in=["succeeded", "failed", "stopped"],
+                execution__job__status__in=TERMINAL_JOBS,
+            )
+        )
+        | models.Q(state="applied", verification__state="pending")
+    )
+
+
+def pending_publications(campaigns):
+    return training_provider.pending_publications(
+        TrainingExecution.objects.filter(job__trial__campaign__in=campaigns)
+    )
+
+
+def pending_preparations(campaigns):
+    jobs = FinetuningJob.objects.filter(trial__campaign__in=campaigns)
+    job_ids = [str(identifier) for identifier in jobs.values_list("pk", flat=True)]
+    return training_preparation.pending(
+        TrainingPreparation.objects.filter(training_jobs__in=jobs).filter(
+            models.Q(submission__consumers__has_any_keys=job_ids)
+            | models.Q(submission__historical=True)
+            | models.Q(
+                submission__attempt__isnull=True,
+                training_jobs__in=jobs.exclude(status__in=TERMINAL_JOBS),
+            )
+        )
+    )
+
+
+def pending_work(assignments):
+    campaigns = TrainingCampaign.objects.filter(research_assignment_id__in=assignments)
+    return (
+        pending_controls(campaigns).exists()
+        or campaigns.filter(state__in=["evaluating", "stopping"]).exists()
+        or campaigns.filter(decisions__state__in=["running", "executing"]).exists()
+        or TrainingTrial.objects.filter(campaign__in=campaigns)
+        .exclude(job__status__in=TERMINAL_JOBS)
+        .exists()
+        or pending_preparations(campaigns).exists()
+        or pending_publications(campaigns).exists()
+    )
+
+
+def require_settled(campaign, *, decision=None):
+    if unsettled(campaign, decision=decision):
+        raise InputValidationError(
+            "Settle trials, decisions, diagnostics and control verification before selection"
+        )
 
 
 def decimal(value):
@@ -49,7 +247,9 @@ def decimal(value):
 
 
 @transaction.atomic
-def create(project, *, user, **values):
+def create(
+    project, *, user, research_assignment=None, decision_agent=None, supervision=None, **values
+):
     try:
         contract = CampaignRequest.model_validate(values)
     except ContractError as exc:
@@ -71,7 +271,44 @@ def create(project, *, user, **values):
     if prior:
         if prior.fingerprint != identity:
             raise InputValidationError("This key identifies a different training campaign")
+        if (
+            supervision is not None
+            and prior.specification.get("supervision")
+            != CampaignSupervision.model_validate(supervision).model_dump()
+        ):
+            raise InputValidationError("This key has a different supervision mandate")
+        if prior.research_assignment_id != getattr(
+            research_assignment, "pk", None
+        ) or prior.decision_agent_id != getattr(decision_agent, "pk", None):
+            raise InputValidationError("This key has a different campaign owner")
         return prior
+    policy = CampaignSupervision.model_validate(supervision or {}).model_dump()
+    if decision_agent is not None and (
+        research_assignment is None
+        or decision_agent.assignment_id != research_assignment.pk
+        or decision_agent.parent_id
+    ):
+        raise InputValidationError("Campaign ownership requires its assignment's research lead")
+    if research_assignment is not None and research_assignment.project_id != project.pk:
+        raise InputValidationError("The campaign assignment belongs to another project")
+    if research_assignment:
+        from overbae.services import execution_mandates  # Research contracts include campaigns.
+
+        mandate = execution_mandates.require(research_assignment, "train")
+        restrictions = mandate["constraints"]
+        if restrictions.get("campaigns_only"):
+            raise InputValidationError("This mandate only supervises already admitted campaigns")
+        if restrictions.get("allowed_models") and not set(request["allowed_models"]) <= set(
+            restrictions["allowed_models"]
+        ):
+            raise InputValidationError("The campaign broadens the admitted model selection")
+        request["fixed_recipe"] = execution_mandates.constraints(
+            restrictions.get("fixed_recipe", {}), request["fixed_recipe"]
+        )
+    if policy["scope"] == "trial" and (
+        request["budget"]["max_trials"] != 1 or request["budget"]["max_concurrent_trials"] != 1
+    ):
+        raise InputValidationError("A saved training stage admits one configured trial")
     if (
         request["budget"]["max_cost_usd"] is not None
         and request["budget"]["evaluation_reserve_usd"] >= request["budget"]["max_cost_usd"]
@@ -88,9 +325,12 @@ def create(project, *, user, **values):
             raise InputValidationError(
                 "Select retained training and development data in this project"
             )
+        if research_assignment:
+            execution_mandates.require_cell(mandate, cell, assignment=research_assignment)
         use.check(cell.dataset, role, cell=cell, verify=False)
         use.freeze(cell)
         cells[role] = cell
+    training_sources.require_readable_inputs(project, [cell.pk for cell in cells.values()])
     if cells["train"].pk == cells["development"].pk:
         raise InputValidationError("Training and development inputs must be distinct")
     if dataset_objective(cells["train"]) != dataset_objective(cells["development"]):
@@ -104,10 +344,16 @@ def create(project, *, user, **values):
         )
         if final is None or final.pk in {cell.pk for cell in cells.values()}:
             raise InputValidationError("Select separate final evaluation data in this project")
+        if research_assignment and str(final.pk) not in research_assignment.specification.get(
+            "sealed_cells", []
+        ):
+            execution_mandates.require_cell(mandate, final, assignment=research_assignment)
+        use.check_held_out(cells["train"], final)
         if dataset_objective(cells["train"]) in DECISION_OBJECTIVES:
             use.check(final.dataset, "eval", cell=final, verify=False)
         else:
             generation_evaluation.check_cell(final)
+            generation_evaluation.check_models(request["allowed_models"])
         use.freeze(final)
         if dataset_objective(cells["train"]) not in DECISION_OBJECTIVES:
             qualification = request.get("qualification") or request["defaults"].get(
@@ -118,15 +364,19 @@ def create(project, *, user, **values):
                     "Declare chat final qualification before training: tool_calls or rouge with max_new_tokens"
                 )
             request["qualification"] = qualification
-    context_graph.refresh_operational(project, additional_sealed_cells=[final.pk] if final else [])
+    roots = [f"cell:{cell.pk}" for cell in cells.values()]
+    context_graph.observe(project, roots=roots, additional_sealed_cells=[final.pk] if final else [])
     snapshot = context_graph.capture(
         project,
-        roots=[f"cell:{cell.pk}" for cell in cells.values()],
+        roots=roots,
         purpose="training",
         request_key=f"campaign:{request['request_key']}",
     )
     return TrainingCampaign.objects.create(
         project=project,
+        research_assignment=research_assignment,
+        decision_owner="research" if decision_agent else "planner",
+        decision_agent=decision_agent,
         created_by=user,
         request_key=request["request_key"],
         fingerprint=identity,
@@ -134,6 +384,7 @@ def create(project, *, user, **values):
         final_cell=final,
         runtime=training_release.current(),
         specification={
+            "supervision": policy,
             **{key: value for key, value in request.items() if key != "final_cell"},
             "inputs": {
                 role: {"cell": str(cell.pk), "fingerprint": cell.fingerprint}
@@ -194,7 +445,7 @@ def validate_fixed(recipe, fixed, path="recipe"):
 
 
 @transaction.atomic
-def propose(campaign, *, proposal, request_key, up_to=False):
+def propose(campaign, *, proposal, request_key, up_to=False, seed_action=None):
     try:
         parsed = TrialProposal.model_validate(proposal)
     except ContractError as exc:
@@ -205,7 +456,7 @@ def propose(campaign, *, proposal, request_key, up_to=False):
     )
     identity = context_graph.fingerprint(proposal)
     campaign = (
-        TrainingCampaign.objects.select_for_update()
+        TrainingCampaign.objects.select_for_update(of=("self",))
         .select_related("project", "created_by")
         .get(pk=campaign.pk)
     )
@@ -214,8 +465,17 @@ def propose(campaign, *, proposal, request_key, up_to=False):
         if prior.fingerprint != identity:
             raise InputValidationError("This key identifies a different training trial")
         return prior
-    if campaign.state != "running" or timezone.now() >= campaign.deadline:
-        raise InputValidationError("This campaign is no longer admitting trials")
+    validate_mutation(campaign)
+    policy = supervision(campaign)
+    if policy["scope"] == "trial" and (
+        seed_action is None
+        or seed_action.agent.assignment_id != campaign.research_assignment_id
+        or not seed_action.experiment_revision_id
+        or seed_action.result.get("id") != str(campaign.pk)
+    ):
+        raise InputValidationError("Only the saved training stage may admit its configured trial")
+    if policy["authority"] != "act":
+        raise InputValidationError("Observation authority cannot admit training trials")
     if campaign.trials.exclude(job__status__in=TERMINAL_JOBS).count() >= campaign.specification[
         "budget"
     ].get("max_concurrent_trials", 2):
@@ -377,9 +637,9 @@ def development_evidence(trial):
     return evidence
 
 
-def selection_evidence(trial, metric):
-    result = trial.job.result or {}
-    checkpoint = trial.job.retained_checkpoints.filter(
+def published_checkpoint(job):
+    result = job.result or {}
+    checkpoint = job.retained_checkpoints.filter(
         key=result.get("checkpoint_selection"),
         state="available",
         verification__reload_verified=True,
@@ -388,9 +648,6 @@ def selection_evidence(trial, metric):
         "eligible": False,
         "artifact_identity": result.get("artifact_identity"),
         "checkpoint": None,
-        "metric": metric,
-        "value": None,
-        "development": None,
         "reason": "No available reload-verified published checkpoint",
     }
     if checkpoint is None:
@@ -402,9 +659,26 @@ def selection_evidence(trial, metric):
         "attempt": checkpoint.attempt,
         "verification": checkpoint.verification,
     }
+    evidence.update(
+        eligible=job.status in TRAINED,
+        reason=None if job.status in TRAINED else "Training has not succeeded",
+    )
+    return evidence
+
+
+def selection_evidence(trial, metric):
+    evidence = published_checkpoint(trial.job) | {
+        "metric": metric,
+        "value": None,
+        "development": None,
+    }
+    if not evidence["eligible"]:
+        return evidence
+    evidence["eligible"] = False
+    checkpoint = evidence["checkpoint"]
     evidence["reason"] = "No complete finite development measurement for the published checkpoint"
     for check in reversed(development_evidence(trial)):
-        if (check["step"], check["attempt"]) != (checkpoint.step, checkpoint.attempt):
+        if (check["step"], check["attempt"]) != (checkpoint["step"], checkpoint["attempt"]):
             continue
         value = check["metrics"]
         for part in metric.strip("/").split("/"):
@@ -416,10 +690,10 @@ def selection_evidence(trial, metric):
             continue
         if type(value) in {int, float} and math.isfinite(value):
             evidence.update(
-                eligible=trial.job.status == "succeeded",
+                eligible=trial.job.status in TRAINED,
                 value=value,
                 development=check,
-                reason=None if trial.job.status == "succeeded" else "Training has not succeeded",
+                reason=None if trial.job.status in TRAINED else "Training has not succeeded",
             )
             break
     return evidence
@@ -430,11 +704,66 @@ def selection_value(trial, metric):
     return evidence["value"] if evidence["eligible"] else None
 
 
+def selection_comparison(trial, evidence):
+    check = trial.job.validation_runs.get(pk=evidence["development"]["reference"].partition(":")[2])
+    policy = trial.job.hyperparameters.get("monitoring") or {}
+    generation = evidence["metric"].strip("/").startswith("generation/")
+    sample = (
+        check.facts.get("generation_sample_fingerprint") if generation else check.sample_fingerprint
+    )
+    measurement = check.facts.get("measurement")
+    source_membership = generation or measurement == "native_probabilities"
+    comparison_sample = (
+        training_monitoring.probe_membership(
+            trial.job,
+            "generation" if generation else "development",
+            sample_fingerprint=sample,
+        )
+        if source_membership
+        else sample
+    )
+    evaluator = {
+        "measurement": measurement,
+        "version": policy.get("version"),
+        "generation": {
+            key: value for key, value in (policy.get("generation") or {}).items() if key != "sample"
+        }
+        if generation
+        else None,
+    }
+    basis = {
+        "data": trial.campaign.specification["inputs"]["development"]["fingerprint"],
+        "sample": comparison_sample,
+        "metric": evidence["metric"].strip("/"),
+        "evaluator": evaluator,
+    }
+    missing = [key for key in ("data", "sample") if not basis[key]]
+    if source_membership and not comparison_sample:
+        missing.append("sample_membership")
+    if not evaluator["measurement"] or evaluator["version"] is None:
+        missing.append("evaluator")
+    if generation and not evaluator["generation"]:
+        missing.append("generation_protocol")
+    # Validate each check against its own admitted policy; cadence is not a comparison axis.
+    if not policy or check.policy_fingerprint != context_graph.fingerprint(policy):
+        missing.append("retained_policy_binding")
+    return {
+        "trial": str(trial.pk),
+        "checkpoint": evidence["checkpoint"]["identity"],
+        "measurement": evidence["development"]["reference"],
+        "sample_fingerprint": sample,
+        "basis": basis,
+        "missing": missing,
+    }
+
+
 @transaction.atomic
-def finish(campaign):
+def finish(campaign, *, decision=None):
     campaign = TrainingCampaign.objects.select_for_update().get(pk=campaign.pk)
+    retire_expired_decisions(campaign)
     if campaign.state != "running":
         return campaign
+    require_settled(campaign, decision=decision)
     if campaign.decisions.filter(state="executing").exists():
         raise InputValidationError("Reconcile the active diagnostic before finishing the campaign")
     if campaign.trials.exclude(job__status__in=TERMINAL_JOBS).exists():
@@ -443,12 +772,30 @@ def finish(campaign):
     for trial in (
         campaign.trials.filter(job__status="succeeded").select_related("job").order_by("created_at")
     ):
-        value = selection_value(trial, campaign.specification["metric"])
-        if value is not None:
-            candidates.append((value, trial))
+        selected = selection_evidence(trial, campaign.specification["metric"])
+        if selected["eligible"]:
+            candidates.append((selected["value"], trial, selected))
+    if len(candidates) > 1:
+        comparisons = [selection_comparison(trial, evidence) for _, trial, evidence in candidates]
+        if (
+            any(item["missing"] for item in comparisons)
+            or len({context_graph.fingerprint(item["basis"]) for item in comparisons}) != 1
+        ):
+            campaign.result = {
+                **campaign.result,
+                "selection": "insufficient_comparison_evidence",
+                "limitation": "incomparable_development_measurements",
+                "selection_comparisons": comparisons,
+            }
+            campaign.state = "exhausted"
+            campaign.completed_at = timezone.now()
+            campaign.save(update_fields=["result", "state", "completed_at"])
+            return campaign
     if candidates:
         choose = min if campaign.specification["direction"] == "minimize" else max
-        selected = select(campaign, trial_id=choose(candidates, key=lambda pair: pair[0])[1].pk)
+        selected = select(
+            campaign, trial_id=choose(candidates, key=lambda pair: pair[0])[1].pk, decision=decision
+        )
         selected.result = {
             **selected.result,
             "selection": "best_verified_development_checkpoint",
@@ -468,8 +815,9 @@ def finish(campaign):
 
 
 @transaction.atomic
-def select(campaign, *, trial_id):
+def select(campaign, *, trial_id, decision=None):
     campaign = TrainingCampaign.objects.select_for_update().get(pk=campaign.pk)
+    retire_expired_decisions(campaign)
     if str(campaign.selected_trial_id) == str(trial_id) and campaign.state in {
         "selected",
         "evaluating",
@@ -482,6 +830,7 @@ def select(campaign, *, trial_id):
             "Its retained checkpoints and measurements remain readable with inspect. "
             "Repeating select cannot reopen it."
         )
+    require_settled(campaign, decision=decision)
     if campaign.trials.exclude(job__status__in=TERMINAL_JOBS).exists():
         raise InputValidationError(
             "Selection requires settled trials; wait for the active trial to finish."
@@ -504,12 +853,53 @@ def select(campaign, *, trial_id):
 
 
 @transaction.atomic
-def qualify(campaign, *, retry=False):
+def qualify(campaign, *, retry=False, actor_assignment=None, actor_action=None):
+    from overbae.services import (  # Research owns final admission.
+        execution_mandates,
+        research_evidence,
+        research_science,
+        research_team,
+    )
+
+    actor = actor_assignment or campaign.research_assignment
+    frozen = None
+    if actor:
+        research_science.experiment_for(actor, lock=True)
+        execution_mandates.lock_parents(actor)
+        ResearchAssignment.objects.select_for_update().get(pk=actor.pk)
+    if actor_action:
+        research_team.current_turn(actor_action.agent)
     campaign = (
         TrainingCampaign.objects.select_for_update(of=("self",))
         .select_related("project", "created_by", "selected_trial__job", "final_cell__dataset")
         .get(pk=campaign.pk)
     )
+    if campaign.state in {"evaluating", "completed"} and not retry:
+        return campaign
+    if (
+        retry
+        and campaign.evaluation_id
+        and not campaign.evaluation.request_key.startswith(f"campaign:{campaign.pk}:final:")
+    ):
+        raise InputValidationError(
+            "Resume the retained shared benchmark; a campaign retry cannot replace its frozen comparison"
+        )
+    validate_principal(campaign)
+    if supervision(campaign)["authority"] != "act":
+        raise InputValidationError("Observation authority cannot start qualification")
+    if actor:
+        if (
+            actor.project_id != campaign.project_id
+            or campaign.research_assignment_id not in research_evidence.investigation(actor)
+        ):
+            raise InputValidationError("Qualification must remain in its admitted experiment")
+        execution_mandates.require(actor, "qualify")
+        frozen = research_science.freeze(
+            actor,
+            action=actor_action,
+            qualification="campaigns",
+            **research_science.campaign_manifest(actor),
+        )
     if retry and campaign.state in {"failed", "stopped"} and campaign.evaluation_id:
         prior = campaign.evaluation
         if (
@@ -557,6 +947,21 @@ def qualify(campaign, *, retry=False):
     ):
         return campaign
     job = campaign.selected_trial.job
+    retained_protocol = (
+        next(
+            (
+                item["protocol"]
+                for item in frozen["qualifications"]["campaigns"]["protocol"]
+                if item["campaign"] == str(campaign.pk)
+            ),
+            None,
+        )
+        if frozen
+        else campaign.evaluation.config
+        if campaign.evaluation_id
+        else None
+    )
+    protocol = qualification_protocol(campaign, retained_protocol)
     plan = native_evaluation.create_plan(
         campaign.project,
         name=f"Campaign {campaign.pk} final qualification",
@@ -571,14 +976,13 @@ def qualify(campaign, *, retry=False):
                 "job": str(job.pk),
             },
         ],
-        baseline="base",
+        baseline=protocol["baseline"],
         triggered_by=campaign.created_by,
-        generation=(
-            campaign.specification.get("qualification")
-            or job.hyperparameters.get("monitoring", {}).get("generation")
-        )
-        if dataset_objective(job.cell) not in DECISION_OBJECTIVES
-        else None,
+        generation=protocol["generation"],
+        inference=protocol["inference"],
+        bootstrap_samples=protocol["bootstrap_samples"],
+        seed=protocol["seed"],
+        pinned_runtime=protocol["runtime"],
     )
     remaining = int((campaign.deadline - timezone.now()).total_seconds())
     if remaining < 180:
@@ -614,16 +1018,54 @@ def qualify(campaign, *, retry=False):
     return campaign
 
 
-def stop(campaign):
+def settle_qualification(campaign):
+    """Close a campaign whose final evaluation has ended: completed when the evaluation
+    covered what it was to score, failed otherwise. Any other campaign is returned as it is."""
     with transaction.atomic():
+        campaign = (
+            TrainingCampaign.objects.select_for_update(of=("self",))
+            .select_related("evaluation")
+            .get(pk=campaign.pk)
+        )
+        if campaign.state != "evaluating" or campaign.evaluation.state not in {
+            "completed",
+            "failed",
+            "cancelled",
+        }:
+            return campaign
+        completion = campaign.evaluation.results.get("completion", {})
+        qualified = (
+            campaign.evaluation.state == "completed" and completion.get("status") == "complete"
+        )
+        campaign.state = "completed" if qualified else "failed"
+        campaign.completed_at = timezone.now()
+        campaign.result = {
+            **campaign.result,
+            "evaluation": str(campaign.evaluation_id),
+            "evaluation_state": campaign.evaluation.state,
+            "qualification": {"phase": "final", **completion},
+        }
+        campaign.save(update_fields=["state", "result", "completed_at"])
+    return campaign
+
+
+def stop(campaign, *, actor=None):
+    from overbae.services import research_team  # Native tools share campaign cancellation.
+
+    with transaction.atomic():
+        if actor is not None:
+            research_team.current_turn(actor)
         campaign = TrainingCampaign.objects.select_for_update().get(pk=campaign.pk)
+        campaign.decisions.filter(state="running").update(
+            state="cancelled", completed_at=timezone.now()
+        )
         if campaign.state in {"completed", "failed", "stopped", "exhausted"}:
             settle_unstarted(campaign)
-            return campaign
-        campaign.state = "stopping"
-        campaign.save(update_fields=["state"])
+        else:
+            campaign.state = "stopping"
+            campaign.save(update_fields=["state"])
         settle_unstarted(campaign)
-    for trial in campaign.trials.exclude(job__status__in=TERMINAL_JOBS).select_related("job"):
+    for trial in campaign.trials.select_related("job"):
         training_cancellation.cancel(trial.job)
     if campaign.evaluation_id:
         native_evaluation.cancel(campaign.evaluation)
@@ -687,6 +1129,9 @@ def describe(campaign):
         "id": str(campaign.pk),
         "project": str(campaign.project_id),
         "state": campaign.state,
+        "decision_owner": campaign.decision_owner,
+        "decision_agent": str(campaign.decision_agent_id) if campaign.decision_agent_id else None,
+        "supervision": supervision(campaign),
         "result": campaign.result,
         "engineering_outcome": engineering_outcome(campaign),
         "specification": campaign.specification,

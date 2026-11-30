@@ -45,8 +45,10 @@ it("selects with Enter without submitting, then deletes the mention as a unit", 
   expect(screen.getByRole("option", { name: "Data, Datasets, one" })).toBeDefined();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(input.value).toBe("@Data ");
+  expect(screen.getByText("Data").getAttribute("data-slot")).toBe("chat-inline-citation");
   input.setSelectionRange(5, 5);
   fireEvent.keyDown(input, { key: "Backspace" });
   expect(input.value).toBe(" ");
+  expect(screen.queryByText("Data")).toBeNull();
   client.clear();
 });

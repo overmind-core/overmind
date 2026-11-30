@@ -1,15 +1,18 @@
 from django.db import transaction
 
 from overbae.core.errors import InputValidationError
-from overbae.models import ExperimentExecution, ResearchAction
+from overbae.models import DatasetPipelineRun, ExperimentExecution, ResearchAction
 from overbae.services import (
     context_graph,
     experiment_engine,
     research,
     research_benchmarks,
     research_evidence,
+    research_science,
+    research_team,
     training_campaigns,
 )
+from overbae.services.datasets import transform_compiler
 from overbae.services.research_contract import Artifact
 
 
@@ -17,65 +20,63 @@ def owned(assignment):
     return research_evidence.flows(assignment).select_related("execution", "execution__revision")
 
 
-def verification_subjects(assignment, run):
-    allocation = ResearchAction.objects.filter(
-        agent__assignment=assignment,
-        agent__parent__isnull=True,
-        tool="flow_allocation",
-        state="completed",
-        request_key=f"flow-allocation:{run.specification['task']['controller_action']}",
-    ).first()
-    receipt = assignment.artifacts.filter(
-        pk=allocation.result.get("artifact") if allocation else None,
-    ).first()
-    return [
-        *(
-            [{"id": str(receipt.pk), "sha256": receipt.sha256, "role": "execution_receipt"}]
-            if receipt
-            else []
-        ),
-        *[
-            {
-                "id": value["artifact"],
-                "sha256": value["fingerprint"],
-                "role": "output",
-                "port": port,
+def data_checks(run):
+    """What the platform found in the data each transform spec of this run prepared, by
+    stage: only stages with a finding are listed."""
+    stages = {
+        f"research:{action}": node
+        for node, action in run.execution.nodes.exclude(action=None).values_list(
+            "node", "action_id"
+        )
+    }
+    found = {}
+    for preparation in DatasetPipelineRun.objects.filter(
+        dataset__project_id=run.project_id, request_key__in=stages
+    ).select_related("source__dataset__project"):
+        if transform_compiler.source_access(preparation.source):
+            continue
+        steps = preparation.result.get("steps") or []
+        checks = steps[-1].get("preparation") if steps else None
+        if checks and (checks["flagged"] or checks["failed"]):
+            found[stages[preparation.request_key]] = {
+                "flagged": checks["flagged"],
+                "failed": checks["failed"],
             }
-            for port, value in run.result.get("outputs", {}).items()
-            if value.get("artifact")
-        ],
-    ]
+    return found
 
 
 def observations(assignment, *, include_reports=False):
-    return [
-        {
-            "run": str(run.pk),
-            "state": run.state,
-            "revision": run.execution.revision.number,
-            "receipt": next(
-                (
-                    str(value)
-                    for value in assignment.artifacts.filter(
-                        metadata__flow_run=str(run.pk)
-                    ).values_list("pk", flat=True)
+    return research_evidence.project_report(
+        assignment,
+        [
+            {
+                "run": str(run.pk),
+                "state": run.state,
+                "revision": run.execution.revision.number,
+                "receipt": next(
+                    (
+                        str(value)
+                        for value in assignment.artifacts.filter(
+                            metadata__flow_run=str(run.pk), action__tool="flow_receipt"
+                        ).values_list("pk", flat=True)
+                    ),
+                    None,
                 ),
-                None,
-            ),
-            "outputs": {
-                port: {
-                    key: value
-                    for key, value in binding.items()
-                    if include_reports or key != "report"
-                }
-                for port, binding in run.result.get("outputs", {}).items()
-            },
-            "verification_subjects": verification_subjects(assignment, run),
-            "failed_nodes": run.result.get("failed_nodes", []),
-            "nodes": list(run.execution.nodes.values("node", "state", "error")),
-        }
-        for run in owned(assignment)
-    ]
+                "outputs": {
+                    port: {
+                        key: value
+                        for key, value in binding.items()
+                        if include_reports or key != "report"
+                    }
+                    for port, binding in run.result.get("outputs", {}).items()
+                },
+                "failed_nodes": run.result.get("failed_nodes", []),
+                "nodes": list(run.execution.nodes.values("node", "state", "error")),
+                **({"data_checks": checks} if (checks := data_checks(run)) else {}),
+            }
+            for run in owned(assignment).order_by("created_at", "pk")
+        ],
+    )
 
 
 @transaction.atomic
@@ -101,21 +102,44 @@ def launch(action, request, revision):
     )
     if previous:
         return {"run": str(previous.pk), "state": previous.state}
+    research_team.admit_mutation(agent)
     allowance = research.allowance(agent.assignment)
     seconds = min(request.max_seconds, allowance["remaining_seconds"])
     if seconds < 60:
         raise InputValidationError("There is insufficient time remaining to execute the flow")
-    run = experiment_engine.start(
-        revision.experiment,
-        agent.assignment.created_by,
-        revision=revision.number,
-        request_key=str(action.pk),
-        parameters=request.parameters,
-        budget={"max_seconds": seconds},
-        controller=action,
-        reuse_run=request.reuse_run,
-        rerun_from=request.rerun_from,
+
+    def start(reuse):
+        return experiment_engine.start(
+            revision.experiment,
+            agent.assignment.created_by,
+            revision=revision.number,
+            request_key=str(action.pk),
+            parameters=request.parameters,
+            budget={"max_seconds": seconds},
+            controller=action,
+            reuse_run=reuse,
+            rerun_from=request.rerun_from if reuse else [],
+            plan_fingerprint=request.plan_fingerprint,
+            admission=request.admission.model_dump(mode="json") if request.admission else None,
+        )
+
+    # Unless another run is named, results come from this assignment's latest settled run:
+    # what a later stage takes further is what was measured, not a second execution of it.
+    latest = (
+        owned(agent.assignment)
+        .filter(state__in=["completed", "unmet"])
+        .order_by("-created_at")
+        .first()
     )
+    if request.plan_fingerprint or request.reuse_run or latest is None:
+        run = start(request.reuse_run)
+    else:
+        try:
+            with transaction.atomic():
+                run = start(latest.pk)
+        except InputValidationError:
+            # That run cannot be reused as it stands; execute the flow in full.
+            run = start(None)
     allocation.result = {"run": str(run.pk)}
     allocation.state = "running"
     allocation.save(update_fields=["result", "state"])
@@ -151,8 +175,25 @@ def reconcile(assignment, *, stopping=False):
     return settled
 
 
+def receipt_record(run):
+    return {
+        "run": str(run.pk),
+        "state": run.state,
+        "definition": run.execution.fingerprint,
+        "revision": run.execution.revision.number,
+        "parameters": run.execution.parameters,
+        "result": run.result,
+        "nodes": list(
+            run.execution.nodes.order_by("scope_id", "node", "attempt").values(
+                "node", "scope_id", "attempt", "state", "inputs", "outputs", "error"
+            )
+        ),
+    }
+
+
 @transaction.atomic
 def reconcile_run(assignment, run, *, stopping=False):
+    research_science.experiment_for(assignment, lock=True)
     ExperimentExecution.objects.select_for_update().get(pk=run.pk)
     run.refresh_from_db()
     controller = ResearchAction.objects.get(pk=run.specification["task"]["controller_action"])
@@ -181,34 +222,30 @@ def reconcile_run(assignment, run, *, stopping=False):
         allocation.save(update_fields=["reservation_usd"])
     if allocation.state != "completed":
         costs = research.recorded_costs(run)
-        record = {
-            "run": str(run.pk),
-            "state": run.state,
-            "definition": run.execution.fingerprint,
-            "revision": run.execution.revision.number,
-            "parameters": run.execution.parameters,
-            "result": run.result,
-            "nodes": list(
-                run.execution.nodes.order_by("scope_id", "node", "attempt").values(
-                    "node", "scope_id", "attempt", "state", "inputs", "outputs", "error"
-                )
-            ),
-        }
+        record = receipt_record(run)
         receipt = research.claim(
             allocation.agent,
             f"flow-receipt:{run.pk}:{context_graph.fingerprint(record)}",
             "flow_receipt",
             record,
+            effect=run.execution,
         )
+        if receipt.state == "denied":
+            raise InputValidationError("The retained flow receipt could not be recorded")
         artifact = research.retain(
             receipt,
             Artifact(
                 path=f"flow/{run.pk}/receipt.json",
                 title=f"Flow r{run.execution.revision.number} execution",
                 kind="report",
-                metadata={"flow_run": str(run.pk), "definition": run.execution.fingerprint},
+                metadata={
+                    "flow_run": str(run.pk),
+                    "definition": run.execution.fingerprint,
+                    "phase": "final" if run.result.get("selection_locked") else "development",
+                },
             ),
             context_graph.canonical(record).encode(),
+            source_cells=research_evidence.report_sources(assignment, record),
         )
         research.complete(receipt, research.artifact_record(artifact), cost=0)
         research.complete(

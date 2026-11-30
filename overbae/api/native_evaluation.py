@@ -24,6 +24,7 @@ from overbae.services.native_evaluation import (
     launch,
     pause,
     prepare,
+    request_cancel,
     resume,
     reuse_predictions,
 )
@@ -361,6 +362,13 @@ class NativeEvaluationViewSet(
 
     @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
     @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        return Response(
+            NativeEvaluationSerializer(request_cancel(self.get_object())).data, status=202
+        )
+
+    @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
+    @action(detail=True, methods=["post"])
     def prepare(self, request, pk=None):
         return Response(NativeEvaluationSerializer(prepare(self.get_object())).data, status=202)
 
@@ -391,7 +399,7 @@ class NativeEvaluationViewSet(
         body = EvaluationResumeSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         try:
-            plan = resume(self.get_object(), **body.validated_data)
+            plan = resume(self.get_object(), user=request.user, **body.validated_data)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from None
         except ValueError:

@@ -2,9 +2,10 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from conftest import TRAIN_ROWS, frozen_dataset
 
 from modal_shared.training_telemetry import read_telemetry, record_heartbeat, record_stage
-from overbae.models import Dataset, FinetuningJob, Project
+from overbae.models import FinetuningJob, Project
 from overbae.services import training_submission
 from overbae.services.finetuning_runner import ModalRunner, PollSnapshot, progress_from_snapshot
 from overbae.tasks.finetuning import _persist_snapshot_progress
@@ -102,8 +103,10 @@ def test_startup_clocks_separate_heartbeat_progress_and_restarted_attempt(tmp_pa
 @pytest.mark.django_db
 def test_modal_preparation_and_gpu_stages_remain_visible_after_polling():
     project = Project.objects.create(name="Stage visibility", slug="stage-visibility")
-    dataset = Dataset.objects.create(project=project)
-    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    dataset = frozen_dataset(project, TRAIN_ROWS)
+    job = FinetuningJob.objects.create(
+        project=project, dataset=dataset, cell=dataset.active_cell, base_model="fixture"
+    )
     training_submission.claim(job)
     training_submission.record_pre_dispatch_stage(
         job, "preparing_base_model", "Checking base model weights"
@@ -129,8 +132,10 @@ def test_modal_preparation_and_gpu_stages_remain_visible_after_polling():
 @pytest.mark.django_db
 def test_modal_poll_without_stage_keeps_pre_dispatch_step():
     project = Project.objects.create(name="Stage visibility", slug="stage-visibility-empty")
-    dataset = Dataset.objects.create(project=project)
-    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    dataset = frozen_dataset(project, TRAIN_ROWS)
+    job = FinetuningJob.objects.create(
+        project=project, dataset=dataset, cell=dataset.active_cell, base_model="fixture"
+    )
     training_submission.claim(job)
     training_submission.record_pre_dispatch_stage(
         job, "starting_training_worker", "Base model weights ready; starting training worker"
@@ -148,9 +153,13 @@ def test_modal_poll_without_stage_keeps_pre_dispatch_step():
 @pytest.mark.django_db
 def test_transfer_observations_keep_counts_freshness_and_ownership_separate():
     project = Project.objects.create(name="Transfer visibility", slug="transfer-visibility")
-    dataset = Dataset.objects.create(project=project)
+    dataset = frozen_dataset(project, TRAIN_ROWS)
     job = FinetuningJob.objects.create(
-        project=project, dataset=dataset, base_model="fixture", status="preparing"
+        project=project,
+        dataset=dataset,
+        cell=dataset.active_cell,
+        base_model="fixture",
+        status="preparing",
     )
     training_submission.claim(job)
     first = {
@@ -202,9 +211,13 @@ def test_transfer_counts_only_acknowledged_files_and_retains_provider_progress(
     from overbae.services.training_transfer import observe, stage_data
 
     project = Project.objects.create(name="Transfer journey", slug="transfer-journey")
-    dataset = Dataset.objects.create(project=project)
+    dataset = frozen_dataset(project, TRAIN_ROWS)
     job = FinetuningJob.objects.create(
-        project=project, dataset=dataset, base_model="fixture", status="preparing"
+        project=project,
+        dataset=dataset,
+        cell=dataset.active_cell,
+        base_model="fixture",
+        status="preparing",
     )
     training_submission.claim(job)
     source = tmp_path / "data.jsonl"

@@ -65,6 +65,7 @@ export function nodeFacts(block: EditorBlock): [string, string][] {
   ])
     if (recipe[key] && typeof recipe[key] === "object" && !Array.isArray(recipe[key]))
       Object.assign(values, recipe[key]);
+  if (block.kind === "train") Object.assign(values, trainingOverrides(block));
   return (keys[block.kind] ?? [])
     .flatMap((key): [string, string][] => {
       const value = values[key];
@@ -74,6 +75,31 @@ export function nodeFacts(block: EditorBlock): [string, string][] {
       return scalar(value) ? [[label(key), String(value)]] : [];
     })
     .slice(0, 8);
+}
+
+export const trainingFields = [
+  { key: "n_epochs", label: "Epochs", min: 1, step: 1 },
+  { key: "learning_rate", label: "Learning rate", min: 0.000000001, step: "any" },
+  { key: "batch_size", label: "Batch size", min: 1, step: 1 },
+  { key: "context_length", label: "Context length", min: 1, step: 1 },
+] as const;
+
+export function trainingOverrides(block: EditorBlock): Record<string, unknown> {
+  const config = objectValue(block.parameters);
+  const trial = objectValue(JSON.stringify(config.trial));
+  return objectValue(JSON.stringify(trial.hyperparameters));
+}
+
+export function setTrainingOverride(block: EditorBlock, key: string, value: number | undefined) {
+  const config = objectValue(block.parameters);
+  const trial = objectValue(JSON.stringify(config.trial));
+  const hyperparameters = { ...trainingOverrides(block) };
+  if (value === undefined) delete hyperparameters[key];
+  else hyperparameters[key] = value;
+  return {
+    ...block,
+    parameters: JSON.stringify({ ...config, trial: { ...trial, hyperparameters } }, null, 2),
+  };
 }
 
 export function nodeInputs(document: ExperimentDocument, id: string) {
@@ -86,11 +112,19 @@ export function nodeInputs(document: ExperimentDocument, id: string) {
       title: document.nodes.find((node) => node.id === edge.source)?.title ?? edge.source,
     }));
 }
+
+interface ModelCandidate {
+  id: string;
+  title: string;
+  model?: string;
+  nodeId?: string;
+  kind?: string;
+  baseline?: boolean;
+  job?: string;
+}
+
 export function modelCandidates(document: ExperimentDocument, id: string) {
-  const visit = (
-    key: string,
-    seen: Set<string>
-  ): { id: string; title: string; model?: string }[] => {
+  const visit = (key: string, seen: Set<string>): ModelCandidate[] => {
     if (seen.has(key)) return [];
     const next = new Set(seen).add(key);
     const node = document.nodes.find((item) => item.id === key);
@@ -113,7 +147,45 @@ export function modelCandidates(document: ExperimentDocument, id: string) {
           ? selection.model
           : undefined;
     if (node.kind === "model" || node.kind === "train")
-      return [{ id: node.id, model: own ?? parents[0]?.model, title: node.title }];
+      return [
+        {
+          id: node.id,
+          model: own ?? parents[0]?.model,
+          title: node.title,
+          ...(node.kind === "train" ? { kind: "trained" } : {}),
+        },
+      ];
+    if (node.operation?.tool === "benchmark") {
+      const settings = { ...node.operation.arguments, ...node.config };
+      const participants = Array.isArray(settings.participants) ? settings.participants : [];
+      let connected = parents;
+      const selected = participants.flatMap((participant): ModelCandidate[] => {
+        if (!participant || typeof participant !== "object" || typeof participant.key !== "string")
+          return [];
+        const bound =
+          participant.kind === "trained" && !participant.job
+            ? parents.find((parent) => parent.kind === "trained")
+            : parents.find(
+                (parent) =>
+                  parent.kind !== "trained" &&
+                  participant.kind === "foundation" &&
+                  parent.model === participant.model
+              );
+        if (bound) connected = connected.filter((candidate) => candidate.id !== bound.id);
+        return [
+          {
+            baseline: participant.key === settings.baseline,
+            id: `${node.id}:${participant.key}`,
+            kind: participant.kind,
+            ...(typeof participant.job === "string" ? { job: participant.job } : {}),
+            model: bound?.model ?? participant.model,
+            nodeId: bound ? (bound.nodeId ?? bound.id) : node.id,
+            title: participant.name ?? bound?.title ?? participant.model,
+          },
+        ];
+      });
+      return [...connected, ...selected];
+    }
     if (own) return [{ id: node.id, model: own, title: node.title }];
     return parents;
   };
@@ -208,4 +280,19 @@ export function outputFacts(receipt?: NodeReceipt): [string, string][] {
     if (!facts.length && output.artifact) facts.push([port, "Artifact retained"]);
   }
   return facts.slice(0, 8);
+}
+
+export function trainingWork(receipt?: NodeReceipt): { campaign: string; job: string } | undefined {
+  if (!receipt) return;
+  const model = receipt.current ? receipt.outputs.model : undefined;
+  if (typeof model?.campaign === "string" && typeof model.job === "string")
+    return { campaign: model.campaign, job: model.job };
+  const result = receipt.result;
+  if (!result || typeof result !== "object") return;
+  const campaign = "id" in result && typeof result.id === "string" ? result.id : undefined;
+  const trials = "trials" in result && Array.isArray(result.trials) ? result.trials : [];
+  const job = trials
+    .map((trial) => (trial && typeof trial === "object" && "job" in trial ? trial.job : undefined))
+    .find((id): id is string => typeof id === "string");
+  if (campaign && job) return { campaign, job };
 }

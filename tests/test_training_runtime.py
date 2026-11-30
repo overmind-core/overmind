@@ -6,10 +6,11 @@ import time
 
 import pytest
 
-from modal_shared.training_monitoring import fingerprint
+from modal_shared.training_monitoring import fingerprint, resolve_policy
 from training_runtime import Session
 from training_runtime.bridge import Bridge, serve, server
 from training_runtime.bridge_client import request
+from training_runtime.engine import qualifying
 from training_runtime.journal import Journal
 from training_runtime.procedures import (
     load_procedure,
@@ -444,6 +445,18 @@ def test_authored_identity_matches_frozen_values_and_qualification_checkpoint_po
     else:
         with pytest.raises(ValueError, match=error):
             validate_training_metadata(tmp_path, expected=expected)
+
+
+@pytest.mark.parametrize("baseline", ["0", "1", None])
+def test_the_qualifying_steps_keep_the_baseline_the_engine_was_given(baseline):
+    environment = {} if baseline is None else {"DECISION_PRE_TRAINING_BASELINE": baseline}
+    policy = resolve_policy(
+        json.loads(qualifying(environment)["TRAINING_MONITORING"]),
+        has_development=True,
+        provider="modal",
+    )
+    # The decision engine refuses a policy whose initial check disagrees with its baseline.
+    assert policy["mode"] == "off" and policy["initial"] is (baseline != "0")
 
 
 def test_running_program_logs_are_readable_before_the_process_exits(tmp_path):

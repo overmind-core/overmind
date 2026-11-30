@@ -1,7 +1,6 @@
 """A persistent Python namespace, one cell at a time, and the limits untrusted code runs
-under. Both workspace providers run cells through ``run``, so this file imports the
-standard library only: the native sandbox serves it behind a Unix socket, and a Daytona
-interpreter context loads it from the snapshot.
+under. The sandbox serves it behind a Unix socket and runs cells through ``run``. It imports
+the standard library only.
 
     kernel.py serve <socket> [limits-json]     hold the namespace and answer requests
 """
@@ -76,7 +75,11 @@ def _landlock(libc, work: str, readable: tuple[str, ...]) -> None:
         rule = struct.pack("=Qi", allowed & files, target)
         if libc.syscall(445, ruleset, 1, rule, 0):
             raise OSError(ctypes.get_errno(), f"landlock_add_rule {path}")
-        os.close(target)
+        # A rule names an inode, and procfs makes a new one each time its entry leaves the
+        # kernel's cache: under memory pressure the rule stopped matching and the run lost
+        # /proc/self. The descriptor stays open so the entry cannot leave.
+        if not path.startswith("/proc/"):
+            os.close(target)
     if libc.syscall(446, ruleset, 0):
         raise OSError(ctypes.get_errno(), "landlock_restrict_self")
     os.close(ruleset)

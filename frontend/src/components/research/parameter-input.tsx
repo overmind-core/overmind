@@ -19,7 +19,7 @@ export function ParameterInput({
   return (
     <Input
       aria-label={name}
-      className="w-44"
+      className="bg-background"
       disabled={disabled}
       onBlur={() => setDraft(String(value))}
       onChange={(event) => {
@@ -28,7 +28,7 @@ export function ParameterInput({
         if (!numeric) onChange(text);
         else if (text.trim() && Number.isFinite(Number(text))) onChange(Number(text));
       }}
-      size="sm"
+      size="default"
       step={numeric ? "any" : undefined}
       type={numeric ? "number" : "text"}
       value={draft}

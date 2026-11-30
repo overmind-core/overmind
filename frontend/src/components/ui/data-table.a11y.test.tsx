@@ -366,7 +366,10 @@ it.each([0, 1])("offers a way back when a page disappears with %s remaining rows
   expect(changePage).toHaveBeenCalledWith(1);
 });
 
-it("opens a row in a separate tab only through its explicit action", () => {
+it.each([
+  "pointer",
+  "keyboard",
+] as const)("opens row actions with %s input without navigating", (input) => {
   const onRowClick = vi.fn();
   const onRowOpenInTab = vi.fn();
   render(
@@ -383,7 +386,14 @@ it("opens a row in a separate tab only through its explicit action", () => {
       />
     </TooltipProvider>
   );
-  fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
+  expect(screen.queryByRole("button", { name: "Open in new tab" })).toBeNull();
+  const row = dataRow();
+  if (input === "pointer") fireEvent.contextMenu(row, { clientX: 20, clientY: 40 });
+  else {
+    row.focus();
+    fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+  }
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open in new tab" }));
   expect(onRowOpenInTab).toHaveBeenCalledWith(ROWS.results[0]);
   expect(onRowClick).not.toHaveBeenCalled();
   fireEvent.click(dataRow());

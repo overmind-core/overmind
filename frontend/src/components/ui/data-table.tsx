@@ -25,6 +25,7 @@ import {
 } from "@tanstack/react-table";
 
 import { Button } from "@/components/ui/button";
+import { type RowAction, TableRowMenu } from "@/components/ui/context-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Icon } from "@/components/ui/icons";
@@ -38,7 +39,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { TablePagination } from "@/components/ui/table-pagination";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cycleDrfOrdering, parseDrfOrdering } from "@/lib/drf-ordering";
 import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
@@ -157,6 +157,7 @@ export interface DataTableProps<T> {
   /** Persist column widths in localStorage under this key. */
   storageKey?: string;
   onRowClick?: (row: T) => void;
+  rowActions?: (row: T) => RowAction[];
   onRowOpenInTab?: (row: T) => void;
   onRowMouseEnter?: (row: T) => void;
   getRowId?: (row: T, index: number) => string;
@@ -210,6 +211,7 @@ export function DataTable<T>({
   storageKey,
   onRowClick,
   onRowOpenInTab,
+  rowActions,
   onRowMouseEnter,
   getRowId,
   emptyState,
@@ -252,42 +254,8 @@ export function DataTable<T>({
   const showError = !unsettled && error != null && rows.length === 0;
   const showEmpty = !unsettled && !showError && rows.length === 0;
 
-  const cappedColumns = useMemo(
-    () =>
-      capColumnDefs(
-        onRowOpenInTab
-          ? [
-              ...columns,
-              {
-                cell: ({ row }) => (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        aria-label="Open in new tab"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onRowOpenInTab(row.original);
-                        }}
-                        size="icon-xs"
-                        variant="ghost"
-                      >
-                        <Icon.externalLink />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Open in new tab</TooltipContent>
-                  </Tooltip>
-                ),
-                enableHiding: false,
-                enableResizing: false,
-                header: () => <span className="sr-only">Open in new tab</span>,
-                id: "open-in-tab",
-                size: 40,
-              },
-            ]
-          : columns
-      ),
-    [columns, onRowOpenInTab]
-  );
+  const cappedColumns = useMemo(() => capColumnDefs(columns), [columns]);
+  const keyboardRows = !!(onRowClick || onRowOpenInTab || rowActions);
 
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({});
   useEffect(() => {
@@ -358,13 +326,13 @@ export function DataTable<T>({
   // <body> holding focus, so it never steals focus from a control the user moved to.
   // Keyed on the row array, not its length: page 2 replaces every node at the same count.
   useEffect(() => {
-    if (!onRowClick || rows.length === 0) return;
+    if (!keyboardRows || rows.length === 0) return;
     setFocusedIndex(rovingIndex);
     const body = bodyRef.current;
     const active = document.activeElement;
     if (!hadFocusRef.current || !body || (active && active !== document.body)) return;
     body.querySelector<HTMLTableRowElement>(`tr[data-row-index="${rovingIndex}"]`)?.focus();
-  }, [rows, rovingIndex, onRowClick]);
+  }, [rows, rovingIndex, keyboardRows]);
 
   function rowIndexForKey(key: string, from: number): number | null {
     const last = rows.length - 1;
@@ -505,7 +473,7 @@ export function DataTable<T>({
             containerRef={scrollRef}
             // `grid` makes `aria-selected` on a row legal and promises arrow-key
             // navigation (roving tabindex above). Read-only tables stay plain tables.
-            role={onRowClick ? "grid" : undefined}
+            role={keyboardRows ? "grid" : undefined}
             style={{ minWidth: "100%", width: totalWidth }}
           >
             <TableHeader>
@@ -643,21 +611,30 @@ export function DataTable<T>({
                       </TableCell>
                     </TableRow>
                   ) : null;
+                const actions = [...(rowActions?.(row.original) ?? [])];
+                if (onRowOpenInTab) {
+                  actions.unshift({
+                    icon: <Icon.externalLink aria-hidden />,
+                    label: "Open in new tab",
+                    onSelect: () => onRowOpenInTab(row.original),
+                  });
+                }
                 const mainRow = (
                   <TableRow
                     aria-current={active ? "true" : undefined}
                     aria-selected={enableRowSelection ? row.getIsSelected() : undefined}
                     className={cn(
                       "group/data-row",
-                      onRowClick &&
-                        "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                      onRowClick && "cursor-pointer",
+                      keyboardRows &&
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                       active && "bg-primary/20 hover:bg-primary/20",
                       rowClassName?.(row.original)
                     )}
-                    data-row-index={onRowClick ? rowIndex : undefined}
+                    data-row-index={keyboardRows ? rowIndex : undefined}
                     key={row.id}
                     onBlur={
-                      onRowClick
+                      keyboardRows
                         ? (e) => {
                             const to = e.relatedTarget as Node | null;
                             if (to && !bodyRef.current?.contains(to)) hadFocusRef.current = false;
@@ -679,7 +656,7 @@ export function DataTable<T>({
                         : undefined
                     }
                     onFocus={
-                      onRowClick
+                      keyboardRows
                         ? (e) => {
                             hadFocusRef.current = true;
                             if (e.target === e.currentTarget) setFocusedIndex(rowIndex);
@@ -689,10 +666,10 @@ export function DataTable<T>({
                     // Only when focus is on the row itself, so Space on a checkbox or
                     // arrows inside a cell's input keep their meaning.
                     onKeyDown={
-                      onRowClick
+                      keyboardRows
                         ? (e) => {
                             if (e.target !== e.currentTarget) return;
-                            if (e.key === "Enter" || e.key === " ") {
+                            if (onRowClick && (e.key === "Enter" || e.key === " ")) {
                               e.preventDefault();
                               onRowClick(row.original);
                               return;
@@ -708,7 +685,7 @@ export function DataTable<T>({
                     }
                     onMouseEnter={onRowMouseEnter ? () => onRowMouseEnter(row.original) : undefined}
                     role="row"
-                    tabIndex={onRowClick ? (rowIndex === rovingIndex ? 0 : -1) : undefined}
+                    tabIndex={keyboardRows ? (rowIndex === rovingIndex ? 0 : -1) : undefined}
                   >
                     {row.getVisibleCells().map((cell) => {
                       const meta = cell.column.columnDef.meta;
@@ -731,11 +708,16 @@ export function DataTable<T>({
                     <TableCell aria-hidden className="p-0" />
                   </TableRow>
                 );
-                if (!groupHeader) return mainRow;
+                const actionRow = (
+                  <TableRowMenu actions={actions} key={row.id}>
+                    {mainRow}
+                  </TableRowMenu>
+                );
+                if (!groupHeader) return actionRow;
                 return (
                   <Fragment key={row.id}>
                     {groupHeader}
-                    {mainRow}
+                    {actionRow}
                   </Fragment>
                 );
               })}

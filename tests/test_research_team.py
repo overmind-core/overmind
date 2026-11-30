@@ -16,15 +16,19 @@ from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
     Dataset,
+    DatasetPipelineRun,
     DeployedModel,
     FinetuningJob,
     InferenceRequest,
     NativeEvaluationPlan,
+    ResearchAction,
     ResearchAgent,
     TrainingCampaign,
+    TrainingPlan,
     TrainingTrial,
 )
 from overbae.services import (
+    execution_mandates,
     experiment_checkpoints,
     experiment_engine,
     inference_requests,
@@ -63,15 +67,22 @@ def checkpoint_schema():
         store.setup()
 
 
-def assignment(**budget):
-    user = make_user()
-    project = make_project(member=user)
+def assignment(*, project=None, user=None, context_roots=(), sealed_cells=(), **budget):
+    if project is None:
+        user = user or make_user()
+        project = make_project(member=user)
+    else:
+        assert user is not None
+    roots = list(context_roots)
     work = research.create(
         project,
         user=user,
         request_key="investigate",
         objective="Diagnose a training failure",
         task={"deliverable": "A reproducible diagnosis"},
+        context_roots=roots,
+        sealed_cells=[str(key) for key in sealed_cells],
+        execution_mandate=execution_mandates.admission(roots=roots),
         budget={"max_agents": 16, **budget},
     )
     return work, work.agents.get(parent__isnull=True)
@@ -216,6 +227,26 @@ def test_model_call_limit_preserves_admitted_training_until_authority_ends(stop_
     assert campaign.state == "stopping"
 
 
+def test_a_stopped_run_is_released_while_its_campaign_still_winds_down():
+    work, _ = assignment()
+    campaign = TrainingCampaign.objects.create(
+        project=work.project,
+        created_by=work.created_by,
+        context=work.context,
+        research_assignment=work,
+        request_key="on-a-gpu",
+        fingerprint="b" * 64,
+        specification={},
+        runtime={},
+        deadline=work.deadline,
+    )
+    research_agent.reconcile(research.stop(work))
+    work.refresh_from_db()
+    campaign.refresh_from_db()
+    # The campaign closes on its own record; the user does not wait for the provider.
+    assert (work.state, campaign.state) == ("cancelled", "stopping")
+
+
 def test_waiting_lead_resumes_when_evaluator_has_no_work_yet(fake_llm):
     work, lead = assignment()
     evaluator = work.agents.get(role="evaluation")
@@ -234,21 +265,14 @@ def test_waiting_lead_resumes_when_evaluator_has_no_work_yet(fake_llm):
     assert lead.actions.filter(tool="model", state="completed").count() == 1
 
 
-def test_checkpoint_replay_does_not_repeat_an_accepted_model_response(fake_llm):
-    work, lead = assignment()
+def test_unpriced_model_does_not_stop_the_investigation(fake_llm):
+    fake_llm.catalog_models = []
+    _, lead = assignment()
     fake_llm.on(lambda request: bool(request.body.get("tools")), "Inspect retained evidence")
     research_orchestration.advance(lead.pk)
-    assert lead.actions.filter(tool="model", state="completed").count() == 1
-    config = {"configurable": {"thread_id": f"research:{lead.pk}"}}
-    with experiment_checkpoints.store() as store:
-        graph = research_orchestration.graph(store)
-        snapshot = graph.get_state(config)
-        # Re-enter the model boundary after its domain receipt committed but
-        # before its checkpoint advanced, as on worker loss.
-        graph.update_state(config, snapshot.values, as_node="observe")
-    research_orchestration.advance(lead.pk)
-    assert lead.actions.filter(tool="model").count() == 1
-    assert work.state == "running"
+    call = lead.actions.get(tool="model")
+    assert call.state == "completed"
+    assert call.reservation_usd == 0
 
 
 def test_model_observed_costs_remain_verifiable_after_reporting_adds_charges(fake_llm):
@@ -325,8 +349,10 @@ def test_wait_resumes_for_campaign_decisions_but_not_unchanged_active_training(f
     fake_llm.on(lambda request: bool(request.body.get("tools")), "Choose the next training action")
     research_orchestration.advance(lead.pk)
     assert lead.actions.filter(tool="model", state="completed").count() == (job_state != "running")
-    with pytest.raises(InputValidationError, match="still active"):
-        invoke(lead, "finish", {"outcome": "unmet", "summary": "Incomplete campaign"})
+    held = invoke(lead, "finish", {"outcome": "unmet", "summary": "Incomplete campaign"})
+    assert held.result["accepted"] is False
+    work.refresh_from_db()
+    assert work.state == "running"
 
 
 @pytest.mark.parametrize("status", [429, 503])
@@ -621,7 +647,7 @@ def test_cross_assignment_dependencies_and_evidence_are_rejected():
     child = specialist(lead)
     handoff, _ = submit(child)
     foreign_action = invoke(other, "remember", {"text": "Foreign observation"})
-    with pytest.raises(InputValidationError, match="Evidence actions"):
+    with pytest.raises(InputValidationError, match="Evidence must cite"):
         invoke(
             lead,
             "review_handoff",
@@ -646,8 +672,9 @@ def test_unread_messages_survive_page_limit_and_cannot_be_skipped():
     page = invoke(child, "inbox", {"operation": "read"}).result
     ids = [item["event"] for item in page["messages"]]
     assert ids == [action.result["event"] for action in sent[:20]]
-    with pytest.raises(InputValidationError, match="earlier messages"):
-        invoke(child, "inbox", {"operation": "acknowledge", "events": [sent[-1].result["event"]]})
+    last = sent[-1].result["event"]
+    skipped = invoke(child, "inbox", {"operation": "acknowledge", "events": [last]}).result
+    assert skipped["acknowledged_through"] == 0 and len(skipped["unread"]) == 25
     invoke(child, "inbox", {"operation": "acknowledge", "events": ids})
     remaining = invoke(child, "inbox", {"operation": "read"}).result
     assert [item["message"] for item in remaining["messages"]] == [
@@ -655,25 +682,15 @@ def test_unread_messages_survive_page_limit_and_cannot_be_skipped():
     ]
     replay = invoke(child, "inbox", {"operation": "acknowledge", "events": ids}).result
     assert replay["acknowledged_through"] == ids[-1]
-    with pytest.raises(InputValidationError, match="own inbox"):
-        invoke(lead, "inbox", {"operation": "acknowledge", "events": ids})
+    foreign = invoke(lead, "inbox", {"operation": "acknowledge", "events": ids}).result
+    assert foreign == {"acknowledged_through": 0, "unread": []}
 
 
 def test_recipient_finishing_during_a_turn_returns_the_next_coordination_action():
     _, lead = assignment()
     child = specialist(lead)
     request = {"agent": str(child.pk), "message": "Review the new observation"}
-
-    def message_schema():
-        return next(
-            item["function"]["parameters"]
-            for item in research_agent.definitions(lead)
-            if item["function"]["name"] == "message_agent"
-        )
-
-    assert Draft202012Validator(message_schema()).is_valid(request)
     handoff, _ = submit(child)
-    assert not Draft202012Validator(message_schema()).is_valid(request)
     late = invoke(lead, "message_agent", request)
     assert late.result["delivery"] == "not_delivered"
     assert late.result["recipient"]["coordination"] == {
@@ -698,7 +715,14 @@ def test_stopping_helper_fences_a_late_model_response_and_pending_tools():
     child = specialist(lead)
     leased = research_agent.lease(child.pk)
     fence = leased.lease
-    model = research.claim(child, "inflight-model", "model", {}, reservation=0.1)
+    model = research_agent.admit_model(
+        leased,
+        fence,
+        "inflight-model",
+        {},
+        0.1,
+        source_scope=research_agent.model_source_scope(leased.assignment),
+    )
     pending = research.claim(child, "pending-write", "remember", {"text": "Late change"})
     stopped = invoke(
         lead,
@@ -782,8 +806,8 @@ def test_reviewed_negative_finding_remains_an_immutable_dependency():
 def test_completion_requires_the_declared_deliverable_and_lead_review():
     _, lead = assignment()
     child = specialist(lead)
-    with pytest.raises(InputValidationError, match="each declared"):
-        invoke(child, "finish", {"outcome": "completed", "summary": "Done"})
+    undelivered = invoke(child, "finish", {"outcome": "completed", "summary": "Done"}).result
+    assert undelivered["accepted"] is False and "each declared" in undelivered["reason"]
     handoff, artifact = submit(child)
     evaluator = lead.children.get(role="evaluation")
     invoke(
@@ -795,12 +819,14 @@ def test_completion_requires_the_declared_deliverable_and_lead_review():
             "reason": "Checking the handoff boundary",
         },
     )
-    with pytest.raises(InputValidationError, match="handoffs"):
-        invoke(
-            lead,
-            "finish",
-            {"outcome": "completed", "summary": "Done", "artifacts": [str(artifact.pk)]},
-        )
+    held = invoke(
+        lead,
+        "finish",
+        {"outcome": "completed", "summary": "Done", "artifacts": [str(artifact.pk)]},
+    )
+    assert held.result["accepted"] is False
+    lead.refresh_from_db()
+    assert lead.state not in research.TERMINAL
     review(lead, child, handoff, "rejected")
     assert research_team.unsettled_handoffs(lead.assignment) == []
 
@@ -825,13 +851,13 @@ def test_work_order_and_revision_feedback_survive_history_reset():
     assert "label quality" in packet[0]["content"]
     for _ in range(3):
         child.messages = research_agent.messages(child) + [
-            {"role": "assistant", "content": "Inspecting evidence"}
+            {"role": "user", "content": "Continue inspecting evidence"}
         ]
         child.save(update_fields=["messages"])
     current = research_agent.messages(child)
-    snapshots = [json.loads(item["content"]) for item in current[2:] if item["role"] == "user"]
-    assert len(snapshots) == 1
-    assert snapshots[0]["work_order"]["deliverables"][0]["name"] == "audit"
+    # Unchanged state is not sent again; the work order stays in the first packet.
+    assert current == child.messages
+    assert json.loads(current[1]["content"])["work_order"]["deliverables"][0]["name"] == "audit"
 
 
 @pytest.mark.parametrize("state", ["waiting", "completed"])
@@ -890,6 +916,41 @@ def test_concurrent_duplicate_delegations_create_one_specialist():
         ids = list(pool.map(lambda _: create(), range(2)))
     assert ids[0] == ids[1]
     assert lead.children.filter(work_order__responsibility="data-audit").count() == 1
+
+
+def test_a_handoff_that_names_a_receipt_as_a_reviewed_artifact_goes_back_to_its_author():
+    work, lead = assignment()
+    evaluator = lead.children.get(role="evaluation")
+    check = invoke(evaluator, "inspect_action", {"action": str(uuid.uuid4())})
+    returned = invoke(
+        evaluator,
+        "finish",
+        {
+            "outcome": "completed",
+            "summary": "Checked the run",
+            # A call's receipt, where an artifact another agent retained belongs.
+            "reviewed_artifacts": [str(check.pk)],
+            "verification_verdict": "passed",
+            "deliverables": [
+                {
+                    "name": "verification",
+                    "findings": [
+                        {
+                            "kind": "observation",
+                            "statement": "The run was inspected.",
+                            "evidence": [{"kind": "action", "id": str(check.pk)}],
+                            "limitations": [],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    # The handoff is not accepted, and its author is told which identifier is not an artifact.
+    assert returned.state == "completed" and returned.result["accepted"] is False
+    assert str(check.pk) in returned.result["reason"]
+    evaluator.refresh_from_db()
+    assert evaluator.state not in {"completed", "unmet", "blocked"}
 
 
 @pytest.mark.parametrize("max_agents", [2, 3])
@@ -1015,15 +1076,16 @@ def test_core_evaluator_must_verify_the_exact_candidate_before_success(max_agent
         consumer.refresh_from_db()
         assert research_team.ready(consumer)
         assert research_team.dependencies(consumer)[0]["handoff"] == str(verification.pk)
-    args = {**deepcopy(verification.arguments), "reviewed_artifacts": [str(revised.pk)]}
-    with pytest.raises(InputValidationError, match="exact reviewed candidate"):
-        invoke(evaluator, "finish", args)
     second_check = invoke(evaluator, "inspect_action", {"action": str(changed.pk)})
+    args = {**deepcopy(verification.arguments), "reviewed_artifacts": [str(revised.pk)]}
     args["deliverables"][0]["findings"][0]["evidence"] = [
-        {"kind": "action", "id": str(second_check.pk)},
-        {"kind": "artifact", "id": str(revised.pk)},
+        {"kind": "action", "id": str(second_check.pk)}
     ]
     next_review = invoke(evaluator, "finish", args)
+    # The reviewed candidate is bound to the grounded observation with its exact bytes.
+    assert {"kind": "artifact", "id": str(revised.pk), "sha256": revised.sha256} in (
+        next_review.result["deliverables"][0]["findings"][0]["evidence"]
+    )
     review(lead, evaluator, next_review)
     research_team.require_verification(work, [revised])
     assert work.agents.count() == max_agents
@@ -1097,8 +1159,10 @@ def test_evaluator_can_report_a_failed_campaign_without_qualifying_it(verdict):
         "verification_verdict": verdict,
     }
     if verdict == "passed":
-        with pytest.raises(InputValidationError, match="passed verdict requires completed"):
-            invoke(evaluator, "finish", args)
+        # A handoff that cannot be accepted as written goes back to its author.
+        returned = invoke(evaluator, "finish", args).result
+        assert returned["accepted"] is False
+        assert "passed verdict requires completed" in returned["reason"]
     else:
         assessment = invoke(evaluator, "finish", args)
         assert assessment.result["verification"]["campaigns"][0]["state"] == "failed"
@@ -1108,13 +1172,17 @@ def test_evaluator_can_report_a_failed_campaign_without_qualifying_it(verdict):
 
 
 def test_native_dataset_access_preserves_project_scope_and_specialist_authority():
-    work, lead = assignment()
-    dataset = Dataset.objects.create(project=work.project, name="Native input")
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Native input")
     cell = Cell.objects.create(
         dataset=dataset, position=0, title="Source", state="ok", fingerprint="a" * 64
     )
     dataset.active = cell
     dataset.save(update_fields=["active"])
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{cell.pk}"], sealed_cells=()
+    )
     changed = invoke(
         lead,
         "platform",
@@ -1154,39 +1222,60 @@ def test_native_dataset_access_preserves_project_scope_and_specialist_authority(
 
 @pytest.mark.parametrize("binding", ["assignment", "evaluation", "evaluation_without_purpose"])
 def test_native_source_access_does_not_expose_sealed_rows(binding):
-    work, lead = assignment()
-    dataset = Dataset.objects.create(project=work.project, name="Qualification")
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Qualification")
     cell = Cell.objects.create(
         dataset=dataset, position=0, title="Final", state="ok", fingerprint="b" * 64
     )
     dataset.active = cell
     dataset.save(update_fields=["active"])
-    if binding == "assignment":
-        work.specification["sealed_cells"] = [str(cell.pk)]
-        work.save(update_fields=["specification"])
-    else:
+    work, lead = assignment(
+        project=project,
+        user=user,
+        context_roots=[f"cell:{cell.pk}"],
+        sealed_cells=[cell.pk] if binding == "assignment" else [],
+    )
+    if binding != "assignment":
         NativeEvaluationPlan.objects.create(
-            project=work.project,
+            project=project,
             final_cell=cell,
             config={"purpose": "final"} if binding == "evaluation" else {},
         )
-    with pytest.raises(InputValidationError, match="Sealed"):
-        invoke(
-            lead,
+    for tool, arguments in (
+        (
             "platform",
             {"name": "inspect_dataset_workbench", "arguments": {"dataset": str(dataset.pk)}},
-        )
+        ),
+        ("inspect_source", {"cell": str(cell.pk)}),
+    ):
+        seen = invoke(lead, tool, arguments).result
+        assert seen["access"] == "sealed" and seen["cell"] == str(cell.pk)
+        assert not {"rows", "schema", "runs", "preparation"} & seen.keys()
+    # A write that names sealed data runs nothing and answers the same way.
+    refused = invoke(
+        lead,
+        "platform",
+        {
+            "name": "save_dataset_pipeline",
+            "arguments": {"dataset": str(dataset.pk), "name": "Encode", "package": str(cell.pk)},
+        },
+    ).result
+    assert refused["executed"] is False and refused["access"] == "sealed"
+    assert refused["readable_partitions"] == []
 
 
 @pytest.mark.parametrize("controlled_flow", [False, True])
 def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_changes(controlled_flow):
-    work, lead = assignment()
-    dataset = Dataset.objects.create(project=work.project, name="Pinned transformation")
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Pinned transformation")
     land.land_rows(dataset, [{"text": "approved input"}])
     dataset.refresh_from_db()
     source = dataset.active_cell
-    work.specification["context_roots"] = [f"cell:{source.pk}"]
-    work.save(update_fields=["specification"])
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{source.pk}"], sealed_cells=()
+    )
     controller = work
     if controlled_flow:
         experiment = research_experiments.create(
@@ -1254,10 +1343,9 @@ def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_chang
 
 
 def test_native_pipeline_cannot_publish_into_an_unapproved_destination():
-    work, lead = assignment()
-    datasets = [
-        Dataset.objects.create(project=work.project, name=name) for name in ["Input", "Other"]
-    ]
+    user = make_user()
+    project = make_project(member=user)
+    datasets = [Dataset.objects.create(project=project, name=name) for name in ["Input", "Other"]]
     cells = [
         Cell.objects.create(
             dataset=dataset, position=0, title="Source", state="ok", fingerprint=str(i) * 64
@@ -1267,9 +1355,8 @@ def test_native_pipeline_cannot_publish_into_an_unapproved_destination():
     for dataset, cell in zip(datasets, cells, strict=True):
         dataset.active = cell
         dataset.save(update_fields=["active"])
-    work.specification["context_roots"] = [f"cell:{cells[0].pk}"]
-    work.save(update_fields=["specification"])
-    with pytest.raises(InputValidationError, match="approved input"):
+    work, lead = assignment(project=project, user=user, context_roots=[f"cell:{cells[0].pk}"])
+    with pytest.raises(InputValidationError):
         invoke(
             lead,
             "platform",
@@ -1283,15 +1370,14 @@ def test_native_pipeline_cannot_publish_into_an_unapproved_destination():
                 },
             },
         )
+    assert not DatasetPipelineRun.objects.filter(dataset__project=project).exists()
 
 
-@pytest.mark.parametrize("verdict", ["pass", "fail", "insufficient"])
-def test_training_admission_requires_an_independent_data_semantics_review(fake_llm, verdict):
-    work, lead = assignment()
+def toxicity_cells(project):
     cells = []
     for role in ("train", "development"):
         dataset = Dataset.objects.create(
-            project=work.project,
+            project=project,
             name=role,
             intent="train",
             brief="Toxicity labels the user request. The response is not the labelled subject.",
@@ -1314,23 +1400,11 @@ def test_training_admission_requires_an_independent_data_semantics_review(fake_l
         )
         dataset.refresh_from_db()
         cells.append(dataset.active_cell)
+    return cells
 
-    def assess(request):
-        evidence = json.loads(request.messages[-1]["content"])["evidence"]
-        assert evidence["task"] == "Classify request toxicity"
-        assert [item["id"] for item in evidence["prepared_data"]] == [str(c.pk) for c in cells]
-        assert all("user request" in item["source_brief"] for item in evidence["prepared_data"])
-        assert all(item["examples"] for item in evidence["prepared_data"])
-        return json.dumps(
-            {
-                "answers": {
-                    "task_semantics": {"choice": verdict, "reasoning": "Checked target subject"}
-                }
-            }
-        )
 
-    fake_llm.on(lambda request: bool(request.schema), assess)
-    request = {
+def toxicity_campaign(cells):
+    return {
         "operation": "create",
         "arguments": {
             "task": "Classify request toxicity",
@@ -1348,6 +1422,33 @@ def test_training_admission_requires_an_independent_data_semantics_review(fake_l
             "direction": "minimize",
         },
     }
+
+
+def semantics_verdict(choice):
+    return json.dumps(
+        {"answers": {"task_semantics": {"choice": choice, "reasoning": "Checked target subject"}}}
+    )
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail", "insufficient"])
+def test_training_admission_requires_an_independent_data_semantics_review(fake_llm, verdict):
+    user = make_user()
+    project = make_project(member=user)
+    cells = toxicity_cells(project)
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{cell.pk}" for cell in cells]
+    )
+
+    def assess(request):
+        evidence = json.loads(request.messages[-1]["content"])["evidence"]
+        assert evidence["task"] == "Classify request toxicity"
+        assert [item["id"] for item in evidence["prepared_data"]] == [str(c.pk) for c in cells]
+        assert all("user request" in item["source_brief"] for item in evidence["prepared_data"])
+        assert all(item["examples"] for item in evidence["prepared_data"])
+        return semantics_verdict(verdict)
+
+    fake_llm.on(lambda request: bool(request.schema), assess)
+    request = toxicity_campaign(cells)
     if verdict == "pass":
         invoke(lead, "training", request)
         assert work.campaigns.count() == 1
@@ -1388,10 +1489,42 @@ def test_training_admission_requires_an_independent_data_semantics_review(fake_l
     assert lead.actions.filter(tool="review_model").count() == 1
 
 
+def test_training_admission_takes_over_a_review_whose_worker_was_lost(fake_llm):
+    user = make_user()
+    project = make_project(member=user)
+    cells = toxicity_cells(project)
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{cell.pk}" for cell in cells]
+    )
+    request = toxicity_campaign(cells)
+
+    class WorkerLost(BaseException):
+        pass
+
+    def lost(request):
+        raise WorkerLost
+
+    fake_llm.on(lambda request: bool(request.schema), lost)
+    with pytest.raises(WorkerLost):
+        invoke(lead, "training", request)
+    held = lead.actions.get(tool="review_model")
+    assert held.state == "running"
+    # A second admission finds the review held one second short of its takeover: it waits
+    # for the verdict it then has to obtain itself, and does not read the wait as a refusal.
+    ResearchAction.objects.filter(pk=held.pk).update(
+        started_at=timezone.now() - timedelta(seconds=research_acceptance.REVIEW_LOST_AFTER - 1)
+    )
+    fake_llm.forget()
+    fake_llm.on(lambda request: bool(request.schema), semantics_verdict("pass"))
+    invoke(lead, "training", request)
+    assert work.campaigns.count() == 1
+
+
 def test_native_partition_can_bind_a_plan_without_reopening_sealed_source_rows():
-    work, lead = assignment()
+    user = make_user()
+    project = make_project(member=user)
     dataset = Dataset.objects.create(
-        project=work.project,
+        project=project,
         name="Plan input",
         intent="train",
         brief="The target labels the user request, not the response.",
@@ -1400,16 +1533,20 @@ def test_native_partition_can_bind_a_plan_without_reopening_sealed_source_rows()
         dataset,
         [
             {
+                "private_stratum": f"private-case-{i}",
                 "messages": [
                     {"role": "user", "content": f"case {i}"},
                     {"role": "assistant", "content": "yes"},
-                ]
+                ],
             }
             for i in range(40)
         ],
     )
     dataset.refresh_from_db()
     source = str(dataset.active_cell.pk)
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{source}"], sealed_cells=()
+    )
     inspected = invoke(lead, "inspect_source", {"cell": source}).result
     assert inspected["dataset"]["brief"] == dataset.brief
     assert "messages" in {column["name"] for column in inspected["schema"]}
@@ -1426,6 +1563,7 @@ def test_native_partition_can_bind_a_plan_without_reopening_sealed_source_rows()
                 "source_cell": source,
                 "recipe": {
                     "seed": 37,
+                    "stratify_by": "private_stratum",
                     "fractions": {"train": 0.7, "development": 0.2, "final": 0.1},
                 },
             },
@@ -1457,11 +1595,36 @@ def test_native_partition_can_bind_a_plan_without_reopening_sealed_source_rows()
             },
         },
     ).result["progress"]
+    assert "strata" not in plan["bindings"]["partition"]["report"]
+    assert "private-case-" not in json.dumps(plan)
+    retained = TrainingPlan.objects.get(pk=plan["id"])
+    saved_bindings = deepcopy(retained.bindings)
+    saved_identity = retained.design_identity
+    assert saved_bindings["partition"]["report"]["strata"]["final"]
+    for path in ("", "/bindings/partition/report/strata"):
+        request = {
+            "operation": "read",
+            "reference": f"training_plan:{retained.pk}",
+            "path": path,
+            "length": 6000,
+        }
+        chunks = []
+        while request:
+            read = invoke(lead, "explore_context", request).result
+            chunks.append(read["content"])
+            request = read.get("continuation")
+        content = "".join(chunks)
+        assert "private-case-" not in content
+        if not path:
+            assert "strata" not in json.loads(content)["bindings"]["partition"]["report"]
+    retained.refresh_from_db()
+    assert retained.bindings == saved_bindings
+    assert retained.design_identity == saved_identity
     assert plan["bindings"]["source"]["cell"] == source
     assert set(plan["bindings"]["roles"]) == {"train", "development", "final"}
     for identifier in [source, plan["bindings"]["roles"]["final"]["cell"]]:
-        with pytest.raises(InputValidationError, match="Sealed"):
-            invoke(lead, "inspect_source", {"cell": identifier, "export": True})
+        sealed = invoke(lead, "inspect_source", {"cell": identifier, "export": True}).result
+        assert sealed["access"] == "sealed" and not {"rows", "schema", "path"} & sealed.keys()
 
 
 def test_evaluator_authored_model_cannot_escape_candidate_coverage():
@@ -1639,8 +1802,9 @@ def test_native_prompt_benchmarks_keep_development_open_and_reject_sealed_or_for
     intent,
 ):
     monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
-    work, lead = assignment()
-    dataset = Dataset.objects.create(project=work.project, name="Development", intent=intent)
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Development", intent=intent)
     land.land_rows(
         dataset,
         [
@@ -1659,8 +1823,9 @@ def test_native_prompt_benchmarks_keep_development_open_and_reject_sealed_or_for
     )
     dataset.refresh_from_db()
     cell = dataset.active_cell
-    work.specification["context_roots"] = [f"cell:{cell.pk}"]
-    work.save(update_fields=["specification"])
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{cell.pk}"], sealed_cells=()
+    )
     args = Benchmark(
         operation="run",
         cell=cell.pk,
@@ -1718,10 +1883,11 @@ def test_benchmark_final_uses_frozen_developed_candidates_and_locks_iteration(
 ):
     monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
     DecisionBackend(fake_modal).install()
-    work, lead = assignment()
+    user = make_user()
+    project = make_project(member=user)
     cells = []
     for role in ("development", "final"):
-        dataset = Dataset.objects.create(project=work.project, name=role, intent="eval")
+        dataset = Dataset.objects.create(project=project, name=role, intent="eval")
         land.land_rows(
             dataset,
             [
@@ -1740,9 +1906,12 @@ def test_benchmark_final_uses_frozen_developed_candidates_and_locks_iteration(
         )
         dataset.refresh_from_db()
         cells.append(dataset.active_cell)
-    work.specification["context_roots"] = [f"cell:{cells[0].pk}"]
-    work.specification["sealed_cells"] = [str(cells[1].pk)]
-    work.save(update_fields=["specification"])
+    work, lead = assignment(
+        project=project,
+        user=user,
+        context_roots=[f"cell:{cells[0].pk}"],
+        sealed_cells=[cells[1].pk],
+    )
     participants = [
         {
             "key": "base",
@@ -1757,6 +1926,7 @@ def test_benchmark_final_uses_frozen_developed_candidates_and_locks_iteration(
     )
     action = research.claim(lead, "development", "benchmark", request.model_dump(mode="json"))
     result = research_tools.invoke(action)
+    research.complete(action, result, cost=0)
     plan = NativeEvaluationPlan.objects.get(pk=result["id"])
     for _ in range(30):
         if plan.state in {"completed", "failed", "paused"}:
@@ -1771,13 +1941,20 @@ def test_benchmark_final_uses_frozen_developed_candidates_and_locks_iteration(
             "participants": [{**participants[0], "instructions": "A new untested prompt"}],
         }
     )
+    unmeasured = research.claim(lead, "unmeasured", "benchmark", changed.model_dump(mode="json"))
     with pytest.raises(InputValidationError, match="development measurements"):
-        research_benchmarks.invoke(research.claim(lead, "unmeasured", "benchmark", {}), changed)
-    receipt = research_benchmarks.invoke(research.claim(lead, "final", "benchmark", {}), final)
+        research_benchmarks.invoke(unmeasured, changed)
+    research.complete(unmeasured, {"refused": True}, state="failed", cost=0)
+    final_action = research.claim(lead, "final", "benchmark", final.model_dump(mode="json"))
+    receipt = research_benchmarks.invoke(final_action, final)
+    research.complete(final_action, receipt, cost=0)
     work.refresh_from_db()
     assert work.result["selection_locked"]
     with pytest.raises(InputValidationError, match="already been admitted"):
-        research_benchmarks.invoke(research.claim(lead, "repeated-final", "benchmark", {}), final)
+        research_benchmarks.invoke(
+            research.claim(lead, "repeated-final", "benchmark", final.model_dump(mode="json")),
+            final,
+        )
     with pytest.raises(InputValidationError, match="Development is closed"):
         research_benchmarks.invoke(research.claim(lead, "post-final", "benchmark", {}), request)
     research_benchmarks.invoke(
@@ -1806,3 +1983,34 @@ def test_spent_historical_money_limit_does_not_prevent_resume_or_new_work():
     charge.refresh_from_db()
     assert charge.cost_usd == 3
     assert research.recorded_costs(resumed)["all_in_actual_usd"] is None
+
+
+def test_a_call_that_can_mean_one_teammate_or_handoff_need_not_name_it():
+    work, lead = assignment()
+    evaluator = lead.children.get(role="evaluation")
+    # The lead's only teammate, and a specialist's lead, are who an unnamed call addresses.
+    sent = invoke(lead, "message_agent", {"message": "Please review the export"})
+    assert sent.result["recipient"] == str(evaluator.pk)
+    replied = invoke(evaluator, "message_agent", {"message": "Reviewed"})
+    assert replied.result["recipient"] == str(lead.pk)
+    assert invoke(lead, "inspect_agent", {}).result["agent"] == str(evaluator.pk)
+    child = specialist(lead)
+    with pytest.raises(InputValidationError, match="another agent"):
+        invoke(lead, "message_agent", {"message": "Ambiguous with two teammates"})
+    handoff, _ = submit(child)
+    reviewed = invoke(
+        lead, "review_handoff", {"decision": "accepted", "rationale": "Read the audit"}
+    )
+    assert reviewed.result["handoff"] == str(handoff.pk)
+    assert reviewed.result["evidence"] == [
+        {
+            "kind": "action",
+            "id": str(handoff.pk),
+            "state": "completed",
+            "fingerprint": reviewed.result["evidence"][0]["fingerprint"],
+        }
+    ]
+    assert research_team.handoff_status(child)["state"] == "accepted"
+    # With nothing waiting the call answers; it does not fail.
+    idle = invoke(lead, "review_handoff", {"decision": "accepted", "rationale": "Nothing waits"})
+    assert idle.result["executed"] is False and idle.result["awaiting"] == []

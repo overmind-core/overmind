@@ -157,7 +157,7 @@ def references(value):
             yield value["$parameter"]
         else:
             for key, item in value.items():
-                if key != "_definition":
+                if key != "_definition" and not (key == "recipe" and "bindings" in value):
                     yield from references(item)
     elif isinstance(value, list):
         for item in value:
@@ -172,7 +172,9 @@ def substitute(value, parameters):
                 raise InputValidationError("Supply every referenced flow parameter")
             return parameters[name]
         return {
-            key: item if key == "_definition" else substitute(item, parameters)
+            key: item
+            if key == "_definition" or key == "recipe" and "bindings" in value
+            else substitute(item, parameters)
             for key, item in value.items()
         }
     if isinstance(value, list):

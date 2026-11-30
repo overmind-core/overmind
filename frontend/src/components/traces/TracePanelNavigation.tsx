@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { ListToolbar } from "@/components/ui/list-toolbar";
+import { ResizeHandle } from "@/components/ui/resize-handle";
 import { SearchInput } from "@/components/ui/search-input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -11,6 +12,10 @@ import { useTraceSelection } from "./contexts/TraceSelectionContext";
 import { buildSpanTree, collectAllNodeIds } from "./lib/tree-building";
 import { SpanTree } from "./SpanTree";
 import { TraceFlameChart } from "./TraceFlameChart";
+
+const MIN_HEIGHT = 112;
+const MAX_HEIGHT = 640;
+const DEFAULT_HEIGHT = 240;
 
 export function TracePanelNavigation() {
   const { spans } = useTraceData();
@@ -24,12 +29,26 @@ export function TracePanelNavigation() {
     collapseAll,
   } = useTraceSelection();
   const [search, setSearch] = useState("");
+  const [height, setHeight] = useState(DEFAULT_HEIGHT);
+  const plotId = useId();
+  const plot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!selectedSpanId || viewMode !== "timeline") return;
+    const viewport = plot.current;
+    const row = viewport?.querySelector('button[aria-pressed="true"]');
+    if (!viewport || !row) return;
+    const visible = viewport.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    if (bounds.top < visible.top + 28 || bounds.bottom > visible.bottom) {
+      viewport.scrollTop += bounds.top - visible.top - (visible.height - bounds.height) / 2;
+    }
+  }, [selectedSpanId, viewMode]);
   const roots = useMemo(() => buildSpanTree(spans), [spans]);
   const failedSpans = spans.filter((span) => span.statusCode === 2);
   const collapsed = roots.length > 0 && roots.every((root) => collapsedNodes.has(root.id));
   return (
-    <div className="flex h-full min-w-0 flex-col bg-wash-subtle">
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-2">
+    <div className="flex min-w-0 flex-col rounded-md border border-border bg-card">
+      <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 px-2">
         <Tabs onValueChange={(value) => setViewMode(value as "tree" | "timeline")} value={viewMode}>
           <TabsList aria-label="Span navigation" className="h-7 bg-transparent p-0">
             <TabsTrigger
@@ -42,7 +61,7 @@ export function TracePanelNavigation() {
               className="px-2 text-xs data-[state=active]:bg-muted data-[state=active]:text-foreground data-[state=active]:hover:text-foreground"
               value="timeline"
             >
-              Timeline
+              Waterfall
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -87,19 +106,36 @@ export function TracePanelNavigation() {
           />
         </div>
       )}
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <div
+        className="min-w-0 overflow-auto overscroll-contain"
+        id={plotId}
+        ref={plot}
+        style={{ maxHeight: height }}
+      >
         {viewMode === "tree" ? (
           <SpanTree search={search} />
         ) : (
-          <div className="p-2">
-            <TraceFlameChart
-              onSpanClick={(span) => setSelectedSpanId(span.spanId)}
-              selectedSpanId={selectedSpanId}
-              spans={spans}
-            />
-          </div>
+          <TraceFlameChart
+            onSpanClick={(span) => setSelectedSpanId(span.spanId)}
+            selectedSpanId={selectedSpanId}
+            spans={spans}
+          />
         )}
       </div>
+      {viewMode === "timeline" && (
+        <ResizeHandle
+          axis="y"
+          controls={plotId}
+          getDragSize={() => plot.current?.clientHeight || height}
+          label="Resize waterfall"
+          max={MAX_HEIGHT}
+          min={MIN_HEIGHT}
+          onReset={() => setHeight(DEFAULT_HEIGHT)}
+          onResize={setHeight}
+          step={32}
+          value={height}
+        />
+      )}
     </div>
   );
 }

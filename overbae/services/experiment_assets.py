@@ -153,8 +153,20 @@ def definition(project, kind, specification):
             check_schema(manifest["parameters"], data["parameters"], validate=True)
             data["component_fingerprint"] = component.fingerprint
             data["runtime"] = manifest["runtime"]
-        elif not research_evidence.verified_model(project, data["checkpoint"]):
-            raise InputValidationError("Select a verified published training checkpoint")
+        else:
+            binding = research_evidence.published_model(project, data["job"])
+            if binding is None:
+                raise InputValidationError(
+                    "The training job has no verified published checkpoint in this project"
+                )
+            if (
+                data["checkpoint_identity"]
+                and data["checkpoint_identity"] != binding["fingerprint"]
+            ):
+                raise InputValidationError(
+                    "The training job's published checkpoint differs from the requested identity"
+                )
+            data["checkpoint"] = binding
     if kind == "suite":
         source = EvalSet.objects.filter(pk=data["eval_set"], project=project).first()
         if source is None:

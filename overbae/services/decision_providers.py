@@ -23,7 +23,7 @@ from overbae.modal.model_registry import (
 from overbae.models import BillingService, DecisionProviderRequest, FinetuningJob
 from overbae.services import evaluation_inputs
 from overbae.services.billing_ledger import charge_llm_usage
-from overbae.services.evaluation_contract import PromptParticipant
+from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS, PromptParticipant
 
 
 class SubmissionUnknownError(RuntimeError):
@@ -70,7 +70,7 @@ def catalog(project):
         for model in decision_models()
     )
     for job in FinetuningJob.objects.filter(project=project, status="succeeded").order_by(
-        "-created_at"
+        "-created_at", "-pk"
     ):
         if (job.hyperparameters or {}).get("objective") in DECISION_OBJECTIVES:
             options.append(
@@ -78,6 +78,7 @@ def catalog(project):
                     "id": str(job.pk),
                     "name": job.name,
                     "kind": "trained",
+                    "model": job.base_model,
                     "qualification": "checkpoint_available",
                 }
             )
@@ -85,8 +86,8 @@ def catalog(project):
 
 
 def qualify_participants(project, selected, *, tool_calls=False):
-    if not isinstance(selected, list) or not 1 <= len(selected) <= 8:
-        raise InputValidationError("Choose one to eight model participants")
+    if not isinstance(selected, list) or not 1 <= len(selected) <= MAX_EVALUATION_PARTICIPANTS:
+        raise InputValidationError(f"Choose 1 to {MAX_EVALUATION_PARTICIPANTS} model participants")
     result = []
     seen = set()
     for participant in selected:
@@ -317,7 +318,13 @@ def usage(plan, participant, role):
 def external_step(plan, role, participant):
     # Suite sealing shares the evaluator's local reference store; requests never receive it.
     # Evaluation imports this adapter; load its suite writer after module initialization.
-    from overbae.services.native_evaluation import directory, seal_suite
+    from overbae.services.native_evaluation import (
+        NativeSubmissionRejectedError,
+        directory,
+        request_cancel,
+        require_execution_authority,
+        seal_suite,
+    )
 
     participant = dict(participant)
     previous = (
@@ -365,8 +372,25 @@ def external_step(plan, role, participant):
                 continue
             pending[record.pk] = (record, row["decision"])
     with ThreadPoolExecutor(max_workers=plan.config["inference"]["concurrency"]) as executor:
-        futures = {}
-        for record, request in pending.values():
+        futures, errors = {}, []
+        queue = iter(pending.values())
+        admission_ended = False
+
+        def dispatch_next():
+            nonlocal admission_ended
+            if admission_ended:
+                return False
+            try:
+                record, request = next(queue)
+            except StopIteration:
+                return False
+            try:
+                require_execution_authority(plan)
+            except NativeSubmissionRejectedError as exc:
+                admission_ended = True
+                errors.append(exc)
+                request_cancel(plan)
+                return False
             with transaction.atomic():
                 locked = DecisionProviderRequest.objects.select_for_update().get(pk=record.pk)
                 if locked.state not in {"pending", "retryable"}:
@@ -384,9 +408,14 @@ def external_step(plan, role, participant):
                 "questions": {"decision": question(request)},
             }
             futures[executor.submit(decisions.request_once, body)] = (record, request)
-        errors = []
-        for future in as_completed(futures):
-            record, request = futures[future]
+            return True
+
+        for _ in range(plan.config["inference"]["concurrency"]):
+            if not dispatch_next():
+                break
+        while futures:
+            future = next(as_completed(futures))
+            record, request = futures.pop(future)
             try:
                 payload, stats = future.result()
                 record.response, record.usage, record.state = payload, stats, "received"
@@ -440,6 +469,7 @@ def external_step(plan, role, participant):
                 record.state = "failed" if record.response is not None else "submission_unknown"
                 record.error = str(exc)[:1000]
                 record.save()
+            dispatch_next()
         if errors:
             raise errors[0]
     unresolved = (

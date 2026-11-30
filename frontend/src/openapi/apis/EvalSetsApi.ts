@@ -19,6 +19,8 @@ import type {
   EvalSetRequest,
   PaginatedEvalSetList,
   PatchedEvalSetRequest,
+  PythonValidationRequest,
+  PythonValidationResult,
 } from '../models/index';
 import {
     EvalSetFromJSON,
@@ -29,6 +31,10 @@ import {
     PaginatedEvalSetListToJSON,
     PatchedEvalSetRequestFromJSON,
     PatchedEvalSetRequestToJSON,
+    PythonValidationRequestFromJSON,
+    PythonValidationRequestToJSON,
+    PythonValidationResultFromJSON,
+    PythonValidationResultToJSON,
 } from '../models/index';
 
 export interface EvalSetsActivateCreateRequest {
@@ -57,6 +63,10 @@ export interface EvalSetsPartialUpdateRequest {
 
 export interface EvalSetsRetrieveRequest {
     id: string;
+}
+
+export interface EvalSetsValidatePythonCreateRequest {
+    pythonValidationRequest: PythonValidationRequest;
 }
 
 /**
@@ -427,6 +437,65 @@ export class EvalSetsApi extends runtime.BaseAPI {
      */
     async evalSetsRetrieve(requestParameters: EvalSetsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<EvalSet> {
         const response = await this.evalSetsRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * A named selection of matrix rows. The capability\'s active set drives the optimizer, backtests and training evaluations.
+     */
+    async evalSetsValidatePythonCreateRaw(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PythonValidationResult>> {
+        if (requestParameters['pythonValidationRequest'] == null) {
+            throw new runtime.RequiredError(
+                'pythonValidationRequest',
+                'Required parameter "pythonValidationRequest" was null or undefined when calling evalSetsValidatePythonCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/eval-sets/validate-python/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: PythonValidationRequestToJSON(requestParameters['pythonValidationRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => PythonValidationResultFromJSON(jsonValue));
+    }
+
+    /**
+     * A named selection of matrix rows. The capability\'s active set drives the optimizer, backtests and training evaluations.
+     */
+    async evalSetsValidatePythonCreate(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PythonValidationResult> {
+        const response = await this.evalSetsValidatePythonCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

@@ -16,6 +16,7 @@ import {
   useCommercialBilling,
 } from "@/hooks/use-subscription";
 import { PROSE, TITLE } from "@/lib/typography";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 const settingsSearchSchema = z.object({
   billing: z.string().optional(),
@@ -24,6 +25,7 @@ const settingsSearchSchema = z.object({
 
 export const Route = createFileRoute("/_auth/settings")({
   component: SettingsPage,
+  search: { middlewares: [retainWorkspaceTab("/settings")] },
   validateSearch: settingsSearchSchema,
 });
 

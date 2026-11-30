@@ -1,0 +1,129 @@
+.shell {
+  --sidebar-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --sidebar-duration: 260ms;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.label {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.shell[data-compact="true"] {
+  /* Centre the rail across its width and the workspace's adjacent 8px gutter. */
+  position: relative;
+  inset-inline-start: 4px;
+}
+
+.shell[data-compact="true"] .label {
+  display: none;
+}
+
+.shell[data-compact="true"] [data-sidebar="menu-button"] {
+  justify-content: center;
+}
+
+.header {
+  position: relative;
+  height: 58px;
+  transition: height var(--sidebar-duration) var(--sidebar-ease);
+}
+
+.shell[data-compact="true"] .header {
+  height: 48px;
+  padding-inline: 8px;
+}
+
+.shell[data-compact="true"] .header:has(.search) {
+  height: 84px;
+}
+
+.search[data-sidebar="menu-button"] {
+  position: absolute;
+  inset-inline: 46px 10px;
+  top: 16px;
+  width: auto;
+  transition:
+    inset-inline-start var(--sidebar-duration) var(--sidebar-ease),
+    top var(--sidebar-duration) var(--sidebar-ease),
+    background-color 150ms ease-out;
+}
+
+.shell[data-compact="true"] .search[data-sidebar="menu-button"] {
+  inset-inline-start: 8px;
+  top: 52px;
+  background-color: transparent;
+}
+
+.chevron {
+  rotate: 0deg;
+  transition: rotate var(--sidebar-duration) var(--sidebar-ease);
+}
+
+[data-state="open"] > .chevron {
+  rotate: 90deg;
+}
+
+.disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  grid-template-columns: minmax(0, 1fr);
+  opacity: 0;
+  transition:
+    grid-template-rows var(--sidebar-duration) var(--sidebar-ease),
+    opacity 120ms ease-out;
+}
+
+.disclosure[data-state="open"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition-delay: 0ms, 35ms;
+}
+
+.disclosure > div {
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.session {
+  position: relative;
+  transition: background-color 150ms ease-out;
+}
+
+.selectedConnector::before {
+  width: 2px;
+  mask-image: none;
+}
+
+.session:hover {
+  background-color: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+
+.session[aria-current="page"] {
+  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.session[aria-current="page"]::before {
+  position: absolute;
+  inset: 6px auto 6px 0;
+  width: 2px;
+  content: "";
+  background-color: var(--auth-accent);
+  border-radius: var(--radius-xs);
+}
+
+.sessions .session[aria-current="page"]::before {
+  content: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header,
+  .search[data-sidebar="menu-button"],
+  .chevron,
+  .disclosure,
+  .session {
+    transition: none;
+  }
+}

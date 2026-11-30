@@ -5,7 +5,6 @@ import type { ColumnDef, OnChangeFn, RowSelectionState } from "@tanstack/react-t
 
 import { EntityRef } from "@/components/entity-ref";
 import { FileTypeIcon } from "@/components/file-type-icon";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DataTable } from "@/components/ui/data-table";
@@ -330,9 +329,6 @@ function NameStatus({ dataset }: { dataset: Dataset }) {
 
 function getColumns(opts: {
   nameById: Record<string, string>;
-  onDelete: (ds: Dataset) => void;
-  onDeleteClick?: (e: React.MouseEvent) => void;
-  deletePendingId?: string | null;
   hideCapabilityColumn?: boolean;
 }): ColumnDef<Dataset>[] {
   const cols: ColumnDef<Dataset>[] = [
@@ -465,42 +461,6 @@ function getColumns(opts: {
       meta: { label: "Updated", orderingField: "updated" },
       minSize: 110,
       size: 110,
-    },
-    {
-      cell: ({ row }) => {
-        const ds = row.original;
-        return (
-          <div className="flex w-full justify-start">
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: guard only, not interactive */}
-            <span onClick={(e) => e.stopPropagation()}>
-              <ConfirmDialog
-                confirmLabel="Delete"
-                description={`${datasetDisplayName(ds)} and every version of it will be removed. Runs that used a version keep this dataset in place.`}
-                destructive
-                isPending={opts.deletePendingId === ds.id}
-                onConfirm={() => opts.onDelete(ds)}
-                title="Delete dataset?"
-                trigger={
-                  <Button
-                    aria-label={`Delete ${datasetDisplayName(ds)}`}
-                    className="text-muted-foreground/60 hover:text-destructive"
-                    onClick={opts.onDeleteClick}
-                    size="icon-sm"
-                    variant="ghost"
-                  >
-                    <Icon.delete className="size-3.5" />
-                  </Button>
-                }
-              />
-            </span>
-          </div>
-        );
-      },
-      enableResizing: false,
-      header: "",
-      id: "actions",
-      meta: { noTruncate: true },
-      size: 44,
     }
   );
   return cols;
@@ -573,6 +533,7 @@ export function DatasetsBrowser({
   const navigate = useNavigate();
   const guard = useGuestGate();
   const deleteMutation = useDeleteDatasetMutation();
+  const [deleteTarget, setDeleteTarget] = useState<Dataset | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [ordering, setOrdering] = useState<string | undefined>("-updated");
@@ -607,68 +568,94 @@ export function DatasetsBrowser({
   const selectable = !!onRowSelectionChange;
   const columns = useMemo(() => {
     const base = getColumns({
-      deletePendingId: deleteMutation.isPending ? deleteMutation.variables : null,
       hideCapabilityColumn,
       nameById,
-      onDelete: (ds) => deleteMutation.mutate(ds.id),
-      onDeleteClick: guard(() => undefined),
     });
     return selectable ? [attachColumn(selectionDisabled), ...base] : base;
-  }, [deleteMutation, guard, hideCapabilityColumn, nameById, selectable, selectionDisabled]);
+  }, [hideCapabilityColumn, nameById, selectable, selectionDisabled]);
 
   return (
-    <DataTable
-      className={cn(fill && "min-h-0 flex-1")}
-      columns={columns}
-      data={{ count: sorted.length, results: pageRows }}
-      emptyState={
-        <EmptyState className="flex-1" icon={Icon.dataset} size="section" title="No datasets yet" />
-      }
-      enableRowSelection={selectable}
-      error={error}
-      getRowId={(row) => row.id}
-      hasActiveFilters={hasActiveFilters}
-      isLoading={isLoading}
-      onClearFilters={() => {
-        setSearch("");
-        setRoleFilter("all");
-        setCapabilityFilter?.("all");
-      }}
-      onOrderingChange={(o) => {
-        setOrdering(o);
-        setPage(1);
-      }}
-      onPageChange={setPage}
-      onPageSizeChange={(s) => {
-        setPageSize(s);
-        setPage(1);
-      }}
-      onRetry={onRetry}
-      onRowClick={(ds) =>
-        navigate({
-          params: { datasetId: ds.id },
-          search: (prev) => ({ ...prev, ...(rowSearch ?? {}) }),
-          to: "/datasets/$datasetId",
-        })
-      }
-      onRowOpenInTab={(ds) =>
-        navigate({
-          params: { datasetId: ds.id },
-          search: (prev) => ({
-            ...prev,
-            ...(rowSearch ?? {}),
-            workspaceTab: newWorkspaceTab("/datasets"),
-          }),
-          to: "/datasets/$datasetId",
-        })
-      }
-      onRowSelectionChange={onRowSelectionChange}
-      ordering={ordering}
-      page={currentPage}
-      pageSize={pageSize}
-      rowClassName={(row) => (highlights[`dataset:${row.id}`] ? "activity-highlight" : undefined)}
-      rowSelection={rowSelection}
-      storageKey="datasets-table"
-    />
+    <>
+      <DataTable
+        className={cn(fill && "min-h-0 flex-1")}
+        columns={columns}
+        data={{ count: sorted.length, results: pageRows }}
+        emptyState={
+          <EmptyState
+            className="flex-1"
+            icon={Icon.dataset}
+            size="section"
+            title="No datasets yet"
+          />
+        }
+        enableRowSelection={selectable}
+        error={error}
+        getRowId={(row) => row.id}
+        hasActiveFilters={hasActiveFilters}
+        isLoading={isLoading}
+        onClearFilters={() => {
+          setSearch("");
+          setRoleFilter("all");
+          setCapabilityFilter?.("all");
+        }}
+        onOrderingChange={(o) => {
+          setOrdering(o);
+          setPage(1);
+        }}
+        onPageChange={setPage}
+        onPageSizeChange={(s) => {
+          setPageSize(s);
+          setPage(1);
+        }}
+        onRetry={onRetry}
+        onRowClick={(ds) =>
+          navigate({
+            params: { datasetId: ds.id },
+            search: (prev) => ({ ...prev, ...(rowSearch ?? {}) }),
+            to: "/datasets/$datasetId",
+          })
+        }
+        onRowOpenInTab={(ds) =>
+          navigate({
+            params: { datasetId: ds.id },
+            search: (prev) => ({
+              ...prev,
+              ...(rowSearch ?? {}),
+              workspaceTab: newWorkspaceTab("/datasets"),
+            }),
+            to: "/datasets/$datasetId",
+          })
+        }
+        onRowSelectionChange={onRowSelectionChange}
+        ordering={ordering}
+        page={currentPage}
+        pageSize={pageSize}
+        rowActions={(ds) => [
+          {
+            destructive: true,
+            disabled: deleteMutation.isPending && deleteMutation.variables === ds.id,
+            icon: <Icon.delete aria-hidden />,
+            label: "Delete dataset",
+            onSelect: guard(() => setDeleteTarget(ds)),
+          },
+        ]}
+        rowClassName={(row) => (highlights[`dataset:${row.id}`] ? "activity-highlight" : undefined)}
+        rowSelection={rowSelection}
+        storageKey="datasets-table"
+      />
+      {deleteTarget && (
+        <ConfirmDialog
+          confirmLabel="Delete"
+          description={`${datasetDisplayName(deleteTarget)} and every version of it will be removed. Runs that used a version keep this dataset in place.`}
+          destructive
+          onConfirm={() => deleteMutation.mutate(deleteTarget.id)}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null);
+          }}
+          open
+          title="Delete dataset?"
+        />
+      )}
+    </>
   );
 }

@@ -24,21 +24,9 @@ def author(job):
         return training_execution.retain_program(
             job.project,
             context=trial.campaign.context,
-            files={"train.py": "from training_runtime.engine import train\n\ntrain()\n"},
-            manifest={
-                "entrypoint": "train.py",
-                "runtime": trial.campaign.runtime,
-                "objective": job.hyperparameters.get("objective", "sft"),
-                "controls": [
-                    "stop",
-                    "finish",
-                    "checkpoint",
-                    "evaluate",
-                    "set_learning_rate",
-                    "set_clip_norm",
-                ],
-                "parameters": {},
-            },
+            **training_execution.engine_program(
+                trial.campaign.runtime, job.hyperparameters.get("objective", "sft")
+            ),
         )
     policy = (job.hyperparameters or {}).get("execution_limits")
     try:
@@ -136,12 +124,14 @@ def poll(remote_id):
     from overbae.services.finetuning_runner import PollSnapshot
 
     execution = execution_for(remote_id)
-    if execution.generation > 1 and not execution.submission:
+    if not execution.job.is_terminal and execution.generation > 1 and not execution.submission:
         parent = execution.job.executions.get(generation=execution.generation - 1)
         start_successor(execution, parent)
         execution.refresh_from_db()
     execution = training_provider.poll(execution)
-    next_execution, recovering = recover_execution(execution)
+    next_execution, recovering = (
+        (None, False) if execution.job.is_terminal else recover_execution(execution)
+    )
     if next_execution:
         return poll(f"training:{next_execution.pk}")
     if recovering:
@@ -159,6 +149,7 @@ def poll(remote_id):
     )
     terminal = execution.observations.filter(kind="state").order_by("-sequence").first()
     latest = metrics[-1] if metrics else None
+    total_steps = training_execution.reported_total_steps(execution)
     losses = [
         {"step": event.step, "train_loss": event.payload["loss"]}
         for event in metrics
@@ -178,9 +169,16 @@ def poll(remote_id):
     artifact = execution.submission.get("published_artifact")
     monitoring = training_provider.monitoring(execution)
     publication_error = ""
+    if execution.job.is_terminal:
+        training_provider.settle_publication(execution)
+        state = execution.job.status
     if state == "succeeded" and not artifact:
         try:
-            artifact = training_provider.publish(execution)
+            artifact = (
+                training_provider.settle_publication(execution)
+                if execution.job.is_terminal
+                else training_provider.publish(execution)
+            )
         except InputValidationError:
             execution.refresh_from_db(fields=["submission"])
             publication = execution.submission.get("publication", {})
@@ -210,6 +208,7 @@ def poll(remote_id):
         else execution.state,
         step=latest.step if latest else None,
         trained_steps=latest.step if latest else None,
+        total_steps=total_steps if type(total_steps) is int and total_steps > 0 else None,
         train_loss=latest.payload.get("loss") if latest else None,
         eval_loss=checks[-1].payload["metrics"].get("eval_loss") if checks else None,
         loss_series=losses,
@@ -254,6 +253,7 @@ def poll(remote_id):
 
 def cancel(remote_id):
     execution = execution_for(remote_id)
+    training_provider.request_publication_stop(execution)
     if execution.state in {"failed", "stopped", "succeeded"}:
         return None
     return training_execution.request_control(
@@ -438,8 +438,7 @@ def start_successor(successor, parent):
 
 
 def repair_execution(execution):
-    trial = getattr(execution.job, "trial", None)
-    if trial and trial.proposal.get("procedure", "platform") == "platform":
+    if not training_agent.program_repair_allowed(execution.job):
         return None, False
     if execution.observations.filter(kind="metrics").exists():
         return None, False

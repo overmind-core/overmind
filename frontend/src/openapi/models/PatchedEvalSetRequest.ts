@@ -13,6 +13,14 @@
  */
 
 import { mapValues } from '../runtime';
+import type { EvalCriterionRequest } from './EvalCriterionRequest';
+import {
+    EvalCriterionRequestFromJSON,
+    EvalCriterionRequestFromJSONTyped,
+    EvalCriterionRequestToJSON,
+    EvalCriterionRequestToJSONTyped,
+} from './EvalCriterionRequest';
+
 /**
  *
  * @export
@@ -45,6 +53,12 @@ export interface PatchedEvalSetRequest {
     description?: string;
     /**
      *
+     * @type {Array<EvalCriterionRequest>}
+     * @memberof PatchedEvalSetRequest
+     */
+    criteria?: Array<EvalCriterionRequest> | null;
+    /**
+     *
      * @type {Array<string>}
      * @memberof PatchedEvalSetRequest
      */
@@ -72,6 +86,7 @@ export function PatchedEvalSetRequestFromJSONTyped(json: any, ignoreDiscriminato
         'capability': json['capability'] == null ? undefined : json['capability'],
         'name': json['name'] == null ? undefined : json['name'],
         'description': json['description'] == null ? undefined : json['description'],
+        'criteria': json['criteria'] == null ? undefined : ((json['criteria'] as Array<any>).map(EvalCriterionRequestFromJSON)),
         'rows': json['rows'] == null ? undefined : json['rows'],
     };
 }
@@ -91,6 +106,7 @@ export function PatchedEvalSetRequestToJSONTyped(value?: PatchedEvalSetRequest |
         'capability': value['capability'],
         'name': value['name'],
         'description': value['description'],
+        'criteria': value['criteria'] == null ? undefined : ((value['criteria'] as Array<any>).map(EvalCriterionRequestToJSON)),
         'rows': value['rows'],
     };
 }

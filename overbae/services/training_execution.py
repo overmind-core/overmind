@@ -16,6 +16,7 @@ from overbae.models import (
     TrainingExecution,
     TrainingObservation,
     TrainingProgram,
+    TrainingTrial,
 )
 from overbae.services import research_wakes
 from overbae.services.context_graph import fingerprint
@@ -147,6 +148,26 @@ def validate_program(*, files, manifest):
     return manifest
 
 
+def engine_program(runtime, objective):
+    return {
+        "files": {"train.py": "from training_runtime.engine import train\n\ntrain()\n"},
+        "manifest": {
+            "entrypoint": "train.py",
+            "runtime": runtime,
+            "objective": objective,
+            "controls": [
+                "stop",
+                "finish",
+                "checkpoint",
+                "evaluate",
+                "set_learning_rate",
+                "set_clip_norm",
+            ],
+            "parameters": {},
+        },
+    }
+
+
 def retain_program(project, *, context, files, manifest):
     if context.project_id != project.pk or context.purpose != "training":
         raise InputValidationError("A Training program requires this project's training context")
@@ -249,6 +270,18 @@ def begin(
         revision=recovery_checkpoint.manifest["receipt"]["revision"] if recovery_checkpoint else 0,
         state="qualified" if qualification["state"] == "passed" else "qualifying",
     )
+
+
+def reported_total_steps(execution):
+    total = (
+        execution.observations.filter(
+            kind__in=["metrics", "checkpoint"], payload__has_key="total_steps"
+        )
+        .order_by("-sequence")
+        .values_list("payload__total_steps", flat=True)
+        .first()
+    )
+    return total if type(total) is int and total > 0 else None
 
 
 def optimizer_finished(execution):
@@ -371,7 +404,61 @@ def request_control(
     )
 
 
+@transaction.atomic
 def pending_controls(execution):
+    from overbae.services import (
+        training_campaigns,
+        training_submission,  # Submission checks use campaign execution services.
+    )
+
+    execution = (
+        TrainingExecution.objects.select_for_update(of=("self",))
+        .select_related("job")
+        .get(pk=execution.pk)
+    )
+    try:
+        training_submission.require_authority(execution.job, family="read", continuation=True)
+    except InputValidationError:
+        execution.controls.filter(state="requested").exclude(operation="stop").update(
+            state="superseded"
+        )
+        if execution.state not in {*training_control.TERMINAL, "stopping"}:
+            request_control(
+                execution,
+                request_key="authority-revoked",
+                expected_revision=execution.revision,
+                operation="stop",
+                arguments={},
+                origin="guard",
+                reason="Execution authority is no longer active",
+            )
+    else:
+        scientific = list(
+            execution.controls.filter(state="requested", origin="agent").exclude(operation="stop")
+        )
+        if scientific:
+            allowed = set()
+            try:
+                training_submission.require_authority(execution.job, continuation=True)
+                trial = (
+                    TrainingTrial.objects.select_related("campaign")
+                    .filter(job=execution.job)
+                    .first()
+                )
+                if trial is None:
+                    allowed = {control.operation for control in scientific}
+                else:
+                    policy = training_campaigns.supervision(trial.campaign)
+                    if policy["authority"] == "act":
+                        allowed = set(policy["controls"])
+            except InputValidationError:
+                pass
+            for control in scientific:
+                if control.operation not in allowed:
+                    control.state = "superseded"
+                    if not control.receipt:
+                        control.receipt = {"not_applied": "scientific_authority_unavailable"}
+                    control.save(update_fields=["state", "receipt"])
     return [
         {
             "id": str(control.pk),

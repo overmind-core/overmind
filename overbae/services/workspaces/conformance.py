@@ -94,6 +94,12 @@ def conversations_of_a_project_share_data_and_not_variables(provider):
 # needs under the kernel's confinement may abort the whole process, not raise.
 LIBRARY_USE = """\
 import multiprocessing, subprocess, sys, tempfile
+with multiprocessing.Pool(2) as pool:
+    assert pool.map(abs, [-1, -2]) == [1, 2]
+child = subprocess.run([sys.executable, "-c", "print(1)"], capture_output=True, text=True)
+assert child.stdout == "1\\n", child
+tempfile.NamedTemporaryFile().close()
+
 import bs4, datasketch, dateutil.parser, duckdb, emoji, ftfy, jellyfish, jsonschema
 import langcodes, langdetect, Levenshtein, lxml.etree, markdownify, matplotlib, numpy, pandas
 import PIL.Image, pyarrow.parquet, pytz, rapidfuzz.fuzz, regex, scipy.stats, simhash
@@ -126,11 +132,6 @@ wordfreq.word_frequency("the", "en"), simhash.Simhash("some text").value
 datasketch.MinHash().update(b"a")
 jsonschema.validate({"a": 1}, {"type": "object"})
 dateutil.parser.parse("2026-01-02"), pytz.timezone("Europe/London")
-with multiprocessing.Pool(2) as pool:
-    assert pool.map(abs, [-1, -2]) == [1, 2]
-child = subprocess.run([sys.executable, "-c", "print(1)"], capture_output=True, text=True)
-assert child.stdout == "1\\n", child
-tempfile.NamedTemporaryFile().close()
 """
 
 
@@ -234,7 +235,7 @@ def the_kernel_holds_no_secret_and_tokenizes_offline(provider):
     with _kernel(provider) as run:
         result = run(
             "import os, tiktoken\n"
-            "assert not any(name in os.environ for name in ('SANDBOX_TOKEN', 'DAYTONA_API_KEY'))\n"
+            "assert 'SANDBOX_TOKEN' not in os.environ\n"
             "len(tiktoken.get_encoding('o200k_base').encode('offline'))",
             timeout=120,
         )

@@ -12,7 +12,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { BLOCKS, type ExperimentDocument } from "./document";
+import { blockPorts } from "./canvas-document";
+import type { ExperimentDocument } from "./document";
 
 type Parameter = NonNullable<ExperimentDocument["parameters"]>[string];
 
@@ -159,7 +160,7 @@ export function FlowInterface({
                   </SelectTrigger>
                   <SelectContent>
                     {draft.nodes.flatMap((node) =>
-                      BLOCKS[node.kind].outputs.map((port) => (
+                      Object.keys(blockPorts(node, "outputs")).map((port) => (
                         <SelectItem key={`${node.id}.${port}`} value={`${node.id}.${port}`}>
                           {node.title} · {port}
                         </SelectItem>
@@ -170,7 +171,9 @@ export function FlowInterface({
                 <Button
                   disabled={!output}
                   onClick={() => {
-                    const [node, port] = output.split(".");
+                    const separator = output.indexOf(".");
+                    const node = output.slice(0, separator);
+                    const port = output.slice(separator + 1);
                     setDraft({
                       ...draft,
                       outputs: { ...draft.outputs, [`${node}_${port}`]: { node, port } },

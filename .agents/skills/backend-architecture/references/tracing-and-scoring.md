@@ -19,6 +19,8 @@ Span cost has one owner: `services/span_pricing.stamp_span_cost` runs on every O
 
 Filters are span-native (`received_at__gte`, `span_type`, `operation`, `service_name`, `has_error`). In the head view, `capability` matches any span in the trace; `all_spans=true` filters each span. REST, MCP and trace-source selection share this filter.
 
+`services/trace_usage.py` owns usage rollups and instrumentation deduplication. Trace detail includes a `receipt` of retained calls with model, recorded cost and token categories, using the same calls as list/detail totals. The Console groups these by model or call without changing the full-run summary when a span is selected. Unreported metrics stay null; cache and reasoning counts are not added to total tokens. Receipt pricing uses stored call costs, never current rates or inferred category prices. MCP retains its existing totals and raw span attributes.
+
 ## Live scoring (`innermind/`)
 
 `EvalMatrix` rows are `llm` (a one-sentence expectation judged by `evals.JevEvaluator`) or `deterministic` (`def evaluate(span)` run by `deterministic.py` in an audited `python3 -I` child: no imports, `json`/`re` preloaded, 5 s CPU, 15 s wall, 512 MB). Rows are project-wide or per capability and narrow by `span_type`/`span_name`; span-declared expectations add llm rows for that span. `innermind.definitions` derives the read-only `definition_source` of each row.

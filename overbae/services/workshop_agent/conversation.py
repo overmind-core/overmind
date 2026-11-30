@@ -2,8 +2,10 @@ import json
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import F
 
-from overbae.models import Cell, Project, WorkshopChatEvent, WorkshopTask, WorkshopWorkspace
+from overbae.models import Cell, Project, WorkshopChatEvent, WorkshopTask
+from overbae.services import execution_mandates
 from overbae.services.datasets import use
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.workshop_agent import lifecycle
@@ -36,13 +38,23 @@ def page(project, dataset, after=0):
     }
 
 
+def history_tasks(task):
+    # Prior prose can contain any source its author could read, without cell links.
+    return [
+        previous
+        for previous in WorkshopTask.objects.filter(
+            project_id=task.project_id, dataset_id=task.dataset_id, created_at__lt=task.created_at
+        )
+        if previous.execution_mandate
+        and execution_mandates.includes_sources(task.execution_mandate, previous.execution_mandate)
+    ]
+
+
 def history(task):
     messages = {}
-    for event in (
-        WorkshopChatEvent.objects.filter(task__dataset_id=task.dataset_id)
-        .filter(task__created_at__lt=task.created_at)
-        .order_by("pk")
-    ):
+    for event in WorkshopChatEvent.objects.filter(
+        task_id__in=[previous.pk for previous in history_tasks(task)]
+    ).order_by("pk"):
         message = event.message
         messages[f"{event.task_id}:{message['id']}"] = message
     return [
@@ -62,6 +74,57 @@ def history(task):
         and value.get("status")
         not in {"streaming", "cancelled", "removed", "pending", "delivering"}
     ]
+
+
+def source_cells(task, *, before=None):
+    # Research delegation imports Workshop; capture its immutable authoring receipt lazily.
+    from overbae.services import research_context_authorship
+
+    sources = set()
+    for owner in [task, *history_tasks(task)]:
+        first = owner.actions.filter(sequence=0).first()
+        if first:
+            pinned = first.receipt.get("input", {})
+            identifier = first.receipt.get("source_cell") or pinned.get("cell")
+            if identifier:
+                sources.add(str(identifier))
+            elif first.state == "completed":
+                sources.add("unresolved_evidence")
+            previous = pinned.get("previous") or {}
+            if previous.get("cell"):
+                sources.add(str(previous["cell"]))
+        elif owner.pk == task.pk:
+            sources.add("unresolved_evidence")
+        sources.update(str(item["cell"]) for item in owner.context_sources)
+        events = owner.chat_events.filter(key__startswith="user:")
+        reads = owner.actions.filter(name="read_rows", state="completed")
+        if before is not None:
+            events, reads = (
+                events.filter(created_at__lte=before),
+                reads.filter(created_at__lte=before),
+            )
+        sources.update(
+            str(item["id"]) for event in events for item in event.message.get("cells", [])
+        )
+        sources.update(
+            str(arguments["cell"])
+            for arguments in reads.values_list("arguments", flat=True)
+            if arguments.get("cell")
+        )
+        if owner.parent_assignment_id:
+            action = (
+                research_context_authorship.action_for(
+                    owner.project_id, owner.request_key.removeprefix("research:")
+                )
+                if owner.request_key.startswith("research:")
+                else None
+            )
+            sources |= (
+                research_context_authorship.retained(action)
+                if action and action.agent.assignment_id == owner.parent_assignment_id
+                else {"unresolved_evidence"}
+            )
+    return sources
 
 
 def user_messages(task):
@@ -249,7 +312,6 @@ def send(grant, payload):
             raise DatasetError("Cell not found in this project.", code="dataset_not_found")
         if cell.state != "ok" or not cell.fingerprint:
             raise DatasetError("Select a published cell before referencing it.")
-        use.freeze(cell)
         cells = [
             {
                 "id": str(cell.pk),
@@ -257,7 +319,7 @@ def send(grant, payload):
                 "name": cell.title,
                 "rows": cell.rows,
                 "fingerprint": cell.fingerprint,
-                "path": f"data/chat-cells/{cell.pk}.parquet",
+                "path": f"/workspace/inputs/chat-cells/{cell.pk}.parquet",
             }
         ]
     latest = (
@@ -265,22 +327,22 @@ def send(grant, payload):
         .order_by("-created_at")
         .first()
     )
-    if latest and latest.state not in lifecycle.TERMINAL | {"blocked"}:
+    if latest and latest.state not in lifecycle.TERMINAL:
         if latest.desired_state == "cancelled":
             raise DatasetError(
                 "Wait for cancellation before sending another message.", code="dataset_busy"
             )
         task = latest
-    else:
-        if (
-            latest
-            and WorkshopWorkspace.objects.filter(
-                project=grant.project, task_owner=latest.pk
-            ).exists()
-        ):
-            raise DatasetError(
-                "Reconcile the retained task before continuing.", code="dataset_busy"
+        if latest.state == "blocked":
+            # The task stopped to ask, or could not go on: the reply continues it.
+            WorkshopTask.objects.filter(pk=latest.pk).update(
+                state="queued",
+                desired_state="running",
+                result={},
+                dispatched_at=None,
+                dispatch_generation=F("dispatch_generation") + 1,
             )
+    else:
         task = lifecycle.start(
             grant,
             StartTask(
@@ -293,6 +355,11 @@ def send(grant, payload):
             ),
             record_objective=False,
         )
+    if payload.cell:
+        execution_mandates.require_cell(
+            task.execution_mandate, cell, project=task.project, assignment=task.parent_assignment
+        )
+        use.freeze(cell)
     emit(
         task,
         f"user:{payload.request_key}",
@@ -310,53 +377,53 @@ def send(grant, payload):
     return task
 
 
-def project_snapshot(task, state):
-    existing = set(task.chat_events.values_list("key", flat=True))
-    for message in state.get("public_messages", []):
-        if state.get("state") == "cancelled" and message["status"] == "running":
-            message = {**message, "status": "interrupted"}
-        key = f"resident:{message['id']}:{message['status']}"
-        if key not in existing:
-            emit(task, key, message)
-    if state.get("state") in {"completed", "cancelled", "failed", "blocked"}:
-        activities = {}
-        for value in (
-            task.chat_events.filter(message__role="activity")
-            .order_by("pk")
-            .values_list("message", flat=True)
-        ):
-            activities[value["id"]] = value
-        for value in activities.values():
-            if value["status"] == "preparing":
-                emit(task, f"settled:{value['id']}", {**value, "status": "interrupted"})
-    accepted = set(state.get("accepted_messages", []))
+def chat_cells(task):
+    """The versions the user attached to messages of this task, each once."""
+    return list(
+        {
+            cell["id"]: cell
+            for event in task.chat_events.filter(key__startswith="user:").order_by("pk")
+            for cell in event.message.get("cells", [])
+        }.values()
+    )
+
+
+def accept(task, identity):
+    """Mark a queued message as read by the agent. ``identity`` is its inbox id."""
+    event = task.chat_events.get(pk=identity)
+    emit(task, f"accepted:{event.pk}", {**user_messages(task)[event.key], "status": "completed"})
+
+
+def settle(task, outcome, accepted):
+    """Close what the conversation still shows as in hand when the task ends as ``outcome``."""
+    activities = {}
+    for value in (
+        task.chat_events.filter(message__role="activity")
+        .order_by("pk")
+        .values_list("message", flat=True)
+    ):
+        activities[value["id"]] = value
+    for value in activities.values():
+        if value["status"] in {"preparing", "running"}:
+            emit(task, f"settled:{value['id']}", {**value, "status": "interrupted"})
+    if outcome != "cancelled":
+        return
     latest = user_messages(task)
     for event in task.chat_events.filter(key__startswith="user:"):
         message = latest[event.key]
-        if str(event.pk) in accepted and f"accepted:{event.pk}" not in existing:
-            emit(task, f"accepted:{event.pk}", {**message, "status": "completed"})
-        elif (
-            state.get("state") == "cancelled"
-            and str(event.pk) not in accepted
+        if (
+            str(event.pk) not in accepted
             and not message.get("initial")
-            and message["status"] != "removed"
-            and f"cancelled:{event.pk}" not in existing
+            and message["status"] not in {"removed", "cancelled", "completed"}
         ):
             emit(task, f"cancelled:{event.pk}", {**message, "status": "cancelled"})
-    if state.get("reason"):
-        emit(
-            task,
-            f"result:{state['turn']}:{state['state']}",
-            {
-                "id": f"result:{state['turn']}",
-                "role": "assistant",
-                "text": state["reason"],
-                "status": "completed",
-            },
-        )
 
 
 def cell_refs(task, ids):
+    cells = {
+        str(cell.pk): cell
+        for cell in Cell.objects.filter(pk__in=ids, dataset__project_id=task.project_id)
+    }
     return [
         {
             "id": str(cell.pk),
@@ -367,9 +434,8 @@ def cell_refs(task, ids):
             "checks": cell.intent_report,
             "fingerprint": cell.fingerprint,
         }
-        for cell in Cell.objects.filter(pk__in=ids, dataset__project_id=task.project_id).order_by(
-            "position"
-        )
+        for identifier in dict.fromkeys(str(identifier) for identifier in ids)
+        if (cell := cells.get(identifier)) is not None
     ]
 
 

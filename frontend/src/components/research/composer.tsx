@@ -27,7 +27,7 @@ export function ExperimentComposer({
   const [selected, setSelected] = useState<ExperimentSource[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const disabled = !selected.length || pending;
+  const disabled = pending;
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     convertMessage: (message) => message,
     isSendDisabled: disabled,
@@ -62,18 +62,20 @@ export function ExperimentComposer({
           placeholder: "What would you like to explore?",
         }}
       >
-        {error && <Alert className="mx-3 mb-2 w-auto">{error}</Alert>}
-        <div className="flex min-w-0 items-center gap-2 px-3 pb-3 pt-1">
-          <SourcePicker
-            disabled={pending}
-            iconOnly
-            onChange={setSelected}
-            projectId={projectId}
-            selected={selected}
-          />
+        {error && <Alert className="col-span-full mt-2 w-auto">{error}</Alert>}
+        <div className="contents">
+          <div className="col-start-1 row-start-1">
+            <SourcePicker
+              disabled={pending}
+              iconOnly
+              onChange={setSelected}
+              projectId={projectId}
+              selected={selected}
+            />
+          </div>
           <ul
             aria-label="Attached data"
-            className="workshop-attachments flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
+            className="workshop-attachments col-span-full row-start-2 mt-2 flex min-w-0 items-center gap-1.5 overflow-x-auto empty:hidden"
           >
             {selected.map((s) => (
               <li
@@ -101,27 +103,23 @@ export function ExperimentComposer({
           <Tooltip>
             <TooltipTrigger asChild>
               <span
-                aria-label="Send"
-                className="inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                role="group"
+                className="col-start-3 row-start-1 inline-flex shrink-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                 tabIndex={disabled ? 0 : undefined}
               >
                 <ComposerPrimitive.Send asChild>
                   <Button
-                    className="disabled:text-muted-foreground"
+                    aria-label="Send"
                     disabled={disabled}
-                    size="sm"
+                    size="icon-sm"
                     type="button"
-                    variant="secondary"
+                    variant="send"
                   >
-                    {pending ? <Spinner size="sm" /> : <Icon.send />} Send
+                    {pending ? <Spinner size="sm" /> : <Icon.send />}
                   </Button>
                 </ComposerPrimitive.Send>
               </span>
             </TooltipTrigger>
-            <TooltipContent>
-              {!selected.length ? "Attach data before sending." : "Send"}
-            </TooltipContent>
+            <TooltipContent>Send</TooltipContent>
           </Tooltip>
         </div>
       </WorkshopPrompt>

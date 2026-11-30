@@ -351,12 +351,15 @@ def is_inference_model(model_id: str) -> bool:
 class Role(StrEnum):
     FAST = "fast"
     AGENT = "agent"
+    RESEARCH = "research"
     EXPLAIN = "explain"
 
 
 ROLE_CHAINS: dict[Role, tuple[str, ...]] = {
     Role.FAST: ("gpt-5.6-luna", "claude-sonnet-5", "gemini-3.8-flash"),
     Role.AGENT: ("gpt-6.1-sol", "claude-sonnet-5", "gemini-3.1-pro-preview"),
+    # Research and training reserve every call from openai_costs.RATES, so the head must be priced there.
+    Role.RESEARCH: ("gpt-5.6-terra", "claude-sonnet-5", "gemini-3.1-pro-preview"),
     Role.EXPLAIN: ("gpt-5-mini", "claude-haiku-4-5", "gemini-3.8-flash"),
 }
 
@@ -380,7 +383,7 @@ TASK_ROLES: dict[TaskType, Role] = {
     TaskType.ASSISTANT: Role.AGENT,
     TaskType.DEFAULT: Role.FAST,
     TaskType.WORKSHOP_AGENT: Role.AGENT,
-    TaskType.TRAINING_AGENT: Role.AGENT,
+    TaskType.TRAINING_AGENT: Role.RESEARCH,
 }
 
 

@@ -4,15 +4,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { Table } from "@tanstack/react-table";
 
 import apiClient from "@/client";
-import {
-  ANY_VALUE,
-  describeFilter,
-  type FilterEntry,
-  TracesFilters,
-} from "@/components/traces/filters";
+import { describeFilter, type FilterEntry, TracesFilters } from "@/components/traces/filters";
 import { DataTableViewOptions } from "@/components/traces/table-column-toggle";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
 import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
 import { ListToolbar } from "@/components/ui/list-toolbar";
@@ -66,67 +60,6 @@ export function resolveTimeRange(
   const now = Date.now();
   const gte = new Date(now - PRESET_MS[preset]).toISOString();
   return { gte };
-}
-
-interface QuickPreset {
-  id: string;
-  label: string;
-  filters: FilterEntry[];
-}
-
-const QUICK_PRESETS: QuickPreset[] = [
-  {
-    // Deliberately not `span_type=llm_call` (an ingest heuristic default): this asks
-    // whether any span reported a model (`?has_model=true`), and stays trace-scoped.
-    filters: [{ field: "model", id: "qp-llm", lookup: "eq", value: ANY_VALUE }],
-    id: "llm-calls",
-    label: "LLM calls",
-  },
-  {
-    filters: [{ field: "status_code", id: "qp-success", lookup: "eq", value: "1" }],
-    id: "success",
-    label: "Success",
-  },
-  {
-    filters: [{ field: "status_code", id: "qp-error", lookup: "eq", value: "2" }],
-    id: "errors",
-    label: "Errors",
-  },
-  {
-    filters: [
-      {
-        field: "min_duration_ms",
-        id: "qp-slow",
-        lookup: "eq",
-        value: "5000",
-      },
-    ],
-    id: "slow",
-    label: "Slow (> 5s)",
-  },
-  {
-    filters: [{ field: "total_cost", id: "qp-cost", lookup: "gte", value: "0.01" }],
-    id: "expensive",
-    label: "Expensive (> $0.01)",
-  },
-  {
-    filters: [
-      {
-        field: "total_tokens",
-        id: "qp-tokens",
-        lookup: "gte",
-        value: "5000",
-      },
-    ],
-    id: "high-tokens",
-    label: "High tokens (≥ 5k)",
-  },
-];
-
-function presetIsActive(existing: FilterEntry[], needed: FilterEntry[]): boolean {
-  return needed.every((n) =>
-    existing.some((e) => e.field === n.field && e.lookup === n.lookup && e.value === n.value)
-  );
 }
 
 /** Mirrors the `?view=` search param. */
@@ -216,30 +149,6 @@ export function TracesTableToolbar<TData>({
     [filters, onFiltersChange]
   );
 
-  const applyPreset = useCallback(
-    (preset: QuickPreset) => {
-      const isActive = presetIsActive(filters, preset.filters);
-      if (isActive) {
-        const next = filters.filter(
-          (f) =>
-            !preset.filters.some(
-              (p) => p.field === f.field && p.lookup === f.lookup && p.value === f.value
-            )
-        );
-        onFiltersChange(next);
-        return;
-      }
-      const stripped = filters.filter(
-        (f) => !preset.filters.some((p) => p.field === f.field && p.lookup === f.lookup)
-      );
-      onFiltersChange([
-        ...stripped,
-        ...preset.filters.map((p) => ({ ...p, id: `${p.id}-${Date.now()}` })),
-      ]);
-    },
-    [filters, onFiltersChange]
-  );
-
   const hasAnyState = useMemo(
     () => filters.length > 0 || !!searchValue || timeRange !== "all" || status !== "all",
     [filters.length, searchValue, status, timeRange]
@@ -274,7 +183,7 @@ export function TracesTableToolbar<TData>({
                 value={capabilityFilterValue ?? ALL_CAPABILITIES}
               >
                 <SelectTrigger
-                  aria-label="Filter sessions by capability"
+                  aria-label="Filter runs by capability"
                   className="w-[200px]"
                   size="default"
                 >
@@ -319,29 +228,15 @@ export function TracesTableToolbar<TData>({
         search={
           <SearchInput
             className="min-w-[220px] flex-1"
-            label={isSessionsView ? "Search sessions" : "Search traces"}
+            label={isSessionsView ? "Search runs" : "Search traces"}
             onChange={(e) => onSearchChange(e.target.value)}
             onClear={() => onSearchChange("")}
-            placeholder={isSessionsView ? "Search sessions…" : "Search traces…"}
+            placeholder={isSessionsView ? "Search runs…" : "Search traces…"}
             value={searchValue}
           />
         }
         shareable
       >
-        {!isSessionsView && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-0.5 text-xs font-medium text-muted-foreground">Quick filters</span>
-            {QUICK_PRESETS.map((p) => {
-              const active = presetIsActive(filters, p.filters);
-              return (
-                <Chip key={p.id} onClick={() => applyPreset(p)} selected={active}>
-                  {p.label}
-                </Chip>
-              );
-            })}
-          </div>
-        )}
-
         {!isSessionsView && filters.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             {filters.map((f) => (

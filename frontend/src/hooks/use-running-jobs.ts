@@ -1,11 +1,15 @@
 import { useEffect, useRef } from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 
+import apiClient from "@/client";
 import { showJobCompletionToast } from "@/components/job-completion-toast";
+import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useOptimizerExperimentsQuery } from "@/hooks/use-optimizer";
+import { launchJobTab, launchRecordedTab, runningNativeEvaluations } from "@/lib/launched-tabs";
 import {
   buildRunningJobs,
   detectCompletedJobs,
@@ -52,14 +56,50 @@ export function navigateToJob(
 }
 
 export function useRunningJobs(projectId: string | undefined) {
+  const { user } = useAuthContext();
   const navigate = useNavigate();
-  const ftQuery = useFinetuningJobsQuery(projectId);
-  const evalQuery = useAllEvalRunsQuery(projectId);
-  const optimizerQuery = useOptimizerExperimentsQuery(projectId);
+  const ftQuery = useFinetuningJobsQuery(projectId, 15_000);
+  const evalQuery = useAllEvalRunsQuery(projectId, 15_000);
+  const optimizerQuery = useOptimizerExperimentsQuery(projectId, 15_000);
+
+  const nativeQuery = useQuery({
+    enabled: !!projectId,
+    queryFn: () =>
+      apiClient.nativeEvaluations.nativeEvaluationsList({
+        ordering: "-created_at",
+        pageSize: 100,
+        project: projectId,
+      }),
+    queryKey: ["native-evaluation-launches", projectId],
+    refetchInterval: 5000,
+  });
+  useEffect(() => {
+    if (!projectId || !user?.id || !nativeQuery.data) return;
+    for (const plan of runningNativeEvaluations(nativeQuery.data.results)) {
+      launchRecordedTab({
+        jobKey: `native:${plan.id}`,
+        path: `/evaluations/runs/${plan.id}`,
+        search: { format: "decision", projectId },
+        section: "/evaluations",
+        title: plan.name,
+        userId: user.id,
+      });
+    }
+  }, [nativeQuery.data, projectId, user?.id]);
 
   const ftResults = ftQuery.data?.results;
   const evalResults = evalQuery.data?.results;
   const optimizerResults = optimizerQuery.data?.results;
+
+  useEffect(() => {
+    if (!projectId || !user?.id) return;
+    for (const job of buildRunningJobs({
+      evalRuns: evalResults,
+      finetuning: ftResults,
+      optimizerExperiments: optimizerResults,
+    }))
+      launchJobTab(job, projectId, user.id);
+  }, [projectId, user?.id, ftResults, evalResults, optimizerResults]);
 
   const running = buildRunningJobs({
     evalRuns: evalResults,
@@ -79,7 +119,7 @@ export function useRunningJobs(projectId: string | undefined) {
     }
 
     if (!projectId) return;
-    if (!ftQuery.isFetched && !evalQuery.isFetched) {
+    if (!ftQuery.isFetched || !evalQuery.isFetched || !optimizerQuery.isFetched) {
       return;
     }
 
@@ -115,6 +155,7 @@ export function useRunningJobs(projectId: string | undefined) {
     optimizerResults,
     ftQuery.isFetched,
     evalQuery.isFetched,
+    optimizerQuery.isFetched,
     navigate,
   ]);
 

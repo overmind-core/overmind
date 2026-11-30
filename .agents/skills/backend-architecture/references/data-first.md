@@ -26,3 +26,5 @@ Data-first projects start from uploaded data and the original task brief (`Datas
 - Benchmark workers publish checksum-bound prediction chunks under the exact call ID. The collector verifies runtime, input and artifact identity before indexing into a local SQLite projection beside the suite. Missing indexes rebuild from retained predictions, never from new inference.
 - Per-label precision, recall and F1 (`view=labels`) need hard references with a fixed option order. Missing predictions and zero denominators stay distinct from wrong answers. Ordinal means never become probability references.
 - Prediction reuse is explicit and never stands in for independent repetitions or performance measurements. Nothing here activates a model in production.
+
+Research experiment final qualification uses the experiment-wide scientific lock; later assignments and triggers cannot reopen adaptive selection.

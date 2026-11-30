@@ -81,6 +81,7 @@ interface RunsTableProps {
   projectId: string;
   /** Toolbar CTA rendered before the search input. */
   action?: ReactNode;
+  toolbarEnd?: ReactNode;
   page: number;
   pageSize: number;
   filters: RunsFilters;
@@ -90,6 +91,7 @@ interface RunsTableProps {
 export function RunsTable({
   projectId,
   action,
+  toolbarEnd,
   page,
   pageSize,
   filters,
@@ -392,35 +394,12 @@ export function RunsTable({
       minSize: 120,
       size: 136,
     },
-    {
-      cell: ({ row }) => (
-        <Button
-          aria-label="Delete run"
-          className="text-muted-foreground hover:text-destructive"
-          disabled={bulkDeletePending}
-          // Same click guard as the select checkbox — see that cell.
-          onClick={(e) => {
-            e.stopPropagation();
-            handleDelete(row.original);
-          }}
-          size="icon-xs"
-          title="Delete run"
-          variant="ghost"
-        >
-          <Icon.delete />
-        </Button>
-      ),
-      enableResizing: false,
-      header: "Actions",
-      id: "actions",
-      maxSize: 72,
-      minSize: 64,
-      size: 64,
-    },
   ];
 
   const toolbar = (
     <ListToolbar
+      actions={toolbarEnd}
+      className="shrink-0 overflow-x-auto [&>div]:flex-nowrap"
       filters={
         <>
           <Select
@@ -487,7 +466,7 @@ export function RunsTable({
       primary={action}
       search={
         <SearchInput
-          className="min-w-[200px] flex-1"
+          className="min-w-32 flex-1"
           label="Search runs"
           onChange={(e) => {
             setSearch(e.target.value);
@@ -594,6 +573,15 @@ export function RunsTable({
       ordering={ordering || undefined}
       page={page}
       pageSize={pageSize}
+      rowActions={(run) => [
+        {
+          destructive: true,
+          disabled: bulkDeletePending,
+          icon: <Icon.delete aria-hidden />,
+          label: "Delete run",
+          onSelect: () => handleDelete(run),
+        },
+      ]}
       rowClassName={(r) =>
         cn(
           selected.has(runKey(r)) && "bg-primary/5",

@@ -1,19 +1,28 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import type { AppendMessage } from "@assistant-ui/react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import api from "@/client";
-import { CHAT_COMPLETIONS } from "@/components/ai-components/ghost-completion";
+import { AttachmentsTray } from "@/components/assistant/attachments-tray";
+import { ComposerAttachmentsMenu } from "@/components/assistant/composer-attachments-menu";
 import {
   useWorkshopRuntime,
   WorkshopConversation,
 } from "@/components/datasets/workshop-conversation";
 import { WorkshopQueue } from "@/components/datasets/workshop-queue";
 import { WorkspaceChat, type WorkspaceChatHandle } from "@/components/datasets/workspace-chat";
-import { Badge } from "@/components/ui/badge";
 import { Icon, type IconName } from "@/components/ui/icons";
-import type { Cell, WorkshopMessage, WorkshopMessageControlRequest } from "@/openapi";
+import { activeCellOf, invalidateDataset } from "@/hooks/use-datasets";
+import { useDatasetUploads } from "@/hooks/use-uploads";
+import type {
+  Cell,
+  Dataset,
+  ExperimentSource,
+  WorkshopMessage,
+  WorkshopMessageControlRequest,
+} from "@/openapi";
+import { experimentCompletions } from "./chat-completions";
 import { activeRun, currentRun, type ExperimentRecord, runLabel } from "./document";
 
 const referenceIcons: Record<string, { icon: IconName; color: string }> = {
@@ -46,6 +55,8 @@ export function ExperimentAgent({
   onSelect,
   connectionError,
   runId,
+  projectId,
+  onAttach,
 }: {
   fullScreen?: boolean;
   record: ExperimentRecord;
@@ -55,9 +66,20 @@ export function ExperimentAgent({
   connectionError?: unknown;
   runId?: string;
   onSelect: (id: string) => void;
+  projectId?: string;
+  onAttach?: (sources: ExperimentSource[]) => void;
 }) {
   const client = useQueryClient();
   const chat = useRef<WorkspaceChatHandle>(null);
+  const upload = useDatasetUploads();
+  const [selected, setSelected] = useState<Dataset[]>([]);
+  const sources = useQuery({
+    enabled: !!projectId,
+    queryFn: () => api.researchExperiments.researchExperimentsSourcesList({ project: projectId! }),
+    queryKey: ["experiment-sources", projectId],
+  });
+  const fileInput = useRef<HTMLInputElement>(null);
+  const uploadedDatasets = useRef(new Map<string, string>());
   const request = useRef({ key: "", text: "" });
   const queueRequest = useRef({ identity: "", key: "" });
   const run = runId ? record.runs.find((item) => item.id === runId) : currentRun(record);
@@ -71,6 +93,48 @@ export function ExperimentAgent({
   };
   const start = useMutation({
     mutationFn: async (text: string) => {
+      const datasetIds = selected.map((dataset) => dataset.id);
+      for (const file of upload.files) {
+        if (file.status !== "ready" || !file.uploadId || !projectId || !onAttach)
+          throw new Error("Wait for the attachments to finish uploading");
+        let id = uploadedDatasets.current.get(file.id);
+        if (!id) {
+          const dataset = await api.datasets.datasetsCreate({
+            datasetCreateRequest: {
+              name: file.file.name.replace(/(\.[a-z0-9]+){1,2}$/i, "") || "Untitled dataset",
+              project: projectId,
+              source: { uploads: [file.uploadId] },
+            },
+          });
+          id = dataset.id;
+          uploadedDatasets.current.set(file.id, id);
+          invalidateDataset(client);
+        }
+        datasetIds.push(id);
+      }
+      const cells = await Promise.all(
+        datasetIds.map(async (id) => {
+          let dataset = await api.datasets.datasetsRetrieve({ id });
+          while (dataset.state === "landing") {
+            await new Promise((resolve) => window.setTimeout(resolve, 1000));
+            dataset = await api.datasets.datasetsRetrieve({ id });
+          }
+          const cell = activeCellOf(dataset);
+          if (dataset.state === "error" || !cell)
+            throw new Error("An attachment has no ready dataset version");
+          return cell.id;
+        })
+      );
+      const available =
+        cells.length > 0 && projectId
+          ? await api.researchExperiments.researchExperimentsSourcesList({ project: projectId })
+          : [];
+      const attached = cells.map((id) => {
+        const source = available.find((item) => item.id === id);
+        if (!source?.available) throw new Error("An attachment is unavailable for this experiment");
+        return source;
+      });
+      if (attached.length) onAttach?.(attached);
       await beforeSend();
       if (request.current.text !== text) request.current = { key: crypto.randomUUID(), text };
       return api.researchExperiments.researchExperimentsMessagesCreate({
@@ -79,6 +143,9 @@ export function ExperimentAgent({
       });
     },
     onSuccess: (saved) => {
+      upload.reset();
+      setSelected([]);
+      uploadedDatasets.current.clear();
       request.current = { key: "", text: "" };
       refresh(saved);
     },
@@ -122,7 +189,8 @@ export function ExperimentAgent({
   const queue = messages
     .filter((message) => message.id.startsWith(`${run?.id}:`) && message.status === "pending")
     .sort((a, b) => (a.queuePosition ?? 0) - (b.queuePosition ?? 0));
-  const disabled = readOnly || stopping || start.isPending;
+  const uploading = upload.files.some((file) => file.status !== "ready");
+  const disabled = readOnly || stopping || start.isPending || uploading;
   const send = async (text: string) => {
     if (disabled) throw new Error("The experiment is not accepting messages.");
     chat.current?.open();
@@ -184,26 +252,87 @@ export function ExperimentAgent({
         message.role === "activity" &&
         ["running", "preparing"].includes(message.status)
     );
-  const waiting = messages.some((message) => message.status === "question_pending");
-  const phase = waiting ? "Waiting for your answer" : runLabel(run);
-  const status = active && activity && !waiting && !stopping ? activity.text : phase;
+  const waiting =
+    active &&
+    messages.some(
+      (message) => message.id.startsWith(`${run?.id}:`) && message.status === "question_pending"
+    );
+  const requestState = !run
+    ? undefined
+    : stopping || stop.isPending
+      ? "working"
+      : waiting || run.state === "blocked"
+        ? "attention"
+        : active
+          ? "working"
+          : run.state === "completed"
+            ? "complete"
+            : "stopped";
+  const status =
+    stopping || stop.isPending
+      ? "Stopping"
+      : waiting
+        ? "Waiting for your answer"
+        : run?.state === "completed"
+          ? "Request complete"
+          : runLabel(run);
   return (
     <WorkspaceChat
       active={active}
-      collapsedActivity={run ? status : "Ask about the experiment or describe a change…"}
-      completions={[
-        ...messages
-          .filter((message) => message.role === "user")
-          .slice(-10)
-          .reverse()
-          .map((message) => message.text),
-        ...CHAT_COMPLETIONS,
-      ]}
+      attachment={
+        projectId && onAttach && !readOnly ? (
+          <>
+            <input
+              accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
+              aria-label="Attach files to experiment"
+              className="hidden"
+              multiple
+              onChange={(event) => {
+                upload.add(Array.from(event.target.files ?? []));
+                event.target.value = "";
+              }}
+              ref={fileInput}
+              type="file"
+            />
+            <ComposerAttachmentsMenu
+              disabled={stopping || start.isPending}
+              isAvailable={(dataset) =>
+                sources.data?.some((source) => source.dataset === dataset.id && source.available) ??
+                false
+              }
+              onAdd={(dataset) => setSelected((current) => [...current, dataset])}
+              onFiles={() => fileInput.current?.click()}
+              onRemove={(id) => setSelected((current) => current.filter((item) => item.id !== id))}
+              projectId={projectId}
+              selected={selected}
+            />
+          </>
+        ) : null
+      }
+      attachments={
+        <AttachmentsTray
+          datasets={selected}
+          files={upload.files}
+          locked={start.isPending}
+          onRemoveDataset={(id) =>
+            setSelected((current) => current.filter((item) => item.id !== id))
+          }
+          onRemoveFile={upload.remove}
+          onRetryFile={upload.retry}
+        />
+      }
+      collapsedActivity={
+        run
+          ? active && !waiting && !stopping && !stop.isPending
+            ? (activity?.text ?? status)
+            : status
+          : "Ask about the experiment or describe a change…"
+      }
+      completions={experimentCompletions(record, run)}
       controlling={stop.isPending}
       conversation={
         <WorkshopConversation
           activeTaskId={active ? run?.id : undefined}
-          activity={active && !activity ? status : undefined}
           cells={emptyCells}
           messages={messages}
           nodes={record.document.nodes}
@@ -250,26 +379,19 @@ export function ExperimentAgent({
           title: node.title,
         };
       })}
+      requestState={requestState}
       runtime={runtime}
-      selection={
-        <Badge
-          aria-label="Experiment phase"
-          className="max-w-full truncate"
-          role="status"
-          variant={active ? "info" : "neutral"}
-        >
-          {phase}
-        </Badge>
-      }
       sendDisabled={disabled}
       sendHint={
         readOnly
           ? "Return to the latest revision to send a message"
           : stopping
             ? "Wait for the run to stop"
-            : active
-              ? "Queue a follow-up"
-              : "Send message"
+            : uploading
+              ? "Wait for attachments"
+              : active
+                ? "Queue a follow-up"
+                : "Send message"
       }
       sending={start.isPending}
       status={status}

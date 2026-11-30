@@ -2,9 +2,11 @@ import json
 import uuid
 from copy import deepcopy
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from factories import make_project, make_user
 from pydantic import ValidationError as ContractError
 from rest_framework.test import APIClient
@@ -15,7 +17,9 @@ from overbae.models import (
     Dataset,
     DeployedModel,
     FinetuningJob,
+    InferenceRequest,
     NativeEvaluationPlan,
+    ResearchAction,
     ResearchAssignment,
     TrainingCampaign,
     TrainingTrial,
@@ -24,14 +28,18 @@ from overbae.services import (
     context_graph,
     experiment_checkpoints,
     experiment_compiler,
+    experiment_conversation,
     experiment_engine,
     experiment_execution,
+    experiment_preflight,
     experiment_settings,
     research,
     research_acceptance,
     research_agent,
     research_benchmarks,
+    research_evidence,
     research_experiments,
+    research_notes,
     research_team,
     research_tools,
     research_workspace,
@@ -43,11 +51,23 @@ from overbae.services.research_contract import Artifact, Benchmark, Finish
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
+def case(index, answer="yes"):
+    """A row a trainer and an evaluator can both read."""
+    return {
+        "input": f"case {index}",
+        "expected_output": answer,
+        "messages": [
+            {"role": "user", "content": f"case {index}"},
+            {"role": "assistant", "content": answer},
+        ],
+    }
+
+
 def setup_experiment():
     user = make_user()
     project = make_project(member=user)
     dataset = Dataset.objects.create(project=project, name="Experiment input", intent="train")
-    land.land_rows(dataset, [{"input": f"case {i}", "expected_output": "yes"} for i in range(40)])
+    land.land_rows(dataset, [case(i) for i in range(40)])
     dataset.refresh_from_db()
     experiment = research_experiments.create(
         project,
@@ -60,9 +80,117 @@ def setup_experiment():
     return experiment, user, dataset
 
 
+def test_experiment_can_start_without_attached_data():
+    user = make_user()
+    project = make_project(member=user)
+    experiment = research_experiments.create(
+        project,
+        user,
+        name="Explore the project",
+        objective="Find a useful experiment",
+        cells=[],
+        request_key="no-data",
+    )
+
+    assert experiment.revisions.get(number=1).document["nodes"] == []
+    run = research_experiments.start(
+        experiment, user, revision=experiment.version, request_key="start", budget={}
+    )
+    assert run.specification["context_roots"] == []
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_chat_attachment_grants_the_selected_canvas_source(partitioned):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    lead = run.agents.get(parent__isnull=True)
+    lead.messages = research_agent.messages(lead)
+    extra = Dataset.objects.create(project=experiment.project, name="More cases", intent="train")
+    land.land_rows(extra, [case(i) for i in range(10)])
+    extra.refresh_from_db()
+    if partitioned:
+        partition = partition_plans.request_plan(
+            experiment.project,
+            name="Attached split",
+            request_key="attached-split",
+            source_cell=extra.active_cell,
+            recipe={"seed": 3, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
+        )
+        partition_plans.build(partition.pk)
+    document = deepcopy(experiment.revisions.get(number=experiment.version).document)
+    document["nodes"].append(
+        {
+            "id": "attached",
+            "kind": "data",
+            "title": extra.name,
+            "position": {"x": 80, "y": 400},
+            "config": {"cell": str(extra.active_cell.pk)},
+        }
+    )
+    research_experiments.revise(
+        experiment,
+        expected_version=experiment.version,
+        document=document,
+        request_key="attach",
+    )
+    experiment_conversation.send(
+        experiment, user, text="Use the attached cases", request_key="followup"
+    )
+    run.refresh_from_db()
+    assert f"cell:{extra.active_cell.pk}" in run.specification["context_roots"]
+    assert any(
+        source["kind"] == "cell" and source["id"] == str(extra.active_cell.pk)
+        for source in run.execution_mandate["sources"]
+    )
+    lead.assignment = run
+    updated = research_agent.messages(lead)
+    update = json.loads(updated[-1]["content"])["state_update"]
+    assert "inputs" in update
+    assert any(
+        item["cell"] == str(extra.active_cell.pk)
+        or item.get("attached_source", {}).get("cell") == str(extra.active_cell.pk)
+        for item in update["inputs"]
+    )
+    if not partitioned:
+        assert research_tools.source_cell(run, extra.active_cell.pk).pk == extra.active_cell.pk
+        return
+    inputs = research_tools.approved_inputs(run)
+    assert any(
+        item["cell"] == str(extra.active_cell.pk) and item["access"] == "readable"
+        for item in inputs
+    )
+    final = partition.members.get(role="final")
+    document["nodes"][-1]["config"]["cell"] = str(final.cell_id)
+    experiment.refresh_from_db()
+    research_experiments.revise(
+        experiment,
+        expected_version=experiment.version,
+        document=document,
+        request_key="attach-final",
+    )
+    experiment_conversation.send(
+        experiment, user, text="Read this too", request_key="final-followup"
+    )
+    run.refresh_from_db()
+    assert f"cell:{final.cell_id}" in run.specification["context_roots"]
+    assert research_tools.source_cell(run, final.cell_id).pk == final.cell_id
+
+
 def start(experiment, user):
     return research_experiments.start(
         experiment, user, revision=experiment.version, request_key="run", budget={}
+    )
+
+
+def investigation(experiment, user):
+    """Adaptive research in the experiment's project: a lead and its independent evaluator."""
+    return research.create(
+        experiment.project,
+        user=user,
+        request_key="investigation",
+        objective="Study the retained candidates",
+        task={"deliverable": "Verified findings"},
+        budget={},
     )
 
 
@@ -76,10 +204,45 @@ def invoke(run, operation, **kwargs):
     return result
 
 
-def execute_saved(run, revision):
+def save(run, document):
+    """Save a whole document as the run's lead, the way the Console saves one, and return its
+    revision. Agents build flows a stage at a time; tests of execution start from a document."""
+    return research_experiments.revise(
+        run.experiment_revision.experiment,
+        expected_version=research_experiments.current_revision(run).number,
+        document=document,
+        request_key=str(uuid.uuid4()),
+        agent=run.agents.get(parent__isnull=True),
+    ).number
+
+
+def continuation(run, parent):
+    lead = run.agents.get(parent__isnull=True)
+    action = research.claim(
+        lead,
+        str(uuid.uuid4()),
+        "experiment_decision",
+        {
+            "parent_run": str(parent.pk),
+            "expected_revision": research_experiments.current_revision(run).number,
+            "evidence": [f"run:{parent.pk}"],
+            "hypothesis": "The retained source and completed stages support the next measurement",
+            "alternatives": ["Keep the previous result"],
+            "planned_change": "Execute the current saved recipe",
+            "expected_effect": "Retain the newly requested outputs",
+            "comparison_criterion": "Complete outputs on the admitted source identities",
+            "outcome": "continue",
+        },
+    )
+    research.complete(action, research_tools.invoke(action), cost=0)
+    return {"kind": "adaptive", "parent_run": str(parent.pk), "decision": str(action.pk)}
+
+
+def execute_saved(run, revision, *, admission=None):
     with experiment_checkpoints.store() as store:
         store.setup()
-    receipt = invoke(run, "run", revision=revision, max_seconds=600)
+    receipt = invoke(run, "run", revision=revision, max_seconds=600, admission=admission)
+    assert "run" in receipt, receipt
     child = ResearchAssignment.objects.get(pk=receipt["run"])
     experiment_engine.advance(child.pk)
     return child
@@ -177,6 +340,38 @@ def test_completion_checks_report_bytes_and_claims_in_one_reusable_assessment(
         b"Exact retained report text for the independent assessment.\n",
     )
     research.complete(action, research.artifact_record(report), cost=0)
+    other_experiment = research_experiments.create(
+        run.project,
+        user,
+        name="Unrelated investigation",
+        objective="Inspect other evidence",
+        cells=[],
+        request_key="unrelated-review-evidence",
+    )
+    other_run = start(other_experiment, user)
+    other_lead = other_run.agents.get(parent__isnull=True)
+    other_action = research.claim(other_lead, "report", "retain_artifact", {})
+    unrelated_report = research.retain(
+        other_action,
+        Artifact(
+            path="other.md",
+            title="Other evidence",
+            kind="report",
+            metadata={"details": "unrelated " * 25000},
+        ),
+        b"Other investigation's report",
+    )
+    research.complete(other_action, research.artifact_record(unrelated_report), cost=0)
+    assert research_evidence.artifacts(run).filter(pk=unrelated_report.pk).exists()
+    reused_action = research.claim(other_lead, "reused-report", "retain_artifact", {})
+    reused_report = research.retain(
+        reused_action,
+        Artifact(path="reused.md", title="Referenced evidence", kind="report"),
+        b"Explicitly referenced external evidence",
+    )
+    research.complete(reused_action, research.artifact_record(reused_report), cost=0)
+    lead.work_order["artifacts"] = [str(reused_report.pk)]
+    lead.save(update_fields=["work_order"])
     subject = {"artifact": str(report.pk), "sha256": report.sha256}
     prior_review = research.claim(
         lead, "prior-artifact-review", "review_model", {"subject": subject}
@@ -198,6 +393,9 @@ def test_completion_checks_report_bytes_and_claims_in_one_reusable_assessment(
     def assess(request):
         payload = json.loads(request.messages[-1]["content"])
         evidence = payload["evidence"]
+        assert {
+            a["id"]: a["sha256"] for a in evidence["verified_records"]["retained_artifacts"]
+        } == {str(report.pk): report.sha256, str(reused_report.pk): reused_report.sha256}
         expected = {"record_fidelity"}
         if outcome == "completed":
             expected.update({"deliverable_coverage", "task_semantics"})
@@ -236,12 +434,8 @@ def test_completion_checks_report_bytes_and_claims_in_one_reusable_assessment(
         outcome=outcome, summary="Retained the measured result", artifacts=[report.pk]
     )
     for _ in range(2):
-        if failure:
-            with pytest.raises(InputValidationError, match="Completion acceptance failed"):
-                research_acceptance.check_completion(lead, [report], completion)
-        else:
-            reviews = research_acceptance.check_completion(lead, [report], completion)
-            assert all(review["accepted"] for review in reviews)
+        reviews = research_acceptance.check_completion(lead, [report], completion)
+        assert all(review["accepted"] for review in reviews) == (failure is None)
     assert lead.actions.filter(tool="review_model").count() == 2
 
 
@@ -283,21 +477,6 @@ def test_completion_reviewer_receives_retained_discovery_without_source_rows(fak
 
     def assess(request):
         payload = json.loads(request.messages[-1]["content"])
-        available = payload["evidence"]["verified_records"]["input_partitions"]
-        assert [item["partition"] for item in available] == [str(partition.pk)]
-        assert {item["role"]: item["access"] for item in available[0]["members"]} == {
-            "train": "readable",
-            "development": "readable",
-            "final": "sealed",
-        }
-        assert "case 0" not in json.dumps(available)
-        observed = payload["evidence"]["verified_records"]["discovery"]
-        assert [item["receipt"] for item in observed] == [str(a.pk) for a in receipts]
-        assert observed[0]["observed"] == receipts[0].result
-        assert observed[1]["observed"]["retained_cell"]["rows"] == 40
-        assert observed[1]["observed"]["dataset"]["id"] == str(dataset.pk)
-        assert "rows" not in observed[1]["observed"]
-        assert "case 0" not in json.dumps(observed)
         return json.dumps(
             {
                 "answers": {
@@ -311,75 +490,602 @@ def test_completion_reviewer_receives_retained_discovery_without_source_rows(fak
     result = research_acceptance.check_completion(
         lead, [], Finish(outcome="blocked", summary="Inspected catalogue and source")
     )
-    assert all(review["accepted"] for review in result)
+    assert all(review["accepted"] for review in result), result
+    reviewed = lead.actions.get(tool="review_model")
+    assert research_agent.tool_content(reviewed)["accepted"] is True
+    reopened = research.claim(
+        lead, "inspect-safe-review", "inspect_action", {"action": str(reviewed.pk), "limit": 32000}
+    )
+    inspected = research_tools.invoke(reopened)
+    assert "source_access_changed" not in json.dumps(inspected)
+    assert "case 0" not in json.dumps(inspected)
+    payload = json.loads(fake_llm.requests[-1].messages[-1]["content"])
+    available = payload["evidence"]["verified_records"]["input_partitions"]
+    assert [item["partition"] for item in available] == [str(partition.pk)]
+    assert {item["role"]: item["access"] for item in available[0]["members"]} == {
+        "train": "readable",
+        "development": "readable",
+        "final": "readable",
+    }
+    assert "case 0" not in json.dumps(available)
+    observed = payload["evidence"]["verified_records"]["discovery"]
+    assert [item["receipt"] for item in observed] == [str(a.pk) for a in receipts]
+    assert observed[0]["observed"] == receipts[0].result
+    assert observed[1]["observed"]["retained_cell"]["rows"] == 40
+    assert observed[1]["observed"]["dataset"]["id"] == str(dataset.pk)
+    assert "rows" not in observed[1]["observed"]
+    assert "case 0" not in json.dumps(observed)
 
 
-def test_partial_node_revision_preserves_other_inputs_and_checks_complete_graph():
+def test_stage_wires_a_flow_from_its_kind_inputs_and_settings():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
     original = deepcopy(experiment.revisions.get(number=1).document)
-    document = split_document(experiment)
-    revision = invoke(
+    added = invoke(
         run,
-        "revise",
-        revision=1,
-        nodes=[document["nodes"][-1]],
-        edges=document["edges"],
-        outputs={"training": {"node": "split", "port": "train"}},
-    )["revision"]
-    saved = experiment.revisions.get(number=revision).document
+        "stage",
+        id="split",
+        kind="split",
+        inputs={"data": "data_0"},
+        settings={
+            "name": "Named split",
+            "seed": 37,
+            "fractions": {"train": 0.8, "development": 0.2},
+        },
+    )
+    saved = experiment.revisions.get(number=added["revision"]).document
+    # Everything a node carries beyond the stage follows from it.
     assert saved["nodes"][0] == original["nodes"][0]
-    assert saved["edges"] == document["edges"]
-    assert saved["outputs"] == {"training": {"node": "split", "port": "train"}}
-    updated = deepcopy(saved["nodes"][-1])
-    updated["notes"] = "Keep the existing input identity and connection"
-    next_revision = invoke(run, "revise", revision=revision, nodes=[updated])["revision"]
-    latest = experiment.revisions.get(number=next_revision).document
-    assert latest["edges"] == saved["edges"]
-    assert latest["nodes"][0] == original["nodes"][0]
-    assert research_experiments.node_identity(
-        latest, updated["id"]
-    ) == research_experiments.node_identity(saved, updated["id"])
-    assert experiment.revisions.get(number=revision).document == saved
-    with pytest.raises(InputValidationError, match="changed"):
-        invoke(run, "revise", revision=revision, nodes=[updated])
-    bad_edge = {**saved["edges"][0], "source": "missing"}
-    with pytest.raises(InputValidationError, match="compatible ports"):
-        invoke(run, "revise", revision=next_revision, edges=[bad_edge])
-    with pytest.raises(ContractError):
-        invoke(run, "revise", revision=next_revision, nodes=[updated, updated])
-
-
-def test_node_contract_rejection_identifies_the_repair_without_echoing_inputs():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    node = {
-        "id": "train_0",
-        "kind": "train",
-        "title": "Native training",
-        "position": {"x": 400, "y": 80},
-        "operation": {
-            "tool": "training",
-            "arguments": {"operation": "create", "task": "private request content"},
+    assert saved["edges"] == [
+        {"source": "data_0", "output": "data", "target": "split", "input": "data"}
+    ]
+    assert saved["nodes"][1]["operation"] == {
+        "tool": "platform",
+        "arguments": {
+            "name": "create_data_partition",
+            "arguments": {
+                "name": "Named split",
+                "recipe": {
+                    "seed": 37,
+                    "fractions": {"train": 0.8, "development": 0.2},
+                    "group_by": [],
+                    "stratify_by": None,
+                    "holdouts": [],
+                },
+            },
         },
     }
-    with pytest.raises(InputValidationError, match=r"train_0.*operation.arguments.task") as error:
-        invoke(run, "revise", revision=1, nodes=[node])
-    assert "private request content" not in str(error.value)
-    node["operation"]["arguments"] = {
-        "operation": "create",
-        "arguments": {"task": "private request content"},
+    assert saved["outputs"] == {
+        "split_train": {"node": "split", "port": "train"},
+        "split_development": {"node": "split", "port": "development"},
     }
-    revised = invoke(run, "revise", revision=1, nodes=[node])
-    saved = experiment.revisions.get(number=revised["revision"]).document
-    assert saved["nodes"][-1]["operation"] == node["operation"]
-    assert not run.campaigns.exists()
+    assert added["ready"] and added["stage"] == "split"
+    # Renaming leaves the saved configuration, and so the stage's identity, untouched.
+    renamed = invoke(run, "stage", id="split", notes="Keep the existing input and connection")
+    latest = experiment.revisions.get(number=renamed["revision"]).document
+    assert latest["edges"] == saved["edges"]
+    assert research_experiments.node_identity(
+        latest, "split"
+    ) == research_experiments.node_identity(saved, "split")
+    assert renamed["changed"] == [
+        {"path": ["notes"], "before": None, "after": "Keep the existing input and connection"}
+    ]
+    # Settings merge into the stage; nothing else about it moves.
+    reseeded = invoke(run, "stage", id="split", settings={"recipe": {"seed": 9}})
+    assert reseeded["changed"] == [
+        {"path": ["settings", "recipe", "seed"], "before": 37, "after": 9}
+    ]
+    with pytest.raises(InputValidationError, match="no stage missing"):
+        invoke(run, "stage", id="split", inputs={"data": "missing"})
+    with pytest.raises(InputValidationError, match="split has no input source"):
+        invoke(run, "stage", id="split", inputs={"source": "data_0"})
+    assert experiment.revisions.count() == reseeded["revision"]
+
+
+def test_a_train_stage_reserves_the_sealed_data_its_model_is_qualified_on():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+
+    def staged(result, identifier):
+        return next(item for item in result["stages"] if item["id"] == identifier)
+
+    invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
+    trained = invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "split.train"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+    )
+    # The author wires what the model learns from; the platform keeps the reservation.
+    assert staged(trained, "train")["inputs"] == {
+        "data": "split.train",
+        "development": "split.development",
+    }
+    assert staged(trained, "train")["reserved"] == {"final": "split.final"}
+    kept = invoke(run, "stage", id="train", inputs={"final": None})
+    assert kept["revision"] == trained["revision"]
+    qualified = invoke(run, "stage", id="qualify", kind="qualify", inputs={"model": "train"})
+    assert staged(qualified, "qualify")["inputs"] == {
+        "model": "train.model",
+        "data": "split.final",
+    }
+    assert not [issue for issue in qualified["issues"] if issue.startswith("qualify")]
+    selection = invoke(run, "stage", id="qualify", inputs={"data": "split.development"})
+    assert selection["ready"] is False
+    assert [issue for issue in selection["issues"] if issue.startswith("qualify")]
+    assert staged(selection, "train")["reserved"] == {"final": "split.final"}
+    invoke(run, "stage", id="qualify", inputs={"data": "split.final"})
+    exported = invoke(
+        run,
+        "stage",
+        id="export",
+        kind="export_data",
+        inputs={"data": "split.final"},
+        settings={"format": "jsonl"},
+    )
+    assert not [issue for issue in exported["issues"] if issue.startswith("export")]
+    assert staged(exported, "train")["reserved"] == {"final": "split.final"}
+
+
+def test_arms_are_compared_from_their_own_qualify_stages():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
+    for arm in ("full", "half"):
+        invoke(
+            run,
+            "stage",
+            id=f"train_{arm}",
+            kind="train",
+            inputs={"data": "split.train"},
+            settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+        )
+        qualified = invoke(
+            run, "stage", id=f"qualify_{arm}", kind="qualify", inputs={"model": f"train_{arm}"}
+        )
+    assert not [issue for issue in qualified["issues"] if issue.startswith("qualify")]
+    # Each qualify stage is its own evaluation: ranking them is refused when it is staged.
+    compared = invoke(
+        run,
+        "stage",
+        id="compare",
+        kind="compare",
+        inputs={"scores": ["qualify_full.scores", "qualify_half.scores"]},
+        settings={"metric": "/report/accuracy", "direction": "maximize"},
+    )
+    assert compared["ready"] is False
+    assert [issue for issue in compared["issues"] if issue.startswith("compare")]
+    invoke(run, "remove", stages=["compare"])
+    # Sealed data admits one comparison: a shared one cannot follow the arms' own.
+    shared = invoke(
+        run,
+        "stage",
+        id="paired",
+        kind="qualify",
+        inputs={"data": "split.final", "model": "train_full"},
+        settings={
+            "operation": "benchmark.run",
+            "name": "Paired",
+            "phase": "final",
+            "baseline": "half",
+            "participants": [
+                {"key": arm, "kind": "trained", "name": arm, "job": str(uuid.uuid4())}
+                for arm in ("half", "full")
+            ],
+        },
+    )
+    assert shared["ready"] is False
+    assert [issue for issue in shared["issues"] if issue.startswith("paired")]
+
+
+def test_an_arm_trained_off_the_partition_reserves_that_partitions_sealed_data():
+    user = make_user()
+    project = make_project(member=user)
+    cells = []
+    for name in ("All cases", "Half of the cases"):
+        dataset = Dataset.objects.create(project=project, name=name, intent="train")
+        land.land_rows(dataset, [case(i) for i in range(40)])
+        dataset.refresh_from_db()
+        cells.append(dataset.active_cell.pk)
+    experiment = research_experiments.create(
+        project, user, name="Arms", objective="Compare arms", cells=cells, request_key="draft"
+    )
+    run = start(experiment, user)
+    invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
+    settings = {"model": "Cloudflare/clef-flash", "task": "Classify the case"}
+    # An arm given other data is still selected on the partition, and qualified on its final.
+    selected = invoke(
+        run,
+        "stage",
+        id="half",
+        kind="train",
+        inputs={"data": "data_1", "development": "split.development"},
+        settings=settings,
+    )
+    # With one partition in the flow there is no other sealed data to mean.
+    alone = invoke(
+        run, "stage", id="other", kind="train", inputs={"data": "data_1"}, settings=settings
+    )
+    for result, identifier in ((selected, "half"), (alone, "other")):
+        arm = next(item for item in result["stages"] if item["id"] == identifier)
+        assert arm["reserved"] == {"final": "split.final"}
+
+
+def test_a_train_stage_on_rows_no_trainer_reads_is_told_when_it_is_written():
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Applications", intent="train")
+    land.land_rows(dataset, [{"age": 30 + i, "approved": i % 2} for i in range(40)])
+    dataset.refresh_from_db()
+    experiment = research_experiments.create(
+        project,
+        user,
+        name="Unprepared",
+        objective="Train on the applications",
+        cells=[dataset.active_cell.pk],
+        request_key="draft",
+    )
+    run = start(experiment, user)
+    invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
+    # The partition is cut when the flow runs; its rows are the ones it is cut from.
+    trained = invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "split.train"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Predict approval"},
+    )
+    assert trained["ready"] is False
+    assert [issue for issue in trained["issues"] if issue.startswith("train: Applications")]
+
+
+def test_a_train_stage_on_a_dataset_not_declared_for_training_is_told_when_it_is_written():
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Uploaded")
+    land.land_rows(dataset, [case(i) for i in range(40)])
+    dataset.refresh_from_db()
+    experiment = research_experiments.create(
+        project,
+        user,
+        name="Undeclared",
+        objective="Train on the upload",
+        cells=[dataset.active_cell.pk],
+        request_key="draft",
+    )
+    run = start(experiment, user)
+    # Admission checks the dataset's declared use with its rows; so does the stage call.
+    trained = invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "data_0"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+    )
+    assert trained["ready"] is False
+    assert [issue for issue in trained["issues"] if issue.startswith("train: Uploaded is a")]
+
+
+def test_a_partition_member_named_by_its_cell_names_the_partition_output():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    split = invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
+    child = execute_saved(run, split["revision"])
+    plan = DataPartitionPlan.objects.get()
+    partition_plans.build(plan.pk)
+    experiment_engine.advance(child.pk)
+    members = {member.role: str(member.cell_id) for member in plan.members.all()}
+    trained = invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": members["train"], "final": members["final"]},
+        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+    )
+    stage = next(item for item in trained["stages"] if item["id"] == "train")
+    assert stage["inputs"]["data"] == "split.train"
+    assert stage["reserved"] == {"final": "split.final"}
+    retained = invoke(
+        run, "stage", id="final-data", kind="data", settings={"cell": members["final"]}
+    )
+    assert any(item["id"] == "final-data" for item in retained["stages"])
+    assert str(research_tools.source_cell(run, members["final"]).pk) == members["final"]
+    assert retained["revision"] > trained["revision"]
+    assert experiment.revisions.count() == retained["revision"]
+
+
+def test_partition_creation_does_not_revoke_access_to_original_training_data():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    split = invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
+    child = execute_saved(run, split["revision"])
+    partition_plans.build(DataPartitionPlan.objects.get().pk)
+    experiment_engine.advance(child.pk)
+    trained = invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "data_0"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+    )
+    assert trained["ready"] is False
+    assert not any(issue.startswith("train: data_0 holds") for issue in trained["issues"])
+    assert research_tools.source_cell(run, DataPartitionPlan.objects.get().source_cell_id)
+
+
+def test_a_train_stage_whose_rows_are_held_out_for_its_final_evaluation_is_told_so():
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Experiment input", intent="train")
+    land.land_rows(dataset, [case(i) for i in range(40)])
+    # A "subset" drawn from every row instead of from the partition's train output.
+    subset = Dataset.objects.create(project=project, name="Subset", intent="train")
+    land.land_rows(subset, [case(i) for i in range(39)])
+    experiment = research_experiments.create(
+        project,
+        user,
+        name="Two arms",
+        objective="Train on all rows and on a subset",
+        cells=[
+            Dataset.objects.get(pk=dataset.pk).active_cell.pk,
+            Dataset.objects.get(pk=subset.pk).active_cell.pk,
+        ],
+        request_key="draft",
+    )
+    run = start(experiment, user)
+    split = invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
+    child = execute_saved(run, split["revision"])
+    partition_plans.build(DataPartitionPlan.objects.get().pk)
+    experiment_engine.advance(child.pk)
+    trained = invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "data_1", "development": "split.development"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+    )
+    assert trained["ready"] is False
+    assert [issue for issue in trained["issues"] if "held out for final evaluation" in issue]
+
+
+def semantics_verdict(choice):
+    return json.dumps(
+        {"answers": {"task_semantics": {"choice": choice, "reasoning": "Checked the subject"}}}
+    )
+
+
+def partitioned_run(experiment, user):
+    """A run whose flow has cut its data into train and development partitions."""
+    run = start(experiment, user)
+    split = invoke(
+        run,
+        "stage",
+        id="split",
+        kind="split",
+        inputs={"data": "data_0"},
+        settings={"fractions": {"train": 0.8, "development": 0.2}},
+    )
+    child = execute_saved(run, split["revision"])
+    partition_plans.build(DataPartitionPlan.objects.get().pk)
+    experiment_engine.advance(child.pk)
+    return run, child
+
+
+def test_a_run_whose_training_data_is_refused_starts_nothing_and_says_why(fake_llm):
+    experiment, user, _ = setup_experiment()
+    run, prepared = partitioned_run(experiment, user)
+    verdicts = iter(["fail", "pass"])
+    fake_llm.on(
+        lambda request: bool(request.schema), lambda request: semantics_verdict(next(verdicts))
+    )
+    invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "split.train"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Predict the outcome"},
+    )
+    for _ in range(2):
+        # The same rows for the same task have one verdict, however often the run is asked for.
+        refused = invoke(run, "run")
+        assert refused["started"] is False and refused["issues"][0].startswith("train")
+    assert ResearchAssignment.objects.filter(execution__isnull=False).count() == 1
+    invoke(run, "stage", id="train", settings={"task": "Predict the recorded outcome"})
+    assert "run" in invoke(run, "run", admission=continuation(run, prepared))
+    assert ResearchAction.objects.filter(tool="review_model").count() == 2
+
+
+def test_a_refused_training_data_review_is_made_again_once_the_user_has_answered(fake_llm):
+    experiment, user, _ = setup_experiment()
+    run, prepared = partitioned_run(experiment, user)
+    verdicts = iter(["fail", "pass"])
+    fake_llm.on(
+        lambda request: bool(request.schema), lambda request: semantics_verdict(next(verdicts))
+    )
+    invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "split.train"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Predict the outcome"},
+    )
+    assert invoke(run, "run")["started"] is False
+    # What the user says next is evidence the refusal had not seen.
+    research.event(
+        run, "agent_message", {"sender": "user", "message": "The label is the recorded outcome."}
+    )
+    assert "run" in invoke(run, "run", admission=continuation(run, prepared))
+    assert "The label is the recorded outcome." in fake_llm.requests[-1].messages[-1]["content"]
+
+
+def test_a_node_whose_operation_returned_a_list_is_still_described():
+    experiment, user, _ = setup_experiment()
+    _, child = partitioned_run(experiment, user)
+    node = child.execution.nodes.get(node="split")
+    ResearchAction.objects.filter(pk=node.action_id).update(result=[{"deployment": "retained"}])
+    described = next(
+        item for item in research_experiments.run_record(child)["nodes"] if item["node"] == "split"
+    )
+    assert described["result"] == {"records": [{"deployment": "retained"}]}
+
+
+def test_a_receipt_is_read_by_its_flow_run_and_a_wrong_identifier_answers_with_what_exists():
+    experiment, user, _ = setup_experiment()
+    run, child = partitioned_run(experiment, user)
+    lead = run.agents.get(parent__isnull=True)
+    research_agent.reconcile(run)
+    receipt = run.artifacts.get(metadata__flow_run=str(child.pk))
+
+    def call(tool, arguments):
+        return research_tools.invoke(research.claim(lead, str(uuid.uuid4()), tool, arguments))
+
+    assert str(receipt.pk) in call("inspect_action", {"action": str(child.pk)})["text"]
+    missed = json.loads(call("inspect_action", {"action": str(uuid.uuid4())})["text"])
+    assert missed["found"] is False and missed["artifacts"]
+    # A review names an artifact; given a receipt of a call it says what it reviews instead.
+    partition = child.execution.nodes.get(node="split").action_id
+    unreviewed = call("review", {"operation": "data", "artifact": str(partition)})
+    assert unreviewed["reviewed"] is False and "inspect_action" in unreviewed["identifier"]
+
+
+def test_a_stage_reading_an_existing_partition_is_checked_like_the_data_it_yields():
+    experiment, user, _ = setup_experiment()
+    run, prepared = partitioned_run(experiment, user)
+    staged = invoke(
+        run,
+        "stage",
+        id="evaluate",
+        kind="evaluate",
+        inputs={"data": "split.development"},
+        settings={
+            "name": "Development check",
+            "participants": [
+                {"key": "base", "name": "Base", "kind": "foundation", "model": "Qwen/Qwen3-0.6B"}
+            ],
+            "baseline": "base",
+        },
+    )
+    # These rows are no benchmark suite. The stage says so when written, not when it starts.
+    assert staged["ready"] is False
+    assert [issue for issue in staged["issues"] if "split.development" in issue]
+
+
+def test_an_inference_stage_is_asked_in_one_form():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    decision = {"kind": "choice", "state": "{}", "question": "Approve?", "options": ["0", "1"]}
+    document = deepcopy(experiment.revisions.latest("number").document)
+    document["nodes"].append(
+        {
+            "id": "inference",
+            "kind": "inference",
+            "title": "Predict",
+            "position": {"x": 500, "y": 80},
+            "config": {},
+            "operation": {
+                "tool": "serving",
+                "arguments": {"operation": "infer", "decisions": [decision], "example": "one"},
+            },
+        }
+    )
+    problems = experiment_preflight.issues(run.project, document)
+    assert [issue for issue in problems if issue.startswith("inference")]
+    del document["nodes"][-1]["operation"]["arguments"]["example"]
+    assert not experiment_preflight.issues(run.project, document)
+
+
+def test_a_flow_run_reads_the_training_data_review_its_investigation_holds(fake_llm):
+    experiment, user, _ = setup_experiment()
+    run, child = partitioned_run(experiment, user)
+    cells = {
+        f"{member.role}_cell": member.cell
+        for member in DataPartitionPlan.objects.get().members.select_related("cell__dataset")
+    }
+    fake_llm.on(lambda request: bool(request.schema), semantics_verdict("pass"))
+    held = research_acceptance.check_training_data(
+        run.agents.get(parent__isnull=True), {"task": "Predict the outcome"}, cells
+    )
+    # A flow run admits its train stage under its own agent, on the verdict already held.
+    read = research_acceptance.check_training_data(
+        child.agents.get(parent__isnull=True), {"task": "Predict the outcome"}, cells
+    )
+    assert read["receipt"] == held["receipt"]
+    assert ResearchAction.objects.filter(tool="review_model").count() == 1
+
+
+def test_rows_a_transformation_chose_are_checked_against_the_request_before_training(fake_llm):
+    experiment, user, _ = setup_experiment()
+    run, prepared = partitioned_run(experiment, user)
+    members = {
+        f"{member.role}_cell": member.cell
+        for member in DataPartitionPlan.objects.get().members.select_related("cell__dataset")
+    }
+    chosen = Dataset.objects.create(project=run.project, name="Half", intent="train")
+    land.land_rows(chosen, [case(i) for i in range(8)])
+    subset = Dataset.objects.get(pk=chosen.pk).active_cell
+    asked = []
+
+    def verdict(request):
+        packet = json.loads(request.messages[-1]["content"])
+        asked.append((set(packet["questions"]), packet["evidence"].get("stage")))
+        return json.dumps(
+            {"answers": {key: {"choice": "pass", "reasoning": "ok"} for key in packet["questions"]}}
+        )
+
+    fake_llm.on(lambda request: bool(request.schema), verdict)
+    lead = run.agents.get(parent__isnull=True)
+    stage = {"id": "train_half", "title": "Half arm", "notes": ""}
+    specification = {"task": "Predict the outcome", "stage": stage}
+    research_acceptance.check_training_data(lead, specification, members)
+    research_acceptance.check_training_data(lead, specification, {**members, "train_cell": subset})
+    # A partition's own train output is every training row, so there is nothing to ask.
+    assert asked == [
+        ({"task_semantics"}, None),
+        ({"task_semantics", "requested_rows"}, stage),
+    ]
+
+
+def test_an_operation_answer_is_reviewed_with_the_flow_run_states_the_lead_is_sent():
+    experiment, user, _ = setup_experiment()
+    run, child = partitioned_run(experiment, user)
+    child.refresh_from_db()
+    evidence = research_acceptance.operation_evidence(
+        run.agents.get(parent__isnull=True), {"started_at": run.created_at}
+    )
+    assert [(item["run"], item["state"]) for item in evidence["flow_runs"]] == [
+        (str(child.pk), child.state)
+    ]
+
+
+def test_unknown_setting_is_named_without_echoing_its_value():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    with pytest.raises(InputValidationError, match="train has no setting prompt") as error:
+        invoke(
+            run,
+            "stage",
+            id="train_0",
+            kind="train",
+            inputs={"data": "data_0"},
+            settings={"task": "Predict the label", "prompt": "private request content"},
+        )
+    assert "private request content" not in str(error.value)
+    assert not run.campaigns.exists() and experiment.revisions.count() == 1
 
 
 def test_agent_dispatches_saved_partition_and_completion_requires_its_receipt():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
-    revision = invoke(run, "revise", revision=1, document=split_document(experiment))["revision"]
+    revision = save(run, split_document(experiment))
     child = execute_saved(run, revision)
     partition = child.execution.nodes.get(node="split")
     action_id = partition.action_id
@@ -395,9 +1101,43 @@ def test_agent_dispatches_saved_partition_and_completion_requires_its_receipt():
     research_experiments.require_outputs(run)
     changed = deepcopy(experiment.revisions.get(number=revision).document)
     changed["nodes"][1]["operation"]["arguments"]["arguments"]["recipe"]["seed"] = 9
-    invoke(run, "revise", revision=revision, document=changed)
+    save(run, changed)
     with pytest.raises(InputValidationError, match="current saved flow"):
         research_experiments.require_outputs(run)
+
+
+def test_a_run_that_adds_a_stage_keeps_the_results_of_the_stages_it_left_unchanged():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    document = split_document(experiment)
+    document["outputs"] = {"training": {"node": "split", "port": "train"}}
+    first = execute_saved(run, save(run, document))
+    partition_plans.build(DataPartitionPlan.objects.get().pk)
+    experiment_engine.advance(first.pk)
+    first.refresh_from_db()
+    assert first.state == "completed", first.result
+    added = invoke(
+        run,
+        "stage",
+        id="export",
+        kind="export_data",
+        inputs={"data": "split.train"},
+        settings={"format": "jsonl"},
+    )
+    second = execute_saved(run, added["revision"], admission=continuation(run, first))
+    kept = second.execution.nodes.get(node="split")
+    # What the new stage takes further is what the first run produced, not a second cut of it.
+    assert kept.reused_from_id == first.execution.nodes.get(node="split").pk
+    assert DataPartitionPlan.objects.count() == 1
+    second.refresh_from_db()
+    assert second.state == "completed", second.result
+    again = execute_saved(run, added["revision"], admission=continuation(run, second))
+    assert again.pk != second.pk and DataPartitionPlan.objects.count() == 1
+    forced = invoke(
+        run, "run", rerun_from=["split"], max_seconds=600, admission=continuation(run, again)
+    )
+    experiment_engine.advance(forced["run"])
+    assert DataPartitionPlan.objects.count() == 2
 
 
 def test_invalid_node_reports_the_actionable_native_argument_error_before_launch():
@@ -405,9 +1145,10 @@ def test_invalid_node_reports_the_actionable_native_argument_error_before_launch
     run = start(experiment, user)
     document = split_document(experiment)
     document["nodes"][1]["operation"]["arguments"]["arguments"]["recipe"]["seed"] = -1
-    revision = invoke(run, "revise", revision=1, document=document)["revision"]
-    with pytest.raises(InputValidationError, match="recipe.seed"):
-        execute_saved(run, revision)
+    revision = save(run, document)
+    refused = invoke(run, "run", revision=revision)
+    # A flow that is not ready is an answer about the flow: nothing is admitted.
+    assert refused["started"] is False and "recipe.seed" in refused["issues"][0]
     assert not ResearchAssignment.objects.filter(execution__isnull=False).exists()
     assert not DataPartitionPlan.objects.exists()
 
@@ -425,15 +1166,15 @@ def test_edges_bind_exact_source_and_wrong_tool_cannot_claim_training(tool, argu
     run = start(experiment, user)
     document = split_document(experiment)
     document["nodes"][1]["operation"]["arguments"]["arguments"]["source_cell"] = str(uuid.uuid4())
-    revision = invoke(run, "revise", revision=1, document=document)["revision"]
-    with pytest.raises(InputValidationError, match="source_cell"):
-        execute_saved(run, revision)
+    revision = save(run, document)
+    refused = invoke(run, "run", revision=revision)
+    assert refused["started"] is False and "source_cell" in refused["issues"][0]
     assert not ResearchAssignment.objects.filter(execution__isnull=False).exists()
     assert not DataPartitionPlan.objects.exists()
     document["nodes"][1]["kind"] = "train"
     document["nodes"][1]["operation"] = {"tool": tool, "arguments": arguments}
-    with pytest.raises(ContractError):
-        invoke(run, "revise", revision=revision, document=document)
+    with pytest.raises(InputValidationError, match="compatible ports"):
+        save(run, document)
 
 
 @pytest.mark.parametrize("tool", ["workspace", "training"])
@@ -515,6 +1256,16 @@ def test_run_admission_is_idempotent_and_user_edits_preserve_its_revision():
         research_experiments.start(experiment, user, revision=1, request_key="second", budget={})
     with pytest.raises(InputValidationError, match="current saved flow"):
         research_experiments.require_outputs(run)
+
+
+def test_a_data_node_bound_by_its_cell_alone_records_the_cells_fingerprint():
+    experiment, _, dataset = setup_experiment()
+    document = split_document(experiment)
+    document["nodes"][0]["config"].pop("fingerprint")
+    saved = research_experiments.revise(
+        experiment, expected_version=1, document=document, request_key="by-cell"
+    )
+    assert saved.document["nodes"][0]["config"]["fingerprint"] == dataset.active_cell.fingerprint
 
 
 def test_semantic_changes_invalidate_downstream_but_layout_does_not():
@@ -669,24 +1420,23 @@ def test_sealing_final_data_does_not_prevent_editing_its_retained_graph():
         "development": 0.2,
         "final": 0.1,
     }
-    revision = invoke(run, "revise", revision=1, document=document)["revision"]
+    revision = save(run, document)
     child = execute_saved(run, revision)
     partition_plans.build(DataPartitionPlan.objects.get().pk)
     experiment_engine.advance(child.pk)
     document["nodes"][1]["notes"] = "Partition retained; continue with training"
-    assert invoke(run, "revise", revision=revision, document=document)["revision"] == revision + 1
+    assert save(run, document) == revision + 1
     outputs = child.execution.nodes.get(node="split").outputs
     assert outputs["final"]["sealed"]
     research_experiments.require_outputs(run)
     for cell in (dataset.active_cell.pk, outputs["final"]["cell"]):
-        with pytest.raises(InputValidationError):
-            research_tools.source_cell(run, cell)
+        assert str(research_tools.source_cell(run, cell).pk) == str(cell)
 
 
 def test_unknown_node_acknowledgement_is_reconciled_without_resubmitting():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
-    revision = invoke(run, "revise", revision=1, document=split_document(experiment))["revision"]
+    revision = save(run, split_document(experiment))
     child = execute_saved(run, revision)
     action = child.execution.nodes.get(node="split").action
     action.state = "unknown"
@@ -699,7 +1449,7 @@ def test_unknown_node_acknowledgement_is_reconciled_without_resubmitting():
 
 
 @pytest.mark.parametrize("operation", ["qualify", "inspect", "workspace"])
-def test_sealed_graph_edge_is_only_available_to_native_qualification(operation):
+def test_final_graph_data_is_readable_and_qualification_retains_exact_identity(operation):
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     document = split_document(experiment)
@@ -708,7 +1458,7 @@ def test_sealed_graph_edge_is_only_available_to_native_qualification(operation):
         "development": 0.2,
         "final": 0.1,
     }
-    revision = invoke(run, "revise", revision=1, document=document)["revision"]
+    revision = save(run, document)
     child = execute_saved(run, revision)
     partition_plans.build(DataPartitionPlan.objects.get().pk)
     experiment_engine.advance(child.pk)
@@ -719,12 +1469,13 @@ def test_sealed_graph_edge_is_only_available_to_native_qualification(operation):
         {"source": "split", "output": "final", "target": "qualify", "input": "data"}
     )
     receipts = experiment_engine.latest_nodes(scope)
-    if operation != "qualify":
-        with pytest.raises(InputValidationError, match="Sealed data"):
-            experiment_engine.inputs_for(scope, node, receipts)
-        return
     inputs = experiment_engine.inputs_for(scope, node, receipts)
     final = inputs["data"]
+    assert str(research_tools.source_cell(child, final["cell"]).pk) == final["cell"]
+    links = experiment_conversation.delivered_outputs(experiment, {"final": final})
+    assert final["cell"] in str(links)
+    if operation != "qualify":
+        return
     campaign, _ = selected_campaign(child, user, dataset)
     campaign.final_cell_id = final["cell"]
     campaign.save(update_fields=["final_cell"])
@@ -745,8 +1496,7 @@ def test_sealed_graph_edge_is_only_available_to_native_qualification(operation):
             experiment_execution.validate_native_bindings(
                 child, "training", args, {**inputs, "data": {**final, field: value}}
             )
-    with pytest.raises(InputValidationError):
-        research_tools.source_cell(child, final["cell"])
+    assert str(research_tools.source_cell(child, final["cell"]).pk) == final["cell"]
 
 
 def test_source_query_rejects_missing_or_invalid_project():
@@ -983,7 +1733,8 @@ def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_q
         max_seconds=300,
     )
     receipt = research_benchmarks.invoke(
-        research.claim(lead, "final-comparison", "benchmark", {}), request
+        research.claim(lead, "final-comparison", "benchmark", request.model_dump(mode="json")),
+        request,
     )
     campaign.refresh_from_db()
     assert campaign.state == "evaluating"
@@ -992,13 +1743,14 @@ def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_q
     assert NativeEvaluationPlan.objects.count() == 1
     with pytest.raises(InputValidationError, match="already been admitted"):
         research_benchmarks.invoke(
-            research.claim(lead, "repeat-comparison", "benchmark", {}), request
+            research.claim(lead, "repeat-comparison", "benchmark", request.model_dump(mode="json")),
+            request,
         )
 
 
 def test_development_only_study_is_reviewable_without_claiming_final_qualification():
     experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
+    run = investigation(experiment, user)
     campaign, _ = selected_campaign(run, user, dataset)
     evaluator = run.agents.get(role="evaluation")
     action = research.claim(evaluator, "review-development", "finish", {})
@@ -1063,6 +1815,9 @@ def test_final_selection_can_be_rebound_without_changing_the_qualified_candidate
     run.result = {"selection_locked": True}
     run.save(update_fields=["result"])
     lead = run.agents.get(parent__isnull=True)
+    campaign.decision_owner = "research"
+    campaign.decision_agent = lead
+    campaign.save(update_fields=["decision_owner", "decision_agent"])
     for trial in (trials[1], trials[0]):
         action = research.claim(
             lead,
@@ -1089,7 +1844,7 @@ def test_final_selection_can_be_rebound_without_changing_the_qualified_candidate
 
 def test_independent_evaluator_starts_on_native_measurements():
     experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
+    run = investigation(experiment, user)
     evaluator = run.agents.get(role="evaluation")
     assert not research_team.ready(evaluator)
     selected_campaign(run, user, dataset)
@@ -1100,12 +1855,18 @@ def test_qualification_receipt_keeps_its_failed_attempt_after_a_retry():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     campaign, _ = selected_campaign(run, user, dataset)
+    campaign.final_cell = dataset.active_cell
+    campaign.save(update_fields=["final_cell"])
+    participants = [
+        {"key": "candidate", "kind": "trained", "job": str(campaign.selected_trial.job_id)}
+    ]
     attempts = [
         NativeEvaluationPlan.objects.create(
             project=run.project,
             final_cell=dataset.active_cell,
             request_key=f"campaign:{campaign.pk}:final:{i}",
             state=state,
+            config={"participants": participants},
         )
         for i, state in enumerate(("failed", "completed"))
     ]
@@ -1118,7 +1879,56 @@ def test_qualification_receipt_keeps_its_failed_attempt_after_a_retry():
     research.complete(action, {"final_qualification": {"id": str(attempts[0].pk)}}, cost=0)
     campaign.evaluation = attempts[1]
     campaign.save(update_fields=["evaluation"])
-    assert experiment_execution.observe(action) == {"state": "failed", "outputs": {}}
+    observed = experiment_execution.observe(action)
+    assert observed["state"] == "failed" and observed["outputs"] == {}
+    action.refresh_from_db()
+    assert action.result["final_qualification"]["id"] == str(attempts[0].pk)
+
+
+def test_a_qualify_stage_completes_on_a_campaign_its_evaluation_has_closed():
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    campaign, _ = selected_campaign(run, user, dataset)
+    campaign.final_cell = dataset.active_cell
+    campaign.save(update_fields=["final_cell"])
+    participants = [
+        {"key": "candidate", "kind": "trained", "job": str(campaign.selected_trial.job_id)}
+    ]
+    evaluation = NativeEvaluationPlan.objects.create(
+        project=run.project,
+        final_cell=dataset.active_cell,
+        request_key=f"campaign:{campaign.pk}:final:0",
+        state="completed",
+        config={"participants": participants},
+        results={"completion": {"status": "complete"}},
+    )
+    TrainingCampaign.objects.filter(pk=campaign.pk).update(
+        evaluation=evaluation, state="evaluating"
+    )
+    action = research.claim(
+        run.agents.get(parent__isnull=True),
+        "qualify",
+        "training",
+        {"operation": "qualify", "campaign": str(campaign.pk)},
+    )
+    research.complete(action, {"final_qualification": {"id": str(evaluation.pk)}}, cost=0)
+    # The evaluation ended before the campaign recorded it: the stage closes the campaign
+    # first, so what runs next reads a qualified campaign.
+    assert experiment_execution.observe(action)["state"] == "completed"
+    campaign.refresh_from_db()
+    assert campaign.state == "completed"
+
+
+@pytest.mark.parametrize(("outcome", "kept"), [("unmet", True), ("cancelled", False)])
+def test_a_run_that_settles_unmet_keeps_the_model_it_trained(outcome, kept):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    campaign, _ = selected_campaign(run, user, dataset)
+    run.state, run.completed_at = outcome, timezone.now()
+    run.save(update_fields=["state", "completed_at"])
+    research_agent.reconcile(run)
+    campaign.refresh_from_db()
+    assert (campaign.state == "selected") == kept
 
 
 def test_deployment_receipt_cannot_claim_a_later_generation():
@@ -1163,6 +1973,117 @@ def test_deployment_receipt_cannot_claim_a_later_generation():
     model.serving_runtime["lease"]["allocation"] = str(uuid.uuid4())
     model.save(update_fields=["deployment_generation", "serving_runtime"])
     assert experiment_execution.observe(action) == {"state": "superseded", "outputs": {}}
+
+
+def test_completion_facts_carry_a_deployment_state_and_the_lease_it_served_under():
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    _, trials = selected_campaign(run, user, dataset)
+    deadline = (timezone.now() - timedelta(seconds=5)).isoformat()
+    DeployedModel.objects.create(
+        project=run.project,
+        finetuning_job=trials[1].job,
+        model_id="experiment-model",
+        status="ready",
+        serving_runtime={
+            "lease": {
+                "assignment": str(run.pk),
+                "allocation": str(uuid.uuid4()),
+                "ttl_seconds": 180,
+                "deadline": deadline,
+            }
+        },
+    )
+    (served,) = research_acceptance.facts(run)["serving"]
+    # A reply that says how long a deployment served, and that it closed, is checked on these.
+    assert served["state"] == "closed"
+    assert served["lease"] == {"ttl_seconds": 180, "deadline": deadline, "closed_at": None}
+
+
+def test_a_deployment_that_answered_nothing_holds_completion_and_says_what_to_send(fake_llm):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    _, trials = selected_campaign(run, user, dataset)
+    model = DeployedModel.objects.create(
+        project=run.project,
+        finetuning_job=trials[1].job,
+        model_id="experiment-model",
+        status="ready",
+        serving_runtime={
+            "lease": {
+                "assignment": str(run.pk),
+                "allocation": str(uuid.uuid4()),
+                "ttl_seconds": 1800,
+                "deadline": (timezone.now() + timedelta(minutes=20)).isoformat(),
+            }
+        },
+    )
+
+    def accept(request):
+        questions = json.loads(request.messages[-1]["content"])["questions"]
+        return json.dumps(
+            {"answers": {key: {"choice": "pass", "reasoning": "Checked"} for key in questions}}
+        )
+
+    fake_llm.on(lambda request: bool(request.schema), accept)
+    lead = run.agents.get(parent__isnull=True)
+    reviews = research_acceptance.check_completion(
+        lead, [], Finish(outcome="completed", summary="Deployed the model.")
+    )
+    (held,) = [review for review in reviews if not review["accepted"]]
+    assert held["deployment"] == str(model.pk) and "serving(operation=infer)" in held["reason"]
+    # Closed after its one request failed, it delivers nothing and holds nothing: a later
+    # deployment is reviewed on its own answer.
+    InferenceRequest.objects.create(
+        project=run.project,
+        deployment=model,
+        request_key="failed",
+        fingerprint="f" * 64,
+        payload={"source": "research", "messages": [{"role": "user", "content": "Hello"}]},
+        state="failed",
+        next_poll_at=timezone.now(),
+        deadline=timezone.now(),
+    )
+    model.serving_runtime["lease"]["closed_at"] = timezone.now().isoformat()
+    model.save(update_fields=["serving_runtime"])
+    reviews = research_acceptance.check_completion(
+        lead, [], Finish(outcome="completed", summary="Deployed the model.", retry=True)
+    )
+    assert all(review["accepted"] for review in reviews)
+    # A deployment that answered in full is verified on that. How good a chat model's reply
+    # is belongs to its benchmark: no review of the reply holds the run.
+    serving = DeployedModel.objects.create(
+        project=run.project,
+        finetuning_job=trials[0].job,
+        model_id="experiment-model-again",
+        status="ready",
+        serving_runtime={
+            "lease": {
+                "assignment": str(run.pk),
+                "allocation": str(uuid.uuid4()),
+                "ttl_seconds": 1800,
+                "deadline": (timezone.now() + timedelta(minutes=20)).isoformat(),
+            }
+        },
+    )
+    InferenceRequest.objects.create(
+        project=run.project,
+        deployment=serving,
+        request_key="answered",
+        fingerprint="a" * 64,
+        payload={"source": "research", "messages": [{"role": "user", "content": "Hello"}]},
+        result={"content": "Log in and open Refunds."},
+        state="succeeded",
+        next_poll_at=timezone.now(),
+        deadline=timezone.now(),
+    )
+    asked = lead.actions.filter(tool="review_model").count()
+    reviews = research_acceptance.check_completion(
+        lead, [], Finish(outcome="completed", summary="Deployed the model.", retry=True)
+    )
+    assert all(review["accepted"] for review in reviews)
+    assert [review["state"] for review in reviews if review.get("state")][-1] == "verified"
+    assert lead.actions.filter(tool="review_model").count() == asked + 1
 
 
 def test_qualification_without_final_data_does_not_lock_further_research():
@@ -1218,9 +2139,10 @@ def test_source_model_cannot_override_authoritative_training_binding():
     document["edges"] = [
         {"source": "model", "output": "model", "target": "qualify", "input": "model"}
     ]
-    revision = invoke(run, "revise", revision=1, document=document)["revision"]
-    with pytest.raises(InputValidationError, match="model.catalogue.*model.checkpoint"):
-        execute_saved(run, revision)
+    revision = save(run, document)
+    refused = invoke(run, "run", revision=revision)
+    assert refused["started"] is False
+    assert "model.catalogue" in refused["issues"][0] and "model.checkpoint" in refused["issues"][0]
     assert ResearchAssignment.objects.count() == 1
     assert not run.campaigns.exists()
 
@@ -1233,12 +2155,18 @@ def test_conversation_packet_tracks_current_workflow_after_agent_revision():
     original = json.loads(lead.messages[1]["content"])
     assert original["experiment"]["revision"] == 1
     document = split_document(experiment)
-    revision = invoke(run, "revise", revision=1, document=document)["revision"]
-    current = json.loads(research_agent.messages(lead)[1]["content"])
-    assert current["experiment"]["revision"] == revision
-    assert current["experiment"]["document"] == experiment.revisions.get(number=revision).document
-    latest = json.loads(research_agent.messages(lead)[-1]["content"])
-    assert latest["working_brief"]["objective"] == original["working_brief"]["objective"]
+    revision = save(run, document)
+    history = research_agent.messages(lead)
+    # The first packet is never rewritten; the new revision arrives as a state update.
+    assert history[: len(lead.messages)] == lead.messages
+    update = json.loads(history[-1]["content"])["state_update"]
+    assert update["experiment"]["revision"] == revision
+    # An agent reads the flow as stages; the saved document is the Console's view of it.
+    assert [stage["id"] for stage in update["experiment"]["stages"]] == ["data_0", "split"]
+    assert update["experiment"]["stages"][1]["inputs"] == {"data": "data_0.data"}
+    assert "working_brief" not in update
+    current = research_agent.shown(history)
+    assert current["working_brief"]["objective"] == original["working_brief"]["objective"]
 
 
 def test_home_send_starts_once_and_rejects_changed_retry(
@@ -1286,18 +2214,16 @@ def test_queued_followup_prevents_terminal_transition():
         experiment, user, text="Use a fresh internal partition", request_key="followup"
     )
     lead = run.agents.get(parent__isnull=True)
-    scope = research.claim(lead, "scope", "request_scope", {"mode": "continue"})
-    research.complete(scope, research_tools.invoke(scope), cost=0)
     action = research.claim(lead, "finish", "finish", {})
-    with pytest.raises(InputValidationError, match="follow-up is queued"):
-        research_tools.finish(action, Finish(outcome="blocked", summary="No usable partition"))
+    held = research_tools.finish(action, Finish(outcome="blocked", summary="No usable partition"))
+    assert held["accepted"] is False
     run.refresh_from_db()
     assert run.state == "running"
     experiment_conversation.deliver(lead)
     assert research_team.inbox(lead)["messages"][0]["message"] == "Use a fresh internal partition"
 
 
-def test_followups_are_ordered_editable_and_delivered_only_to_lead():
+def test_followups_are_ordered_and_editable_until_they_are_delivered():
     from overbae.services import experiment_conversation, research_team
 
     experiment, user, _ = setup_experiment()
@@ -1305,9 +2231,6 @@ def test_followups_are_ordered_editable_and_delivered_only_to_lead():
         experiment, user, text=experiment.objective, request_key="initial"
     )
     lead = run.agents.get(parent__isnull=True)
-    scope = research.claim(lead, "scope", "request_scope", {"mode": "continue"})
-    research.complete(scope, research_tools.invoke(scope), cost=0)
-    helper = run.agents.exclude(pk=lead.pk).get()
     for key in ("one", "two", "three"):
         experiment_conversation.send(experiment, user, text=key, request_key=key)
     first, second, third = list(run.user_messages.filter(state="pending").order_by("position"))
@@ -1337,8 +2260,6 @@ def test_followups_are_ordered_editable_and_delivered_only_to_lead():
         revision=second.revision,
         request_key="remove",
     )
-    experiment_conversation.deliver(helper)
-    assert not research_team.inbox(helper)["messages"]
     experiment_conversation.deliver(lead)
     assert research_team.inbox(lead)["messages"][0]["message"] == "Compare the baseline first"
     third.refresh_from_db()
@@ -1436,8 +2357,6 @@ def test_conversation_retains_public_activity_without_model_request_or_private_r
         experiment, user, text=experiment.objective, request_key="initial"
     )
     lead = run.agents.get(parent__isnull=True)
-    scope = research.claim(lead, "scope", "request_scope", {"mode": "continue"})
-    research.complete(scope, research_tools.invoke(scope), cost=0)
     call = research.claim(
         lead, "model", "model", {"messages": [{"role": "system", "content": "private prompt"}]}
     )
@@ -1448,9 +2367,6 @@ def test_conversation_retains_public_activity_without_model_request_or_private_r
         lead, "python", "workspace", {"operation": "python", "code": "print(1)"}
     )
     research.complete(python, {"exit_code": 0, "raw": "hidden output"}, cost=0)
-    helper = run.agents.get(parent__isnull=False)
-    internal = research.claim(helper, "internal", "model", {})
-    research.complete(internal, {"text": "I will ask the lead for a handoff"}, cost=0)
     note = research.claim(lead, "note", "remember", {"text": "Working notes"})
     research.complete(note, {"saved": True}, cost=0)
     schema = research.claim(
@@ -1458,7 +2374,6 @@ def test_conversation_retains_public_activity_without_model_request_or_private_r
     )
     research.complete(schema, {"schema": {}}, cost=0)
     lease = research.claim(lead, "lease", "workspace_lease", {})
-    pending = research.claim(lead, "message", "message_agent", {})
     failed = research.claim(lead, "note-failure", "remember", {"text": "Working notes"})
     research.complete(failed, {"error": "Notes could not be saved"}, state="failed", cost=0)
     transcript = experiment_conversation.conversation(experiment)
@@ -1466,13 +2381,290 @@ def test_conversation_retains_public_activity_without_model_request_or_private_r
     assert any(item.get("code") == "print(1)" for item in transcript)
     assert "private" not in str(transcript)
     assert "hidden output" not in str(transcript)
-    assert "I will ask the lead" not in str(transcript)
     assert not any(item["id"].endswith(str(note.pk)) for item in transcript)
     assert not any(item["id"].endswith(str(schema.pk)) for item in transcript)
     assert not any(item["id"].endswith(str(lease.pk)) for item in transcript)
-    assert not any(item["id"].endswith(str(pending.pk)) for item in transcript)
     assert any(item.get("error") == "Notes could not be saved" for item in transcript)
-    assert helper.actions.get(pk=internal.pk).result["text"]
+
+
+def test_a_model_request_in_hand_shows_what_it_has_written_and_thought_so_far():
+    from overbae.services import experiment_conversation
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    call = research.claim(lead, "model", "model", {})
+
+    def shown():
+        return {
+            item["role"]: item
+            for item in experiment_conversation.conversation(experiment)
+            if item["id"].startswith(f"{run.pk}:{call.pk}")
+        }
+
+    ResearchAction.objects.filter(pk=call.pk).update(
+        state="running", result={"text": "", "thinking": "Survived is the", "streaming": True}
+    )
+    assert shown() == {
+        "thinking": {
+            "id": f"{run.pk}:{call.pk}:thinking",
+            "role": "thinking",
+            "text": "Survived is the",
+            "status": "streaming",
+        }
+    }
+    ResearchAction.objects.filter(pk=call.pk).update(
+        result={"text": "Preparing the", "thinking": "Survived is the target.", "streaming": True}
+    )
+    arriving = shown()
+    assert arriving["assistant"]["text"] == "Preparing the"
+    assert arriving["assistant"]["status"] == "streaming"
+    assert arriving["thinking"]["status"] == "completed"
+    call.refresh_from_db()
+    research.complete(
+        call, {"text": "Preparing the data.", "thinking": "Survived is the target."}, cost=0
+    )
+    settled = shown()
+    assert settled["assistant"] == {
+        "id": f"{run.pk}:{call.pk}",
+        "role": "assistant",
+        "text": "Preparing the data.",
+        "status": "completed",
+    }
+    assert settled["thinking"]["text"] == "Survived is the target."
+
+
+def test_the_chat_revision_changes_with_what_the_chat_shows_and_only_then():
+    from overbae.services import experiment_conversation
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    record, chat = experiment_conversation.revision(experiment)
+    assert experiment_conversation.revision(experiment) == (record, chat)
+    call = research.claim(lead, "model", "model", {})
+    ResearchAction.objects.filter(pk=call.pk).update(
+        state="running", result={"text": "Prep", "streaming": True}
+    )
+    arriving = experiment_conversation.revision(experiment)
+    # A reply that grows changes the chat and leaves the runs as they were.
+    assert arriving[0] == record and arriving[1] != chat
+    ResearchAction.objects.filter(pk=call.pk).update(
+        result={"text": "Preparing the data", "streaming": True}
+    )
+    longer = experiment_conversation.revision(experiment)
+    assert longer[1] != arriving[1]
+    ResearchAssignment.objects.filter(pk=run.pk).update(state="cancelled")
+    stopped = experiment_conversation.revision(experiment)
+    assert stopped[0] != record and stopped[1] != longer[1]
+
+
+@pytest.mark.covers("tenancy")
+def test_the_chat_stream_is_project_scoped():
+    experiment, user, _ = setup_experiment()
+    outsider = make_user()
+    make_project(member=outsider)
+    client = APIClient()
+    client.force_authenticate(outsider)
+    assert client.get(f"/api/research-experiments/{experiment.pk}/events/").status_code == 404
+    client.force_authenticate(user)
+    opened = client.get(f"/api/research-experiments/{experiment.pk}/events/")
+    assert opened.status_code == 200 and opened["Content-Type"] == "text/event-stream"
+
+
+def test_a_request_reports_what_it_measured_and_leaves_the_unreported_unknown():
+    from overbae.services import experiment_conversation, research_metrics
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    assert research_metrics.request(run)["model_calls"] == 0
+    assert research_metrics.request(run)["prompt_tokens"] is None
+    usage = {
+        "prompt_tokens": 1200,
+        "completion_tokens": 300,
+        "cached_tokens": 200,
+        "response_ms": 2500,
+        "cost_estimate": {"estimated_usd": 0.004},
+    }
+    first = research.claim(lead, "model:0", "model", {})
+    research.complete(first, {"text": "Defining the flow"}, usage=usage, cost=None)
+    started = research.claim(lead, "define", "experiment", {"operation": "define"})
+    research.complete(started, {"run": "a-run", "state": "running"}, cost=0)
+    second = research.claim(lead, "model:1", "model", {})
+    research.complete(second, {"text": "Waiting"}, usage=usage, cost=None)
+    measured = research_metrics.request(run)
+    assert measured["model_calls"] == 2 and measured["model_calls_before_run"] == 1
+    # Published for alarms once the request reached Run, and only for that window.
+    now = timezone.now()
+    points = research_metrics.metric_data(
+        research_metrics.reached_run(now - timedelta(minutes=1), now), cluster="test"
+    )
+    assert {point["MetricName"]: point["Value"] for point in points} == {
+        "SecondsToRun": measured["seconds_to_run"],
+        "ModelCallsBeforeRun": 1,
+    }
+    assert research_metrics.reached_run(now, now + timedelta(minutes=1)) == []
+    assert measured["prompt_tokens"] == 2400 and measured["completion_tokens"] == 600
+    assert measured["estimated_model_cost_usd"] == 0.008 and measured["model_seconds"] == 5.0
+    assert measured["seconds_to_run"] is not None
+    # One call whose usage the provider did not report makes the totals unknown, not smaller.
+    third = research.claim(lead, "model:2", "model", {})
+    research.complete(third, {"text": "Done"}, usage={}, cost=None)
+    unknown = research_metrics.request(run)
+    assert unknown["model_calls"] == 3
+    assert unknown["prompt_tokens"] is None and unknown["estimated_model_cost_usd"] is None
+    assert research_experiments.describe(experiment)["runs"][0]["metrics"] == unknown
+
+
+def test_a_stop_settles_at_once_and_asking_again_starts_no_second_chain(
+    django_capture_on_commit_callbacks,
+):
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    with (
+        patch("overbae.tasks.research.settle_stop.delay") as settling,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        research.stop(run)
+        research.stop(run)
+    assert [call.args for call in settling.call_args_list] == [(str(run.pk),)]
+    # Nothing outside the platform to wait for: one settlement ends the run.
+    assert research_agent.settle_stop(run.pk) is True
+    run.refresh_from_db()
+    assert run.state == "cancelled"
+    assert set(run.agents.values_list("state", flat=True)) == {"cancelled"}
+
+
+def test_a_step_stop_cut_short_is_cancelled_and_an_earlier_failure_stays_failed():
+    from overbae.services import experiment_conversation
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    early = research.claim(lead, "early", "workspace", {"operation": "python", "code": "1/0"})
+    research.complete(early, {"error": "ZeroDivisionError"}, state="failed", cost=0)
+    open_step = research.claim(lead, "open", "workspace", {"operation": "python", "code": "2"})
+    research.stop(run)
+    research_team.abandon_tools(lead)
+    steps = {
+        message["id"].rsplit(":", 1)[-1]: (message["status"], message["error"])
+        for message in experiment_conversation.conversation(experiment)
+        if message["role"] == "activity"
+    }
+    assert steps[str(early.pk)] == ("failed", "ZeroDivisionError")
+    assert steps[str(open_step.pk)] == ("cancelled", None)
+
+
+def test_a_call_the_platform_would_not_run_is_shown_refused_with_its_reason():
+    from overbae.services import experiment_conversation
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    asked = research.claim(lead, "edit", "experiment", {"operation": "stage", "id": "nope"})
+    try:
+        research_tools.invoke(asked)
+    except InputValidationError as refused:
+        research.complete(
+            asked, {"type": "InputValidationError", "error": refused.detail}, state="failed", cost=0
+        )
+    (step,) = [
+        message
+        for message in experiment_conversation.conversation(experiment)
+        if message["role"] == "activity"
+    ]
+    assert step["status"] == "refused" and "No stage nope exists" in step["error"]
+
+
+def test_a_chat_train_stage_is_held_until_it_says_how_the_final_model_is_qualified():
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Support chats", intent="train")
+    land.land_rows(
+        dataset,
+        [
+            {
+                "messages": [
+                    {"role": "user", "content": f"How do I reset password {i}?"},
+                    {"role": "assistant", "content": "Open Settings, then Security."},
+                ]
+            }
+            for i in range(40)
+        ],
+    )
+    dataset.refresh_from_db()
+    experiment = research_experiments.create(
+        project,
+        user,
+        name="Support replies",
+        objective="Fine-tune a model on these conversations",
+        cells=[dataset.active_cell.pk],
+        request_key="draft",
+    )
+    run = start(experiment, user)
+    train = {
+        "id": "train",
+        "kind": "train",
+        "inputs": {"data": "split.train", "development": "split.development"},
+        "settings": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "task": "Answer support questions"},
+    }
+    split = {"id": "split", "kind": "split", "inputs": {"data": "data_0"}}
+    lead = run.agents.get(parent__isnull=True)
+
+    def define(**arguments):
+        action = research.claim(
+            lead, str(uuid.uuid4()), "experiment", {"operation": "define", **arguments}
+        )
+        return research_tools.invoke(action)
+
+    held = define(flow=[split, train], run=True)
+    # Written without it, the flow is not started: nothing fails at run time.
+    assert held["ready"] is False and "run" not in held
+    assert any("settings.qualification" in issue for issue in held["issues"])
+    assert not run.campaigns.exists()
+    train["settings"]["qualification"] = {"kind": "rouge", "max_new_tokens": 128}
+    ready = define(flow=[split, train], run=False)
+    assert ready["ready"] is True, ready["issues"]
+    foundations = [
+        "Qwen/Qwen2.5-0.5B-Instruct",
+        "Qwen/Qwen3-0.6B",
+        "Qwen/Qwen3.5-0.8B",
+        "meta-llama/Llama-3.2-1B-Instruct",
+        "Qwen/Qwen3-1.7B",
+    ]
+    benchmark = {
+        "id": "benchmark",
+        "kind": "evaluate",
+        "inputs": {"data": "split.development", "model": "train.model"},
+        "settings": {
+            "baseline": "reference-0",
+            "generation": {"kind": "rouge", "max_new_tokens": 128},
+            "participants": [
+                {"key": f"reference-{i}", "name": model, "kind": "foundation", "model": model}
+                for i, model in enumerate(foundations)
+            ],
+        },
+    }
+    comparison = define(flow=[split, train, benchmark], run=False)
+    assert comparison["ready"], comparison["issues"]
+    saved_benchmark = next(stage for stage in comparison["stages"] if stage["id"] == "benchmark")
+    assert [p["model"] for p in saved_benchmark["settings"]["participants"]] == foundations
+    # A model the chat evaluation cannot load is held the same way, before it is trained.
+    train["settings"]["model"] = "LiquidAI/LFM2.5-230M"
+    held = define(flow=[split, train], run=True)
+    assert held["ready"] is False and "run" not in held
+    assert any("cannot be qualified on final chat data" in issue for issue in held["issues"])
 
 
 def test_conversation_preserves_outcome_links_and_does_not_repeat_final_response():
@@ -1505,6 +2697,88 @@ def test_conversation_preserves_outcome_links_and_does_not_repeat_final_response
     assert experiment_conversation.conversation(experiment)[-1]["text"] == run.result["error"]
 
 
+def test_each_requests_answer_stays_in_the_chat_after_a_follow_up():
+    from overbae.services import experiment_conversation
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+
+    def complete(key, summary):
+        finished = lead.actions.create(
+            request_key=key,
+            fingerprint=key.ljust(64, "0"),
+            tool="finish",
+            state="completed",
+            result={"outcome": "completed", "delivery": "outputs", "summary": summary},
+            completed_at=timezone.now(),
+        )
+        run.state, run.result, run.completed_at = "completed", finished.result, timezone.now()
+        run.save()
+
+    def answers():
+        transcript = experiment_conversation.conversation(experiment)
+        return [item["text"] for item in transcript if item["role"] == "assistant"]
+
+    complete("first", "Accuracy 0.80 on 96 held-out applications.")
+    assert answers() == ["Accuracy 0.80 on 96 held-out applications."]
+    # A run holds one result: the follow-up's answer must not replace the one before it.
+    complete("second", "The example application is predicted approved, 0.71.")
+    assert answers() == [
+        "Accuracy 0.80 on 96 held-out applications.",
+        "The example application is predicted approved, 0.71.",
+    ]
+
+
+def test_final_answer_links_to_the_retained_outputs_of_its_flow():
+    from overbae.services import experiment_conversation, experiment_engine
+
+    experiment, user, dataset = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    launch = lead.actions.create(
+        request_key="launch", fingerprint="1" * 64, tool="experiment", state="completed"
+    )
+    flow = experiment_engine.start(
+        experiment, user, revision=1, request_key="flow", budget={}, controller=launch
+    )
+    flow.state = "completed"
+    flow.result = {
+        "outputs": {
+            "training_data": {"dataset": str(dataset.pk), "cell": str(dataset.active_cell.pk)}
+        }
+    }
+    flow.completed_at = timezone.now()
+    flow.save()
+    finished = lead.actions.create(
+        request_key="finish",
+        fingerprint="2" * 64,
+        tool="finish",
+        state="completed",
+        result={
+            "outcome": "completed",
+            "delivery": "outputs",
+            "summary": "Prepared the training data.",
+            "delivered_flow": str(flow.pk),
+        },
+        completed_at=timezone.now(),
+    )
+    run.state, run.result, run.completed_at = "completed", finished.result, timezone.now()
+    run.save()
+    transcript = experiment_conversation.conversation(experiment)
+    final = [item for item in transcript if item["text"].startswith("Prepared the training data.")]
+    assert len(final) == 1
+    assert final[0]["text"] == (
+        "Prepared the training data.\n\n**Outputs**\n\n"
+        f"- [training data](/datasets/{dataset.pk}?projectId={experiment.project_id}"
+        f"&cell={dataset.active_cell.pk})"
+    )
+
+
 def test_experiment_chat_is_project_scoped():
     experiment, _, _ = setup_experiment()
     outsider = make_user()
@@ -1517,171 +2791,6 @@ def test_experiment_chat_is_project_scoped():
     )
     assert response.status_code == 404
     assert not ResearchAssignment.objects.exists()
-
-
-def test_lead_can_investigate_before_planning_but_cannot_launch_jobs():
-    from overbae.services import research_agent
-
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    lead = run.agents.get(parent__isnull=True)
-    available = research_agent.definitions(lead)
-    assert (
-        "execute" not in available[0]["function"]["parameters"]["properties"]["operation"]["enum"]
-    )
-    discovery = research.claim(lead, "capabilities", "platform", {"name": "get_model_catalog"})
-    assert research_agent.run_tools(lead)
-    discovery.refresh_from_db()
-    assert discovery.state == "completed"
-    assert discovery.result["models"]
-    source = research.claim(
-        lead, "source-schema", "inspect_source", {"cell": str(dataset.active_cell.pk), "limit": 1}
-    )
-    assert research_agent.run_tools(lead)
-    source.refresh_from_db()
-    assert source.state == "completed"
-    assert source.result["rows"]
-    assert source.result["schema"]
-    workbench = research.claim(
-        lead,
-        "existing-pipelines",
-        "platform",
-        {"name": "inspect_dataset_workbench", "arguments": {"dataset": str(dataset.pk)}},
-    )
-    assert research_agent.run_tools(lead)
-    workbench.refresh_from_db()
-    assert workbench.state == "completed", workbench.result
-    publication = research.claim(
-        lead,
-        "premature-pipeline",
-        "platform",
-        {"name": "run_dataset_pipeline", "arguments": {}},
-    )
-    assert research_agent.run_tools(lead)
-    publication.refresh_from_db()
-    assert publication.state == "failed"
-    assert "experiment.plan" in publication.result["error"]
-    contract = research.claim(lead, "benchmark-catalogue", "benchmark", {"operation": "catalog"})
-    assert research_agent.run_tools(lead)
-    contract.refresh_from_db()
-    assert contract.state == "completed"
-    premature_benchmark = research.claim(
-        lead, "premature-benchmark", "benchmark", {"operation": "run"}
-    )
-    assert research_agent.run_tools(lead)
-    premature_benchmark.refresh_from_db()
-    assert premature_benchmark.state == "failed"
-    premature = research.claim(lead, "premature", "training", {"operation": "create"})
-    assert research_agent.run_tools(lead)
-    premature.refresh_from_db()
-    assert premature.state == "failed"
-    helper = run.agents.get(role="evaluation")
-    assert research_agent.lease(helper.pk) is None
-    partial = research.claim(lead, "partial", "experiment", {"operation": "revise", "revision": 1})
-    assert research_agent.run_tools(lead)
-    partial.refresh_from_db()
-    assert partial.state == "failed"
-
-    document = deepcopy(experiment.revisions.latest("number").document)
-    document["nodes"].extend(
-        [
-            {
-                "id": "train",
-                "kind": "train",
-                "title": "Train candidate",
-                "position": {"x": 500, "y": 80},
-            },
-            {
-                "id": "evaluate",
-                "kind": "evaluate",
-                "title": "Measure candidate",
-                "position": {"x": 900, "y": 80},
-            },
-        ]
-    )
-    document["edges"] = [
-        {"source": "data_0", "target": "train", "output": "data", "input": "data"},
-        {"source": "train", "target": "evaluate", "output": "model", "input": "model"},
-    ]
-    document["outputs"] = {"measurement": {"node": "evaluate", "port": "scores"}}
-    revision = research.claim(
-        lead,
-        "draft-flow",
-        "experiment",
-        {
-            "operation": "plan",
-            "revision": 1,
-            "document": document,
-        },
-    )
-    assert research_agent.run_tools(lead)
-    revision.refresh_from_db()
-    assert revision.state == "completed", revision.result
-    saved = research_experiments.describe(experiment)
-    assert len(saved["document"]["edges"]) == 2
-    assert saved["document"]["outputs"] == document["outputs"]
-    assert all(node["operation"] is None for node in saved["document"]["nodes"])
-    assert saved["runs"][0]["nodes"] == []
-    assert not run.artifacts.exists()
-    assert "platform" in {tool["function"]["name"] for tool in research_agent.definitions(lead)}
-    assert "platform" in {
-        tool["function"]["name"]
-        for tool in research_agent.definitions(run.agents.get(role="evaluation"))
-    }
-
-
-@pytest.mark.parametrize("fault", ["duplicate", "incompatible", "unused", "source_outcome"])
-def test_invalid_plan_reports_wiring_error_and_cannot_unlock_execution(fault):
-    from overbae.services import research_agent
-
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    lead = research_agent.lease(run.agents.get(parent__isnull=True).pk)
-    document = split_document(experiment)
-    document["outputs"] = {"training": {"node": "split", "port": "train"}}
-    expected = ["split.data"]
-    if fault == "duplicate":
-        document["edges"].append(dict(document["edges"][0]))
-    elif fault == "incompatible":
-        document["edges"][0]["input"] = "model"
-        expected = ["data_0.data", "split.model", "target inputs", "data"]
-    elif fault == "unused":
-        document["nodes"].append(
-            {"id": "unused_model", "kind": "model", "title": "Base", "position": {"x": 0, "y": 0}}
-        )
-        expected = ["unused_model", "Connect or remove"]
-    else:
-        document["outputs"] = {"input": {"node": "data_0", "port": "data"}}
-        expected = ["data_0", "source inputs"]
-    action = research.claim(lead, "planning-call", "model", {})
-    research_agent.accept_model_response(
-        action,
-        lead.lease,
-        [],
-        "Drafting the complete experiment",
-        [
-            {
-                "id": "invalid-plan",
-                "type": "function",
-                "function": {
-                    "name": "experiment",
-                    "arguments": json.dumps(
-                        {
-                            "operation": "plan",
-                            "revision": 1,
-                            "document": document,
-                        }
-                    ),
-                },
-            }
-        ],
-        {"response_cost": 0},
-    )
-    rejected = lead.actions.get(request_key="invalid-plan")
-    assert rejected.state == "failed"
-    assert all(part in rejected.result["details"][0]["message"] for part in expected)
-    assert research_agent.needs_plan(lead)
-    assert experiment.revisions.count() == 1
 
 
 def test_historical_run_revises_its_own_draft_without_overwriting_newer_history():
@@ -1772,9 +2881,13 @@ def test_native_development_node_binds_measured_checks_to_selected_model(fault):
     )
     scores = experiment_execution.observe(action)["outputs"]["scores"]
     policy = {"metric": "/report/eval_loss", "direction": "minimize"}
-    if fault:
-        with pytest.raises(InputValidationError, match="coverage|protocol"):
+    if fault == "different_sample":
+        with pytest.raises(InputValidationError):
             experiment_settings.compare({"scores": [scores]}, policy)
+    elif fault == "incomplete":
+        compared = experiment_settings.compare({"scores": [scores]}, policy)
+        assert compared["scores"]["outcome"] == "insufficient_evidence"
+        assert compared["scores"]["selected"] is None and "model" not in compared
     else:
         selected = experiment_settings.compare({"scores": [scores]}, policy)["scores"]["selected"]
         assert selected["value"] == pytest.approx(0.3)
@@ -1794,10 +2907,12 @@ def test_training_notifications_wait_for_measurements_or_terminal_jobs():
     job = trials[0].job
     job.status = "preparing"
     job.save(update_fields=["status"])
-    before = research_agent.training_evidence(campaign)
+    before = research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
     job.status = "running"
     job.save(update_fields=["status"])
-    assert research_agent.training_evidence(campaign) == before
+    assert (
+        research_agent.training_wake_evidence(research_agent.training_evidence(campaign)) == before
+    )
     check = job.validation_runs.create(
         key="1:40",
         attempt=1,
@@ -1808,14 +2923,19 @@ def test_training_notifications_wait_for_measurements_or_terminal_jobs():
         coverage={"expected": 4, "scored": 4},
         receipt_fingerprint="d" * 64,
     )
-    assert research_agent.training_evidence(campaign) == before
+    assert (
+        research_agent.training_wake_evidence(research_agent.training_evidence(campaign)) == before
+    )
     check.state = "completed"
     check.save(update_fields=["state"])
-    measured = research_agent.training_evidence(campaign)
+    measured = research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
     assert measured != before
     job.status = "failed"
     job.save(update_fields=["status"])
-    assert research_agent.training_evidence(campaign) != measured
+    assert (
+        research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
+        != measured
+    )
 
 
 @pytest.mark.parametrize("envelope", ["direct", "campaign", "experiment"])
@@ -1915,11 +3035,11 @@ def test_incomplete_drafts_cannot_run_and_removing_them_preserves_history():
     draft = {**document["nodes"][-1], "id": "old_split", "operation": None}
     document["nodes"].append(draft)
     document["edges"].append({**document["edges"][0], "target": "old_split"})
-    revision = invoke(run, "revise", revision=1, document=document)["revision"]
-    with pytest.raises(InputValidationError, match="Configure"):
-        execute_saved(run, revision)
+    revision = save(run, document)
+    refused = invoke(run, "run", revision=revision)
+    assert refused["started"] is False and "Configure" in refused["issues"][0]
     assert not DataPartitionPlan.objects.exists()
-    saved = invoke(run, "revise", revision=revision, remove_nodes=["old_split"])
+    saved = invoke(run, "remove", stages=["old_split"])
     latest = experiment.revisions.get(number=saved["revision"]).document
     assert all(edge["target"] != "old_split" for edge in latest["edges"])
     child = execute_saved(run, saved["revision"])
@@ -1931,8 +3051,9 @@ def test_incomplete_drafts_cannot_run_and_removing_them_preserves_history():
         node["id"] == "old_split"
         for node in experiment.revisions.get(number=revision).document["nodes"]
     )
-    with pytest.raises(InputValidationError, match="unknown"):
-        invoke(run, "revise", revision=saved["revision"], remove_nodes=["missing"])
+    # A stage that is not there is already removed: nothing is refused and nothing changes.
+    again = invoke(run, "remove", stages=["missing"])
+    assert experiment.revisions.get(number=again["revision"]).document["nodes"] == latest["nodes"]
 
 
 @pytest.mark.parametrize("verification_kind", ["evaluation", "model"])
@@ -2054,7 +3175,7 @@ def test_flow_executes_once_after_model_cost_without_a_money_allocation():
     run = start(experiment, user)
     document = split_document(experiment)
     document["outputs"] = {"training": {"node": "split", "port": "train"}}
-    revision = invoke(run, "plan", revision=1, document=document)["revision"]
+    revision = save(run, document)
     lead = run.agents.get(parent__isnull=True)
     model = research.claim(lead, "model-before-launch", "model", {}, 0.3)
     research.complete(model, {}, cost=0.2)
@@ -2149,7 +3270,7 @@ def test_run_phase_tracks_drafting_execution_and_verification_from_owned_flow():
     assert research_experiments.run_record(run)["phase"] == "drafting"
     document = split_document(experiment)
     document["outputs"] = {"training": {"node": "split", "port": "train"}}
-    revision = invoke(run, "plan", revision=1, document=document)["revision"]
+    revision = save(run, document)
     assert research_experiments.run_record(run)["phase"] == "drafting"
     child = execute_saved(run, revision)
     record = research_experiments.run_record(run)
@@ -2170,7 +3291,13 @@ def test_run_phase_tracks_drafting_execution_and_verification_from_owned_flow():
     assert client.get(path).data["state"] == "unmet"
 
 
-def test_chat_accepts_duplicate_partition_source_as_metadata_only():
+@pytest.mark.parametrize(
+    "descendants,provenance",
+    [(True, True), (False, True), (True, False), (True, "development_unknown")],
+)
+def test_chat_can_read_duplicate_sources_and_partitions_despite_unknown_provenance(
+    descendants, provenance
+):
     experiment, user, dataset = setup_experiment()
     partition = partition_plans.request_plan(
         dataset.project,
@@ -2181,7 +3308,7 @@ def test_chat_accepts_duplicate_partition_source_as_metadata_only():
     )
     partition_plans.build(partition.pk)
     duplicate = Dataset.objects.create(project=dataset.project, name="Reimport", intent="train")
-    land.land_rows(duplicate, [{"input": f"case {i}", "expected_output": "yes"} for i in range(40)])
+    land.land_rows(duplicate, [case(i) for i in range(40)])
     duplicate.refresh_from_db()
     assert duplicate.active_cell.fingerprint == dataset.active_cell.fingerprint
     experiment = research_experiments.create(
@@ -2198,15 +3325,164 @@ def test_chat_accepts_duplicate_partition_source_as_metadata_only():
         revision=1,
         request_key="chat",
         budget={},
-        scoped=True,
     )
+    if provenance == "development_unknown":
+        source = partition.members.select_related("cell").get(role="development").cell
+    else:
+        source = dataset.active_cell
+    if provenance is not True:
+        source.review = {"run": str(uuid.uuid4())}
+        source.save(update_fields=["review"])
+    if not descendants:
+        for grant in run.execution_mandate["sources"]:
+            grant["descendants"] = False
+        run.save(update_fields=["execution_mandate"])
+    inputs = research_agent.packet(run.agents.get(parent__isnull=True))["inputs"]
+    assert any(
+        item["cell"] == str(duplicate.active_cell.pk) and item["access"] == "readable"
+        for item in inputs
+    )
+    for cell in [
+        duplicate.active_cell,
+        source,
+        *[member.cell for member in partition.members.select_related("cell")],
+    ]:
+        assert research_tools.source_cell(run, cell.pk).pk == cell.pk
     available = research_tools.input_partitions(run)
     assert [item["partition"] for item in available] == [str(partition.pk)]
-    for member in partition.members.select_related("cell"):
-        if member.role == "final":
-            with pytest.raises(InputValidationError, match="Sealed"):
-                research_tools.source_cell(run, member.cell_id)
-        else:
-            assert research_tools.source_cell(run, member.cell_id).pk == member.cell_id
-    with pytest.raises(InputValidationError, match="Sealed"):
-        research_tools.source_cell(run, duplicate.active_cell.pk)
+    assert {member["role"] for member in available[0]["members"]} == {
+        "train",
+        "development",
+        "final",
+    }
+    assert all(member["access"] == "readable" for member in available[0]["members"])
+    assert not any(
+        item["id"].endswith(":reserved")
+        for item in experiment_conversation.conversation(experiment)
+    )
+
+
+def test_experiment_history_renames_and_hides_deleted_experiments():
+    experiment, user, _ = setup_experiment()
+    client = APIClient()
+    client.force_authenticate(user)
+    path = f"/api/research-experiments/{experiment.pk}/"
+    listing = "/api/research-experiments/"
+    project = {"project": str(experiment.project_id)}
+
+    row = client.get(listing, project).data["results"][0]
+    assert row["last_run_at"] is None
+    run = start(experiment, user)
+    renamed = client.patch(path, {"name": "Renamed experiment"}, format="json")
+    assert renamed.status_code == 200
+    assert renamed.data["name"] == "Renamed experiment"
+    assert parse_datetime(renamed.json()["last_run_at"]) == run.created_at
+    assert client.get(path).data["name"] == "Renamed experiment"
+
+    assert client.delete(path).status_code == 204
+    assert client.get(listing, project).data["results"] == []
+    assert client.get(path).status_code == 404
+    experiment.refresh_from_db()
+    assert experiment.deleted_at is not None
+    assert ResearchAssignment.objects.filter(pk=run.pk).exists()
+
+
+def test_nested_partition_creation_keeps_original_and_all_members_readable():
+    experiment, user, dataset = setup_experiment()
+    recipe = {"seed": 12, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}}
+    original = partition_plans.request_plan(
+        dataset.project,
+        name="Original",
+        request_key="original",
+        source_cell=dataset.active_cell,
+        recipe=recipe,
+    )
+    partition_plans.build(original.pk)
+    run = start(experiment, user)
+    old_training = original.members.select_related("cell").get(role="train").cell
+    later = partition_plans.request_plan(
+        dataset.project,
+        name="Further split",
+        request_key="later",
+        source_cell=old_training,
+        recipe=recipe,
+    )
+    partition_plans.build(later.pk)
+    packet = research_evidence.visible(run, {"inputs": research_tools.approved_inputs(run)})
+    assert all(item["access"] == "readable" for item in packet["inputs"])
+    assert not any(item.get("unavailable_partitions") for item in packet["inputs"])
+    for cell in [old_training, *[member.cell for member in later.members.select_related("cell")]]:
+        assert research_tools.source_cell(run, cell.pk).pk == cell.pk
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"operation": "contracts", "kind": "train"},
+        {"operation": "read", "reference": "contracts:train"},
+    ],
+)
+def test_contract_answers_remain_readable_after_the_authoring_source_is_sealed(arguments):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    lead = run.agents.get(parent__isnull=True)
+    action = research.claim(lead, "training-contract", "explore_context", arguments)
+    research_notes.retain_sources(action, "authoring_sources", {str(dataset.active_cell.pk)})
+    contract = research_tools.invoke(action)
+    research.complete(action, contract, cost=0)
+    plan = partition_plans.request_plan(
+        run.project,
+        name="Reserved final",
+        request_key="reserve-final",
+        source_cell=dataset.active_cell,
+        recipe={"seed": 12, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
+    )
+    partition_plans.build(plan.pk)
+    action.refresh_from_db()
+    assert research_evidence.action_result(run, action) == contract
+    assert research_agent.tool_observation(action)["data"] == contract
+    # A corrupted retained response must not turn a schema lookup into a row disclosure.
+    ResearchAction.objects.filter(pk=action.pk).update(result={"rows": ["held-out secret"]})
+    action.refresh_from_db()
+    assert research_evidence.action_result(run, action) == contract
+    final = plan.members.get(role="final")
+    assert research_tools.source_cell(run, final.cell_id).pk == final.cell_id
+    inspection = research.claim(
+        lead, "source-diagnostics", "inspect_source", {"cell": str(dataset.active_cell.pk)}
+    )
+    research_notes.retain_sources(inspection, "authoring_sources", {str(dataset.active_cell.pk)})
+    research.complete(inspection, research_tools.invoke(inspection), cost=0)
+    inspection.refresh_from_db()
+    projected = research_evidence.action_result(run, inspection)
+    assert projected["access"] == "readable"
+    assert projected["rows"]
+
+
+def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope():
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    lead = run.agents.get(parent__isnull=True)
+    with research_tools.source_read_scope(run):
+        lead.messages = research_agent.messages(lead)
+        previous_scope = research_agent.model_source_scope(run)
+    plan = partition_plans.request_plan(
+        run.project,
+        name="New holdout",
+        request_key="new-holdout",
+        source_cell=dataset.active_cell,
+        recipe={"seed": 12, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
+    )
+    partition_plans.build(plan.pk)
+    history = research_agent.messages(lead)
+    assert history == lead.messages
+    assert research_agent.model_source_scope(run) == previous_scope
+    leased = research_agent.lease(lead.pk)
+    assert (
+        research_agent.admit_model(
+            leased, leased.lease, "unchanged-access", {}, 0, source_scope=previous_scope
+        )
+        is not None
+    )
+    assert research_tools.source_cell(run, dataset.active_cell.pk).pk == dataset.active_cell.pk
+    final = plan.members.get(role="final")
+    assert research_tools.source_cell(run, final.cell_id).pk == final.cell_id

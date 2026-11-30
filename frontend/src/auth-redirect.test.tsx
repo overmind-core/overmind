@@ -9,10 +9,11 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
+  billingPending: false,
   current: {
     beginGuestSession: () => {},
     getToken: async () => null,
@@ -47,7 +48,7 @@ vi.mock("@/config", async (importOriginal) => {
 });
 vi.mock("@/hooks/use-query", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useOnboardingStatus: () => ({ data: undefined, isLoading: false }),
+  useOnboardingStatus: () => ({ data: undefined, isLoading: auth.billingPending }),
 }));
 // The shell is out of scope here; only the auth gate and the login route run.
 vi.mock("@/components/app-sidebar", () => ({ AppSidebar: () => null }));
@@ -69,7 +70,11 @@ const login = LoginRouteFile.update({
 } as never);
 const gate = AuthRouteFile.update({ getParentRoute: () => root, id: "/_auth" } as never);
 const home = createRoute({ component: () => null, getParentRoute: () => gate, path: "/" });
-const page = createRoute({ component: () => null, getParentRoute: () => gate, path: "$" });
+const page = createRoute({
+  component: () => <p>Protected page</p>,
+  getParentRoute: () => gate,
+  path: "$",
+});
 const routeTree = root.addChildren([login, gate.addChildren([home, page])]);
 
 const replace = vi.fn();
@@ -102,6 +107,15 @@ function setAuth(patch: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+  auth.billingPending = false;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
   window.matchMedia ??= ((query: string) => ({
     addEventListener: () => {},
     matches: false,
@@ -118,6 +132,13 @@ afterEach(() => {
 });
 
 describe("auth redirect", () => {
+  it("renders the signed-in workspace while billing settings are loading", async () => {
+    setAuth({ isSignedIn: true });
+    auth.billingPending = true;
+    mount("/datasets");
+    expect(await screen.findByText("Protected page")).toBeTruthy();
+  });
+
   it("sends a signed-out visitor to login carrying the full destination, without a history entry", async () => {
     const { history, router } = mount("/datasets?x=1#frag");
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));

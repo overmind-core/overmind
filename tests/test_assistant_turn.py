@@ -144,7 +144,9 @@ def test_stop_ends_the_turn_at_its_next_step_and_drops_the_queue(fake_llm, user,
     fake_llm.on(lambda request: bool(request.body.get("stream")), reply)
     say(thread, user, "Count.")
 
-    assert kinds(thread) == ["user", "assistant", "status"]
+    # The stop is seen while the reply streams or once it has ended, by how long the stream
+    # took; the call it wrote runs in neither case.
+    assert kinds(thread) in (["user", "status"], ["user", "assistant", "status"])
     assert thread.events.last().payload["state"] == "stopped"
     assert thread.state == AssistantThread.State.IDLE and not thread.stop_requested
     assert not thread.inputs.filter(state="queued").exists()

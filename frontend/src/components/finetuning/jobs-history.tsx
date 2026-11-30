@@ -329,31 +329,6 @@ export function JobsHistory({
       minSize: 120,
       size: 140,
     },
-    {
-      cell: ({ row }) => {
-        const run = row.original;
-        const single = run.jobs.length === 1 ? run.jobs[0] : null;
-        if (!single) return <span className="text-muted-foreground">—</span>;
-        return (
-          <Button
-            aria-label={`Quick peek ${groupRunName(run.jobs) || single.baseModel}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onPeekJob(single.id);
-            }}
-            size="icon-xs"
-            title="Quick peek"
-            variant="ghost"
-          >
-            <Icon.search />
-          </Button>
-        );
-      },
-      enableResizing: false,
-      header: "Peek",
-      id: "peek",
-      size: 64,
-    },
   ];
 
   const toolbar = (
@@ -483,6 +458,18 @@ export function JobsHistory({
       ordering={ordering}
       page={page}
       pageSize={pageSize}
+      rowActions={(run) => {
+        const job = run.jobs.length === 1 ? run.jobs[0] : null;
+        return job
+          ? [
+              {
+                icon: <Icon.search aria-hidden />,
+                label: "Quick peek",
+                onSelect: () => onPeekJob(job.id),
+              },
+            ]
+          : [];
+      }}
       rowClassName={(run) =>
         run.jobs.some((job) => highlights[`training_job:${job.id}`])
           ? "activity-highlight"

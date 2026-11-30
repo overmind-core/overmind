@@ -42,6 +42,7 @@ export * from './ResearchExperimentsApi';
 export * from './SessionsApi';
 export * from './SignalEventsApi';
 export * from './SignalSubscriptionsApi';
+export * from './SlackIntegrationsApi';
 export * from './TracesApi';
 export * from './TrainingAgentRunsApi';
 export * from './TrainingCampaignsApi';

@@ -189,3 +189,81 @@ def test_full_checkpoint_resume_reproduces_uninterrupted_optimizer_and_final_wei
     for name, tensor in uninterrupted.model.state_dict().items():
         torch.testing.assert_close(continued.model.state_dict()[name], tensor, rtol=0, atol=0)
     assert json.loads((resumed / "runtime-receipt.json").read_text())["optimizer_verified"]
+
+
+def test_absolute_rate_override_updates_both_optimizer_groups_and_retained_rates(
+    tmp_path, monkeypatch
+):
+    contract = {
+        "identity": "two-group-rate-fixture",
+        "data_identity": "fixed-inputs",
+        "generation": 1,
+        "configuration": {
+            "learning_rate": 0.01,
+            "head_learning_rate": 0.001,
+            "max_grad_norm": 1.0,
+        },
+        "limits": {
+            "max_seconds": 60,
+            "max_cost_usd": 1,
+            "max_reviews": 1,
+            "max_interventions": 1,
+            "learning_rate": [0.001, 0.1],
+            "clip_norm": [0.1, 2],
+        },
+    }
+    (tmp_path / "execution.json").write_text(json.dumps(contract))
+    monkeypatch.setenv("TRAINING_EXECUTION_DIR", str(tmp_path))
+    command = {
+        "id": "absolute-rate",
+        "operation": "set_learning_rate",
+        "arguments": {"value": 0.003},
+        "generation": 1,
+        "expected_revision": 0,
+        "fingerprint": "b" * 64,
+    }
+    Session(tmp_path).journal.receive([command])
+    model = Regression()
+    optimizer = torch.optim.SGD(
+        [
+            {"params": [model.linear.weight], "lr": 0.01},
+            {"params": [model.linear.bias], "lr": 0.001},
+        ]
+    )
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0)
+    trainer = transformers.Trainer(
+        model=model,
+        train_dataset=[{"features": torch.tensor([1.0, 2.0]), "labels": torch.tensor([3.0])}] * 8,
+        args=transformers.TrainingArguments(
+            output_dir=str(tmp_path / "workspace"),
+            max_steps=2,
+            per_device_train_batch_size=2,
+            learning_rate=0.01,
+            logging_steps=1,
+            save_strategy="no",
+            use_cpu=True,
+            report_to=[],
+            disable_tqdm=True,
+        ),
+        optimizers=(optimizer, scheduler),
+    )
+    trainer.add_callback(TrainingCallback(trainer, lambda: pytest.fail("Unexpected evaluation")))
+    trainer.train()
+    actual_scheduler = getattr(trainer.lr_scheduler, "scheduler", trainer.lr_scheduler)
+    assert trainer.state.global_step == 2
+    assert [group["lr"] for group in trainer.optimizer.param_groups] == [0.003, 0.003]
+    assert actual_scheduler.base_lrs == [0.003, 0.003]
+    session = Session(tmp_path)
+    assert session.configuration["learning_rate"] == 0.003
+    assert session.configuration["head_learning_rate"] == 0.003
+    receipts = [item for item in session.journal.events(0, limit=500) if item["kind"] == "command"]
+    assert len(receipts) == 1
+    assert receipts[0]["payload"]["state"] == "applied"
+    assert receipts[0]["payload"]["configuration"] == session.configuration
+    assert session.revision == 1
+    session.journal.receive([command])
+    assert not session.journal.pending()
+    assert (
+        len([item for item in session.journal.events(0, limit=500) if item["kind"] == "command"])
+        == 1
+    )

@@ -9,6 +9,7 @@ import { Icon as AppIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
+import { ChatCitationText } from "./chat-inline-citation";
 import { ComponentIcon, type IconSvgElement } from "./component-icon";
 
 const AlertCircleIcon = AppIcon.warning;
@@ -150,9 +151,11 @@ const filesOf = (message: UIMessage): FilePart[] =>
 export const ChatThreadUserMessage = ({
   className,
   message,
+  renderText,
 }: {
   className?: string;
   message: UIMessage;
+  renderText?: (text: string) => ReactNode;
 }) => {
   const text = textOf(message);
   const files = filesOf(message);
@@ -190,7 +193,7 @@ export const ChatThreadUserMessage = ({
             ref={body}
             style={folded ? { maxHeight: FOLD_TO_PX } : undefined}
           >
-            {text}
+            {renderText ? renderText(text) : <ChatCitationText text={text} />}
           </div>
           {folds ? (
             <button
@@ -270,7 +273,7 @@ const AssistantMessage = ({
                 .split(/\n{2,}/u)
                 .map((paragraph, at) => (
                   <p className={cn("m-0", TEXT_CLASS)} key={at}>
-                    {paragraph}
+                    <ChatCitationText text={paragraph} />
                   </p>
                 ))}
             </div>
@@ -619,7 +622,7 @@ export const ChatThread = ({
       <div
         aria-label={label}
         className={cn(
-          "relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,black_calc(100%-1.25rem),transparent)] outline-none [scrollbar-gutter:stable_both-edges] ",
+          "relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain scroll-fade-y outline-none [scrollbar-gutter:stable_both-edges] ",
           classNames?.scroller
         )}
         data-slot="chat-thread-scroller"

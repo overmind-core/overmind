@@ -7,6 +7,16 @@ from overbae.services.experiment_settings import Publication
 from overbae.services.research_contract import Serving
 
 
+def stopping(assignment, model):
+    """Whether the checkpoint a publish stage deploys still has an earlier lease's provider
+    work stopping. The stage waits for it: a deployment starts again only once that is gone."""
+    job = (model or {}).get("job")
+    current = (
+        research_serving.observed(assignment).filter(finetuning_job_id=job).first() if job else None
+    )
+    return current is not None and research_serving.settle(current)
+
+
 def advance(action, node, observed):
     settings = Publication.model_validate(
         {"checks": node["operation"]["arguments"]["arguments"]["checks"]}

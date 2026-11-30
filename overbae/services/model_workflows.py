@@ -140,7 +140,11 @@ def describe(kind, record):
 def next_actions(kind, record):
     if kind == "training_plan":
         return training_plans.describe(record)["next_actions"]
-    if kind == "native_evaluation" and record.deleted_at is not None:
+    if kind == "native_evaluation" and (
+        record.deleted_at is not None
+        or record.config.get("cancellation")
+        or record.state == "cancelled"
+    ):
         return ["get_job"]
     if record.state == "completed":
         return ["get_job"]
@@ -174,8 +178,18 @@ def guidance(kind, record):
             "input_required": True,
             "poll_after_seconds": None,
         }
-    if kind == "native_evaluation" and record.deleted_at is not None:
-        return {"action_requirements": {}, "input_required": False, "poll_after_seconds": None}
+    if kind == "native_evaluation" and (
+        record.deleted_at is not None
+        or record.config.get("cancellation")
+        or record.state == "cancelled"
+    ):
+        return {
+            "action_requirements": {},
+            "input_required": False,
+            "poll_after_seconds": 10
+            if record.state == "paused" and record.config.get("cancellation")
+            else None,
+        }
     required = {}
     if kind == "training_experiment" and record.state == "prepared":
         required = {
@@ -195,7 +209,7 @@ def guidance(kind, record):
                 if value.get("state") == "submission_unknown"
             ]
             required["resolution"] = (
-                "Resume recorded transport failures within the saved retry budget; native submissions require their existing call ID. Unknown external intents remain missing without replay and do not block later inputs."
+                "Resume recorded transport failures within the saved retry budget; native collection requires its recorded call ID. A missing native identity requires the resolve_evaluation_intent operator command. Unknown external intents remain missing without replay and do not block later inputs."
             )
         if record.state in {"draft", "prepared"}:
             required["authorization_scope"] = "saved_participants_and_suites"

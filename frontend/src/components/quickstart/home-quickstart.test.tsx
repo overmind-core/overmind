@@ -37,26 +37,26 @@ const steps: OnboardingMilestone[] = [
   label: kind,
 }));
 const onPrompt = vi.fn();
-function mount(data: AgentGraph, milestones = steps, progress = [false, false, false, false]) {
+function mount(data?: AgentGraph, milestones = steps, progress = [false, false, false, false]) {
+  const id = data?.project ?? projectId;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-  client.setQueryData(["activity", "suggestions", projectId], { results: [] });
-  client.setQueryData(["agent-graph", projectId], data);
-  client.setQueryData(["onboarding-milestones", projectId, "agent"], milestones);
-  client.setQueryData(
-    ["datasets", "list", projectId, "inventory"],
-    progress[0] ? [{ rows: 10 }] : []
-  );
-  client.setQueryData(["eval-sets", "setup", projectId], progress[1]);
-  client.setQueryData(["finetuning-jobs", projectId, "setup"], progress[2]);
-  client.setQueryData(["deployed-models", "setup", projectId], progress[3]);
+  client.setQueryData(["activity", "suggestions", id], { results: [] });
+  if (data) {
+    client.setQueryData(["agent-graph", id], data);
+    client.setQueryData(["onboarding-milestones", id, "agent"], milestones);
+    client.setQueryData(["datasets", "list", id, "inventory"], progress[0] ? [{ rows: 10 }] : []);
+    client.setQueryData(["eval-sets", "setup", id], progress[1]);
+    client.setQueryData(["finetuning-jobs", id, "setup"], progress[2]);
+    client.setQueryData(["deployed-models", "setup", id], progress[3]);
+  }
   const router = createRouter({
     history: createMemoryHistory({ initialEntries: ["/"] }),
     routeTree: createRootRoute({
       component: () => (
         <TooltipProvider>
-          <HomeQuickstart onPrompt={onPrompt} projectId={projectId} />
+          <HomeQuickstart onPrompt={onPrompt} projectId={id} />
         </TooltipProvider>
       ),
     }),
@@ -68,7 +68,10 @@ function mount(data: AgentGraph, milestones = steps, progress = [false, false, f
   );
   return client;
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem(`home-setup:${projectId}`);
+});
 
 describe("Home agent quickstart", () => {
   it("uses recent activity for three unique, short suggestions", () => {
@@ -148,6 +151,22 @@ describe("Home agent quickstart", () => {
       prompt: "Help me compare my latest model results.",
     });
     expect(screen.queryByRole("region", { name: "Setup guide" })).toBeNull();
+  });
+
+  it("opens completed projects directly to suggestions on a fresh load", async () => {
+    mount({ ...graph, lastSyncedAt: new Date() }, steps, [true, true, true, true]);
+    await screen.findByLabelText("Suggested prompts");
+    cleanup();
+
+    const reloaded = mount();
+    await screen.findByLabelText("Suggested prompts");
+    expect(reloaded.getQueryState(["agent-graph", projectId])?.fetchStatus).toBe("idle");
+    expect(reloaded.getQueryState(["eval-sets", "setup", projectId])).toBeUndefined();
+    expect(screen.queryByRole("region", { name: "Setup guide" })).toBeNull();
+    cleanup();
+
+    mount({ ...graph, project: "another-project" });
+    await screen.findByRole("region", { name: "Agent quickstart" });
   });
 
   it("transitions to the guide when a scan completes while Home is open", async () => {

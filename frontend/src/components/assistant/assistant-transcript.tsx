@@ -297,7 +297,7 @@ export function AssistantTranscript({
   return (
     <div className="assistant-history relative flex min-h-0 flex-1 flex-col">
       <div
-        className="assistant-conversation min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="assistant-conversation min-h-0 flex-1 overflow-y-auto scroll-fade-y overscroll-contain"
         onScroll={(event) => {
           const node = event.currentTarget;
           const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
@@ -341,7 +341,7 @@ export function AssistantTranscript({
                   </p>
                 )}
                 <div className="assistant-user-prompt text-sm leading-relaxed">
-                  <MarkdownContent>{turn.event.payload.text}</MarkdownContent>
+                  <MarkdownContent entityCitations>{turn.event.payload.text}</MarkdownContent>
                 </div>
                 {turn.event.payload.cells.length > 0 && (
                   <div className="mt-1 flex flex-wrap justify-end gap-x-3 gap-y-1">
@@ -379,7 +379,9 @@ export function AssistantTranscript({
             <article aria-label="Overmind response" className="assistant-message min-w-0">
               <div className="flex min-w-0 flex-col gap-4">
                 {draft.text && (
-                  <MarkdownContent className="break-words">{draft.text}</MarkdownContent>
+                  <MarkdownContent className="break-words" entityCitations>
+                    {draft.text}
+                  </MarkdownContent>
                 )}
                 {draft.steps.length > 0 && (
                   <p className="flex items-center gap-2 py-1.5 text-xs text-muted-foreground">
@@ -440,7 +442,7 @@ function RunTurn({
       <div className="flex min-w-0 flex-col gap-4">
         {segments.map((segment) =>
           segment.kind === "text" ? (
-            <MarkdownContent className="break-words" key={segment.key}>
+            <MarkdownContent className="break-words" entityCitations key={segment.key}>
               {segment.text}
             </MarkdownContent>
           ) : segment.kind === "tools" ? (

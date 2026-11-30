@@ -268,8 +268,8 @@ def _matrix_readiness(
     if eval_set is None:
         return FineTuneMatrixReadiness(ready=False)
     rows = [
-        {"id": str(row.id), "name": row.name, "type": row.type}
-        for row in eval_set.rows.filter(enabled=True).order_by("name")
+        {"id": row["name"], "name": row["name"], "type": row["type"]}
+        for row in eval_set.matrix_snapshot()
     ]
     eval_set_data = FineTuneEvalSetReadiness(
         id=str(eval_set.id),

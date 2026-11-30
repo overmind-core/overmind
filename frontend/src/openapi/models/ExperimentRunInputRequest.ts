@@ -27,24 +27,6 @@ export interface ExperimentRunInputRequest {
     revision: number;
     /**
      *
-     * @type {string}
-     * @memberof ExperimentRunInputRequest
-     */
-    requestKey: string;
-    /**
-     *
-     * @type {any}
-     * @memberof ExperimentRunInputRequest
-     */
-    budget?: any | null;
-    /**
-     *
-     * @type {string}
-     * @memberof ExperimentRunInputRequest
-     */
-    instructions?: string;
-    /**
-     *
      * @type {{ [key: string]: any; }}
      * @memberof ExperimentRunInputRequest
      */
@@ -61,6 +43,30 @@ export interface ExperimentRunInputRequest {
      * @memberof ExperimentRunInputRequest
      */
     rerunFrom?: Array<string>;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentRunInputRequest
+     */
+    planFingerprint?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentRunInputRequest
+     */
+    requestKey: string;
+    /**
+     *
+     * @type {any}
+     * @memberof ExperimentRunInputRequest
+     */
+    budget?: any | null;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentRunInputRequest
+     */
+    instructions?: string;
 }
 
 /**
@@ -83,12 +89,13 @@ export function ExperimentRunInputRequestFromJSONTyped(json: any, ignoreDiscrimi
     return {
 
         'revision': json['revision'],
-        'requestKey': json['request_key'],
-        'budget': json['budget'] == null ? undefined : json['budget'],
-        'instructions': json['instructions'] == null ? undefined : json['instructions'],
         'parameters': json['parameters'] == null ? undefined : json['parameters'],
         'reuseRun': json['reuse_run'] == null ? undefined : json['reuse_run'],
         'rerunFrom': json['rerun_from'] == null ? undefined : json['rerun_from'],
+        'planFingerprint': json['plan_fingerprint'] == null ? undefined : json['plan_fingerprint'],
+        'requestKey': json['request_key'],
+        'budget': json['budget'] == null ? undefined : json['budget'],
+        'instructions': json['instructions'] == null ? undefined : json['instructions'],
     };
 }
 
@@ -104,11 +111,12 @@ export function ExperimentRunInputRequestToJSONTyped(value?: ExperimentRunInputR
     return {
 
         'revision': value['revision'],
-        'request_key': value['requestKey'],
-        'budget': value['budget'],
-        'instructions': value['instructions'],
         'parameters': value['parameters'],
         'reuse_run': value['reuseRun'],
         'rerun_from': value['rerunFrom'],
+        'plan_fingerprint': value['planFingerprint'],
+        'request_key': value['requestKey'],
+        'budget': value['budget'],
+        'instructions': value['instructions'],
     };
 }

@@ -216,7 +216,7 @@ export function Attachment({
         aria-label={`Remove ${entry.file.name}`}
         className={cn(
           "text-muted-foreground",
-          compact && "workshop-attachment-remove transition-opacity"
+          compact && "assistant-attachment-remove transition-opacity"
         )}
         disabled={disabled}
         onClick={onRemove}

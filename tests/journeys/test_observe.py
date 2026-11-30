@@ -63,7 +63,7 @@ def test_observe(
     console.goto(f"/observability?projectId={project}")
     console.click("Signals")
     console.sees("Signal checks")
-    console.click("Sessions")
+    console.click("Runs")
     console.click("Traces")
     console.sees("handle_ticket")
 
@@ -409,7 +409,7 @@ def show_agent_changes_without_reload(console, mcp, project):
     console._browser.call(lambda: console._page.context.set_offline(False))
     console.sees("Reconnected live source")
     console.wait_until("() => window.activityDocument === 'unchanged'")
-    console.press("unread notification")
+    console.press("Notifications")
     console.sees("Reconnected live source", exact=False)
     console.save_evidence("agent-live-notifications")
 
@@ -431,7 +431,7 @@ def show_activity_and_onboarding_after_reload(console, mcp, rest, project, worke
         "create_eval_matrix_row",
         {"name": "Visible activity check", "type": "llm", "source": "The answer is grounded."},
     )
-    console.press("unread notification")
+    console.press("Notifications")
     console.sees("Visible activity check")
     console.press("Mark all read")
     settle(worker, lambda: mcp.read("overmind://activity")["unseen_count"] == 0)

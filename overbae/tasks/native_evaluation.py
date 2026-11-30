@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from overbae.models import FinetuningJob, NativeEvaluationPlan, TrainingExperiment
 from overbae.services import research_wakes
-from overbae.services.native_evaluation import advance, ready_stages
+from overbae.services.native_evaluation import advance, ready_stages, reconcilable
 from overbae.services.native_evaluation_monitor import refresh_safely
 
 
@@ -44,18 +44,7 @@ def reconcile():
         state__in=["launched", "training", "evaluating", "incomplete"]
     ).select_related("project"):
         reconcile_experiment(experiment)
-    ids = (
-        NativeEvaluationPlan.objects.filter(deleted_at=None)
-        .exclude(
-            state__in=["draft", "prepared", "paused", "completed", "failed", "submission_unknown"]
-        )
-        .values_list("id", flat=True)
-    )
-    for plan_id in ids.iterator():
-        advance_plan.delay(str(plan_id))
-    for plan_id in NativeEvaluationPlan.objects.filter(
-        state="paused", config__has_key="cancellation"
-    ).values_list("pk", flat=True):
+    for plan_id in reconcilable().values_list("pk", flat=True).iterator():
         advance_plan.delay(str(plan_id))
 
 

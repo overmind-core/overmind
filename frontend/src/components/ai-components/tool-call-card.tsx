@@ -413,29 +413,6 @@ const Elapsed = ({ className, watch }: { className?: string; watch: Stopwatch | 
   );
 };
 
-const Shimmer = ({ children, className }: { children: ReactNode; className?: string }) => {
-  const reduce = useReducedMotion();
-  if (reduce) {
-    return <span className={className}>{children}</span>;
-  }
-  return (
-    <motion.span
-      animate={{ backgroundPosition: ["100% 0", "-100% 0"] }}
-      className={cn(
-        "bg-[linear-gradient(90deg,var(--muted-foreground)_35%,var(--card-foreground)_50%,var(--muted-foreground)_65%)] bg-size-[200%_100%] bg-clip-text text-transparent",
-        className
-      )}
-      transition={{
-        duration: 1.6,
-        ease: "linear",
-        repeat: Number.POSITIVE_INFINITY,
-      }}
-    >
-      {children}
-    </motion.span>
-  );
-};
-
 const StatusIcon = ({ status }: { status: ToolCallStatus }) => {
   const reduce = useReducedMotion();
   const meta = STATUS_META[status];
@@ -588,7 +565,7 @@ const ToolCallSection = ({
     {body.text ? (
       <pre
         className={cn(
-          "m-0 max-h-60 overflow-auto px-2 pb-2 font-mono text-xs leading-4 wrap-break-word whitespace-pre-wrap",
+          "m-0 max-h-60 overflow-auto scroll-fade-y px-2 pb-2 font-mono text-xs leading-4 wrap-break-word whitespace-pre-wrap",
           tone === "error" ? "text-(--tool-call-error)" : "text-card-foreground",
           classNames?.code
         )}
@@ -598,7 +575,7 @@ const ToolCallSection = ({
       </pre>
     ) : (
       <div className="px-2 pb-2 text-xs leading-4 text-muted-foreground">
-        {placeholder ? <Shimmer>{placeholder}</Shimmer> : "Nothing returned"}
+        {placeholder ? <span className="status-shimmer">{placeholder}</span> : "Nothing returned"}
       </div>
     )}
   </div>
@@ -799,7 +776,7 @@ const ToolCallRow = ({
               {displayName(call)}
             </span>
             {active && text ? (
-              <Shimmer className={summaryClass}>{text}</Shimmer>
+              <span className={cn(summaryClass, "status-shimmer")}>{text}</span>
             ) : (
               <span className={summaryClass} data-slot="tool-call-summary">
                 {text}
@@ -960,7 +937,11 @@ export const ToolCallGroup = ({
       >
         <StatusIcon status={group.status} />
         <span className="flex-none text-xs leading-4 font-medium ">
-          {group.status === "running" ? <Shimmer>{group.title}</Shimmer> : group.title}
+          {group.status === "running" ? (
+            <span className="status-shimmer">{group.title}</span>
+          ) : (
+            group.title
+          )}
         </span>
         <span
           className={cn(

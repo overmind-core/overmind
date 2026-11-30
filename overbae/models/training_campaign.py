@@ -8,6 +8,12 @@ class TrainingCampaign(models.Model):
     research_assignment = models.ForeignKey(
         "overbae.ResearchAssignment", on_delete=models.PROTECT, null=True, related_name="campaigns"
     )
+    decision_owner = models.CharField(
+        max_length=16, choices=[("planner", "planner"), ("research", "research")], default="planner"
+    )
+    decision_agent = models.ForeignKey("overbae.ResearchAgent", on_delete=models.PROTECT, null=True)
+    planner_dispatch = models.JSONField(default=dict)
+    authority_preflight = models.JSONField(default=dict)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey("overbae.Project", on_delete=models.PROTECT)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -32,7 +38,16 @@ class TrainingCampaign(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["project", "request_key"], name="training_campaign_key")
+            models.UniqueConstraint(
+                fields=["project", "request_key"], name="training_campaign_key"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(decision_owner="planner", decision_agent__isnull=True)
+                    | models.Q(decision_owner="research", decision_agent__isnull=False)
+                ),
+                name="campaign_scientific_owner",
+            ),
         ]
 
 

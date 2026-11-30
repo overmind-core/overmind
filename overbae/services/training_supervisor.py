@@ -4,8 +4,8 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from overbae.models import TrainingAgentRun, TrainingControl, TrainingExecution
-from overbae.services import training_agent, training_execution
+from overbae.models import FinetuningJob, TrainingAgentRun, TrainingControl, TrainingExecution
+from overbae.services import research_wakes, training_agent, training_execution
 from overbae.services.context_graph import fingerprint
 
 
@@ -125,6 +125,7 @@ def verify_controls(execution):
                 "reason": "The requested intervention was not applied",
             }
             control.save(update_fields=["verification"])
+            research_wakes.training(execution.job_id)
             continue
         if control.state != "applied":
             continue
@@ -152,6 +153,7 @@ def verify_controls(execution):
                         "reason": "Recovery ended before a successor could be measured",
                     }
                     control.save(update_fields=["verification"])
+                    research_wakes.training(execution.job_id)
                 continue
             restored_step = max(
                 baseline["recovery_step"],
@@ -189,6 +191,7 @@ def verify_controls(execution):
                     "evidence": [f"event:{check.sequence}" for check in checks],
                 }
                 control.save(update_fields=["verification"])
+                research_wakes.training(execution.job_id)
             continue
         if (
             checks[0].payload["sample_fingerprint"] != baseline["sample_fingerprint"]
@@ -228,12 +231,17 @@ def verify_controls(execution):
         control.verification["causal_benefit"] = "unmeasured"
         control.verification["measured_execution"] = str(measured_execution.pk)
         control.save(update_fields=["verification"])
+        research_wakes.training(execution.job_id)
 
 
 @transaction.atomic
 def inspect(execution):
+    # Agent admission and cancellation also take the job before its execution.
+    FinetuningJob.objects.select_for_update().get(pk=execution.job_id)
     execution = (
-        TrainingExecution.objects.select_for_update().select_related("job").get(pk=execution.pk)
+        TrainingExecution.objects.select_for_update(of=("self",))
+        .select_related("job")
+        .get(pk=execution.pk)
     )
     verify_controls(execution)
     if execution.state != "running":

@@ -52,7 +52,35 @@ export interface NodeReceipt {
   completed_at: string | null;
   reused_from?: { run: string; node: string; receipt: string } | null;
 }
+/** What the run's request in hand measured; a figure no record holds is null. */
+export interface RequestMetrics {
+  seconds_to_first_model_call: number | null;
+  seconds_to_run: number | null;
+  model_calls: number;
+  model_calls_before_run: number | null;
+  model_seconds: number | null;
+  prompt_tokens: number | null;
+  cached_tokens: number | null;
+  completion_tokens: number | null;
+  estimated_model_cost_usd: number | null;
+}
+export interface ExperimentScope {
+  id: string;
+  parent: string;
+  parent_receipt: string;
+  parent_scope: string;
+  run: string;
+  index: number;
+  variant: string;
+  document: ExperimentDocument;
+  parameters: Record<string, unknown>;
+  state: string;
+  error: string;
+  outputs: NodeReceipt["outputs"];
+  nodes: NodeReceipt[];
+}
 export interface ExperimentRun {
+  scopes?: ExperimentScope[];
   controller?: string | null;
   flow_run?: string | null;
   phase?: string;
@@ -67,6 +95,7 @@ export interface ExperimentRun {
   created_at: string;
   completed_at: string | null;
   budget: { committed_usd?: string; remaining_seconds?: number; model_calls_remaining?: number };
+  metrics?: RequestMetrics | null;
   nodes: NodeReceipt[];
   artifacts: { id: string; kind: string; name: string; [key: string]: unknown }[];
   result: Record<string, unknown>;

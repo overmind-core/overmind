@@ -1,11 +1,17 @@
-from typing import Any, Literal
+import json
+from typing import Literal
 from uuid import UUID
 
 from pydantic import Field, model_validator
 
 from agent_runtime.contracts import Contract
 from agent_runtime.tool_contract import Operation, ToolDefinition
-from overbae.services.evaluation_contract import InferenceSettings, PromptParticipant
+from overbae.services.evaluation_contract import (
+    MAX_EVALUATION_PARTICIPANTS,
+    InferenceSettings,
+    PromptParticipant,
+)
+from overbae.services.execution_mandates import ExecutionMandate
 from overbae.services.experiment_asset_contract import (
     AssetRequest,
     CandidateDefinition,
@@ -15,7 +21,7 @@ from overbae.services.experiment_asset_contract import (
     ScoreRequest,
     SuiteDefinition,
 )
-from overbae.services.experiment_contract import Block, Connection, Document, Output
+from overbae.services.experiment_contract import StageKind
 from overbae.services.training_campaign_contract import (
     CampaignDecision,
     CampaignRequest,
@@ -34,6 +40,7 @@ class ResearchBudget(Contract):
 
 
 class ResearchRequest(Contract):
+    execution_mandate: ExecutionMandate | None = None
     request_key: str = Field(min_length=1, max_length=100)
     objective: str = Field(min_length=1, max_length=16000)
     capability: UUID | None = None
@@ -66,36 +73,32 @@ class ServingExample(Contract):
 
 
 class Explore(Contract):
-    model_config = {
-        "json_schema_extra": {
-            "allOf": [
-                {
-                    "if": {"properties": {"operation": {"enum": ["read", "contracts"]}}},
-                    "then": {"properties": {"cursor": {"type": "null"}}},
-                },
-                {
-                    "if": {"properties": {"offset": {"minimum": 1}}, "required": ["offset"]},
-                    "then": {
-                        "required": ["fingerprint"],
-                        "properties": {"fingerprint": {"type": "string"}},
-                    },
-                },
-            ]
-        }
-    }
     operation: Literal["catalog", "contracts", "search", "traverse", "read", "partitions"]
     kind: str | None = None
     reference: str | None = Field(default=None, max_length=400)
-    query: str = Field(default="", max_length=200)
+    query: str = Field(
+        default="",
+        max_length=200,
+        description="For search: a case-insensitive substring of a currently visible label, or an exact object ID. Exact ID lookup takes precedence.",
+    )
     direction: Literal["incoming", "outgoing", "both"] = "both"
+    order: Literal["identity", "newest"] = Field(
+        default="identity",
+        description="For search: newest requires a kind with a recorded created_at field; index refresh time is never creation time.",
+    )
     relationship: str | None = Field(default=None, max_length=64)
     cursor: str | None = Field(
         default=None,
         max_length=4000,
-        description="Opaque next_cursor from search/traverse only. For read/contracts use the returned continuation, never a cursor.",
+        description="The next_cursor of a search or traverse result. A read or contracts result continues with its returned continuation instead.",
     )
     offset: int = Field(default=0, ge=0)
-    limit: int = Field(default=20, ge=1, le=50)
+    limit: int = Field(
+        default=20,
+        ge=1,
+        le=50,
+        description="The maximum matching records returned per page.",
+    )
     length: int = Field(default=4000, ge=100, le=6000)
     fingerprint: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     path: str = Field(
@@ -104,16 +107,27 @@ class Explore(Contract):
         description="Optional JSON Pointer selecting one field or schema within a read/contracts result.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def continued(cls, data):
+        """A continuation handed back whole in ``cursor`` is the paging it names."""
+        if not isinstance(data, dict) or data.get("operation") not in {"read", "contracts"}:
+            return data
+        cursor, data = data.get("cursor"), {**data, "cursor": None}
+        try:
+            paging = json.loads(cursor) if isinstance(cursor, str) else None
+        except ValueError:
+            paging = None
+        if isinstance(paging, dict):
+            for key in ("offset", "fingerprint", "path", "kind", "reference"):
+                if key in paging and data.get(key) in (None, "", 0):
+                    data[key] = paging[key]
+        return data
+
     @model_validator(mode="after")
     def exact_reads(self):
-        if self.operation in {"read", "traverse"} and not self.reference:
+        if self.operation == "traverse" and not self.reference:
             raise ValueError("Supply an exact graph reference")
-        if self.operation in {"read", "contracts"} and self.offset and not self.fingerprint:
-            raise ValueError("Continue reading with the returned fingerprint")
-        if self.operation in {"read", "contracts"} and self.cursor:
-            raise ValueError(
-                "read/contracts use offset and fingerprint, not cursor; use the returned continuation"
-            )
         return self
 
 
@@ -207,12 +221,23 @@ class Delegate(Contract):
         return self
 
 
+TEAMMATE = "Omit to address your only teammate: the lead for a specialist, the single specialist for the lead."
+
+
 class HandoffReview(Contract):
-    agent: UUID
-    handoff: UUID
+    agent: UUID | None = Field(
+        default=None, description="Omit when exactly one handoff awaits review."
+    )
+    handoff: UUID | None = Field(
+        default=None, description="Omit when exactly one handoff awaits review."
+    )
     decision: Literal["accepted", "needs_revision", "rejected"]
     rationale: str = Field(min_length=1, max_length=4000)
-    evidence: list[EvidenceReference] = Field(min_length=1, max_length=20)
+    evidence: list[EvidenceReference] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Retained actions or artifacts you checked. Omit to cite the handoff itself.",
+    )
 
 
 class Inbox(Contract):
@@ -223,18 +248,18 @@ class Inbox(Contract):
 
 
 class InspectAgent(Contract):
-    agent: UUID
+    agent: UUID | None = Field(default=None, description=TEAMMATE)
     after: int = Field(default=0, ge=0)
 
 
 class MessageAgent(Contract):
-    agent: UUID
+    agent: UUID | None = Field(default=None, description=TEAMMATE)
     message: str = Field(min_length=1, max_length=4000)
     artifacts: list[UUID] = Field(default_factory=list, max_length=10)
 
 
 class ManageAgent(Contract):
-    agent: UUID
+    agent: UUID | None = Field(default=None, description=TEAMMATE)
     operation: Literal["stop", "resume"]
     reason: str = Field(min_length=1, max_length=2000)
 
@@ -265,7 +290,9 @@ class Workshop(Contract):
     source_cell: UUID | None = None
     objective: str = Field(default="", max_length=8000)
     downstream_context: str = Field(default="", max_length=4000)
-    task: UUID | None = None
+    task: UUID | None = Field(
+        default=None, description="For inspect; omit to read your most recent Workshop task."
+    )
 
 
 class Package(Contract):
@@ -274,7 +301,7 @@ class Package(Contract):
 
 
 class InspectAction(Contract):
-    action: UUID
+    action: UUID = Field(description="An action receipt or artifact identifier.")
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=12000, ge=1, le=32000)
 
@@ -307,6 +334,7 @@ class Campaign(Contract):
 
 class Benchmark(Contract):
     operation: Literal["catalog", "run", "inspect", "stop"]
+    offset: int = Field(default=0, ge=0, description="Checkpoint catalogue page offset.")
     evaluation: UUID | None = None
     detail: bool = Field(
         default=False,
@@ -315,7 +343,9 @@ class Benchmark(Contract):
     phase: Literal["development", "final"] = "development"
     cell: UUID | None = None
     name: str = Field(default="Model comparison", max_length=255)
-    participants: list[PromptParticipant] = Field(default_factory=list, max_length=4)
+    participants: list[PromptParticipant] = Field(
+        default_factory=list, max_length=MAX_EVALUATION_PARTICIPANTS
+    )
     baseline: str = Field(
         default="",
         max_length=48,
@@ -344,7 +374,7 @@ class Serving(Contract):
         default=3600,
         ge=180,
         le=3600,
-        description="Serving lease duration, bounded by the flow deadline.",
+        description="How long the deployment serves once it is ready, bounded by the flow deadline. Starting it is not counted.",
     )
     max_requests: int = Field(
         default=1,
@@ -352,14 +382,25 @@ class Serving(Contract):
         le=100,
         description="Initial serving request allocation; additional requests retain their own receipts.",
     )
-    operation: Literal["deploy", "retry", "inspect", "infer", "stop"]
+    operation: Literal["deploy", "inspect", "infer", "stop"]
     campaign: UUID | None = None
     deployment: UUID | None = None
-    messages: list[dict] = Field(default_factory=list, max_length=20)
-    decisions: list[dict] = Field(default_factory=list, max_length=16)
+    messages: list[dict] = Field(
+        default_factory=list, max_length=20, description="Chat messages, for a chat model."
+    )
+    decisions: list[dict] = Field(
+        default_factory=list,
+        max_length=16,
+        description="For a decision model: each with exactly state, question, kind and options.",
+    )
     max_tokens: int = Field(default=512, ge=1, le=4096)
     enable_thinking: bool = False
-    example: str | None = Field(default=None, max_length=100)
+    example: str | None = Field(
+        default=None,
+        max_length=100,
+        description="The id of a frozen serving example in this assignment's acceptance "
+        "contract, for a chat model. Unset otherwise.",
+    )
 
 
 class Review(Contract):
@@ -399,146 +440,185 @@ class Wait(Contract):
     seconds: int = Field(default=30, ge=5, le=600)
 
 
-class RequestScope(Contract):
-    mode: Literal["edit", "continue"] = Field(
-        description="edit changes saved configuration only. continue performs analysis, data preparation/transformation or execution within the latest user request. Preparing data for training does not authorize a training run."
-    )
+class Stage(Contract):
+    id: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
+    kind: StageKind | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    inputs: dict[str, str | list[str] | None] | None = None
+    settings: dict | None = None
+    notes: str | None = Field(default=None, max_length=8000)
+
+    @model_validator(mode="after")
+    def addressed(self):
+        if self.id is None and self.kind is None:
+            raise ValueError("Name the stage to update by id, or the kind of stage to add")
+        return self
 
 
-class NodeChange(Contract):
-    node: str = Field(min_length=1, max_length=100)
-    path: list[str] = Field(
-        min_length=1,
-        max_length=12,
-        description="Field path within the node, e.g. [config, model, model]. Existing parent objects are required.",
+class ExperimentDecision(Contract):
+    parent_run: UUID
+    expected_revision: int = Field(
+        ge=1,
+        description=(
+            "The experiment's current version from experiment inspect, not the parent run's "
+            "pinned revision or a proposed next revision. Save intended flow edits first, "
+            "inspect or plan that revision, record this decision, then run without further "
+            "edits. Later edits invalidate this decision's run admission."
+        ),
     )
-    value: Any
+    evidence: list[str] = Field(
+        default_factory=list,
+        max_length=40,
+        description=(
+            "Retained development evidence references: run:<assignment UUID>, "
+            "evaluation:<evaluation UUID>, comparison:<node execution UUID>, or "
+            "action:<measurement action UUID>. Bare UUIDs and context-graph references "
+            "are not evidence references. A settled failed run is valid failure evidence."
+        ),
+    )
+    hypothesis: str = Field(min_length=1, max_length=4000)
+    alternatives: list[str] = Field(min_length=1, max_length=10)
+    planned_change: str = Field(min_length=1, max_length=4000)
+    expected_effect: str = Field(min_length=1, max_length=2000)
+    comparison_criterion: str = Field(min_length=1, max_length=2000)
+    outcome: Literal[
+        "investigate",
+        "continue",
+        "retain_incumbent",
+        "recommend",
+        "satisfied",
+        "inconclusive",
+        "blocked",
+    ]
+
+
+class ExperimentAdmission(Contract):
+    kind: Literal["adaptive", "configured_rerun", "initial"]
+    parent_run: UUID | None = None
+    decision: UUID | None = None
+
+    @model_validator(mode="after")
+    def complete_admission(self):
+        if self.kind == "adaptive" and (self.parent_run is None or self.decision is None):
+            raise ValueError("Adaptive continuation requires a parent run and scientific decision")
+        if self.kind != "adaptive" and (self.parent_run is not None or self.decision is not None):
+            raise ValueError("Only adaptive continuation carries scientific lineage")
+        return self
 
 
 class Experiment(Contract):
-    delivery: Literal["outputs", "definition"] = Field(
-        default="outputs",
-        description="For plan/revise: definition retains the exact edited flow as the deliverable for an edit-only request. Outputs means the request requires execution. This choice does not change user acceptance.",
+    automation: bool = False
+    evidence_fire: UUID | None = None
+    evidence_cursor: int = Field(default=0, ge=0)
+    page_size: int = Field(default=100, ge=1, le=100)
+    admission: ExperimentAdmission | None = Field(
+        default=None,
+        description=(
+            "Omit for an initial run or correction after all prior attempts failed before "
+            "any native work was admitted. The platform checks that history. Once work "
+            "has executed, adaptive follow-ups require a retained scientific decision for "
+            "the already-saved revision. Save edits, inspect/plan, record the decision, then "
+            "run that exact revision. Plan checks executable work, not scientific admission. "
+            "A define(run=true) that changes the flow cannot use a decision made before those edits."
+        ),
     )
+    file: str | None = Field(default=None, max_length=512)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=8000, ge=1, le=16000)
+    operation: Literal[
+        "inspect", "define", "stage", "remove", "run", "plan", "source", "save_source", "preview"
+    ]
+    plan_fingerprint: str | None = Field(default=None, min_length=64, max_length=64)
+    files: dict[str, str] | None = Field(default=None, max_length=100)
+    manifest: dict | None = None
+    expected_version: int | None = Field(default=None, ge=1)
+    step: str | None = Field(default=None, max_length=64)
+    preview_rows: int = Field(default=100, ge=1, le=1000)
+    flow: list[Stage] = Field(
+        default_factory=list,
+        max_length=30,
+        description="For define: the stages to add or update, in order, each written as a stage call is: id, kind, inputs, settings. A later stage names an earlier one in its inputs. Saved together as one revision.",
+    )
+    run: bool = Field(
+        default=False,
+        description="For define: execute the flow once it is saved and ready. Leave false when the request is to design, draft or change the flow without running it.",
+    )
+    id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=600,
+        pattern=r"^[a-zA-Z0-9_/-]+$",
+        description="For source: node path, e.g. variants/train. For stage: the stage to add or update. An existing id updates that stage; a new id adds one. Omit for a generated id.",
+    )
+    kind: StageKind | None = Field(
+        default=None,
+        description="For stage: required when adding one. The flow node catalogue lists every kind with its inputs and outputs.",
+    )
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    inputs: dict[str, str | list[str] | None] | None = Field(
+        default=None,
+        description='For stage: where each input comes from, by input name: "stage.output", "stage" when it has one output that fits, or a dataset cell for a data input. A list for an input that takes several. Null disconnects. An input you do not name keeps its connection.',
+    )
+    settings: dict | None = Field(
+        default=None,
+        description="For stage: the kind's settings; omitted ones take their defaults. On an existing stage they are merged into its settings: objects merge and null removes a setting.",
+    )
+    notes: str | None = Field(default=None, max_length=8000)
+    stages: list[str] = Field(
+        default_factory=list,
+        max_length=100,
+        description="For remove: the stages to remove, with their connections.",
+    )
+    note: str = Field(
+        default="", max_length=2000, description="For stage and remove: why the flow changed."
+    )
+    revision: int | None = Field(
+        default=None, ge=1, description="For run: a saved revision. Omit for the current one."
+    )
+    parameters: dict = Field(default_factory=dict)
+    max_seconds: int = Field(default=3600, ge=60, le=86400)
     reuse_run: UUID | None = Field(
         default=None,
-        description="Optional settled flow run whose unchanged immutable data, verified model checkpoints and development measurements may be reused. Changed dependencies and rerun_from invalidate reuse. Serving and final qualification are never cached.",
+        description="For run: the settled flow run whose results unchanged stages keep: immutable data, verified model checkpoints and development measurements. Omit for your latest settled run. A changed stage and everything after it always execute; serving and final qualification are never reused.",
     )
     rerun_from: list[str] = Field(
         default_factory=list,
         max_length=100,
-        description="With reuse_run: force these nodes and their dependents to execute again. Changes to upstream semantics also invalidate reuse.",
+        description="For run: stages to execute again, with their dependents, although unchanged.",
     )
-    operation: Literal["inspect", "plan", "revise", "patch", "run"]
-    changes: list[NodeChange] = Field(
-        default_factory=list,
-        max_length=30,
-        description="For patch only: exact node field changes. Preserves all other fields and wiring; saves a definition without executing it.",
-    )
-    parameters: dict = Field(default_factory=dict)
-    max_seconds: int = Field(default=3600, ge=60, le=86400)
-    revision: int | None = Field(
-        default=None,
-        ge=1,
-        description="Current experiment revision from the task packet or inspect; required for plan, revise and execution.",
-    )
-    document: Document | None = None
-    nodes: list[Block] | None = Field(
-        default=None,
-        min_length=1,
-        max_length=100,
-        description="For revise: add or replace only these nodes by ID, preserving all other nodes. Prefer this to resending the complete document.",
-    )
-    remove_nodes: list[str] = Field(
-        default_factory=list,
-        max_length=100,
-        description="For revise: remove obsolete node IDs and their connections. Preserve the IDs of stages you are updating; adding a new ID does not replace an old draft.",
-    )
-    edges: list[Connection] | None = Field(
-        default=None,
-        max_length=250,
-        description="For revise: replace connections when supplied; omit to preserve existing wiring. Validated with the complete merged graph.",
-    )
-    outputs: dict[str, Output] | None = Field(
-        default=None,
-        max_length=30,
-        description="For revise: replace declared output bindings alongside changed nodes/edges; omit to preserve existing outputs.",
-    )
-    note: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
-    def complete_plan(self):
-        if self.operation == "patch":
-            if (
-                not self.changes
-                or self.document is not None
-                or self.nodes is not None
-                or self.edges is not None
-                or self.outputs is not None
-                or self.remove_nodes
-            ):
-                raise ValueError("Patch requires changes only, with the expected revision")
-        elif self.changes:
-            raise ValueError("Use changes only with patch")
-        if (
-            self.nodes is not None
-            or self.edges is not None
-            or self.outputs is not None
-            or self.remove_nodes
+    def addressed(self):
+        if self.operation in {"source", "save_source", "preview"} and not self.id:
+            raise ValueError("Name the node whose retained source to inspect or execute")
+        if self.operation == "save_source" and (
+            self.files is None or self.manifest is None or self.expected_version is None
         ):
-            if self.operation != "revise" or self.document is not None:
-                raise ValueError(
-                    "Use nodes/edges/remove_nodes only for revise, without a complete document"
-                )
-            if self.nodes and len({node.id for node in self.nodes}) != len(self.nodes):
-                raise ValueError("Updated node identities must be unique")
-            if set(self.remove_nodes) & {node.id for node in self.nodes or []}:
-                raise ValueError("Do not update and remove the same node")
-        if self.operation != "inspect" and self.revision is None:
             raise ValueError(
-                "Supply the current experiment revision from the task packet or experiment.inspect"
+                "Source edits require files, manifest and the inspected expected_version"
             )
-        if self.operation != "plan":
-            return self
-        if self.document is None or not self.document.outputs:
-            raise ValueError("Supply the complete connected draft with its typed output bindings")
-        nodes = {node.id: node for node in self.document.nodes}
-        covered = {output.node for output in self.document.outputs.values()}
-        invalid = sorted(
-            identifier
-            for identifier in covered
-            if identifier not in nodes or nodes[identifier].kind in {"data", "model"}
-        )
-        if invalid:
-            raise ValueError(
-                f"Plan outputs must reference output-producing stages: {', '.join(invalid)} "
-                "are missing or are source inputs. Bind outputs to processing or publication ports."
-            )
-        while True:
-            ancestors = covered | {
-                edge.source for edge in self.document.edges if edge.target in covered
-            }
-            if ancestors == covered:
-                break
-            covered = ancestors
-        if covered != set(nodes):
-            raise ValueError(
-                "Every draft node must contribute to a declared output. "
-                f"Connect or remove unused stages: {', '.join(sorted(set(nodes) - covered))}. "
-                "Connect source inputs to the stages that consume them; do not declare sources as outputs."
-            )
-        if not self.document.edges:
-            raise ValueError("Connect the source inputs through to the declared outputs")
+        if self.operation == "preview" and not self.step:
+            raise ValueError("Name the preparation step whose dependency closure to preview")
+        if self.operation == "stage" and self.id is None and self.kind is None:
+            raise ValueError("Name the stage to update by id, or the kind of stage to add")
+        if self.operation == "remove" and not self.stages:
+            raise ValueError("List the stages to remove")
+        if self.operation == "define" and not self.flow:
+            raise ValueError("List the stages of the flow")
         return self
 
 
 class Finish(Contract):
-    delivery: Literal["outputs", "definition"] = Field(
+    delivery: Literal["outputs", "definition", "answer"] = Field(
         default="outputs",
-        description="Use definition for editing/planning without execution. Scoped field edits complete from their verified patch receipts; broader authored definitions require the current native artifact and independent verification.",
+        description="What this request leaves. outputs: retained results of the requested work, produced through a flow or native operations. definition: the request was to design, draft or change the flow without running it. answer: a grounded reply or report. An answer cannot waive missing requested work. Explicit requests to execute a saved flow require that flow's declared outputs; an agent-authored flow is not an additional user requirement.",
     )
     outcome: Literal["completed", "unmet", "blocked"]
-    summary: str = Field(min_length=1, max_length=8000)
+    summary: str = Field(
+        min_length=1,
+        max_length=8000,
+        description="The complete user-facing answer, including requested results, measured comparisons and remaining limitations. Write the report itself, not a title or an instruction to finalize it.",
+    )
     artifacts: list[UUID] = Field(default_factory=list, max_length=50)
     evidence: list[str] = Field(default_factory=list, max_length=50)
     limitations: list[str] = Field(default_factory=list, max_length=30)
@@ -555,6 +635,28 @@ class Finish(Contract):
         description="For independent evaluators: settled campaigns you assessed, with structured observations in deliverables[].findings and verification_verdict. Failed, stopped or exhausted campaigns accept only failed/insufficient verdicts; passed requires completed campaigns.",
     )
     verification_verdict: Literal["passed", "failed", "insufficient"] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def handoff_bindings(cls, data):
+        """Verification bindings written inside a deliverable belong to the handoff."""
+        if not isinstance(data, dict) or not isinstance(data.get("deliverables"), list):
+            return data
+        data = {
+            **data,
+            "deliverables": [
+                dict(item) if isinstance(item, dict) else item for item in data["deliverables"]
+            ],
+        }
+        for item in data["deliverables"]:
+            if not isinstance(item, dict):
+                continue
+            for field in ("reviewed_artifacts", "reviewed_campaigns", "verification_verdict"):
+                if field in item:
+                    value = item.pop(field)
+                    if not data.get(field):
+                        data[field] = value
+        return data
 
 
 class NoArguments(Contract):
@@ -588,10 +690,10 @@ def platform_effect(arguments):
 
 
 TOOLS = {
-    "request_scope": ToolDefinition(
-        request=RequestScope,
-        description="Resolve the current request's scope before acting. Use edit only to change saved configuration. Use continue to inspect/analyse data, author and execute transformations, run work or repair execution. Missing transformation details require investigation or a user question, not edit-only scope. Historical goals do not authorize work beyond the current request.",
-        returns="Request scope and permitted native operations.",
+    "experiment_decision": ToolDefinition(
+        request=ExperimentDecision,
+        description="Retain a scientific decision before an adaptive follow-up flow. Cite settled development run, evaluation or measurement action references. Final results cannot guide continuation.",
+        returns="Decision receipt, exact evidence identities and proposed outcome. This does not execute a flow.",
     ),
     "asset": ToolDefinition(
         request=AssetRequest,
@@ -630,10 +732,13 @@ TOOLS = {
     ),
     "score": ToolDefinition(
         request=ScoreRequest,
-        description="Score retained predictions against an immutable benchmark suite without running the candidate again. Exact source coverage, errors and acceptance remain visible.",
+        description="Score retained predictions against an immutable benchmark suite without running the candidate again. Use native for a completed native decision benchmark and an explicit participant key; it applies the suite's saved judges to output={kind,options,probabilities,log_probabilities}, with the original source input and expected output. Exact source coverage, errors, phase and acceptance remain visible.",
         returns="Evaluation identity, state and measured scores linked to the prediction set and suite. No new candidate inference.",
         operations={
             "run": Operation(required=("prediction_set", "suite"), effect="submission"),
+            "native": Operation(
+                required=("evaluation", "participant", "suite"), effect="submission"
+            ),
             "inspect": Operation(required=("evaluation",), effect="read"),
             "cancel": Operation(required=("evaluation",)),
         },
@@ -641,7 +746,7 @@ TOOLS = {
     "benchmark": ToolDefinition(
         request=Benchmark,
         description="Use catalog before selecting native Modal participants; it returns supported foundations ordered by size, independently of the training catalogue. Run a bounded native Modal comparison without fitting a model. Supply an exact eval-format cell, baseline participant key and participants with key/name/kind=foundation|trained/model or a verified project job. Participant keys use lowercase letters, digits and hyphens. Decision participants may carry frozen instructions; labels stay separate. Use phase=development to iterate. phase=final requires an owned sealed final cell and locks further training. Chat generation accepts native foundations or pinned chat checkpoints with generation kind=tool_calls|rouge,max_new_tokens. Inspect returns retained results, errors and measured costs. Stop cancels only this assignment's evaluation.",
-        returns="Supported evaluation participants for catalog; an evaluation identity and state for run; measured results and failures for inspect. Admission is not completion.",
+        returns="Supported evaluation participants for catalog; an evaluation identity and state for run; native metrics and failures for inspect. This does not execute a named benchmark suite. To execute one, publish that exact suite and use score.native on each retained participant. Admission is not completion.",
         operations={
             "catalog": Operation(required=(), effect="read"),
             "run": Operation(required=("cell",), effect="submission"),
@@ -651,14 +756,18 @@ TOOLS = {
     ),
     "experiment": ToolDefinition(
         request=Experiment,
-        description="For a new flow, first commit the complete connected draft using plan, binding the requested deliverables in document.outputs. Existing flows with outputs can be revised directly. delivery=definition retains a native definition artifact for edit-only completion without execution. Inspect/revise its technical blocks and use run to execute the saved flow deterministically with parameters. The executor enforces execution deadlines, concurrency and request identity. Use immutable revisions, typed ports and exact local dataset versions. Compare and Join accept multiple score inputs. Inspect native contracts before configuring operations. Keep prose in notes, scripts and parameters inside technical nodes.",
-        returns="Saved revision and typed document, or flow-run identity, node states and output receipts. plan/revise only edit; run starts execution.",
+        description="Build and run this experiment's flow. define writes several stages in one call, in order, and saves them as one revision; with run=true it then executes the flow. stage adds or updates one stage: name its kind, say where its inputs come from and give its settings. The platform wires stages in, declares the flow's outputs and reports what still keeps the flow from running. remove deletes stages. run executes the saved flow: the executor binds each stage's inputs from its connections, registers outputs and resumes you as results arrive. inspect returns the flow with its readiness and runs. plan resolves exact inputs, work, reuse and costs without execution; pass its plan_fingerprint to run to reject stale admission. source reads retained preparation or training files; save_source creates a revision using expected_version; preview runs the selected preparation step and dependencies without publication. Read an unfamiliar kind's settings first with explore_context(operation=contracts, kind=<kind>).",
+        returns="For define, stage and remove: the saved revision, the flow's stages, and ready or the issues that keep it from running; define with run=true adds the flow run it started. For run: the flow run's identity and state, or started=false with the issues when the flow is not ready. For inspect: stages, declared outputs, readiness and runs.",
         operations={
-            "inspect": Operation(required=(), effect="read"),
-            "plan": Operation(required=("revision", "document")),
-            "revise": Operation(required=("revision",)),
-            "patch": Operation(required=("revision", "changes")),
-            "run": Operation(required=("revision",), effect="submission"),
+            "inspect": Operation(effect="read"),
+            "plan": Operation(effect="read"),
+            "define": Operation(required=("flow",), effect="submission"),
+            "source": Operation(required=("id",), effect="read"),
+            "save_source": Operation(required=("id", "files", "manifest", "expected_version")),
+            "preview": Operation(required=("id", "step"), effect="submission"),
+            "stage": Operation(),
+            "remove": Operation(required=("stages",)),
+            "run": Operation(effect="submission"),
         },
     ),
     "review_handoff": ToolDefinition(
@@ -677,23 +786,22 @@ TOOLS = {
     ),
     "review": ToolDefinition(
         request=Review,
-        description="Inspect authoritative facts; data reloads a native JSONL/Parquet export, verifies its checksum and compares every record with its exact source; definition verifies a saved flow artifact and returns exact original/current definitions and native compatibility checks. Both work without a workspace. report independently reviews retained claims; inference assesses real outputs. Data fidelity does not establish task semantics or model quality. Failed or insufficient acceptance blocks completed; remediate and review the new artifact/output.",
+        description="Inspect authoritative facts; data reloads a native JSONL/Parquet export, verifies its checksum and compares every record with its exact source; definition verifies the current flow definition, retaining it as an artifact, and returns the original and current flows with readiness. Both work without a workspace. report independently reviews retained claims; inference assesses real outputs. Data fidelity does not establish task semantics or model quality. Failed or insufficient acceptance blocks completed; remediate and review the new artifact/output.",
         returns="Authoritative facts or a retained review with verdict, evidence and unmet requirements. A failed verdict must remain visible.",
         operations={
             "facts": Operation(required=(), effect="read"),
             "data": Operation(required=("artifact",), effect="read"),
-            "definition": Operation(required=("artifact",), effect="read"),
+            "definition": Operation(effect="read"),
             "report": Operation(required=("artifact",)),
             "inference": Operation(required=("inference",)),
         },
     ),
     "serving": ToolDefinition(
         request=Serving,
-        description="Deploy a qualified native Modal decision or supported LoRA checkpoint, inspect persistent deployment and inference records, verify real outputs, or stop owned serving work. Decision checkpoints use their verified single-GPU runtime and input-only decisions (state, question, kind, options); chat checkpoints require LoRA inference support and messages. Full-weight chat checkpoints are not supported. Never include labels in decisions. Check that compatibility before training when deployment is required; do not silently replace the requested task with a deployable objective. Reuse the same ready open deployment for every example; extra infer calls automatically reserve their own cold-start bound. Do not stop/retry between examples. Retry reopens a failed or closed deployment with settled provider work and a new full publication reservation. Supply example with system/developer messages only to append its exact frozen source input. Choose output length and thinking mode explicitly. Does not activate capability routing.",
+        description="Deploy a qualified native Modal decision or supported LoRA checkpoint, inspect persistent deployment and inference records, verify real outputs, or stop owned serving work. Decision checkpoints use their verified single-GPU runtime and input-only decisions (state, question, kind, options); chat checkpoints require LoRA inference support and messages. Full-weight chat checkpoints are not supported. Never include labels in decisions. Check that compatibility before training when deployment is required; do not silently replace the requested task with a deployable objective. Reuse the same ready open deployment for every example; extra infer calls automatically reserve their own cold-start bound. Do not stop it between examples. Deploy starts a failed or closed deployment again under a new lease. Supply example with system/developer messages only to append its exact frozen source input. Choose output length and thinking mode explicitly. Does not activate capability routing.",
         returns="Deployment or inference identity, current state, real outputs and measured usage. Inspect is read-only; other operations affect owned serving work.",
         operations={
             "deploy": Operation(required=("campaign",), effect="submission"),
-            "retry": Operation(required=("campaign",)),
             "inspect": Operation(required=(), effect="read"),
             "infer": Operation(required=("deployment",), effect="submission"),
             "stop": Operation(required=("deployment",)),
@@ -703,16 +811,13 @@ TOOLS = {
         request=ManageAgent,
         description="Stop an unnecessary descendant helper, or resume a stopped helper after resolving its blocker when its deadline and call allowance still have room. Existing costs, calls, notes and limits are preserved; completed helpers cannot be rewritten.",
         returns="Current helper state and coordination options. Resume preserves prior evidence and execution limits.",
-        operations={
-            "stop": Operation(required=("agent",)),
-            "resume": Operation(required=("agent",)),
-        },
+        operations={"stop": Operation(), "resume": Operation()},
     ),
     "inspect_action": ToolDefinition(
         request=InspectAction,
         effect="read",
-        description="Read a retained action's full result by identifier, with pagination after context compaction.",
-        returns="Exact retained result text and next_offset. Continue with the same action ID until next_offset is null.",
+        description="Read a retained record in full by its identifier: an action receipt of this assignment or of a flow run it started, or a retained artifact. Paginated, for use after context compaction.",
+        returns="Exact retained text and next_offset. Continue with the same identifier until next_offset is null.",
     ),
     "history": ToolDefinition(
         request=History,
@@ -722,7 +827,7 @@ TOOLS = {
     ),
     "explore_context": ToolDefinition(
         request=Explore,
-        description="Query durable project knowledge without loading it into the prompt. catalog lists indexed kinds; search returns identities; traverse follows typed relationships in either direction; read pages exact facts with fingerprint-checked continuation. contracts with kind=tools searches native tools; kind=tool:<name> returns operation schemas, return contracts and current availability. Other kinds return compact component interfaces and exact read requests for configuration/argument schemas, objective-specific monitoring, binding formats and dataset consumers (select kind); partitions returns permitted retained input partitions. Follow returned continuation payloads for read/contracts; only search/traverse use opaque cursors. Reads refresh native records; final data remains sealed. Available before planning.",
+        description="Query durable project knowledge without loading it into the prompt. catalog lists valid kinds, supported search ordering and directed source/relationship/target routes; search returns identities; traverse follows typed relationships in either direction (campaign train/development inputs link to their cells); search with kind and order=newest uses recorded creation time where available; read pages exact facts with fingerprint-checked continuation. contracts with kind=tools searches native tools; kind=tool:<name> returns operation schemas, return contracts and current availability. Other kinds return compact component interfaces and exact read requests for configuration/argument schemas, objective-specific monitoring, binding formats and dataset consumers (select kind); partitions returns permitted retained input partitions. Follow returned continuation payloads for read/contracts; only search/traverse use opaque cursors. Reads refresh native records. All published project data is readable, including final splits; attachments are starting points, not a read allowlist. Available before planning.",
         returns="Project identities, relationships or facts with exact continuation instructions. Graph references are not interchangeable with cell or job UUIDs.",
         operations={
             "catalog": Operation(required=(), effect="read"),
@@ -743,8 +848,8 @@ TOOLS = {
     ),
     "workspace": ToolDefinition(
         request=Workspace,
-        description="Persistent Python kernel, files and shell via subprocess. Submit code; poll execution receipts. Read/write are bounded. Network and provider credentials are unavailable; use platform tools for external effects.",
-        returns="Execution receipt and state for python/status; file text and continuation for read; write confirmation for write. Running Python is not a completed result.",
+        description="Persistent Python kernel, files and shell via subprocess. python returns the program's output when it settles within 45 seconds; a longer program returns state=running, so wait and read it with status. Read/write are bounded. Network and provider credentials are unavailable; use platform tools for external effects.",
+        returns="Final state, exit code and output for python that settled; a running receipt otherwise. File text and continuation for read; write confirmation for write.",
         operations={
             "python": Operation(required=("code",), effect="workspace"),
             "read": Operation(required=("path",)),
@@ -794,11 +899,11 @@ TOOLS = {
     ),
     "workshop": ToolDefinition(
         request=Workshop,
-        description="Delegate data interpretation, transformation, clean replay and publication to the native Data Workshop agent. Use prepare with an approved source_cell, objective and downstream_context describing the intended consumer, target meaning and constraints. The platform adds the request context. Available before flow planning. Inspect the returned task and wait for verified outputs before downstream work; do not reimplement its transformation in the research workspace.",
-        returns="Durable Workshop task identity, state, preparation and published output identities. Completion requires verified publication, not merely a successful delegation.",
+        description="Delegate data preparation that a transform stage's spec cannot state (text to extract, files to join, conversation data) to the Data Workshop agent, which interprets, transforms and publishes. Use prepare with an approved source_cell, objective and downstream_context describing the intended consumer, target meaning and constraints. The platform adds the request context. The platform cuts a partition when the Workshop publishes, so one delegation cannot also sample from that partition: a subset or variant of the training rows (a random half, a filtered slice) is a second delegation whose source_cell is the partition's train output. Ask for a random subset as a random sample drawn with a named seed, not as a sort or a prefix. prepare returns when the Workshop has settled, which takes a few minutes, and its result is the complete record. inspect rereads a task's record later. Do not reimplement its transformation in the research workspace.",
+        returns="The settled Workshop task: its state and summary, the prepared dataset, the partition and each output's role, row count and readable cell. training_format is the trainer whose format a version's rows are in (decision or conversation); null means neither. A train stage reads a partition's train output; trainable says whether it also reads an unpartitioned version as it stands, which it does not when the version holds rows a partition of the same task held out. Every published output carries a readable cell, including final splits. A task that published several datasets lists each under publications. A blocked task's summary says what it needs.",
         operations={
             "prepare": Operation(required=("source_cell", "objective"), effect="submission"),
-            "inspect": Operation(required=("task",), effect="read"),
+            "inspect": Operation(effect="read"),
         },
     ),
     "retain_pipeline": ToolDefinition(
@@ -808,7 +913,7 @@ TOOLS = {
     ),
     "training": ToolDefinition(
         request=Campaign,
-        description="Inspect or operate a training campaign. For a saved experiment, configure the Train node with experiment.revise; experiment.run owns launch. Outside a saved flow, create records the campaign and propose launches its first trial. get_model_catalog discovers supported models; inspect reads existing campaign evidence.",
+        description="Inspect or operate a training campaign. For a saved experiment, configure a train stage with experiment(operation=stage); experiment(operation=run) owns launch. Outside a saved flow, create records the campaign and propose launches its first trial. get_model_catalog discovers supported models; inspect reads existing campaign evidence.",
         returns="Campaign, trial, job or decision identities and measured evidence. describe is read-only; propose/experiment may admit asynchronous training.",
         operations={
             "create": Operation(payload=CampaignRequest, injected=("request_key",)),

@@ -16,7 +16,10 @@ from overbae.models import (
     BillingService,
     Capability,
     Cell,
+    ComponentExecution,
+    ExperimentExecution,
     FinetuningJob,
+    PredictionAttempt,
     Project,
     ProjectMembership,
     ResearchAction,
@@ -25,7 +28,15 @@ from overbae.models import (
     ResearchAssignment,
     ResearchEvent,
 )
-from overbae.services import context_graph, research_evidence, research_team, research_telemetry
+from overbae.services import (
+    context_graph,
+    execution_mandates,
+    research_evidence,
+    research_notes,
+    research_requests,
+    research_team,
+    research_telemetry,
+)
 from overbae.services.billing_ledger import charge_llm_usage, ensure_credits
 from overbae.services.research_contract import TOOLS, Delegate, ResearchBudget, ResearchRequest
 
@@ -35,11 +46,33 @@ FINISHED_ACTIONS = {"completed", "failed", "denied", "unknown"}
 
 
 def authorized(assignment):
+    return ProjectMembership.objects.filter(
+        project_id=assignment.project_id,
+        project__is_active=True,
+        user_id=assignment.created_by_id,
+        user__is_active=True,
+    ).exists()
+
+
+def continues_admitted_work(assignment, *, agent=None):
+    reason = assignment.result.get("reason")
+    permitted = (
+        assignment.state == "running"
+        or assignment.state == "exhausted"
+        and reason == "model_call_limit"
+        or assignment.state == "blocked"
+        and reason in PROVIDER_BLOCKS
+    )
+    if not permitted or agent is None:
+        return permitted
     return (
-        assignment.created_by.is_active
-        and ProjectMembership.objects.filter(
-            project_id=assignment.project_id, user_id=assignment.created_by_id
-        ).exists()
+        agent.state not in TERMINAL
+        or agent.state == "exhausted"
+        and agent.result.get("reason") == "model_call_limit"
+        or agent.state == "blocked"
+        and agent.result.get("provider_probe") is True
+        and assignment.state == "blocked"
+        and reason in PROVIDER_BLOCKS
     )
 
 
@@ -79,8 +112,13 @@ def model_calls(assignment):
 @transaction.atomic
 def initialize(project, *, user, **values):
     request = ResearchRequest.model_validate(values)
-    specification = request.model_dump(mode="json")
+    specification = request.model_dump(mode="json", exclude={"execution_mandate"})
     identity = context_graph.fingerprint(specification)
+    if (
+        not user.is_active
+        or not ProjectMembership.objects.filter(project=project, user=user).exists()
+    ):
+        raise InputValidationError("Research requires active project membership")
     Project.objects.select_for_update().get(pk=project.pk)
     prior = ResearchAssignment.objects.filter(
         project=project, request_key=request.request_key
@@ -90,12 +128,15 @@ def initialize(project, *, user, **values):
             raise InputValidationError(
                 "This request key identifies a different research assignment"
             )
+        if (
+            request.execution_mandate is not None
+            and prior.mandate_fingerprint != execution_mandates.identity(request.execution_mandate)
+        ):
+            raise InputValidationError("This request key has a different execution mandate")
         return prior
-    if (
-        not user.is_active
-        or not ProjectMembership.objects.filter(project=project, user=user).exists()
-    ):
-        raise InputValidationError("Research requires active project membership")
+    if request.execution_mandate is None:
+        raise InputValidationError("New research requires an explicit execution mandate")
+    mandate = execution_mandates.normalize(request.execution_mandate)
     ensure_credits(user)
     capability = None
     roots = list(request.context_roots)
@@ -112,8 +153,8 @@ def initialize(project, *, user, **values):
         set(request.sealed_cells)
     ):
         raise InputValidationError("Select sealed cells from this project")
-    context_graph.refresh_operational(project, additional_sealed_cells=request.sealed_cells)
     roots = list(dict.fromkeys(roots)) or [f"agent:{project.pk}"]
+    context_graph.observe(project, roots=roots, additional_sealed_cells=request.sealed_cells)
     snapshot = context_graph.capture(
         project, roots=roots, purpose="training", request_key=f"research:{request.request_key}"
     )
@@ -125,6 +166,8 @@ def initialize(project, *, user, **values):
         request_key=request.request_key,
         fingerprint=identity,
         specification=specification,
+        execution_mandate=mandate,
+        mandate_fingerprint=execution_mandates.identity(mandate),
         deadline=timezone.now() + timedelta(seconds=request.budget.max_seconds),
     )
     ResearchAgent.objects.create(
@@ -141,6 +184,18 @@ def initialize(project, *, user, **values):
 
 @transaction.atomic
 def create(project, *, user, **values):
+    if (
+        "execution_mandate" not in values
+        and not ResearchAssignment.objects.filter(
+            project=project, request_key=values["request_key"]
+        ).exists()
+    ):
+        roots = list(values.get("context_roots", []))
+        if values.get("capability"):
+            roots.append(f"capability:{values['capability']}")
+        values["execution_mandate"] = execution_mandates.admission(
+            roots=roots, explicit=values.get("constraints", {})
+        )
     assignment = initialize(project, user=user, **values)
     ensure_evaluator(assignment)
     return assignment
@@ -169,11 +224,8 @@ def ensure_evaluator(assignment):
                 "candidate, never your own verification. Top-level prose evidence does not replace findings. "
                 "Native export handoffs automatically verify all records against the pinned source; "
                 "review.data exposes that check without a workspace. "
-                "For edit-only tasks, review.definition verifies the native artifact and returns exact "
-                "original/current definitions and compatibility checks without a workspace. Inspect every "
-                "flow verification_subjects entry, including its execution receipt, and list those exact "
-                "artifacts in reviewed_artifacts. Independently assess requested "
-                "semantics and coverage as well as those deterministic fidelity checks. "
+                "Independently assess requested semantics and coverage as well as those "
+                "deterministic fidelity checks. "
                 "A failed candidate is a finding to report early so the lead can remediate."
             ),
             deliverables=[
@@ -189,10 +241,14 @@ def ensure_evaluator(assignment):
 
 
 def recorded_costs(assignment, *, include_reviews=True):
-    actions = ResearchAction.objects.filter(agent__assignment=assignment)
+    # An assignment's flow runs spend on its behalf: their charges are its charges.
+    scope = research_evidence.owners(assignment)
+    actions = ResearchAction.objects.filter(agent__assignment_id__in=scope)
     if not include_reviews:
         actions = actions.exclude(tool="review_model")
-    jobs = FinetuningJob.objects.filter(trial__campaign__research_assignment=assignment).distinct()
+    jobs = FinetuningJob.objects.filter(
+        trial__campaign__research_assignment_id__in=scope
+    ).distinct()
     action_ledger = actions.aggregate(total=Sum("cost_usd"), through=Max("completed_at"))
     training_ledger = jobs.filter(cost_usd__isnull=False).aggregate(
         total=Sum("cost_usd"), through=Max("updated_at")
@@ -250,10 +306,107 @@ def allowance(assignment, agent=None):
     }
 
 
+def require_recorded_effect(agent, effect, key, tool, arguments):
+    if isinstance(effect, ExperimentExecution):
+        from overbae.services import experiment_dispatch  # Dispatch journals terminal receipts.
+
+        current = (
+            ExperimentExecution.objects.select_for_update(of=("self",))
+            .select_related("assignment", "revision")
+            .get(pk=effect.pk)
+        )
+        run = current.assignment
+        parent = execution_mandates.parent_assignment(run)
+        controller_id = run.specification.get("task", {}).get("controller_action")
+        controller = ResearchAction.objects.filter(
+            pk=controller_id, agent=agent, tool="experiment"
+        ).first()
+        record = experiment_dispatch.receipt_record(run)
+        valid = (
+            agent.parent_id is None
+            and parent is not None
+            and parent.pk == agent.assignment_id
+            and controller is not None
+            and run.state in TERMINAL
+            and tool == "flow_receipt"
+            and key == f"flow-receipt:{run.pk}:{context_graph.fingerprint(record)}"
+            and arguments == record
+            and ResearchAction.objects.filter(
+                agent=agent,
+                request_key=f"flow-allocation:{controller_id}",
+                tool="flow_allocation",
+                state="running",
+                result__run=str(run.pk),
+                arguments=controller.arguments,
+            ).exists()
+        )
+        if not valid:
+            raise InputValidationError("This journal action does not match a terminal owned flow")
+        # Terminal evidence and cost bookkeeping must survive loss of execution authority.
+        return True
+    if isinstance(effect, ComponentExecution):
+        current = (
+            ComponentExecution.objects.select_for_update(of=("self",))
+            .select_related("action", "component")
+            .get(pk=effect.pk)
+        )
+        port = arguments.get("port")
+        valid = (
+            current.state == "running"
+            and current.expires_at > timezone.now()
+            and current.action.agent_id == agent.pk
+            and current.action.state in {"pending", "running", "completed"}
+            and tool == "artifact"
+            and isinstance(port, str)
+            and port in current.component.definition["outputs"]
+            and key == f"component-output:{current.action_id}:{port}"
+            and arguments == {"component": str(current.component_id), "port": port}
+        )
+        family = "prepare"
+    elif isinstance(effect, PredictionAttempt):
+        current = (
+            PredictionAttempt.objects.select_for_update(of=("self",))
+            .select_related("row__prediction_set__candidate")
+            .get(pk=effect.pk)
+        )
+        predictions = current.row.prediction_set
+        definition = predictions.candidate.definition
+        step = arguments.get("step")
+        valid = (
+            current.state == "running"
+            and current.expires_at > timezone.now()
+            and current.row.state == "running"
+            and predictions.state == "running"
+            and predictions.assignment_id == agent.assignment_id
+            and agent.parent_id is None
+            and tool == "prediction_model"
+            and definition["kind"] != "component"
+            and type(step) is int
+            and 0 <= step < definition["max_steps"]
+            and key == f"prediction:{current.pk}:{step}"
+            and set(arguments) == {"attempt", "step", "model", "request_fingerprint", "max_tokens"}
+            and arguments["attempt"] == str(current.pk)
+            and arguments["model"] == definition["model"]
+            and arguments["max_tokens"] == definition["max_tokens"]
+        )
+        family = "evaluate"
+    else:
+        valid = False
+    if not valid:
+        raise InputValidationError("This journal action does not belong to retained execution")
+    execution_mandates.require_continuation(agent.assignment, family)
+    return False
+
+
 @transaction.atomic
-def claim(agent, key, tool, arguments, reservation=0):
+def claim(agent, key, tool, arguments, reservation=0, *, effect=None, authored_by=None):
+    from overbae.services import research_science  # Scientific decisions use this action journal.
+
+    research_science.experiment_for(agent.assignment, lock=True)
     assignment = ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
     agent = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
+    agent.assignment = assignment
+    research_team.require_turn(agent)
     identity = context_graph.fingerprint({"tool": tool, "arguments": arguments})
     existing = ResearchAction.objects.filter(agent=agent, request_key=key).first()
     if existing:
@@ -267,6 +420,9 @@ def claim(agent, key, tool, arguments, reservation=0):
         or agent.state in TERMINAL
         or assignment.deadline <= timezone.now()
     )
+    if effect is not None:
+        settlement = require_recorded_effect(agent, effect, key, tool, arguments)
+        authority_denied = not settlement and not continues_admitted_work(assignment, agent=agent)
     call_limited = (
         tool in {"model", "review_model"}
         and model_calls(assignment) >= assignment.specification["budget"]["max_model_calls"]
@@ -288,12 +444,23 @@ def claim(agent, key, tool, arguments, reservation=0):
         if denied
         else {},
     )
+    if authored_by is not None or tool in TOOLS:
+        research_notes.retain_authorship(action, model=authored_by)
     if denied:
         event(assignment, "admission_denied", {"action": str(action.pk), "tool": tool}, agent)
     return action
 
 
-def complete(action, result, *, state="completed", cost=None, usage=None):
+def complete(
+    action,
+    result,
+    *,
+    state="completed",
+    cost=None,
+    usage=None,
+    trace_inputs=None,
+    trace_outputs=None,
+):
     action.state = state
     action.result = json.loads(context_graph.canonical(result))
     action.completed_at = timezone.now()
@@ -317,14 +484,14 @@ def complete(action, result, *, state="completed", cost=None, usage=None):
         {"action": str(action.pk), "tool": action.tool, "state": state},
         action.agent,
     )
-    research_telemetry.action_completed(action)
+    research_telemetry.action_completed(action, inputs=trace_inputs, outputs=trace_outputs)
     return action
 
 
 @transaction.atomic
-def delegate(parent, request):
-    assignment = ResearchAssignment.objects.select_for_update().get(pk=parent.assignment_id)
-    parent = ResearchAgent.objects.select_for_update().get(pk=parent.pk)
+def delegate(parent, request, *, writer=None):
+    parent = research_team.current_turn(parent)
+    assignment = parent.assignment
     if (
         parent.parent_id
         or parent.state in TERMINAL
@@ -332,6 +499,12 @@ def delegate(parent, request):
         or not authorized(assignment)
     ):
         raise InputValidationError("Only the active research lead delegates specialist work")
+    if writer is not None and (
+        writer.agent_id != parent.pk
+        or writer.tool != "delegate"
+        or Delegate.model_validate(writer.arguments) != request
+    ):
+        raise InputValidationError("The delegation must retain its authoring action")
     identity = context_graph.fingerprint(request.model_dump(mode="json"))
     key = f"{parent.pk}:{request.request_key}"
     previous = assignment.agents.filter(request_key=key).first()
@@ -379,6 +552,8 @@ def delegate(parent, request):
             "task": request.task,
             "role": child.role,
             "work_order": child.work_order,
+            "writer": str(writer.pk) if writer else None,
+            "source_cells": sorted(research_notes.observed_sources(writer)) if writer else [],
         },
         child,
     )
@@ -432,8 +607,7 @@ def artifact_stream(artifact):
         yield snapshot
 
 
-@transaction.atomic
-def retain(action, request, data):
+def retain(action, request, data, *, source_cells=()):
     existing = ResearchArtifact.objects.filter(action=action).first()
     if existing:
         return existing
@@ -447,19 +621,40 @@ def retain(action, request, data):
         size=len(data),
         metadata={
             **request.metadata,
+            **(
+                {
+                    "phase": "final",
+                    "access": "final_data"
+                    if request.metadata.get("access") == "final_data"
+                    else "final_results",
+                }
+                if research_evidence.can_read_final(action.agent.assignment)
+                else {}
+            ),
             "verification": "retained_bytes",
             "source_path": request.path,
+            "source_cells": sorted(set(source_cells)),
         },
     )
     record.file.save(f"{record.pk}.bin", ContentFile(data), save=False)
-    record.save()
+    with transaction.atomic():
+        research_team.current_turn(action.agent)
+        existing = ResearchArtifact.objects.filter(action=action).first()
+        if existing:
+            return existing
+        record.save()
     return record
 
 
 def describe(assignment, *, after=0):
     # Serving imports the assignment authority and budget service.
     from overbae.services import research_serving
+    from overbae.services.research_tools import (
+        source_boundary,
+    )  # Native admission imports research.
 
+    boundary = source_boundary(assignment)
+    message_records = {}
     events = list(assignment.events.filter(pk__gt=after).order_by("pk")[:100])
     return {
         "id": str(assignment.pk),
@@ -481,7 +676,7 @@ def describe(assignment, *, after=0):
         "agents": [
             {
                 **research_team.record(a),
-                "notes": a.notes,
+                "notes": research_notes.record(a, boundary=boundary)["text"],
                 "result": a.result,
             }
             for a in assignment.agents.order_by("created_at")
@@ -492,7 +687,18 @@ def describe(assignment, *, after=0):
                 "id": e.pk,
                 "kind": e.kind,
                 "agent": str(e.agent_id) if e.agent_id else None,
-                "payload": e.payload,
+                "payload": {
+                    key: value
+                    for key, value in research_notes.project_message(
+                        assignment,
+                        {"event": e.pk, **e.payload},
+                        boundary=boundary,
+                        cache=message_records,
+                    ).items()
+                    if key != "event"
+                }
+                if e.kind == "agent_message"
+                else e.payload,
                 "at": e.created_at.isoformat(),
             }
             for e in events
@@ -508,15 +714,16 @@ def observation_identity(assignment):
 @transaction.atomic
 def stop(assignment):
     # Serving imports the assignment authority and budget service.
-    from overbae.services import research_serving
+    from overbae.services import research_qualification, research_serving
 
     assignment = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
+    if assignment.state == "stopping":
+        # Already asked: a run that waits on this one asks again at every pass.
+        return assignment
     if (
         assignment.state not in TERMINAL
-        or (assignment.state == "blocked" and assignment.result.get("reason") in PROVIDER_BLOCKS)
-        or ResearchAction.objects.filter(
-            agent__assignment=assignment, tool="qualification", state__in=["pending", "running"]
-        ).exists()
+        or continues_admitted_work(assignment)
+        or research_qualification.pending_actions([assignment.pk]).exists()
         or assignment.campaigns.filter(
             state__in=["running", "selected", "evaluating", "stopping"]
         ).exists()
@@ -524,12 +731,24 @@ def stop(assignment):
     ):
         assignment.state = "stopping"
         assignment.save(update_fields=["state"])
+        assignment.agents.update(lease=None, lease_expires_at=None)
         event(assignment, "stop_requested", {})
+        # Settled now, not at the next periodic pass.
+        from overbae.tasks.research import settle_stop  # lazy: tasks import the agents
+
+        identifier = str(assignment.pk)
+        transaction.on_commit(lambda: settle_stop.delay(identifier), robust=True)
     return assignment
 
 
 @transaction.atomic
 def resume(assignment, *, request_key, instructions, max_model_calls=None, renewal_budget=None):
+    from overbae.services import research_science  # Scientific admission imports Research.
+
+    assignment = ResearchAssignment.objects.select_related("experiment_revision").get(
+        pk=assignment.pk
+    )
+    experiment = research_science.experiment_for(assignment, lock=True)
     assignment = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
     amendment = {"instructions": instructions, "max_model_calls": max_model_calls}
     renewal = ResearchBudget.model_validate(renewal_budget) if renewal_budget is not None else None
@@ -545,6 +764,21 @@ def resume(assignment, *, request_key, instructions, max_model_calls=None, renew
         if prior.payload["fingerprint"] != identity:
             raise InputValidationError("This continuation request key has different arguments")
         return assignment
+    if (
+        experiment is not None
+        and research_requests.flow_bound(assignment)
+        and ResearchAssignment.objects.filter(
+            experiment_revision__experiment=experiment, execution__isnull=True
+        )
+        .exclude(pk=assignment.pk)
+        .exclude(state__in=TERMINAL)
+        .exists()
+    ):
+        raise InputValidationError("This experiment already has an active run")
+    if assignment.execution_mandate.get("constraints", {}).get("historical_no_resume"):
+        raise InputValidationError(
+            "Historical assignments are retained for reporting; start a new execution window"
+        )
     if assignment.state not in {
         "completed",
         "blocked",
@@ -601,20 +835,29 @@ def resume(assignment, *, request_key, instructions, max_model_calls=None, renew
             "deadline": assignment.deadline.isoformat(),
         },
     )
+    from overbae.services import research_qualification  # Qualification retains terminal owners.
+
+    if research_qualification.pending_actions([assignment.pk]).exists():
+        raise InputValidationError(
+            "Settle independent qualification before resuming the investigation"
+        )
     owner = assignment.agents.select_for_update().get(parent__isnull=True)
     if owner.actions.filter(state="running", tool__in=TOOLS).exists():
         raise InputValidationError("Settle in-flight actions before resuming the investigation")
     research_team.discard_pending_tools(owner)
-    owner.notes += "\nContinuation request: " + instructions
+    research_notes.write(owner, "\nContinuation request: " + instructions, append=True)
     owner.state = "ready"
     owner.completed_at = None
-    owner.save(update_fields=["notes", "state", "completed_at"])
+    owner.lease = None
+    owner.lease_expires_at = None
+    owner.save(update_fields=["state", "completed_at", "lease", "lease_expires_at"])
     assignment.state = "running"
     assignment.completed_at = None
     assignment.result = {
         key: value
         for key, value in assignment.result.items()
-        if key in {"selection_locked", "selected_trials", "qualification_artifact"}
+        if key
+        in {"selection_locked", "scientific_lock", "selected_trials", "qualification_artifact"}
     }
     assignment.save(update_fields=["state", "completed_at", "result", "specification", "deadline"])
     return assignment

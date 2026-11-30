@@ -3,22 +3,27 @@ import { type ReactNode, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
+import { z } from "zod";
 
 import api from "@/client";
 import { CONNECTORS, ConnectorDialog, type ConnectorMeta } from "@/components/connectors";
 import { ConnectorSetupWizard } from "@/components/connectors/setup-wizard";
+import { SlackCard } from "@/components/connectors/slack-card";
 import { CreateProjectDialog } from "@/components/create-project";
+import { FeedbackDialog } from "@/components/feedback-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DateTime } from "@/components/ui/datetime";
+import { Dialog, DialogBody, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FloatingNudge } from "@/components/ui/floating-nudge";
 import { Icon } from "@/components/ui/icons";
 import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { Progress } from "@/components/ui/progress";
+import { SearchInput } from "@/components/ui/search-input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SortableHeader } from "@/components/ui/sortable-header";
 import { LoadingState } from "@/components/ui/spinner";
@@ -30,6 +35,7 @@ import { notify } from "@/lib/notify";
 import { backoffPolling } from "@/lib/poll";
 import { projectIdSearchSchema } from "@/lib/schemas";
 import { PROSE } from "@/lib/typography";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import type { ConnectorCredential, ConnectorSyncRun } from "@/openapi";
 
 type SyncStartedInfo = {
@@ -47,7 +53,10 @@ const FAST_POLL_AFTER_SYNC_MS = 45_000;
 
 export const Route = createFileRoute("/_auth/observability_/integrations")({
   component: IntegrationsPage,
-  validateSearch: projectIdSearchSchema,
+  search: { middlewares: [retainWorkspaceTab("/observability")] },
+  validateSearch: projectIdSearchSchema.extend({
+    slack: z.enum(["connected", "error"]).optional(),
+  }),
 });
 
 interface CredentialItemProps {
@@ -253,10 +262,7 @@ function CredentialItem({
       ? Object.keys(credential.capabilityMapping.assignments as object).length
       : 0;
   const runs: ConnectorSyncRun[] = runsQuery.data?.results ?? [];
-  const openConfig = () => {
-    if (meta.available) setWizardOpen(true);
-    else setEditOpen(true);
-  };
+  const openConfig = () => setEditOpen(true);
 
   return (
     <>
@@ -297,6 +303,9 @@ function CredentialItem({
                 Sync now
               </Button>
             )}
+            <Button onClick={() => setWizardOpen(true)} size="sm" variant="secondary">
+              Sync settings
+            </Button>
             <Button onClick={openConfig} size="sm" variant="secondary">
               <Icon.edit />
               Edit
@@ -418,29 +427,28 @@ function CredentialItem({
         )}
       </div>
 
-      {meta.available ? (
-        <ConnectorSetupWizard
-          existing={credential}
-          meta={meta}
-          onClose={() => setWizardOpen(false)}
-          onCompleted={({ credentialId, targetProjectId }) => {
-            onSyncKicked?.();
-            onSyncStarted?.({
-              at: Date.now(),
-              connectorType: meta.type,
-              credentialId,
-              targetProjectId,
-            });
-          }}
-          open={wizardOpen}
-          projectId={projectId}
-        />
-      ) : (
+      <ConnectorSetupWizard
+        existing={credential}
+        meta={meta}
+        onClose={() => setWizardOpen(false)}
+        onCompleted={({ credentialId, targetProjectId }) => {
+          onSyncKicked?.();
+          onSyncStarted?.({
+            at: Date.now(),
+            connectorType: meta.type,
+            credentialId,
+            targetProjectId,
+          });
+        }}
+        open={wizardOpen}
+        projectId={projectId}
+      />
+      {editOpen && (
         <ConnectorDialog
           existing={credential}
           meta={meta}
           onClose={() => setEditOpen(false)}
-          open={editOpen}
+          open
           projectId={projectId}
         />
       )}
@@ -467,93 +475,76 @@ function ConnectorSection({
   onSyncKicked,
 }: ConnectorSectionProps) {
   const [addOpen, setAddOpen] = useState(false);
-
+  const [manageOpen, setManageOpen] = useState(false);
   return (
     <>
-      <div className="py-5">
-        <div className="flex items-start gap-4">
+      <Card className="flex min-w-0 flex-col gap-2 bg-wash-subtle p-3 transition-colors duration-200 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2">
+        <div className="flex min-w-0 items-center gap-2">
           {meta.logoUrl && (
-            <img
-              alt={meta.label}
-              className="mt-0.5 size-9 shrink-0 rounded-md"
-              src={meta.logoUrl}
-            />
+            <img alt="" className="size-8 shrink-0 object-contain" src={meta.logoUrl} />
           )}
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex items-center gap-2.5">
-              <span className="text-sm font-semibold text-foreground">{meta.label}</span>
-              {credentials.length > 0 && (
-                <Badge className="gap-1 px-1.5 py-0 text-xs" variant="outline">
-                  <span className="size-1.5 rounded-xs bg-success" />
-                  {credentials.length === 1 ? "1 connection" : `${credentials.length} connections`}
-                </Badge>
-              )}
-              {!meta.available && (
-                <Badge className="px-1.5 py-0 text-xs" variant="secondary">
-                  Coming soon
-                </Badge>
-              )}
-            </div>
-            <p className={`${PROSE} text-sm leading-relaxed text-muted-foreground`}>
-              {meta.description}
-            </p>
-          </div>
-
-          {meta.available && (
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{meta.label}</span>
+          {credentials.length ? (
             <Button
-              className="shrink-0"
+              aria-label={`Manage ${meta.label}`}
+              className="text-success"
+              onClick={() => setManageOpen(true)}
+              size="xs"
+              variant="secondary"
+            >
+              <Icon.success />
+              Connected
+            </Button>
+          ) : meta.available ? (
+            <Button
+              aria-label={`Connect ${meta.label}`}
+              className="transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none"
               onClick={() => (projectId ? setAddOpen(true) : onRequireProject())}
-              size="sm"
+              size="xs"
               variant="secondary"
             >
               <Icon.add />
-              New connection
+              Connect
             </Button>
+          ) : (
+            <Badge size="chip" variant="neutral">
+              Coming soon
+            </Badge>
           )}
         </div>
-
-        {credentials.length > 0 && (
-          <div className="mt-3 flex flex-col gap-2">
-            {credentials.map((cred) => (
+        <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">{meta.description}</p>
+      </Card>
+      {addOpen && projectId && (
+        <ConnectorDialog meta={meta} onClose={() => setAddOpen(false)} open projectId={projectId} />
+      )}
+      <Dialog onOpenChange={setManageOpen} open={manageOpen}>
+        <DialogContent size="lg">
+          <DialogTitle>{meta.label} connections</DialogTitle>
+          <DialogBody className="space-y-3">
+            {credentials.map((credential) => (
               <CredentialItem
-                credential={cred}
-                key={cred.id}
+                credential={credential}
+                key={credential.id}
                 meta={meta}
                 onSyncKicked={onSyncKicked}
                 onSyncStarted={onSyncStarted}
                 projectId={projectId}
               />
             ))}
-          </div>
-        )}
-      </div>
-
-      {/* Available connectors use the setup wizard; others fall back to the credentials dialog. */}
-      {projectId &&
-        (meta.available ? (
-          <ConnectorSetupWizard
-            meta={meta}
-            onClose={() => setAddOpen(false)}
-            onCompleted={({ credentialId, targetProjectId }) => {
-              onSyncKicked?.();
-              onSyncStarted?.({
-                at: Date.now(),
-                connectorType: meta.type,
-                credentialId,
-                targetProjectId,
-              });
-            }}
-            open={addOpen}
-            projectId={projectId}
-          />
-        ) : (
-          <ConnectorDialog
-            meta={meta}
-            onClose={() => setAddOpen(false)}
-            open={addOpen}
-            projectId={projectId}
-          />
-        ))}
+            <Button
+              onClick={() => {
+                setManageOpen(false);
+                setAddOpen(true);
+              }}
+              size="sm"
+              variant="secondary"
+            >
+              <Icon.add />
+              New connection
+            </Button>
+          </DialogBody>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
@@ -565,6 +556,9 @@ function IntegrationsPage() {
   const authSearch = useSearch({ from: "/_auth" });
   const navigate = Route.useNavigate();
   const projectId = routeSearch.projectId ?? authSearch.projectId ?? "";
+  const [query, setQuery] = useState("");
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [connectedOnly, setConnectedOnly] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [postSync, setPostSync] = useState<SyncStartedInfo | null>(null);
   const [fastPollUntil, setFastPollUntil] = useState(0);
@@ -614,6 +608,12 @@ function IntegrationsPage() {
     return acc;
   }, {});
 
+  const shownConnectors = CONNECTORS.filter(
+    (meta) =>
+      (!connectedOnly || credentialsByType[meta.type]?.length) &&
+      `${meta.label} ${meta.description}`.toLowerCase().includes(query.trim().toLowerCase())
+  );
+
   return (
     <PageShell
       header={
@@ -647,22 +647,90 @@ function IntegrationsPage() {
         </div>
       )}
 
-      <div className="flex flex-col gap-4">
-        {CONNECTORS.map((meta) => (
-          <Card className="bg-transparent px-4" key={meta.type}>
-            <ConnectorSection
-              credentials={credentialsByType[meta.type] ?? []}
-              meta={meta}
-              onRequireProject={() => setCreateProjectOpen(true)}
-              onSyncKicked={bumpFastPoll}
-              onSyncStarted={setPostSync}
-              projectId={projectId}
-            />
-          </Card>
+      <div className="flex items-center gap-2 overflow-x-auto">
+        <SearchInput
+          className="w-64 shrink-0"
+          label="Search integrations"
+          onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery("")}
+          placeholder="Search integrations"
+          value={query}
+        />
+        <Button
+          aria-pressed={!connectedOnly}
+          onClick={() => setConnectedOnly(false)}
+          size="sm"
+          variant={connectedOnly ? "ghost" : "secondary"}
+        >
+          All
+        </Button>
+        <Button
+          aria-pressed={connectedOnly}
+          onClick={() => setConnectedOnly(true)}
+          size="sm"
+          variant={connectedOnly ? "secondary" : "ghost"}
+        >
+          Connected
+        </Button>
+      </div>
+      {credentialsQuery.isError && (
+        <p className="text-sm text-destructive" role="alert">
+          Could not load connections.
+        </p>
+      )}
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+        <SlackCard
+          connectedOnly={connectedOnly}
+          onRequireProject={() => setCreateProjectOpen(true)}
+          projectId={projectId}
+          query={query}
+        />
+        {shownConnectors.map((meta) => (
+          <ConnectorSection
+            credentials={credentialsByType[meta.type] ?? []}
+            key={meta.type}
+            meta={meta}
+            onRequireProject={() => setCreateProjectOpen(true)}
+            onSyncKicked={bumpFastPoll}
+            onSyncStarted={setPostSync}
+            projectId={projectId}
+          />
         ))}
+        {!connectedOnly && (
+          <Card className="flex min-w-0 flex-col gap-2 bg-wash-subtle p-3 transition-colors duration-200 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-card text-muted-foreground">
+                <Icon.integrations className="size-4" />
+              </span>
+              <span className="min-w-0 flex-1 text-sm font-medium">Request a connector</span>
+              <Button
+                aria-label="Request a connector"
+                className="transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none"
+                onClick={() => setFeedbackOpen(true)}
+                size="xs"
+                variant="secondary"
+              >
+                <Icon.add />
+                Request
+              </Button>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              Missing an integration? Tell us which connector you need.
+            </p>
+          </Card>
+        )}
       </div>
 
+      {shownConnectors.length === 0 &&
+        query.trim() &&
+        !"slack notifications channel messages".includes(query.trim().toLowerCase()) && (
+          <p className="text-sm text-muted-foreground">
+            {query.trim() ? "No matching integrations." : "No connected integrations."}
+          </p>
+        )}
+
       <CreateProjectDialog onOpenChange={setCreateProjectOpen} open={createProjectOpen} />
+      <FeedbackDialog onOpenChange={setFeedbackOpen} open={feedbackOpen} />
 
       {postSync && !syncNudgeDismissed ? (
         <FloatingNudge

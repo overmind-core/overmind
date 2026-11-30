@@ -72,7 +72,7 @@ def execute_jsonl(
             "stage_seconds": dict(timings),
             "seconds": round(now - started, 4),
         }
-        if not progress():
+        if not progress() and next_stage != "script_execution":
             raise RuntimeUnavailableError(
                 "Publication was cancelled; the sandbox request is closing."
             )
@@ -106,8 +106,10 @@ def execute_jsonl(
         output = root / f"output.{io}"
         receipt["submission_started_at"] = timezone.now().isoformat()
         if not progress():
+            receipt["submission_rejected"] = True
+            progress()
             raise RuntimeUnavailableError("Publication was cancelled before sandbox submission.")
-        result = _submit(header, (payload, incoming), output, phase, receipt)
+        result = _submit(header, (payload, incoming), output, phase, receipt, progress)
         receipt["exit_code"] = result.get("exit_code")
         receipt["runtime"].update(result.get("runtime") or {})
         receipt["runtime"]["execution_seconds"] = result.get("seconds")
@@ -124,7 +126,7 @@ def execute_jsonl(
         phase("completed")
 
 
-def _submit(header, parts, output, phase, receipt) -> dict:
+def _submit(header, parts, output, phase, receipt, progress) -> dict:
     """The sandbox's final reply, with the output written to ``output``. A busy sandbox
     has read nothing yet, so the request is sent again until it has room."""
 
@@ -138,6 +140,11 @@ def _submit(header, parts, output, phase, receipt) -> dict:
     waited_until = time.monotonic() + BUSY_LIMIT_SECONDS
     while True:
         reader = HeaderReader()
+        receipt["submission_rejected"] = False
+        if not progress():
+            receipt["submission_rejected"] = True
+            progress()
+            raise RuntimeUnavailableError("Publication was cancelled before sandbox submission.")
         try:
             with (
                 httpx.stream(
@@ -150,6 +157,9 @@ def _submit(header, parts, output, phase, receipt) -> dict:
                 ) as response,
                 output.open("wb") as stream,
             ):
+                if response.status_code != 200:
+                    receipt["submission_rejected"] = True
+                    progress()
                 if response.status_code == 503:
                     if time.monotonic() > waited_until:
                         raise RuntimeUnavailableError(

@@ -23,6 +23,7 @@ export type DeployedModelsQueryParams = {
   /** DRF `?search=` over model id, base model id and training-job name. */
   search?: string;
   status?: DeployedModelsListStatusEnum;
+  retainPreviousPage?: boolean;
 };
 
 /** Returns the DRF page as-is — scoping is the request's job, so `count` and
@@ -36,9 +37,12 @@ export const useDeployedModelsQuery = ({
   pageSize,
   search,
   status,
+  retainPreviousPage = false,
 }: DeployedModelsQueryParams = {}) =>
   useQuery({
     enabled: !!projectId,
+    placeholderData: (previous, query) =>
+      retainPreviousPage && query?.queryKey[3] === projectId ? previous : undefined,
     queryFn: () =>
       apiClient.deployedModels.deployedModelsList({
         capability: capability || undefined,

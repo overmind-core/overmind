@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
+from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
     Dataset,
@@ -21,8 +22,12 @@ from overbae.models import (
     DatasetPipelineRun,
     DatasetPipelineRunner,
     Project,
+    ProjectMembership,
+    ResearchAction,
+    ResearchAssignment,
+    WorkshopTask,
 )
-from overbae.services import activity, operational_progress, research_wakes
+from overbae.services import activity, context_graph, operational_progress, research_wakes
 from overbae.services.datasets import (
     events,
     lifecycle,
@@ -36,6 +41,8 @@ from overbae.services.datasets import (
     preparation,
     rows,
     store,
+    transform_checks,
+    transform_compiler,
 )
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.pipeline_execution import Parents
@@ -45,6 +52,10 @@ logger = logging.getLogger(__name__)
 ROW_REPORT_SECONDS = 2.0
 SCRATCH_BYTES = 8 * 1024**3
 SCRATCH_FREE_BYTES = 512 * 1024**2
+
+
+class PublicationCancelledError(Exception):
+    pass
 
 
 def digest(value):
@@ -213,6 +224,7 @@ def submit(
     binding=None,
     binding_checkpoint="",
     execution=None,
+    context=None,
 ):
     if (
         mode not in {"publish", "preview"}
@@ -237,6 +249,7 @@ def submit(
         "parameters": parameters,
         "binding_checkpoint": binding_checkpoint,
         **({"execution": execution} if execution else {}),
+        **({"context": context} if context else {}),
     }
     if not pipeline and not provenance.strip():
         raise DatasetError("Describe how the external output was produced.", code="provenance")
@@ -311,7 +324,7 @@ def submit(
             )
         if locked.state not in (Dataset.State.IDLE, Dataset.State.ERROR):
             raise DatasetError("The dataset has an operation in progress.", code="busy")
-        if recipe:
+        if recipe and mode == "publish":
             Dataset.objects.filter(pk=locked.pk).update(preparation_pipeline=recipe)
         run = DatasetPipelineRun.objects.create(
             dataset=locked,
@@ -359,13 +372,74 @@ def _enqueue(run, task):
         fail(run.pk, "The work could not be queued. Submit a new request key to retry.")
 
 
+def authorize_execution(run):
+    # Workshop and Research both submit through the dataset service.
+    from overbae.services import execution_mandates
+    from overbae.services.workshop_agent import lifecycle as workshop_lifecycle
+
+    project_id = run.dataset.project_id
+    if (
+        run.created_by_id
+        and not ProjectMembership.objects.filter(
+            project_id=project_id,
+            project__is_active=True,
+            user_id=run.created_by_id,
+            user__is_active=True,
+        ).exists()
+    ):
+        raise DatasetError("Pipeline execution authority was revoked.", code="permission_denied")
+    owners = set()
+    action = None
+    if owner := (run.specification.get("context") or {}).get("assignment"):
+        owners.add(owner)
+    if run.request_key.startswith("research:"):
+        action = (
+            ResearchAction.objects.filter(
+                pk=run.request_key.split(":", 1)[1], agent__assignment__project_id=project_id
+            )
+            .select_related("agent")
+            .first()
+        )
+        if action is None:
+            raise DatasetError("Pipeline execution owner is unavailable.", code="permission_denied")
+        owners.add(action.agent.assignment_id)
+    if run.request_key.startswith("workshop:"):
+        task = WorkshopTask.objects.filter(
+            pk=run.request_key.split(":")[1], project_id=project_id
+        ).first()
+        if task is None:
+            raise DatasetError("Pipeline Workshop owner is unavailable.", code="permission_denied")
+        workshop_lifecycle.mutation(task, continuation=True)
+        workshop_lifecycle.source(task, run.source, continuation=True)
+    for identifier in owners:
+        owner = ResearchAssignment.objects.filter(pk=identifier, project_id=project_id).first()
+        if owner is None:
+            raise DatasetError("Pipeline execution owner is unavailable.", code="permission_denied")
+        mandate = (
+            execution_mandates.require_action_continuation(action, "prepare")
+            if action is not None and action.agent.assignment_id == owner.pk
+            else execution_mandates.require_continuation(owner, "prepare")
+        )
+        execution_mandates.require_cell(mandate, run.source, assignment=owner)
+    transform_compiler.require_execution(
+        run, research_owned=bool(owners) or run.request_key.startswith("workshop:")
+    )
+
+
 def execute(run_id, *, script_executor=None):
     candidate = (
-        DatasetPipelineRun.objects.select_related("pipeline__package", "dataset__project")
+        DatasetPipelineRun.objects.select_related(
+            "pipeline__package", "dataset__project", "source__dataset__project"
+        )
         .filter(pk=run_id)
         .first()
     )
     if candidate is None or candidate.state != "queued":
+        return
+    try:
+        authorize_execution(candidate)
+    except (DatasetError, InputValidationError) as exc:
+        fail(candidate.pk, str(exc))
         return
     if candidate.pipeline_id:
         try:
@@ -461,6 +535,16 @@ def execute(run_id, *, script_executor=None):
             updated_at=timezone.now(),
             lease_until=timezone.now() + timedelta(seconds=seconds),
         )
+        if not changed:
+            with transaction.atomic():
+                current = (
+                    DatasetPipelineRun.objects.select_for_update()
+                    .filter(pk=run.pk, attempt=run.attempt)
+                    .first()
+                )
+                if current is not None:
+                    current.result = {**current.result, "steps": receipts}
+                    current.save(update_fields=["result", "updated_at"])
         if changed:
             operational_progress.record(
                 run.dataset.project_id,
@@ -487,6 +571,12 @@ def execute(run_id, *, script_executor=None):
                     "attempt": str(run.attempt),
                 },
             )
+        if changed:
+            try:
+                authorize_execution(run)
+            except (DatasetError, InputValidationError):
+                cancel_run(run.dataset.project, run.pk, attempt=run.attempt)
+                return False
         return changed
 
     reported_at = 0.0
@@ -730,6 +820,13 @@ def execute(run_id, *, script_executor=None):
                 raise ValueError(
                     f"Step {node['id']} row checks failed: {json.dumps(check_results['failed'])}."
                 )
+            compiled = transform_checks.plan(package_files) if package_files else None
+            if compiled:
+                receipt["preparation"] = transform_checks.verify(compiled, input_path, output)
+                if receipt["preparation"]["failed"]:
+                    raise ValueError(
+                        " ".join(item["detail"] for item in receipt["preparation"]["failed"])
+                    )
             if not progress(f"step_{index + 1}_measuring"):
                 return
             measured = measure.describe_frame(
@@ -775,6 +872,10 @@ def execute(run_id, *, script_executor=None):
             if not progress("publishing"):
                 return
             with transaction.atomic():
+                # The rows written here reference the project, checked when this commits. A
+                # work-starting operation holds the project's row and then reads datasets, so
+                # that row is taken first here too: in the other order the two deadlock.
+                context_graph.hold_project(run.dataset.project)
                 binding = None
                 if run.binding_id:
                     binding = DatasetPipelineBinding.objects.select_for_update().get(
@@ -786,6 +887,7 @@ def execute(run_id, *, script_executor=None):
                         "The dataset settings changed during publication. Run the pinned recipe again."
                     )
                 current = DatasetPipelineRun.objects.select_for_update().get(pk=run_id)
+                authorize_execution(current)
                 if current.state != "running" or current.attempt != run.attempt:
                     return
                 position = (dataset.cells.aggregate(n=Max("position"))["n"] or 0) + 1
@@ -798,6 +900,7 @@ def execute(run_id, *, script_executor=None):
                         parent["cell"] = input_cells[parent["step"]]
                     cell = Cell.objects.create(
                         id=output.stem,
+                        published_at=timezone.now(),
                         dataset=dataset,
                         position=position + index,
                         title=receipt["name"],
@@ -829,7 +932,8 @@ def execute(run_id, *, script_executor=None):
                     cell.refresh_from_db()
                     receipt["output_cell"] = str(cell.pk)
                     input_cells[receipt["step_id"]] = str(cell.pk)
-                progress("completed")
+                if not progress("completed"):
+                    raise PublicationCancelledError
                 DatasetPipelineRun.objects.filter(pk=run.pk).update(
                     state="completed",
                     output=cell,
@@ -866,6 +970,9 @@ def execute(run_id, *, script_executor=None):
                     lambda: events.publish(dataset.pk, {"type": "dataset_changed"})
                 )
             placed.clear()
+    except PublicationCancelledError:
+        # The failed publication rolls back its cells and its in-transaction cancellation.
+        cancel_run(run.dataset.project, run.pk, attempt=run.attempt)
     except (ValueError, rows.RowStoreError, DatasetError) as exc:
         fail(run_id, str(exc)[:1000])
     except Exception:
@@ -890,10 +997,9 @@ CONSUMER_INTENTS = {
 
 
 def declared_intent(dataset, consumer) -> dict:
-    """The intent a published consumer states, for a dataset no person has given one."""
+    """The intent a published consumer states, for a dataset no person has given one. A
+    version pinned as a source has had no consumer, so it does not hold the dataset pending."""
     if consumer not in CONSUMER_INTENTS or dataset.intent != Dataset.Intent.PENDING:
-        return {}
-    if dataset.frozen_before >= 0:
         return {}
     intent, train_format = CONSUMER_INTENTS[consumer]
     return {"intent": intent, "train_format": train_format}
@@ -935,7 +1041,7 @@ def cancel(dataset):
     return changed
 
 
-def cancel_run(project, run_id):
+def cancel_run(project, run_id, *, attempt=None):
     run = (
         DatasetPipelineRun.objects.select_related("dataset")
         .filter(dataset__project=project, pk=run_id)
@@ -945,9 +1051,10 @@ def cancel_run(project, run_id):
         raise DatasetError("Run not found in this project.", code="run_not_found")
     with transaction.atomic():
         Dataset.objects.select_for_update().get(pk=run.dataset_id)
-        changed = DatasetPipelineRun.objects.filter(
-            pk=run.pk, state__in=["queued", "running"]
-        ).update(state="cancelled", lease_until=None, updated_at=timezone.now())
+        eligible = DatasetPipelineRun.objects.filter(pk=run.pk, state__in=["queued", "running"])
+        if attempt is not None:
+            eligible = eligible.filter(attempt=attempt)
+        changed = eligible.update(state="cancelled", lease_until=None, updated_at=timezone.now())
         if changed:
             Dataset.objects.filter(pk=run.dataset_id).update(
                 state=Dataset.State.IDLE, updated_at=timezone.now()
@@ -1067,8 +1174,15 @@ def pipeline_record(pipeline):
     }
 
 
+def record_error(run):
+    if run.error and transform_compiler.source_access(run.source):
+        return "Preparation did not complete. Details of held-out source rows are unavailable."
+    return run.error
+
+
 def run_record(run):
     terminal = run.state in {"completed", "failed", "cancelled"}
+    access = transform_compiler.source_access(run.source)
     return {
         "id": str(run.pk),
         "pipeline": str(run.pipeline_id) if run.pipeline_id else None,
@@ -1088,14 +1202,16 @@ def run_record(run):
         "mode": run.mode,
         "parameters": run.specification.get("parameters", {}),
         "binding": str(run.binding_id) if run.binding_id else None,
-        "operation": operational_progress.latest(
-            run.dataset.project_id, "dataset_pipeline", run.pk
-        ),
+        "operation": None
+        if access
+        else operational_progress.latest(run.dataset.project_id, "dataset_pipeline", run.pk),
         "runner": runner_status() if run.pipeline_id and run.pipeline.package_id else None,
         "output_cell": str(run.output_id) if run.output_id else None,
         "state": run.state,
-        "error": run.error,
-        "result": run.result,
+        "error": record_error(run),
+        "result": {"source_access": access, "stage": run.result.get("stage")}
+        if access
+        else run.result,
         "created_at": run.created_at.isoformat(),
         "updated_at": run.updated_at.isoformat(),
         "completed_at": run.updated_at.isoformat() if terminal else None,

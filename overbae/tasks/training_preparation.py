@@ -2,14 +2,16 @@ from celery import shared_task
 
 from overbae.models import TrainingPreparation
 from overbae.services import operational_progress
-from overbae.services.training_preparation import advance, sync_setup_jobs
+from overbae.services.training_preparation import advance, pending, sync_setup_jobs
 
 
 @shared_task
 def reconcile():
-    for preparation in TrainingPreparation.objects.filter(
-        state__in=["queued", "starting", "running"]
-    ).values_list("id", flat=True)[:100]:
+    for preparation in (
+        pending(TrainingPreparation.objects.all())
+        .order_by("touched_at", "pk")
+        .values_list("id", flat=True)[:100]
+    ):
         inspect_preparation.delay(str(preparation))
 
 

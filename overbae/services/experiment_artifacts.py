@@ -1,7 +1,13 @@
 from pathlib import PurePosixPath
 
 from overbae.core.errors import InputValidationError
-from overbae.services import context_graph, research, research_workspace
+from overbae.services import (
+    context_graph,
+    execution_mandates,
+    research,
+    research_evidence,
+    research_workspace,
+)
 from overbae.services.research_contract import Artifact
 
 
@@ -38,9 +44,17 @@ def validate_exports(node):
 
 
 def collect(action, node):
+    with execution_mandates.continuing_node(action):
+        return collect_outputs(action, node)
+
+
+def collect_outputs(action, node):
     # Output retention and source binding share the native action contract.
     from overbae.services.experiment_execution import retain_outputs
 
+    source_cells = research_evidence.input_sources(
+        action.agent.assignment.project, action.experiment_inputs
+    ) | research_evidence.workspace_sources(action)
     bindings = {}
     for port, specification in validate_exports(node).items():
         request = Artifact.model_validate(
@@ -66,6 +80,7 @@ def collect(action, node):
             research_workspace.read(
                 action.agent, f"{directory(action.request_key)}/{request.path}"
             ),
+            source_cells=source_cells,
         )
         research.complete(receipt, research.artifact_record(artifact), cost=0)
         bindings[port] = str(artifact.pk)

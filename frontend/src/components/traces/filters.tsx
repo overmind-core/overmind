@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import apiClient from "@/client";
 import { ModelOptionLabel, modelOptionName } from "@/components/model-option-label";
 import { Button } from "@/components/ui/button";
+import { Chip } from "@/components/ui/chip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -299,6 +300,67 @@ function newId(): string {
   return `f-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+interface QuickPreset {
+  id: string;
+  label: string;
+  filters: FilterEntry[];
+}
+
+const QUICK_PRESETS: QuickPreset[] = [
+  {
+    // Deliberately not `span_type=llm_call` (an ingest heuristic default): this asks
+    // whether any span reported a model (`?has_model=true`), and stays trace-scoped.
+    filters: [{ field: "model", id: "qp-llm", lookup: "eq", value: ANY_VALUE }],
+    id: "llm-calls",
+    label: "LLM calls",
+  },
+  {
+    filters: [{ field: "status_code", id: "qp-success", lookup: "eq", value: "1" }],
+    id: "success",
+    label: "Success",
+  },
+  {
+    filters: [{ field: "status_code", id: "qp-error", lookup: "eq", value: "2" }],
+    id: "errors",
+    label: "Errors",
+  },
+  {
+    filters: [
+      {
+        field: "min_duration_ms",
+        id: "qp-slow",
+        lookup: "eq",
+        value: "5000",
+      },
+    ],
+    id: "slow",
+    label: "Slow (> 5s)",
+  },
+  {
+    filters: [{ field: "total_cost", id: "qp-cost", lookup: "gte", value: "0.01" }],
+    id: "expensive",
+    label: "Expensive (> $0.01)",
+  },
+  {
+    filters: [
+      {
+        field: "total_tokens",
+        id: "qp-tokens",
+        lookup: "gte",
+        value: "5000",
+      },
+    ],
+    id: "high-tokens",
+    label: "High tokens (≥ 5k)",
+  },
+];
+
+function presetIsActive(existing: FilterEntry[], needed: FilterEntry[]): boolean {
+  return needed.every((n) =>
+    existing.some((e) => e.field === n.field && e.lookup === n.lookup && e.value === n.value)
+  );
+}
+
 export interface TracesFiltersProps {
   filters: FilterEntry[];
   onFiltersChange: (filters: FilterEntry[]) => void;
@@ -350,6 +412,24 @@ export function TracesFilters({
     [onFiltersChange]
   );
 
+  function togglePreset(preset: QuickPreset) {
+    const active = presetIsActive(working, preset.filters);
+    const next = working.filter(
+      (entry) =>
+        !preset.filters.some(
+          (filter) =>
+            filter.field === entry.field &&
+            filter.lookup === entry.lookup &&
+            (!active || filter.value === entry.value)
+        )
+    );
+    if (!active) {
+      next.push(...preset.filters.map((filter) => ({ ...filter, id: newId() })));
+    }
+    setWorking(next);
+    pushToParent(next);
+  }
+
   const addFilter = useCallback(
     (fieldId: FilterField) => {
       const def = FIELDS_BY_ID[fieldId];
@@ -377,6 +457,7 @@ export function TracesFilters({
 
   const updateFilter = useCallback(
     (id: string, updates: Partial<FilterEntry>) => {
+      if (!workingRef.current.some((entry) => entry.id === id)) return;
       const next = workingRef.current.map((f) => (f.id === id ? { ...f, ...updates } : f));
       setWorking(next);
       pushToParent(next);
@@ -427,6 +508,20 @@ export function TracesFilters({
         </Tooltip>
         <PopoverContent align="start" className="w-auto min-w-[420px] max-w-[92vw] p-0 text-xs">
           <div className="max-h-[min(60vh,420px)] overflow-y-auto overflow-x-hidden p-3">
+            <div aria-label="Quick filters" className="mb-3 space-y-1.5" role="group">
+              <p className="text-sm font-medium text-muted-foreground">Quick filters</p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_PRESETS.map((preset) => (
+                  <Chip
+                    key={preset.id}
+                    onClick={() => togglePreset(preset)}
+                    selected={presetIsActive(working, preset.filters)}
+                  >
+                    {preset.label}
+                  </Chip>
+                ))}
+              </div>
+            </div>
             <p className="text-sm font-medium text-muted-foreground">Filters</p>
             <div className="mt-1.5 space-y-1.5">
               {working.map((entry, idx) => (

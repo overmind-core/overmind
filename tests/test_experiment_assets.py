@@ -1,27 +1,52 @@
+import json
 from copy import deepcopy
 from datetime import timedelta
 
 import pytest
 from django.utils import timezone
-from factories import make_matrix_row
-from test_research_team import assignment, invoke, review
+from factories import make_matrix_row, make_project, make_user
+from jsonschema import Draft202012Validator
+from test_experiment_preparation import research_source_sandbox as research_source_sandbox
+from test_experiment_preparation import retain_source_tool_history, seal_preparation_source
+from test_research_team import assignment, invoke, specialist
+from test_research_triggers import occurrence, settings_for
+from test_training_campaigns import campaign_setup, decision
 
 from overbae.core.errors import InputValidationError
 from overbae.innermind import generation, runs, scoring
-from overbae.models import Dataset, EvalSet, PredictionAttempt
-from overbae.services import experiment_assets as assets
+from overbae.models import (
+    ComponentExecution,
+    Dataset,
+    EvalSet,
+    PredictionAttempt,
+    ResearchExperimentTrigger,
+)
 from overbae.services import (
+    component_execution,
+    context_graph,
+    execution_mandates,
     experiment_checkpoints,
+    experiment_components,
     experiment_dispatch,
     experiment_engine,
+    experiment_execution,
     experiment_scoring,
     research,
+    research_agent,
+    research_catalogue,
+    research_evidence,
     research_experiments,
-    research_team,
+    research_tools,
+    research_triggers,
+    training_campaign_agent,
+    training_campaigns,
 )
+from overbae.services import experiment_assets as assets
 from overbae.services import experiment_predictions as predictions
 from overbae.services.datasets import land
-from overbae.services.research_contract import Artifact
+from overbae.services.experiment_asset_contract import CandidateDefinition
+from overbae.services.research_contract import Artifact, Explore
+from overbae.services.training_campaign_contract import CampaignDecision, TrainingInspection
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -33,8 +58,9 @@ def checkpoint_schema():
 
 
 def inputs(records=None):
-    work, _ = assignment()
-    data = Dataset.objects.create(project=work.project, name="Prediction inputs", intent="train")
+    user = make_user()
+    project = make_project(member=user)
+    data = Dataset.objects.create(project=project, name="Prediction inputs", intent="train")
     land.land_rows(
         data,
         records
@@ -44,6 +70,7 @@ def inputs(records=None):
         ],
     )
     data.refresh_from_db()
+    work, _ = assignment(project=project, user=user, context_roots=[f"cell:{data.active_cell.pk}"])
     candidate = assets.publish(
         work.project,
         work.created_by,
@@ -306,25 +333,27 @@ def test_saved_flow_runs_two_candidates_and_compares_with_no_planning_calls(fake
         run.result,
         list(run.execution.nodes.values("node", "state", "error")),
     )
-    selected = run.execution.nodes.get(node="compare").outputs["model"]
-    assert selected["asset"] in {str(first.pk), str(second.pk)}
+    outputs = run.execution.nodes.get(node="compare").outputs
+    assert outputs["scores"]["outcome"] == "tie"
+    assert outputs["scores"]["selected"] is None and "model" not in outputs
+    assert {item["input"]["model"]["asset"] for item in outputs["scores"]["reports"]} == {
+        str(first.pk),
+        str(second.pk),
+    }
     assert len(fake_llm.requests) == 4
 
 
-@pytest.mark.parametrize("outcome", ["completed", "uncertain", "cancelled"])
+@pytest.mark.parametrize("outcome", ["completed", "uncertain", "cancelled", "uncertain_trigger"])
 def test_reusable_component_runs_actual_isolated_python_with_named_outputs(outcome):
-    import json
 
     from overbae.models import ComponentExecution
-    from overbae.services import component_execution, context_query, research_tools
+    from overbae.services import component_execution, research_catalogue, research_tools
     from overbae.services.research_contract import Explore
 
     work, cell, _ = inputs()
-    contract = json.loads(
-        context_query.contracts(
-            Explore(operation="contracts", kind="component", path="/authoring", length=6000)
-        )["content"]
-    )
+    contract = research_catalogue.contracts(
+        work.agents.get(parent__isnull=True), Explore(operation="contracts", kind="component")
+    )["authoring"]
     component = assets.publish(
         work.project,
         work.created_by,
@@ -368,18 +397,32 @@ def test_reusable_component_runs_actual_isolated_python_with_named_outputs(outco
     research_experiments.revise(
         experiment, expected_version=1, document=document, request_key="definition"
     )
-    parent = research_experiments.start(
-        experiment, work.created_by, revision=2, request_key="count", budget={}
-    )
-    lead = parent.agents.get(parent__isnull=True)
-    invoke(lead, "experiment", {"operation": "run", "revision": 2})
-    run = experiment_dispatch.owned(parent).get()
+    if outcome == "uncertain_trigger":
+        settings = settings_for(experiment, target="run", authority="act")
+        settings["configuration"]["revision"] = 2
+        settings["configuration"]["mandate"]["sources"].append(
+            {"kind": "asset", "id": str(component.pk), "fingerprint": component.fingerprint}
+        )
+        trigger = ResearchExperimentTrigger.objects.get(
+            pk=research_triggers.create(
+                experiment, work.created_by, request_key="component-events", **settings
+            )["id"]
+        )
+        fire = research_triggers.admit(occurrence(trigger).pk)
+        run = fire.assignment
+    else:
+        parent = research_experiments.start(
+            experiment, work.created_by, revision=2, request_key="count", budget={}
+        )
+        lead = parent.agents.get(parent__isnull=True)
+        invoke(lead, "experiment", {"operation": "run", "revision": 2})
+        run = experiment_dispatch.owned(parent).get()
     experiment_engine.advance(run.pk)
     run.refresh_from_db()
     assert run.state == "running"
     execution = ComponentExecution.objects.get(action__agent__assignment=run)
     assert execution.state == "queued"
-    if outcome == "uncertain":
+    if outcome.startswith("uncertain"):
         ComponentExecution.objects.filter(pk=execution.pk).update(
             state="running", expires_at=timezone.now() - timedelta(seconds=1)
         )
@@ -392,12 +435,25 @@ def test_reusable_component_runs_actual_isolated_python_with_named_outputs(outco
     run.refresh_from_db()
     execution.refresh_from_db()
     if outcome != "completed":
-        assert execution.state == ("unknown" if outcome == "uncertain" else "cancelled")
-        assert run.execution.nodes.get(node="count").state == "failed"
+        assert execution.state == ("unknown" if outcome.startswith("uncertain") else "cancelled")
+        # A stage stopped on request is cancelled; one whose outcome is unknown has failed.
+        assert run.execution.nodes.get(node="count").state == (
+            "failed" if outcome.startswith("uncertain") else "cancelled"
+        )
         assert not run.artifacts.exists()
-        if outcome == "uncertain":
+        if outcome.startswith("uncertain"):
             with pytest.raises(InputValidationError, match="acknowledgements"):
                 experiment_engine.retry(run, request_key="do-not-replay-unknown")
+        if outcome == "uncertain_trigger":
+            assert run.state == "unmet"
+            research_triggers.reconcile()
+            fire.refresh_from_db()
+            assert fire.state == "admitted" and fire.settled_at is None
+            later = research_triggers.admit(occurrence(trigger).pk)
+            assert later.state == "pending" and later.reason_code == "active_work"
+            assert later.assignment_id is None
+            trigger.refresh_from_db()
+            assert trigger.sends == 1
         return
     assert run.state == "completed", (run.result, list(run.execution.nodes.values("error")))
     assert run.artifacts.filter(title="count").count() == 1
@@ -406,70 +462,30 @@ def test_reusable_component_runs_actual_isolated_python_with_named_outputs(outco
         assert stream.read() == b"2"
     experiment_dispatch.reconcile(parent)
     assert research.accessible_artifact(parent, artifact.pk).pk == artifact.pk
-    with pytest.raises(InputValidationError, match="approved inputs"):
-        research.accessible_artifact(work, artifact.pk)
+    assert research.accessible_artifact(work, artifact.pk).pk == artifact.pk
+    foreign, _, _ = inputs()
+    with pytest.raises(InputValidationError):
+        research.accessible_artifact(foreign, artifact.pk)
     retained = research.claim(run.agents.get(parent__isnull=True), "private", "artifact", {})
     unpublished = research.retain(
         retained, Artifact(path="private.txt", title="Private", kind="report"), b"unpublished"
     )
-    with pytest.raises(InputValidationError, match="approved inputs"):
-        research.accessible_artifact(parent, unpublished.pk)
+    assert research.accessible_artifact(parent, unpublished.pk).pk == unpublished.pk
     original_hash = artifact.sha256
     artifact.sha256 = "f" * 64
     artifact.save(update_fields=["sha256"])
-    with pytest.raises(InputValidationError, match="approved inputs"):
-        research.accessible_artifact(parent, artifact.pk)
+    with pytest.raises(InputValidationError, match="fingerprint changed"):
+        experiment_components.values(
+            retained, {"input": {"artifact": str(artifact.pk), "fingerprint": original_hash}}
+        )
     artifact.sha256, artifact.metadata = original_hash, {"access": "final_data"}
     artifact.save(update_fields=["sha256", "metadata"])
-    with pytest.raises(InputValidationError, match="approved inputs"):
-        research.accessible_artifact(parent, artifact.pk)
+    assert research.accessible_artifact(parent, artifact.pk).pk == artifact.pk
     artifact.metadata = {}
     artifact.save(update_fields=["metadata"])
-
+    # The run's own receipt names the output it retained: nobody re-verifies it by hand.
     receipt = parent.artifacts.get(metadata__flow_run=str(run.pk))
-    evaluator = lead.children.get(role="evaluation")
-    for exact_output in (False, True):
-        reviewed = [receipt, artifact] if exact_output else [receipt]
-        handoff = invoke(
-            evaluator,
-            "finish",
-            {
-                "outcome": "completed",
-                "summary": "Verified retained output bytes",
-                "reviewed_artifacts": [str(item.pk) for item in reviewed],
-                "verification_verdict": "passed",
-                "deliverables": [
-                    {
-                        "name": "verification",
-                        "findings": [
-                            {
-                                "kind": "observation",
-                                "statement": "Checked the retained candidate identities",
-                                "evidence": [
-                                    {"kind": "artifact", "id": str(item.pk)} for item in reviewed
-                                ],
-                            }
-                        ],
-                    }
-                ],
-            },
-        )
-        review(lead, evaluator, handoff)
-        if exact_output:
-            research_team.require_verification(parent, [receipt, artifact])
-        else:
-            with pytest.raises(InputValidationError, match="independent evaluation"):
-                research_team.require_verification(parent, [receipt])
-            invoke(
-                lead,
-                "manage_agent",
-                {
-                    "agent": str(evaluator.pk),
-                    "operation": "resume",
-                    "reason": "Verify exact output",
-                },
-            )
-            evaluator.refresh_from_db()
+    assert str(artifact.pk) in research.artifact_bytes(receipt, limit=100000).decode()
 
 
 def test_scoring_owner_is_independent_of_reused_prediction_owner(fake_llm):
@@ -486,6 +502,8 @@ def test_scoring_owner_is_independent_of_reused_prediction_owner(fake_llm):
         objective="Rescore retained predictions",
         task={"deliverable": "New benchmark evidence"},
         budget={},
+        context_roots=[f"cell:{cell.pk}"],
+        execution_mandate=execution_mandates.admission(roots=[f"cell:{cell.pk}"]),
     )
     benchmark, _, _ = suite(original)
     evaluation = experiment_scoring.create(consumer, predicted.pk, benchmark.pk, "rescore")
@@ -699,12 +717,36 @@ def test_checkpoint_asset_resolves_to_verified_native_binding_and_rejects_catalo
 
     experiment, previous, campaign = retained_training(settings, tmp_path)
     binding = previous.execution.nodes.get(node="train").outputs["model"]
+    schema = Draft202012Validator(CandidateDefinition.model_json_schema())
+    assert schema.is_valid({"kind": "checkpoint", "job": binding["job"]})
+    assert not schema.is_valid({"kind": "checkpoint", "checkpoint": binding})
+    for project, identity in (
+        (make_project(member=campaign.created_by), binding["fingerprint"]),
+        (experiment.project, "0" * 64),
+    ):
+        with pytest.raises(InputValidationError):
+            assets.publish(
+                project,
+                campaign.created_by,
+                kind="candidate",
+                name="Rejected checkpoint",
+                specification={
+                    "kind": "checkpoint",
+                    "job": binding["job"],
+                    "checkpoint_identity": identity,
+                },
+                request_key="rejected-checkpoint",
+            )
     candidate = assets.publish(
         experiment.project,
         campaign.created_by,
         kind="candidate",
         name="Retained checkpoint",
-        specification={"kind": "checkpoint", "checkpoint": binding},
+        specification={
+            "kind": "checkpoint",
+            "job": binding["job"],
+            "checkpoint_identity": binding["fingerprint"],
+        },
         request_key="checkpoint",
     )
     document = deepcopy(experiment.revisions.get(number=2).document)
@@ -765,18 +807,34 @@ def test_checkpoint_asset_resolves_to_verified_native_binding_and_rejects_catalo
         )
 
 
-def test_exhausted_owner_settles_prediction_attempts_instead_of_leaving_running_work():
+@pytest.mark.covers("recovery")
+def test_model_call_exhaustion_finishes_only_the_admitted_predictions(fake_llm):
     from overbae.services import research_agent
 
+    fake_llm.on(lambda _: True, "retained prediction")
     work, cell, candidate = inputs()
     predicted = predictions.create(work, candidate.pk, cell.pk, "predict")
-    work.state = "exhausted"
-    work.result = {"reason": "model_call_limit"}
-    work.save(update_fields=["state", "result"])
-    research_agent.reconcile(work)
-    predicted.refresh_from_db()
-    assert predicted.state == "cancelled"
-    assert not predicted.rows.filter(state__in=["queued", "running", "pending"]).exists()
+    work.specification["budget"]["max_model_calls"] = 1
+    work.save(update_fields=["specification"])
+    lead = work.agents.get(parent__isnull=True)
+    last = research.claim(lead, "last-model", "model", {})
+    research.complete(last, {}, cost=0)
+    research_agent.think(research_agent.lease(lead.pk), 1)
+    work.refresh_from_db()
+    assert work.state == "exhausted" and work.result["reason"] == "model_call_limit"
+    drain(predicted)
+    assert predicted.state == "completed", list(predicted.rows.values("state", "error"))
+    assert set(predicted.rows.values_list("output", flat=True)) == {"retained prediction"}
+    assert len(fake_llm.requests) == 2
+    assert lead.actions.filter(tool="prediction_model", state="completed").count() == 2
+    assert research.model_calls(work) == 1
+    with pytest.raises(InputValidationError):
+        predictions.create(work, candidate.pk, cell.pk, "new-predictions")
+    with pytest.raises(InputValidationError):
+        predictions.resume(predicted)
+    assert research.claim(lead, "new-model", "model", {}).state == "denied"
+    assert research.claim(lead, "new-review", "review_model", {}).state == "denied"
+    assert len(fake_llm.requests) == 2
 
 
 def test_agent_can_plan_component_ports_before_authoring_without_executing_a_draft():
@@ -787,41 +845,552 @@ def test_agent_can_plan_component_ports_before_authoring_without_executing_a_dra
     experiment, user, _ = setup_experiment()
     assignment = start(experiment, user)
     lead = assignment.agents.get(parent__isnull=True)
-    document = deepcopy(experiment.revisions.get().document)
-    document["nodes"].extend(
-        [
-            {
-                "id": "profile",
-                "kind": "component",
-                "title": "Profile data",
-                "position": {"x": 500, "y": 0},
-                "config": {
-                    "ports": {"inputs": {"examples": "data"}, "outputs": {"report": "artifact"}}
-                },
+    stages = [
+        {
+            "id": "profile",
+            "kind": "component",
+            "title": "Profile data",
+            "inputs": {"examples": "data_0"},
+            "settings": {
+                "ports": {"inputs": {"examples": "data"}, "outputs": {"report": "artifact"}}
             },
-            {
-                "id": "validate",
-                "kind": "validate",
-                "title": "Validate report",
-                "position": {"x": 900, "y": 0},
-            },
-        ]
-    )
-    document["edges"] = [
+        },
+        {
+            "id": "validate",
+            "kind": "validate",
+            "title": "Validate report",
+            "inputs": {"artifact": "profile.report"},
+        },
+    ]
+    for stage in stages:
+        drafted = research.claim(
+            lead, f"draft-{stage['id']}", "experiment", {"operation": "stage", **stage}
+        )
+        research_agent.run_tools(lead)
+        drafted.refresh_from_db()
+        assert drafted.state == "completed", drafted.result
+    saved = experiment.revisions.get(number=3).document
+    assert saved["edges"] == [
         {"source": "data_0", "output": "data", "target": "profile", "input": "examples"},
         {"source": "profile", "output": "report", "target": "validate", "input": "artifact"},
     ]
-    document["outputs"] = {"report": {"node": "validate", "port": "artifact"}}
-    plan = research.claim(
-        lead,
-        "component-plan",
-        "experiment",
-        {"operation": "plan", "revision": 1, "document": document},
-    )
-    research_agent.run_tools(lead)
-    plan.refresh_from_db()
-    assert plan.state == "completed", plan.result
+    assert saved["nodes"][1]["operation"] is None and drafted.result["ready"] is False
     assert "asset" in {tool["function"]["name"] for tool in research_agent.definitions(lead)}
     with pytest.raises(InputValidationError, match="published asset"):
-        experiment_engine.start(experiment, user, revision=2, request_key="unconfigured", budget={})
+        experiment_engine.start(experiment, user, revision=3, request_key="unconfigured", budget={})
     assert not assignment.artifacts.exists()
+
+
+@pytest.mark.covers("recovery")
+def test_model_call_exhaustion_preserves_only_the_admitted_prediction_scoring(fake_llm):
+    from overbae.services import research_agent
+
+    fake_llm.on(lambda _: True, "retained prediction")
+    work, cell, candidate = inputs()
+    predicted = predictions.create(work, candidate.pk, cell.pk, "predict")
+    drain(predicted)
+    benchmark, _, _ = suite(work)
+    evaluation = experiment_scoring.create(work, predicted.pk, benchmark.pk, "score")
+    work.specification["budget"]["max_model_calls"] = 1
+    work.save(update_fields=["specification"])
+    lead = work.agents.get(parent__isnull=True)
+    last = research.claim(lead, "last-model", "model", {})
+    research.complete(last, {}, cost=0)
+    research_agent.think(research_agent.lease(lead.pk), 1)
+    experiment_scoring.reconcile(work)
+    evaluation.run.refresh_from_db()
+    assert evaluation.run.status == "running" and evaluation.run.scoring_task_id
+    assert runs.score(evaluation.run_id, evaluation.run.scoring_task_id)
+    evaluation.run.refresh_from_db()
+    assert experiment_scoring.describe(evaluation)["accepted"]
+    with pytest.raises(InputValidationError):
+        experiment_scoring.create(work, predicted.pk, benchmark.pk, "new-score")
+    assert len(fake_llm.requests) == 2 and research.model_calls(work) == 1
+
+
+def echo_component(owner, lead, *, raises=False):
+    contract = research_catalogue.contracts(lead, Explore(operation="contracts", kind="component"))[
+        "authoring"
+    ]
+    return assets.publish(
+        owner.project,
+        owner.created_by,
+        kind="component",
+        name="Echo exact input",
+        request_key="echo-source",
+        specification={
+            "runtime": contract["runtime"],
+            "entrypoint": "echo.py",
+            "limits": {"memory_mb": 2048},
+            "files": {
+                "echo.py": "import json,sys\nwith open(sys.argv[1]) as f: value=json.loads(next(f))['value']\n"
+                + (
+                    "raise ValueError(value[0]['input'])\n"
+                    if raises
+                    else "with open(sys.argv[2], 'w') as f: f.write(json.dumps({'port':'copy','value':value}))\n"
+                )
+            },
+            "inputs": {"source": {"schema": {"type": "array"}}},
+            "outputs": {"copy": {"schema": {"type": "array"}}},
+        },
+    )
+
+
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("historical", [False, True])
+def test_component_artifacts_remain_readable_after_final_partitioning(
+    research_source_sandbox, historical
+):
+    hidden = "withheld-component-source-870219"
+    original, cell, _ = inputs(
+        [{"input": f"{hidden}-{index}", "expected_output": str(index % 2)} for index in range(20)]
+    )
+    unrelated = Dataset.objects.create(
+        project=original.project, name="Independent inputs", intent="train"
+    )
+    land.land_rows(unrelated, [{"input": "independent-source", "expected_output": "public"}])
+    unrelated.refresh_from_db()
+    owner = research.create(
+        original.project,
+        user=original.created_by,
+        request_key="component-source-lineage",
+        objective="Retain independently reproducible component outputs",
+        task={"deliverable": "Retained outputs"},
+        context_roots=[f"cell:{cell.pk}", f"cell:{unrelated.source.pk}"],
+        budget={},
+    )
+    lead = owner.agents.get(parent__isnull=True)
+    component = echo_component(owner, lead)
+
+    def execute(binding, key):
+        action = invoke(
+            lead,
+            "component",
+            {"operation": "run", "component": str(component.pk), "inputs": {"source": binding}},
+            key=key,
+        )
+        execution = ComponentExecution.objects.get(action=action)
+        component_execution.execute(execution.pk)
+        execution.refresh_from_db()
+        assert execution.state == "completed", execution.error
+        return research.accessible_artifact(owner, execution.outputs["copy"]["artifact"])
+
+    first = execute({"cell": str(cell.pk), "fingerprint": cell.fingerprint}, "source-copy")
+    copied = execute({"artifact": str(first.pk), "fingerprint": first.sha256}, "artifact-copy")
+    before = invoke(lead, "inspect_action", {"action": str(copied.pk), "limit": 32000})
+    assert hidden in before.result["text"]
+    fetched = invoke(lead, "fetch_artifact", {"artifact": str(copied.pk)})
+    read = invoke(
+        lead, "workspace", {"operation": "read", "path": fetched.result["path"], "limit": 32000}
+    )
+    assert hidden in read.result["text"]
+    independent = execute(
+        {"cell": str(unrelated.source.pk), "fingerprint": unrelated.source.fingerprint},
+        "unrelated-copy",
+    )
+    if historical:
+        for artifact in (first, copied, independent):
+            artifact.metadata = {**artifact.metadata, "source_cells": []}
+            artifact.save(update_fields=["metadata"])
+            artifact.action.result = research.artifact_record(artifact)
+            artifact.action.save(update_fields=["result"])
+    seal_preparation_source(cell.dataset, "seal-component-source")
+
+    for artifact in (first, copied):
+        assert research_evidence.artifacts(owner).filter(pk=artifact.pk).exists()
+        assert invoke(lead, "fetch_artifact", {"artifact": str(artifact.pk)}).result["bytes"] > 0
+        inspected = invoke(lead, "inspect_action", {"action": str(artifact.pk), "limit": 32000})
+        assert hidden in json.dumps(inspected.result)
+    reopened = invoke(lead, "inspect_action", {"action": str(before.pk), "limit": 32000})
+    assert hidden in json.dumps(reopened.result)
+    assert hidden in json.dumps(research_agent.tool_content(before))
+    history = invoke(lead, "history", {"tool": "component", "query": str(cell.pk)})
+    assert history.result["actions"]
+    reread = invoke(lead, "workspace", {"operation": "read", "path": fetched.result["path"]})
+    assert hidden in reread.result["text"]
+    independent_page = invoke(
+        lead, "inspect_action", {"action": str(independent.pk), "limit": 32000}
+    )
+    assert "independent-source" in independent_page.result["text"]
+    assert invoke(lead, "fetch_artifact", {"artifact": str(independent.pk)}).result["bytes"] > 0
+    assert hidden in research.artifact_bytes(copied, limit=32000).decode()
+    before.refresh_from_db()
+    assert hidden in before.result["text"]
+
+
+@pytest.mark.covers("privacy")
+def test_component_source_errors_are_projected_in_native_receipts_and_current_evidence():
+    hidden = "withheld-component-error-590183"
+    owner, cell, _ = inputs(
+        [{"input": f"{hidden}-{index}", "expected_output": str(index % 2)} for index in range(20)]
+    )
+    lead = owner.agents.get(parent__isnull=True)
+    component = echo_component(owner, lead, raises=True)
+    action = research.claim(
+        lead,
+        "component-source-exception",
+        "component",
+        {
+            "operation": "run",
+            "component": str(component.pk),
+            "inputs": {"source": {"cell": str(cell.pk), "fingerprint": cell.fingerprint}},
+        },
+    )
+    research.complete(action, research_tools.invoke(action), state="running", cost=0)
+    execution = ComponentExecution.objects.get(action=action)
+    component_execution.execute(execution.pk)
+    experiment_execution.reconcile(action)
+    execution.refresh_from_db()
+    action.refresh_from_db()
+    assert execution.state == "failed"
+    assert hidden in execution.error
+    assert hidden in action.result["error"]
+    assert hidden in json.dumps(research_agent.evidence(lead))
+    before = invoke(lead, "inspect_action", {"action": str(action.pk), "limit": 32000})
+    assert hidden in before.result["text"]
+    seal_preparation_source(cell.dataset, "seal-component-error-source")
+
+    assert hidden in json.dumps(research_agent.evidence(lead))
+    assert hidden in json.dumps(research_agent.tool_content(action))
+    assert hidden in json.dumps(research_agent.tool_content(before))
+    after = invoke(lead, "inspect_action", {"action": str(action.pk), "limit": 32000})
+    assert hidden in json.dumps(after.result)
+    history = invoke(lead, "history", {"tool": "component", "query": hidden})
+    assert history.result["actions"]
+    observed = component_execution.observations(owner)[0]
+    assert observed["state"] == "failed"
+    assert observed["execution"] == str(execution.pk)
+    execution.refresh_from_db()
+    action.refresh_from_db()
+    assert hidden in execution.error and hidden in action.result["error"]
+
+
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("path", ["", "/error"])
+@pytest.mark.parametrize("historical", [False, True])
+def test_component_context_pages_preserve_project_evidence_after_partitioning(path, historical):
+    hidden = "withheld-component-context-813709"
+    owner, cell, _ = inputs(
+        [{"input": f"{hidden}-{index}", "expected_output": str(index % 2)} for index in range(20)]
+    )
+    lead = owner.agents.get(parent__isnull=True)
+    reader = specialist(lead, "component-context-reader")
+    metadata_reader = specialist(lead, "component-state-reader")
+    component = echo_component(owner, lead, raises=True)
+    action = invoke(
+        lead,
+        "component",
+        {
+            "operation": "run",
+            "component": str(component.pk),
+            "inputs": {"source": {"cell": str(cell.pk), "fingerprint": cell.fingerprint}},
+        },
+    )
+    execution = ComponentExecution.objects.get(action=action)
+    component_execution.execute(execution.pk)
+    experiment_execution.reconcile(action)
+    execution.refresh_from_db()
+    assert execution.state == "failed" and hidden in execution.error
+    reference = f"component_execution:{execution.pk}"
+    arguments = {"operation": "read", "reference": reference, "path": path}
+    cached = invoke(reader, "explore_context", arguments)
+    assert hidden in cached.result["content"]
+    if historical:
+        cached.result.pop("execution_read", None)
+        cached.save(update_fields=["result"])
+    retained = deepcopy(cached.result)
+    retain_source_tool_history(reader, cached)
+    stored_messages = deepcopy(reader.messages)
+    state = invoke(metadata_reader, "explore_context", {**arguments, "path": "/state"})
+    if historical:
+        state.result.pop("execution_read", None)
+        state.save(update_fields=["result"])
+    public = Dataset.objects.create(
+        project=owner.project, name="Public component inputs", intent="train"
+    )
+    land.land_rows(public, [{"input": "independent-component-input", "expected_output": "public"}])
+    public.refresh_from_db()
+    public_owner = research.create(
+        owner.project,
+        user=owner.created_by,
+        request_key="public-component-context",
+        objective="Inspect public diagnostics",
+        task={"deliverable": "Retained diagnostics"},
+        context_roots=[f"cell:{public.source.pk}", f"cell:{cell.pk}"],
+        budget={},
+    )
+    public_lead = public_owner.agents.get(parent__isnull=True)
+    public_action = invoke(
+        public_lead,
+        "component",
+        {
+            "operation": "run",
+            "component": str(component.pk),
+            "inputs": {
+                "source": {"cell": str(public.source.pk), "fingerprint": public.source.fingerprint}
+            },
+        },
+    )
+    public_execution = ComponentExecution.objects.get(action=public_action)
+    component_execution.execute(public_execution.pk)
+    public_execution.refresh_from_db()
+    assert "independent-component-input" in public_execution.error
+    public_reference = f"component_execution:{public_execution.pk}"
+    context_graph.refresh(owner.project, kinds=["component_execution"])
+    packet = context_graph.inspect(
+        owner.project,
+        roots=[reference, public_reference],
+        purpose="training",
+        kind="component_execution",
+    )
+    assert hidden in context_graph.canonical(
+        packet
+    ) and "independent-component-input" in context_graph.canonical(packet)
+    seal_preparation_source(cell.dataset, "seal-component-context-source")
+
+    for result in (
+        research_agent.tool_observation(cached),
+        research_agent.messages(reader, tools=[]),
+        research_evidence.visible(owner, {"context": packet}),
+    ):
+        assert hidden in context_graph.canonical(result)
+    projected = research_evidence.visible(public_owner, {"context": packet})
+    assert "independent-component-input" in context_graph.canonical(projected)
+    public_page = invoke(
+        public_lead,
+        "explore_context",
+        {"operation": "read", "reference": public_reference, "path": "/error"},
+    )
+    assert "independent-component-input" in public_page.result["content"]
+    fresh = specialist(lead, "fresh-component-context-reader")
+    for tool, request in (
+        ("explore_context", arguments),
+        ("inspect_action", {"action": str(cached.pk), "limit": 32000}),
+    ):
+        assert hidden in context_graph.canonical(invoke(fresh, tool, request).result)
+    assert invoke(fresh, "history", {"tool": "explore_context", "query": hidden}).result["actions"]
+    assert json.loads(research_evidence.action_result(owner, state)["content"]) == "failed"
+    readable = invoke(metadata_reader, "explore_context", {**arguments, "path": "/state"})
+    assert json.loads(readable.result["content"]) == "failed"
+    execution.refresh_from_db()
+    cached.refresh_from_db()
+    reader.refresh_from_db()
+    assert hidden in execution.error
+    assert cached.result == retained and reader.messages == stored_messages
+
+
+def failed_component_flow(settings, tmp_path):
+    campaign, values = campaign_setup(settings, tmp_path)
+    private = Dataset.objects.create(
+        project=campaign.project, name="Private flow input", intent="train"
+    )
+    hidden = "withheld-native-graph-540813"
+    land.land_rows(private, [decision(hidden, i) for i in range(20)], user=campaign.created_by)
+    private.refresh_from_db()
+    owner = research.create(
+        campaign.project,
+        user=campaign.created_by,
+        request_key="graph-reader",
+        objective="Inspect native execution receipts",
+        task={"deliverable": "Retained diagnostics"},
+        context_roots=[f"cell:{private.source.pk}", f"cell:{values['train_cell']}"],
+        budget={},
+    )
+    lead = owner.agents.get(parent__isnull=True)
+    reader = specialist(lead, "native-graph-reader")
+    metadata_reader = specialist(lead, "native-graph-metadata")
+    contract = research_catalogue.contracts(lead, Explore(operation="contracts", kind="component"))[
+        "authoring"
+    ]
+    component = assets.publish(
+        campaign.project,
+        campaign.created_by,
+        kind="component",
+        name="Read two inputs",
+        request_key="two-input-error",
+        specification={
+            "runtime": contract["runtime"],
+            "entrypoint": "fail.py",
+            "limits": {"memory_mb": 2048},
+            "files": {
+                "fail.py": "import json,sys\nwith open(sys.argv[1]) as f: inputs={row['port']:row['value'] for row in map(json.loads,f)}\nraise ValueError(inputs['private'][0]['input']['decision']['state'])\n"
+            },
+            "inputs": {
+                name: {"type": "data", "schema": {"type": "array"}}
+                for name in ("private", "public")
+            },
+            "outputs": {"result": {"schema": {"type": "string"}}},
+        },
+    )
+    experiment = research_experiments.create(
+        campaign.project,
+        campaign.created_by,
+        name="Native graph source isolation",
+        objective="Read exact inputs",
+        cells=[private.source.pk, values["train_cell"]],
+        request_key="native-graph-flow",
+    )
+    document = deepcopy(experiment.revisions.get().document)
+    document["nodes"].append(
+        {
+            "id": "read_inputs",
+            "kind": "component",
+            "title": "Read inputs",
+            "position": {"x": 500, "y": 0},
+            "config": {"asset": str(component.pk), "fingerprint": component.fingerprint},
+            "operation": {"tool": "component", "arguments": {"operation": "run"}},
+        }
+    )
+    document["edges"] = [
+        {"source": f"data_{index}", "output": "data", "target": "read_inputs", "input": name}
+        for index, name in enumerate(("private", "public"))
+    ]
+    document["outputs"] = {"result": {"node": "read_inputs", "port": "result"}}
+    research_experiments.revise(
+        experiment, expected_version=1, document=document, request_key="native-graph-definition"
+    )
+    parent = research_experiments.start(
+        experiment, campaign.created_by, revision=2, request_key="native-graph-start", budget={}
+    )
+    invoke(
+        parent.agents.get(parent__isnull=True), "experiment", {"operation": "run", "revision": 2}
+    )
+    run = experiment_dispatch.owned(parent).get()
+    experiment_engine.advance(run.pk)
+    execution = ComponentExecution.objects.get(action__agent__assignment=run)
+    component_execution.execute(execution.pk)
+    experiment_engine.advance(run.pk)
+    node = run.execution.nodes.select_related("action").get(node="read_inputs")
+    assert node.state == "failed" and hidden in node.error
+    return campaign, values, private, owner, reader, metadata_reader, node, hidden
+
+
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("historical", [False, True])
+def test_saved_flow_graph_errors_remain_visible_after_partitioning(settings, tmp_path, historical):
+    campaign, _, private, owner, reader, metadata_reader, node, hidden = failed_component_flow(
+        settings, tmp_path
+    )
+    arguments = {"operation": "read", "reference": f"node_execution:{node.pk}", "path": "/error"}
+    cached = invoke(reader, "explore_context", arguments)
+    assert hidden in cached.result["content"]
+    if historical:
+        cached.result.pop("execution_read", None)
+        cached.save(update_fields=["result"])
+    retained = deepcopy(cached.result)
+    retain_source_tool_history(reader, cached)
+    stored_messages = deepcopy(reader.messages)
+    state = invoke(metadata_reader, "explore_context", {**arguments, "path": "/state"})
+    if historical:
+        state.result.pop("execution_read", None)
+        state.save(update_fields=["result"])
+    seal_preparation_source(private, "seal-native-graph-source")
+    for observed in (
+        research_agent.tool_observation(cached),
+        research_agent.messages(reader, tools=[]),
+    ):
+        assert hidden in context_graph.canonical(observed)
+    fresh = specialist(owner.agents.get(parent__isnull=True), "fresh-native-graph-reader")
+    for tool, request in (
+        ("explore_context", arguments),
+        ("inspect_action", {"action": str(cached.pk), "limit": 32000}),
+    ):
+        assert hidden in context_graph.canonical(invoke(fresh, tool, request).result)
+    assert invoke(fresh, "history", {"tool": "explore_context", "query": hidden}).result["actions"]
+    assert json.loads(research_evidence.action_result(owner, state)["content"]) in {
+        "failed",
+        "completed",
+    }
+    assert json.loads(
+        invoke(metadata_reader, "explore_context", {**arguments, "path": "/state"}).result[
+            "content"
+        ]
+    ) in {"failed", "completed"}
+    node.refresh_from_db()
+    node.action.refresh_from_db()
+    cached.refresh_from_db()
+    reader.refresh_from_db()
+    assert hidden in node.error
+    assert cached.result == retained and reader.messages == stored_messages
+
+
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("queued", [False, True])
+def test_campaign_context_preserves_readable_project_diagnostics(
+    settings, tmp_path, fake_llm, queued
+):
+    initial, values, private, _, _, _, node, hidden = failed_component_flow(settings, tmp_path)
+    before = training_campaigns.create(
+        initial.project,
+        user=initial.created_by,
+        **{**values, "request_key": "before-source-sealing"},
+    )
+    references = {item["reference"] for item in before.context.manifest["nodes"]}
+    assert {f"node_execution:{node.pk}", f"research_action:{node.action_id}"} <= references
+    assert hidden in context_graph.canonical(before.context.manifest)
+    retained = deepcopy(before.context.manifest)
+    queued_episode = training_campaign_agent.claim(before) if queued else None
+    if queued_episode:
+        assert hidden in context_graph.canonical(queued_episode.input["context"])
+    public_reference = f"cell:{values['train_cell']}"
+    public_facts = next(
+        item["facts"] for item in retained["nodes"] if item["reference"] == public_reference
+    )
+    assert "train 0" in context_graph.canonical(public_facts)
+    seal_preparation_source(private, "seal-campaign-context-source")
+    after = training_campaigns.create(
+        initial.project,
+        user=initial.created_by,
+        **{**values, "request_key": "after-source-sealing"},
+    )
+    assert f"node_execution:{node.pk}" in {
+        item["reference"] for item in after.context.manifest["nodes"]
+    }
+    for campaign in (before, after):
+        episode = (
+            queued_episode
+            if campaign.pk == before.pk and queued_episode
+            else training_campaign_agent.claim(campaign)
+        )
+        assert episode is not None
+        if episode is not queued_episode:
+            assert hidden in context_graph.canonical(episode.input["context"])
+        retained_input = deepcopy(episode.input)
+        reply = CampaignDecision(
+            action="inspect",
+            proposal=None,
+            inspection=TrainingInspection(kind="data", role="development", offset=0, limit=2),
+            rationale="Inspect development examples",
+            evidence=[f"campaign:{campaign.pk}"],
+        )
+        fake_llm.on(
+            lambda request: request.schema_name == "CampaignDecision",
+            reply.model_dump_json(exclude_unset=True),
+        )
+        completed = training_campaign_agent.run(campaign, episode=episode)
+        assert completed.state == "completed"
+        request = next(
+            request
+            for request in reversed(fake_llm.requests)
+            if request.schema_name == "CampaignDecision"
+        )
+        packet = json.loads(request.messages[-1]["content"])
+        assert hidden in context_graph.canonical(packet)
+        delivered = next(
+            item["facts"]
+            for item in packet["context"]["nodes"]
+            if item["reference"] == public_reference
+        )
+        assert delivered["columns"] == public_facts["columns"]
+        assert delivered["stats"] == public_facts["stats"]
+        episode.refresh_from_db()
+        assert {
+            key: value for key, value in episode.input.items() if key != "disclosure_sources"
+        } == retained_input
+        proof = episode.input["disclosure_sources"]
+        assert proof["packet"] == context_graph.fingerprint(packet)
+        assert {values["train_cell"], values["development_cell"]} <= set(proof["cells"])
+        assert str(private.active_cell.pk) in proof["cells"]
+        assert "disclosure_sources" not in packet
+    before.context.refresh_from_db()
+    assert before.context.manifest == retained

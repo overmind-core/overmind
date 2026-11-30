@@ -1,10 +1,11 @@
 // Adapted from AI SDK Agents cursor-questions-panel; see NOTICE.md.
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { ChatQuestion } from "@/openapi";
@@ -25,10 +26,15 @@ export function CursorQuestionsPanel({
   const [other, setOther] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(false);
+  const focusQuestion = useRef(false);
   const reduce = useReducedMotion();
   const question = questions[index];
   const answered = (id: string) => !!(picks[id]?.length || other[id]?.trim());
   const locked = disabled || sending || state !== "pending";
+  const goTo = (next: number) => {
+    focusQuestion.current = true;
+    setIndex(next);
+  };
   const pick = (option: string) => {
     if (locked) return;
     setPicks((values) => ({
@@ -66,7 +72,14 @@ export function CursorQuestionsPanel({
       aria-label="Agent questions"
       className="questions-panel border border-border bg-card p-3 text-xs"
       onKeyDown={(event) => {
-        if ((event.target as HTMLElement).matches("textarea,input") || locked) return;
+        if (
+          (event.target as HTMLElement).matches("textarea,input") ||
+          locked ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey
+        )
+          return;
         if (/^[1-6]$/.test(event.key) && question.options[Number(event.key) - 1]) {
           event.preventDefault();
           pick(question.options[Number(event.key) - 1]);
@@ -74,7 +87,7 @@ export function CursorQuestionsPanel({
       }}
     >
       <div className="mb-3 flex items-center gap-2 text-muted-foreground">
-        <Icon.agent className="size-4 text-cat-4" />
+        <img alt="" className="size-4" height={16} src="/favicon.png" width={16} />
         <span className="flex-1">
           {state === "pending"
             ? "Questions"
@@ -86,6 +99,18 @@ export function CursorQuestionsPanel({
           {index + 1} of {questions.length}
         </span>
       </div>
+      {questions.length > 1 && (
+        <div aria-hidden className="mb-3 flex gap-1">
+          {questions.map((item, i) => (
+            <span
+              className="h-0.5 flex-1 rounded-xs bg-border data-[current=true]:bg-foreground data-[past=true]:bg-muted-foreground"
+              data-current={i === index}
+              data-past={i < index}
+              key={item.id}
+            />
+          ))}
+        </div>
+      )}
       <AnimatePresence initial={false} mode="wait">
         <motion.div
           animate={{ opacity: 1, x: 0 }}
@@ -95,7 +120,18 @@ export function CursorQuestionsPanel({
           key={question.id}
           transition={{ duration: reduce ? 0 : 0.15 }}
         >
-          <p className="questions-panel-question leading-5">{question.question}</p>
+          <h3
+            className="questions-panel-question leading-5 outline-none"
+            ref={(node) => {
+              if (node && focusQuestion.current) {
+                focusQuestion.current = false;
+                node.focus();
+              }
+            }}
+            tabIndex={-1}
+          >
+            {question.question}
+          </h3>
           <div aria-label={question.question} className="space-y-1" role="group">
             {question.options.map((option, i) => (
               <Button
@@ -108,8 +144,9 @@ export function CursorQuestionsPanel({
                 size="xs"
                 variant={picks[question.id]?.includes(option) ? "secondary" : "outline"}
               >
-                <span className="questions-panel-key text-muted-foreground">{i + 1}</span>
-                {option}
+                <Kbd aria-hidden>{i + 1}</Kbd>
+                <span className="min-w-0 flex-1">{option}</span>
+                {picks[question.id]?.includes(option) && <Icon.success aria-hidden />}
               </Button>
             ))}
           </div>
@@ -135,10 +172,10 @@ export function CursorQuestionsPanel({
           Could not send your answers. Try again.
         </p>
       )}
-      <div className="mt-3 flex justify-end gap-2">
+      <div className="mt-3 flex justify-end gap-2 border-t border-border/70 pt-3">
         <Button
           disabled={index === 0 || sending}
-          onClick={() => setIndex((i) => i - 1)}
+          onClick={() => goTo(index - 1)}
           size="xs"
           variant="secondary"
         >
@@ -146,8 +183,8 @@ export function CursorQuestionsPanel({
         </Button>
         {index < questions.length - 1 ? (
           <Button
-            disabled={state === "pending" && !answered(question.id)}
-            onClick={() => setIndex((i) => i + 1)}
+            disabled={sending || (state === "pending" && !answered(question.id))}
+            onClick={() => goTo(index + 1)}
             size="xs"
             variant="secondary"
           >

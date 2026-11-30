@@ -68,6 +68,7 @@ USAGE_ATTR_KEYS = (
     "genai.model",
     "gen_ai.request.model",
     "gen_ai.response.model",
+    "gen_ai.response.id",
     "genai.response.model",
     "llm.model",
     "model",
@@ -79,7 +80,7 @@ def usage_slice(attributes: dict | None) -> dict | None:
     if not attributes:
         return None
     out = {key: attributes[key] for key in USAGE_ATTR_KEYS if attributes.get(key) is not None}
-    return out or None
+    return out if any(key != "gen_ai.response.id" for key in out) else None
 
 
 # Retrievals ground a response in external state just like tool invocations.
@@ -207,13 +208,10 @@ class Span(models.Model):
     def trace_heads(cls, queryset, project_ids):
         """Head = the root once it has arrived, else the earliest span: the root
         ends last in OTel, so gating on roots hides in-flight or killed runs.
-        Membership is computed over ALL spans, so a filter cannot change which
-        span represents a trace. Correlated subquery: SQLite lacks DISTINCT ON."""
-        head = (
-            cls.objects.filter(
-                trace_id=models.OuterRef("trace_id"),
-                project_id=models.OuterRef("project_id"),
-            )
+        Select heads before applying list filters so a matching child cannot
+        replace the head."""
+        heads = (
+            cls.objects.filter(project_id__in=project_ids)
             .annotate(
                 _rootness=models.Case(
                     models.When(parent_span_id__isnull=True, then=models.Value(0)),
@@ -221,7 +219,8 @@ class Span(models.Model):
                     output_field=models.IntegerField(),
                 )
             )
-            .order_by("_rootness", "start_time_ns", "span_id")
-            .values("span_id")[:1]
+            .order_by("project_id", "trace_id", "_rootness", "start_time_ns", "span_id")
+            .distinct("project_id", "trace_id")
+            .values("span_id")
         )
-        return queryset.filter(project_id__in=project_ids, span_id=models.Subquery(head))
+        return queryset.filter(span_id__in=models.Subquery(heads))

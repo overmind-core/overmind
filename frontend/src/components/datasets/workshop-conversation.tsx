@@ -8,19 +8,25 @@ import {
 import type { UIMessage } from "ai";
 import { Streamdown } from "streamdown";
 
+import {
+  ChatCitationText,
+  ChatInlineCitation,
+  entityCitation,
+  type ResolveCitation,
+} from "@/components/ai-components/chat-inline-citation";
 import { ChatThread, ChatThreadUserMessage } from "@/components/ai-components/chat-thread";
 import { CursorQuestionsPanel } from "@/components/ai-components/cursor-questions-panel";
+import { FileCode } from "@/components/ai-components/file-code";
 import { InterruptedReply } from "@/components/ai-components/interrupted-reply";
 import { MessageActions } from "@/components/ai-components/message-actions";
 import { quoteReply, SelectionActions } from "@/components/ai-components/selection-actions";
-import { type ToolCall, ToolCallGroup } from "@/components/ai-components/tool-call-card";
-import { ScriptCode } from "@/components/datasets/notebook/script-code";
+import { ThinkingState, type ThinkingStep } from "@/components/ai-components/thinking-state";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { workshopCode } from "@/lib/code-highlighting";
 import { PROSE } from "@/lib/typography";
 import type { Cell, WorkshopCellReference, WorkshopInteraction, WorkshopMessage } from "@/openapi";
-import { ActivityLines, activityIcon } from "./chat-activity";
+import { activityIcon } from "./chat-activity";
 import { useWorkspaceChatDraft } from "./workspace-chat-draft";
 
 const WorkshopPresentationView = lazy(() => import("./workshop-presentation"));
@@ -42,33 +48,42 @@ const References = createContext<{
   onNode?: (id: string) => void;
 }>({ cells: [], onSelect: () => {} });
 
-function MessageText({ text, streaming = false }: { text: string; streaming?: boolean }) {
+function useCitationResolver(): ResolveCitation {
   const { cells, nodes, onSelect, onNode } = useContext(References);
+  return (href) => {
+    const match = /^(?:#(node|cell)=|cell:)([^#\s]+)$/.exec(href);
+    if (!match) return entityCitation(href);
+    const [, kind, encodedId] = match;
+    let id: string;
+    try {
+      id = decodeURIComponent(encodedId);
+    } catch {
+      return;
+    }
+    if (kind === "node") {
+      const node = nodes?.find((item) => item.id === id);
+      if (node && onNode) return { kind: "Step", onOpen: () => onNode(id), title: node.title };
+      return;
+    }
+    const cell = cells.find((item) => item.id === id);
+    if (cell) return { kind: "Dataset version", onOpen: () => onSelect(id), title: cell.title };
+  };
+}
+
+function UserCitations({ text }: { text: string }) {
+  return <ChatCitationText resolve={useCitationResolver()} text={text} />;
+}
+
+function MessageText({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const resolve = useCitationResolver();
   return (
     <Streamdown
       className={`${PROSE} workshop-message-text text-xs leading-relaxed`}
       components={{
         a: ({ href, children }) => {
-          const node = href?.startsWith("#node=") ? href.slice(6) : null;
-          const cell = href?.startsWith("#cell=") ? href.slice(6) : null;
-          if (node || cell) {
-            const exists = node
-              ? nodes?.some((item) => item.id === node)
-              : cells.some((item) => item.id === cell);
-            return exists ? (
-              <Button
-                className="inline-flex max-w-full align-baseline"
-                onClick={() => (node ? onNode?.(node) : onSelect(cell!))}
-                size="xs"
-                variant="secondary"
-              >
-                <Icon.gitBranch className="size-3 text-cat-3" />
-                {children}
-              </Button>
-            ) : (
-              <span>{children}</span>
-            );
-          }
+          const target = href ? resolve(href) : undefined;
+          if (target) return <ChatInlineCitation target={target}>{children}</ChatInlineCitation>;
+          if (href && /^#(?:node|cell)=/.test(href)) return <span>{children}</span>;
           return (
             <a
               className="text-primary underline-offset-4 hover:underline"
@@ -93,56 +108,90 @@ function MessageText({ text, streaming = false }: { text: string; streaming?: bo
   );
 }
 
-function ActivityGroup({ steps, active }: { steps: WorkshopMessage[]; active: boolean }) {
+// A reasoning summary opens each section with a bold heading; the newest one names the thought.
+const thoughtHeading = (text: string) =>
+  [...text.matchAll(/^\*\*(.+?)\*\*\s*$/gm)].at(-1)?.[1] ??
+  text.trim().split("\n").at(-1)?.slice(0, 96);
+
+function isActivity(entry: WorkshopMessage) {
+  return entry.role === "thinking" || entry.role === "activity";
+}
+
+function ReplyActivity({ entries, active }: { entries: WorkshopMessage[]; active: boolean }) {
   const [open, setOpen] = useState<boolean | undefined>();
-  const calls: ToolCall[] = steps.map((step) => {
-    const python = step.tool === "python" || step.tool === "execute_python";
-    const Glyph = Icon[step.tool === "present" ? "chart" : activityIcon(step.tool)];
-    const status =
-      step.status === "failed"
-        ? "error"
-        : step.status === "preparing"
-          ? "streaming"
-          : step.status === "running"
-            ? "running"
-            : ["cancelled", "interrupted"].includes(step.status)
-              ? "denied"
-              : "done";
+  const tools = entries.filter((entry) => entry.role === "activity");
+  const failed = tools.filter((entry) => entry.status === "failed").length;
+  const executing = tools.some((entry) => ["running", "preparing"].includes(entry.status));
+  const working =
+    active || entries.some((entry) => ["streaming", "running", "preparing"].includes(entry.status));
+  const thought = entries.filter((entry) => entry.role === "thinking").at(-1);
+  const steps = entries.map((entry): ThinkingStep => {
+    if (entry.role === "thinking") {
+      return {
+        content: (
+          <div className="text-muted-foreground">
+            <MessageText streaming={entry.status === "streaming"} text={entry.text} />
+          </div>
+        ),
+        icon: <Icon.ai aria-hidden className="size-3.5" />,
+        id: entry.id,
+        label: entry.status === "streaming" ? "Thinking" : "Reasoning",
+        status: entry.status === "streaming" ? "active" : "done",
+      };
+    }
+    const tool = activityIcon(entry.tool);
+    const Glyph = Icon[entry.tool === "present" ? "chart" : tool];
+    const running = entry.status === "running" || entry.status === "preparing";
+    const stopped = ["cancelled", "interrupted", "refused"].includes(entry.status);
+    const stateLabel =
+      entry.status === "refused"
+        ? "Not run"
+        : entry.status === "cancelled"
+          ? "Stopped"
+          : (activityLabels[entry.status] ?? entry.status);
     return {
-      detail:
-        step.code?.trim() || step.error?.trim() ? (
-          <div className="min-w-0 space-y-2">
-            {step.code?.trim() && (
-              <ScriptCode
-                kind={python ? "python" : step.tool === "sql" ? "sql" : "shell"}
-                source={step.code}
+      collapsible: true,
+      content:
+        entry.code?.trim() || entry.error ? (
+          <div className="min-w-0 space-y-1.5">
+            {entry.code?.trim() && (
+              <FileCode
+                language={tool === "python" ? "python" : entry.tool === "sql" ? "sql" : "bash"}
+                source={entry.code}
               />
             )}
-            {step.error && <p className="text-xs text-error">{step.error}</p>}
+            {entry.error && (
+              <p className={stopped ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
+                {entry.error}
+              </p>
+            )}
           </div>
         ) : undefined,
-      errorText: step.error || undefined,
-      icon: <Glyph className="size-4 shrink-0 text-muted-foreground" />,
-      id: step.id,
-      name: step.tool || "action",
-      status,
-      title: step.text,
+      icon: <Glyph aria-hidden className="size-3.5" />,
+      id: entry.id,
+      label: entry.text,
+      stateLabel,
+      status: running
+        ? "active"
+        : entry.status === "failed"
+          ? "error"
+          : stopped
+            ? "pending"
+            : "done",
     };
   });
+  const summary = tools.length
+    ? `${thought ? "Thought · " : ""}Ran ${tools.length} ${tools.length === 1 ? "tool" : "tools"}${failed ? ` · ${failed} failed` : ""}`
+    : ["Thought", thought && thoughtHeading(thought.text)].filter(Boolean).join(" · ");
   return (
-    <div className="space-y-2">
-      <ActivityLines messages={steps} />
-      <ToolCallGroup
-        calls={calls}
-        onOpenChange={setOpen}
-        open={
-          open ??
-          (calls.some((call) => ["streaming", "running"].includes(call.status)) ||
-            (active && calls.at(-1)?.status === "error"))
-        }
-        summary=""
-      />
-    </div>
+    <ThinkingState
+      classNames={{ header: "w-fit max-w-full", root: "bg-transparent p-0", steps: "pt-2" }}
+      label={working ? (executing ? "Running tools" : "Thinking") : summary}
+      onOpenChange={setOpen}
+      open={open ?? (working || (active && entries.at(-1)?.status === "failed"))}
+      status={working ? "working" : failed ? "error" : "settled"}
+      steps={steps}
+    />
   );
 }
 
@@ -165,6 +214,7 @@ function convertMessage(message: ConversationMessage): ThreadMessageLike {
         };
       if (entry.presentation)
         return { data: entry, name: "workshop-result", type: "data" as const };
+      if (entry.role === "thinking") return { text: entry.text, type: "reasoning" as const };
       return { text: entry.text, type: "text" as const };
     }),
     id: message.id,
@@ -229,7 +279,6 @@ export function groupMessages(messages: WorkshopMessage[]): ConversationMessage[
 }
 
 export function WorkshopConversation({
-  activity,
   activeTaskId,
   messages,
   cells,
@@ -245,7 +294,6 @@ export function WorkshopConversation({
   readOnly?: boolean;
   nodes?: { id: string; title: string }[];
   onNode?: (id: string) => void;
-  activity?: string;
   activeTaskId?: string;
   messages: WorkshopMessage[];
   cells: Cell[];
@@ -260,12 +308,7 @@ export function WorkshopConversation({
     parts: [{ text: message.text || "Activity", type: "text" }],
     role: message.role === "user" ? "user" : "assistant",
   }));
-  if (activity)
-    thread.push({
-      id: `${activeTaskId}:progress`,
-      parts: [{ text: activity, type: "text" }],
-      role: "assistant",
-    });
+  const currentReply = grouped.at(-1);
   return (
     <References.Provider value={{ cells, nodes, onNode, onSelect }}>
       <div className="workshop-history relative flex min-h-0 flex-1 flex-col">
@@ -285,18 +328,14 @@ export function WorkshopConversation({
         >
           <ChatThread
             classNames={{ content: "gap-8 px-3 pt-4 pb-10", turn: "gap-4" }}
-            empty={
-              <p className="text-xs text-muted-foreground">
-                Conversation history will appear here.
-              </p>
-            }
+            empty={null}
             id={messages[0]?.id.split(":")[0]}
             jumpLabel="Scroll to latest message"
             label="Conversation"
             messages={thread}
             renderMessage={(value) => {
               const message = grouped.find((item) => item.id === value.id);
-              if (!message) return <ActivityLines label={activity} messages={messages} />;
+              if (!message) return null;
               if (message.questions && message.question)
                 return (
                   <CursorQuestionsPanel
@@ -316,13 +355,8 @@ export function WorkshopConversation({
                   />
                 );
               const user = message.role === "user";
-              const chunks: WorkshopMessage[][] = [];
-              for (const entry of message.entries ?? [message]) {
-                const previous = chunks.at(-1);
-                if (entry.role === "activity" && previous?.[0].role === "activity")
-                  previous.push(entry);
-                else chunks.push([entry]);
-              }
+              const entries = message.entries ?? [message];
+              const activityEntries = entries.filter(isActivity);
               return (
                 <article
                   aria-label={user ? "Your message" : "Overmind response"}
@@ -330,46 +364,49 @@ export function WorkshopConversation({
                   data-role={message.role}
                 >
                   {user ? (
-                    <ChatThreadUserMessage message={value} />
+                    <ChatThreadUserMessage
+                      message={value}
+                      renderText={(text) => <UserCitations text={text} />}
+                    />
                   ) : (
                     <div className="flex min-w-0 flex-col gap-3" data-slot="chat-thread-assistant">
-                      {chunks.map((entries) =>
-                        entries[0].role === "activity" ? (
-                          <ActivityGroup
-                            active={
-                              !!activeTaskId &&
-                              message.id === grouped.at(-1)?.id &&
-                              entries === chunks.at(-1)
+                      {entries.map((entry) => {
+                        if (isActivity(entry)) {
+                          return entry === activityEntries[0] ? (
+                            <ReplyActivity
+                              active={
+                                !!activeTaskId &&
+                                message === currentReply &&
+                                entry.id.split(":")[0] === activeTaskId &&
+                                isActivity(entries.at(-1)!)
+                              }
+                              entries={activityEntries}
+                              key="reply-activity"
+                            />
+                          ) : null;
+                        }
+                        return entry.presentation ? (
+                          <Suspense
+                            fallback={
+                              <p className="text-xs text-muted-foreground">Loading result…</p>
                             }
-                            key={entries[0].id}
-                            steps={entries}
-                          />
+                            key={entry.id}
+                          >
+                            <WorkshopPresentationView
+                              message={entry}
+                              messages={messages}
+                              onCell={onCell}
+                              onSend={onSend}
+                            />
+                          </Suspense>
                         ) : (
-                          entries.map((entry) =>
-                            entry.presentation ? (
-                              <Suspense
-                                fallback={
-                                  <p className="text-xs text-muted-foreground">Loading result…</p>
-                                }
-                                key={entry.id}
-                              >
-                                <WorkshopPresentationView
-                                  message={entry}
-                                  messages={messages}
-                                  onCell={onCell}
-                                  onSend={onSend}
-                                />
-                              </Suspense>
-                            ) : (
-                              <MessageText
-                                key={entry.id}
-                                streaming={entry.status === "streaming"}
-                                text={entry.text}
-                              />
-                            )
-                          )
-                        )
-                      )}
+                          <MessageText
+                            key={entry.id}
+                            streaming={entry.status === "streaming"}
+                            text={entry.text}
+                          />
+                        );
+                      })}
                     </div>
                   )}
                   {!message.presentation && !!message.cells?.length && (
@@ -378,9 +415,8 @@ export function WorkshopConversation({
                         <Button
                           aria-label={`Show ${reference.name || "dataset"} cell`}
                           className="max-w-full"
-                          disabled={!cells.some((cell) => cell.id === reference.id)}
                           key={reference.id}
-                          onClick={() => onSelect(reference.id)}
+                          onClick={() => onCell(reference)}
                           size="xs"
                           variant="secondary"
                         >
@@ -422,15 +458,6 @@ export function WorkshopConversation({
                   {!user && ["interrupted", "cancelled"].includes(message.status) && (
                     <InterruptedReply
                       className="mt-2"
-                      continueLabel="Draft follow-up"
-                      onContinue={
-                        !readOnly && !activeTaskId && draft && message.id === grouped.at(-1)?.id
-                          ? () =>
-                              draft(
-                                "Continue from the interrupted response, checking the retained results first."
-                              )
-                          : undefined
-                      }
                       reason={message.status === "cancelled" ? "stopped" : "error"}
                     />
                   )}

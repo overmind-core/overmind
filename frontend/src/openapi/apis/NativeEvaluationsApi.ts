@@ -40,6 +40,10 @@ import {
     PaginatedNativeEvaluationListToJSON,
 } from '../models/index';
 
+export interface NativeEvaluationsCancelCreateRequest {
+    id: string;
+}
+
 export interface NativeEvaluationsCatalogListRequest {
     project: string;
 }
@@ -109,6 +113,61 @@ export interface NativeEvaluationsReuseCreateRequest {
  *
  */
 export class NativeEvaluationsApi extends runtime.BaseAPI {
+
+    /**
+     */
+    async nativeEvaluationsCancelCreateRaw(requestParameters: NativeEvaluationsCancelCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<NativeEvaluation>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling nativeEvaluationsCancelCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/native-evaluations/{id}/cancel/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => NativeEvaluationFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async nativeEvaluationsCancelCreate(requestParameters: NativeEvaluationsCancelCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<NativeEvaluation> {
+        const response = await this.nativeEvaluationsCancelCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
 
     /**
      */

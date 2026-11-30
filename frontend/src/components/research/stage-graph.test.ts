@@ -35,14 +35,22 @@ const document: ExperimentDocument = {
     block("deploy", "publish"),
   ],
 };
-it("folds variants into one stage without merging their execution records or connections", () => {
+it("groups peer evaluations while retaining their exact execution connections", () => {
   const snapshot = structuredClone(document);
   const view = stageGraph(document);
-  expect(view.steps.filter((step) => step.id === "evaluate")).toHaveLength(1);
+  expect(view.steps.filter((step) => ["score-a", "score-b"].includes(step.id))).toHaveLength(1);
   expect(
-    view.edges.filter((edge) => edge.source === "data" && edge.target === "predict")
-  ).toHaveLength(1);
-  expect(stageMembers(document, "evaluate").map((node) => node.id)).toEqual(["score-a", "score-b"]);
+    view.edges.filter((edge) => edge.source === "data" && edge.target.startsWith("prediction"))
+  ).toHaveLength(2);
+  expect(stageMembers(document, "score-a").map((node) => node.id)).toEqual(["score-a", "score-b"]);
+  expect(
+    view.edges
+      .filter((edge) => edge.target === "compare")
+      .map((edge) => [edge.source, edge.sourcePort, edge.targetPort])
+  ).toEqual([
+    ["score-a", "score-a:scores", "scores"],
+    ["score-a", "score-b:scores", "baseline"],
+  ]);
   expect(document).toEqual(snapshot);
   const edit = toEditorBlock(document.nodes[2]);
   edit.parameters = '{"temperature":0.1}';
@@ -54,13 +62,50 @@ it("folds variants into one stage without merging their execution records or con
   expect(next.edges).toEqual(snapshot.edges);
   expect(stageGraph(next).steps.map((step) => step.id)).toEqual(view.steps.map((step) => step.id));
 });
+it("does not group evaluations across an intervening training or decision step", () => {
+  const flow: ExperimentDocument = {
+    edges: [
+      { input: "data", output: "scores", source: "before", target: "training" },
+      { input: "model", output: "model", source: "training", target: "after" },
+    ],
+    nodes: [block("before", "evaluate"), block("training", "train"), block("after", "evaluate")],
+  };
+  expect(stageGraph(flow).steps.map((step) => step.id)).toEqual(["before", "training", "after"]);
+});
+it("keeps the holdout input distinct inside the benchmark node", () => {
+  const flow: ExperimentDocument = {
+    edges: [
+      { input: "data", output: "development", source: "split", target: "benchmark" },
+      { input: "data", output: "final", source: "split", target: "qualification" },
+    ],
+    nodes: [
+      block("split", "split"),
+      block("benchmark", "evaluate"),
+      block("qualification", "qualify"),
+    ],
+  };
+  const graph = stageGraph(flow);
+  expect(graph.steps.map((step) => step.id)).toEqual(["split", "benchmark"]);
+  expect(graph.edges.map((edge) => [edge.sourcePort, edge.target, edge.targetPort])).toEqual([
+    ["development", "benchmark", "data:split:development"],
+    ["final", "benchmark", "data:split:final"],
+  ]);
+});
 it("keeps a connected training program visible and inspectable", () => {
   const view = stageGraph({
     edges: [{ input: "program", output: "program", source: "code", target: "fit" }],
     nodes: [block("code", "program"), block("fit", "train")],
   });
-  expect(view.steps.map((step) => step.id)).toEqual(["program", "train"]);
-  expect(view.edges).toEqual([{ id: "program:train", source: "program", target: "train" }]);
+  expect(view.steps.map((step) => step.id)).toEqual(["code", "fit"]);
+  expect(view.edges).toEqual([
+    {
+      id: "code:program->fit:program",
+      source: "code",
+      sourcePort: "program",
+      target: "fit",
+      targetPort: "program",
+    },
+  ]);
 });
 it("does not present a stage as complete using stale or partial evidence", () => {
   const nodes = document.nodes.filter((node) => node.kind === "evaluate");
@@ -89,6 +134,10 @@ it("does not present a stage as complete using stale or partial evidence", () =>
       stageRun(nodes, [receipt("score-a", true, "completed"), receipt("score-b", true, state)])
     ).toMatchObject({ status: "running" });
   }
+  expect(stageRun(nodes, [receipt("score-a", true, "pending")])).toEqual({
+    label: "Waiting",
+    status: "idle",
+  });
   expect(
     stageRun(nodes, [receipt("score-a", true, "completed"), receipt("score-b", true, "completed")])
   ).toEqual({ status: "done" });

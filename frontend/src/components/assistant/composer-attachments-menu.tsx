@@ -14,6 +14,7 @@ export function ComposerAttachmentsMenu({
   onFiles,
   onAdd,
   onRemove,
+  isAvailable,
 }: {
   projectId: string;
   selected: Dataset[];
@@ -21,6 +22,7 @@ export function ComposerAttachmentsMenu({
   onFiles: () => void;
   onAdd: (dataset: Dataset) => void;
   onRemove: (id: string) => void;
+  isAvailable?: (dataset: Dataset) => boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"actions" | "datasets">("actions");
@@ -110,7 +112,7 @@ export function ComposerAttachmentsMenu({
                   <button
                     aria-pressed={attached}
                     className="flex w-full items-center h-7 gap-1.5 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                    disabled={disabled}
+                    disabled={disabled || (isAvailable !== undefined && !isAvailable(dataset))}
                     key={dataset.id}
                     onClick={() => (attached ? onRemove(dataset.id) : onAdd(dataset))}
                     type="button"

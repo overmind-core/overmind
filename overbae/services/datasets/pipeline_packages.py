@@ -1,9 +1,16 @@
 import hashlib
+from uuid import UUID
 
 from django.core.files.base import ContentFile
 from django.db import transaction
 
-from overbae.models import DatasetPipelinePackage, Project
+from overbae.models import (
+    DatasetPipelinePackage,
+    DatasetPipelineRun,
+    Project,
+    ResearchAction,
+    WorkshopAction,
+)
 from overbae.services.datasets import package_contract
 from overbae.services.datasets.package_contract import MAX_BYTES, MAX_FILES, TYPES, error
 from overbae.services.datasets.package_contract import check_rows as check_rows
@@ -19,15 +26,15 @@ def inspect_bytes(data, *, require_runtime=True):
     return package_contract.inspect_bytes(data, runtime=runtime_id() if require_runtime else None)
 
 
-def save(project, user, upload, *, runtime=None):
+def save(project, user, upload, *, runtime=None, actor=None, author=None, source_cells=None):
+    # Research team contracts import package retention through native preparation.
+    from overbae.services import research_team
+
     data = upload.read(MAX_BYTES + 1)
     manifest, inventory, _ = package_contract.inspect_bytes(data, runtime=runtime or runtime_id())
     checksum = hashlib.sha256(data).hexdigest()
-    with transaction.atomic():
-        Project.objects.select_for_update().get(pk=project.pk)
-        existing = DatasetPipelinePackage.objects.filter(project=project, sha256=checksum).first()
-        if existing:
-            return existing
+    package = DatasetPipelinePackage.objects.filter(project=project, sha256=checksum).first()
+    if package is None:
         package = DatasetPipelinePackage(
             project=project,
             sha256=checksum,
@@ -37,8 +44,111 @@ def save(project, user, upload, *, runtime=None):
             created_by=user,
         )
         package.bundle.save(f"{package.pk}.zip", ContentFile(data), save=False)
+    with transaction.atomic():
+        if actor is not None:
+            research_team.current_turn(actor)
+        Project.objects.select_for_update().get(pk=project.pk)
+        existing = DatasetPipelinePackage.objects.filter(project=project, sha256=checksum).first()
+        if existing:
+            return existing
+        sources = set(source_cells or ())
+        origin = {"kind": "user", "id": str(user.pk) if user else None}
+        if isinstance(author, ResearchAction):
+            # Research authorship reads package dependencies through context projection.
+            from overbae.services import research_context_authorship
+
+            if author.agent.assignment.project_id != project.pk or (
+                actor is not None and author.agent_id != actor.pk
+            ):
+                raise error("Package authorship must belong to its acting project and agent.")
+            sources |= research_context_authorship.retained(author)
+            origin = {
+                "kind": "research_action",
+                "id": str(author.pk),
+                "fingerprint": author.fingerprint,
+            }
+        elif isinstance(author, WorkshopAction):
+            # Workshop publication retains packages through this service.
+            from overbae.services.workshop_agent import conversation
+
+            if author.task.project_id != project.pk:
+                raise error("Package authorship must belong to its acting project.")
+            sources |= conversation.source_cells(author.task, before=author.created_at)
+            origin = {
+                "kind": "workshop_action",
+                "id": str(author.pk),
+                "task": str(author.task_id),
+                "fingerprint": author.fingerprint,
+            }
+        elif author is not None or actor is not None:
+            sources.add("unresolved_evidence")
+            origin = {"kind": "unknown"}
+        package.authorship = {"sha256": checksum, "origin": origin, "source_cells": sorted(sources)}
         package.save()
     return package
+
+
+def authored_sources(package):
+    proof = package.authorship
+    if not isinstance(proof, dict) or proof.get("sha256") != package.sha256:
+        return {"unresolved_evidence"}
+    origin, sources = proof.get("origin"), proof.get("source_cells")
+    if (
+        not isinstance(origin, dict)
+        or origin.get("kind") not in {"user", "research_action", "workshop_action", "unknown"}
+        or not isinstance(sources, list)
+    ):
+        return {"unresolved_evidence"}
+    if any(not isinstance(value, str) for value in sources):
+        return {"unresolved_evidence"}
+    if origin["kind"] in {"research_action", "workshop_action"} and (
+        not origin.get("id") or not origin.get("fingerprint")
+    ):
+        return {"unresolved_evidence"}
+    try:
+        if origin["kind"] in {"research_action", "workshop_action"}:
+            UUID(str(origin["id"]))
+        for value in sources:
+            if value != "unresolved_evidence":
+                UUID(value)
+    except ValueError:
+        return {"unresolved_evidence"}
+    return set(sources) | ({"unresolved_evidence"} if origin["kind"] == "unknown" else set())
+
+
+def run_sources(run):
+    return (
+        authored_sources(run.pipeline.package)
+        if run.pipeline_id and run.pipeline.package_id
+        else set()
+    )
+
+
+def cell_sources(cell):
+    # The compiler retains packages through this module.
+    from overbae.services.datasets import transform_compiler
+
+    identifier = (cell.review or {}).get("run")
+    if not identifier:
+        return set()
+    try:
+        identifier = UUID(str(identifier))
+    except ValueError:
+        return {"unresolved_evidence"}
+    run = (
+        DatasetPipelineRun.objects.filter(
+            pk=identifier, dataset_id=cell.dataset_id, state="completed", mode="publish"
+        )
+        .select_related("pipeline__package", "source__dataset__project")
+        .first()
+    )
+    if run is None or not any(
+        step.get("output_cell") == str(cell.pk)
+        and step.get("output_fingerprint") == cell.fingerprint
+        for step in run.result.get("steps", [])
+    ):
+        return {"unresolved_evidence"}
+    return transform_compiler.publication_sources(run, run_sources(run))
 
 
 def files(package):

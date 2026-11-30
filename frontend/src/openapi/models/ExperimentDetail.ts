@@ -83,6 +83,12 @@ export interface ExperimentDetail {
     readonly updatedAt: Date;
     /**
      *
+     * @type {Date}
+     * @memberof ExperimentDetail
+     */
+    readonly lastRunAt: Date | null;
+    /**
+     *
      * @type {{ [key: string]: any; }}
      * @memberof ExperimentDetail
      */
@@ -108,6 +114,7 @@ export function instanceOfExperimentDetail(value: object): value is ExperimentDe
     if (!('runs' in value) || value['runs'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     if (!('updatedAt' in value) || value['updatedAt'] === undefined) return false;
+    if (!('lastRunAt' in value) || value['lastRunAt'] === undefined) return false;
     if (!('record' in value) || value['record'] === undefined) return false;
     if (!('messages' in value) || value['messages'] === undefined) return false;
     return true;
@@ -132,6 +139,7 @@ export function ExperimentDetailFromJSONTyped(json: any, ignoreDiscriminator: bo
         'runs': json['runs'],
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
+        'lastRunAt': (json['last_run_at'] == null ? null : new Date(json['last_run_at'])),
         'record': json['record'],
         'messages': ((json['messages'] as Array<any>).map(WorkshopMessageFromJSON)),
     };
@@ -141,7 +149,7 @@ export function ExperimentDetailToJSON(json: any): ExperimentDetail {
     return ExperimentDetailToJSONTyped(json, false);
 }
 
-export function ExperimentDetailToJSONTyped(value?: Omit<ExperimentDetail, 'id'|'project'|'name'|'objective'|'version'|'state'|'runs'|'created_at'|'updated_at'|'record'|'messages'> | null, ignoreDiscriminator: boolean = false): any {
+export function ExperimentDetailToJSONTyped(value?: Omit<ExperimentDetail, 'id'|'project'|'name'|'objective'|'version'|'state'|'runs'|'created_at'|'updated_at'|'last_run_at'|'record'|'messages'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

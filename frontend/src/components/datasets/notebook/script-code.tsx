@@ -143,7 +143,7 @@ export function ScriptCode({
     <div
       aria-label={ariaLabel}
       className={cn(
-        "nodrag nopan nowheel flex max-h-80 min-w-0 gap-3 overflow-auto overscroll-contain",
+        "nodrag nopan nowheel flex max-h-80 min-w-0 gap-3 overflow-auto scroll-fade-y overscroll-contain",
         className
       )}
       role="region"

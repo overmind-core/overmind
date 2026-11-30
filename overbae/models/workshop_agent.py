@@ -4,16 +4,6 @@ from django.conf import settings
 from django.db import models
 
 
-class WorkshopWorkspace(models.Model):
-    project = models.OneToOneField("overbae.Project", on_delete=models.CASCADE, primary_key=True)
-    sandbox_id = models.CharField(max_length=128, unique=True, null=True)
-    provisioning = models.JSONField(default=dict)
-    enabled = models.BooleanField(default=True)
-    task_owner = models.UUIDField(null=True)
-    generation = models.PositiveIntegerField(default=1)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-
 class WorkshopTask(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     dataset = models.ForeignKey("overbae.Dataset", on_delete=models.RESTRICT)
@@ -22,6 +12,14 @@ class WorkshopTask(models.Model):
     request_key = models.CharField(max_length=128)
     objective = models.TextField()
     context_sources = models.JSONField(default=list)
+    parent_assignment = models.ForeignKey(
+        "overbae.ResearchAssignment",
+        null=True,
+        on_delete=models.PROTECT,
+        related_name="workshop_tasks",
+    )
+    execution_mandate = models.JSONField(default=dict)
+    mandate_fingerprint = models.CharField(max_length=64, default="")
     fingerprint = models.CharField(max_length=64)
     state = models.CharField(max_length=24, default="queued", db_index=True)
     desired_state = models.CharField(max_length=24, default="running")
@@ -32,8 +30,10 @@ class WorkshopTask(models.Model):
     used_tokens = models.PositiveIntegerField(default=0)
     step = models.PositiveIntegerField(default=0)
     result = models.JSONField(default=dict)
-    retention = models.JSONField(default=dict)
+    # The sandbox this task runs code in, and the inputs already placed in it.
+    workspace = models.JSONField(default=dict)
     dispatched_at = models.DateTimeField(null=True)
+    dispatch_generation = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -1,39 +1,49 @@
 import json
 
 from django.db import transaction
+from django.db.models import CharField, Exists, OuterRef
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast
 from django.utils import timezone
 from pydantic import ValidationError
 from rest_framework.exceptions import ValidationError as ServiceValidationError
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
+    ComponentExecution,
     DataPartitionPlan,
     DatasetPipelineRun,
     ExperimentNodeExecution,
     NativeEvaluationPlan,
+    PredictionAttempt,
     ResearchAction,
     TrainingCampaign,
 )
 from overbae.services import (
     context_graph,
+    execution_mandates,
     experiment_artifacts,
     experiment_native,
     experiment_native_contract,
+    native_evaluation,
     research,
     research_benchmarks,
+    research_effects,
     research_evidence,
+    research_services,
     research_serving,
     research_workspace,
     serving_lease,
     training_campaigns,
 )
+from overbae.services.datasets import partition_plans, workbench
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.experiment_catalog import resolved
 from overbae.services.experiment_interfaces import bound_arguments
 from overbae.services.experiment_settings import benchmark_participants
 
 
-def submit(agent, revision, node, inputs, *, key):
+def submit(agent, revision, node, inputs, *, key, node_receipt=None):
     # The domain dispatcher imports experiment services for agent-authored operations.
     from overbae.services import experiment_preflight, research_tools
 
@@ -75,6 +85,14 @@ def submit(agent, revision, node, inputs, *, key):
                 "started_at",
             ]
         )
+        if node_receipt is not None:
+            if (
+                node_receipt.execution_id != agent.assignment_id
+                or node_receipt.node != node["id"]
+                or key != f"flow:{node_receipt.pk}"
+            ):
+                raise InputValidationError("The operation must retain its exact flow receipt")
+            ExperimentNodeExecution.objects.filter(pk=node_receipt.pk).update(action=receipt)
     try:
         result = invoke_native(receipt)
     except (InputValidationError, ValidationError, ValueError, RowStoreError) as exc:
@@ -90,21 +108,105 @@ def submit(agent, revision, node, inputs, *, key):
     return receipt
 
 
+def retained_node(action):
+    # Stored node identity is defined by the immutable flow compiler.
+    from overbae.services import research_experiments
+
+    action.refresh_from_db()
+    receipt = (
+        ExperimentNodeExecution.objects.select_related(
+            "execution__assignment", "execution__revision", "scope"
+        )
+        .filter(action=action, execution_id=action.agent.assignment_id)
+        .first()
+    )
+    if receipt is None:
+        raise InputValidationError("Continuation requires the admitted flow node receipt")
+    execution, scope = receipt.execution, receipt.scope
+    node = next((item for item in scope.document["nodes"] if item["id"] == receipt.node), None)
+    operation = node.get("operation") if node else None
+    if (
+        scope.execution_id != execution.pk
+        or action.agent.parent_id is not None
+        or action.experiment_revision_id != execution.revision_id
+        or action.experiment_node != receipt.node
+        or action.experiment_inputs != receipt.inputs
+        or action.request_key != f"flow:{receipt.pk}"
+        or execution.fingerprint
+        != context_graph.fingerprint(
+            {"document": execution.document, "parameters": execution.parameters}
+        )
+        or not operation
+        or operation["tool"]
+        not in {
+            "platform",
+            "training",
+            "benchmark",
+            "serving",
+            "component",
+            "prediction",
+            "score",
+            "workspace",
+        }
+        or operation["tool"] == "training"
+        and operation["arguments"].get("operation") not in {"create", "qualify", "inspect"}
+        or node["kind"] == "research"
+        or receipt.identity != research_experiments.node_identity(scope.document, receipt.node)
+    ):
+        raise InputValidationError("The operation is not its admitted deterministic flow node")
+    expected = arguments(node, receipt.inputs)
+    if operation["tool"] == "workspace":
+        expected["code"] = experiment_artifacts.execution_code(expected["code"], action.request_key)
+    if (
+        action.tool != operation["tool"]
+        or action.arguments != expected
+        or action.fingerprint
+        != context_graph.fingerprint({"tool": action.tool, "arguments": expected})
+    ):
+        raise InputValidationError("The operation differs from its pinned node arguments")
+    return receipt, node
+
+
+def admitted_node(action):
+    receipt, node = retained_node(action)
+    if (
+        receipt.execution.assignment.state != "running"
+        or receipt.scope.state != "running"
+        or receipt.state not in {"pending", "waiting"}
+        or action.state not in {"pending", "running", "unknown", "completed"}
+    ):
+        raise InputValidationError("The operation is not its admitted deterministic flow node")
+    return node
+
+
+def owns_action(action):
+    owned = (
+        bool(action.experiment_node)
+        or bool(action.experiment_inputs)
+        or action.request_key.startswith("flow:")
+        or ExperimentNodeExecution.objects.filter(action=action).exists()
+    )
+    if owned:
+        admitted_node(action)
+    return owned
+
+
 def invoke_native(action, *, workspace=None):
     # The native dispatcher imports graph execution for experiment tools.
     from overbae.services import research_tools
 
-    if action.tool == "workspace":
-        for value in action.experiment_inputs.values():
-            for binding in value if isinstance(value, list) else [value]:
-                if binding.get("artifact"):
-                    research_workspace.stage_artifact(
-                        action.agent,
-                        binding["artifact"],
-                        fingerprint=binding["fingerprint"],
-                        sandbox=workspace,
-                    )
-    return research_tools.invoke(action, workspace=workspace)
+    with execution_mandates.continuing_node(action):
+        if action.tool == "workspace":
+            for value in action.experiment_inputs.values():
+                for binding in value if isinstance(value, list) else [value]:
+                    if binding.get("artifact"):
+                        research_workspace.stage_artifact(
+                            action.agent,
+                            binding["artifact"],
+                            fingerprint=binding["fingerprint"],
+                            sandbox=workspace,
+                        )
+        return research_tools.invoke(action, workspace=workspace)
 
 
 def cell_output(cell, *, sealed=False):
@@ -113,7 +215,10 @@ def cell_output(cell, *, sealed=False):
         "cell": str(cell.pk),
         "dataset": str(cell.dataset_id),
         "fingerprint": cell.fingerprint,
-        "sealed": sealed,
+        "sealed": sealed
+        or cell.partition_memberships.filter(
+            role="final", plan__project_id=cell.dataset.project_id
+        ).exists(),
     }
 
 
@@ -144,7 +249,9 @@ def poll(action):
     sandbox = research_workspace.existing(action.agent)
     if sandbox is None:
         return
-    result = research_workspace.rpc(sandbox, {"operation": "status", "execution": str(action.pk)})
+    result = research_workspace.checked_rpc(
+        action.agent, sandbox, {"operation": "status", "execution": str(action.pk)}
+    )
     action.result = result
     action.save(update_fields=["result"])
     if result.get("state") == "completed":
@@ -198,7 +305,10 @@ def reconcile(action):
         record = DataPartitionPlan.objects.filter(project=project, request_key=key).first()
         if record:
             result = {"workflow": {"id": str(record.pk)}}
-    elif action.tool == "platform" and action.arguments.get("name") == "run_dataset_pipeline":
+    elif (
+        action.tool == "platform"
+        and action.arguments.get("name") in research_services.PIPELINE_RUNS
+    ):
         replayable_admission = True
         record = DatasetPipelineRun.objects.filter(
             dataset__project=project, request_key=key
@@ -314,11 +424,26 @@ def observe(action):
                 "scores": {
                     "kind": "scores",
                     "evaluation": report["id"],
-                    "report": report["report"],
+                    "report": {
+                        **report["report"],
+                        "expected": evaluation.prediction_set.rows.count(),
+                    },
                     "accepted": report["accepted"],
                     "fingerprint": report["fingerprint"],
-                    "phase": "development",
-                    "protocol": str(evaluation.suite_id),
+                    "phase": report["phase"],
+                    "protocol": evaluation.suite.fingerprint,
+                    "sample_manifest": context_graph.fingerprint(
+                        list(
+                            evaluation.prediction_set.rows.order_by("index").values(
+                                "index", "input_digest"
+                            )
+                        )
+                    ),
+                    "candidate_identity": evaluation.prediction_set.candidate.fingerprint,
+                    "evidence": {
+                        "evaluation": report["id"],
+                        "predictions": evaluation.prediction_set.fingerprint,
+                    },
                     "data": str(evaluation.prediction_set.cell_id),
                     "candidate": str(evaluation.prediction_set.candidate_id),
                     "model": {
@@ -335,7 +460,7 @@ def observe(action):
         name = action.arguments.get("name")
         if name in experiment_native_contract.WRITES:
             return experiment_native.observe(action) or {"state": "unverified", "outputs": {}}
-        if name == "run_dataset_pipeline":
+        if name in research_services.PIPELINE_RUNS:
             run = (
                 DatasetPipelineRun.objects.filter(
                     pk=result.get("run", {}).get("id"),
@@ -347,14 +472,20 @@ def observe(action):
             )
             if run:
                 outputs = (
-                    {"data": cell_output(run.output)}
+                    {
+                        "data": cell_output(
+                            run.output,
+                            # What is written from sealed rows holds them.
+                            sealed=bool(action.experiment_inputs.get("data", {}).get("sealed")),
+                        )
+                    }
                     if run.state == "completed" and run.output_id and run.mode == "publish"
                     else {}
                 )
                 return {
                     "state": run.state,
                     "outputs": outputs,
-                    "error": run.error,
+                    "error": workbench.record_error(run),
                 }
         if name == "create_data_partition":
             plan = (
@@ -378,7 +509,11 @@ def observe(action):
                     if plan.state == "completed"
                     else {}
                 )
-                return {"state": plan.state, "outputs": outputs, "error": plan.error}
+                return {
+                    "state": plan.state,
+                    "outputs": outputs,
+                    "error": partition_plans.record_error(plan),
+                }
     if action.tool == "benchmark":
         plan = (
             research_benchmarks.plans(assignment)
@@ -396,6 +531,9 @@ def observe(action):
                         key: plan.config.get(key)
                         for key in (
                             "generation",
+                            "runtime",
+                            "inference",
+                            "scorer",
                             "calibration_method",
                             "temperatures",
                             "bootstrap_samples",
@@ -436,7 +574,9 @@ def observe(action):
             if action.arguments.get("operation") == "inspect":
                 job_id = action.experiment_inputs.get("model", {}).get("job")
                 trial = (
-                    campaign.trials.filter(job_id=job_id, job__status="succeeded")
+                    campaign.trials.filter(
+                        job_id=job_id, job__status__in=training_campaigns.TRAINED
+                    )
                     .select_related("job")
                     .first()
                 )
@@ -472,6 +612,14 @@ def observe(action):
                                         "kind": "scores",
                                         "data": str(trial.job.validation_cell_id),
                                         "phase": "development",
+                                        "sample_manifest": check["sample_fingerprint"],
+                                        "candidate_identity": context_graph.fingerprint(
+                                            [str(job_id), check["attempt"], check["step"]]
+                                        ),
+                                        "evidence": {
+                                            "validation": str(check["id"]),
+                                            "receipt": check["receipt_fingerprint"],
+                                        },
                                         "job": str(job_id),
                                         "checkpoint": {
                                             "attempt": check["attempt"],
@@ -499,6 +647,7 @@ def observe(action):
                                         else None,
                                         "report": {
                                             **check["metrics"],
+                                            **check["coverage"],
                                             "completion": {
                                                 "status": "complete"
                                                 if (
@@ -526,11 +675,52 @@ def observe(action):
                     NativeEvaluationPlan.objects.filter(
                         pk=evaluation_id,
                         project=assignment.project,
-                        request_key__startswith=f"campaign:{campaign.pk}:final:",
+                        final_cell_id=campaign.final_cell_id,
                     ).first()
                     if evaluation_id
                     else None
                 )
+                if evaluation:
+                    selected = (
+                        str(campaign.selected_trial.job_id) if campaign.selected_trial_id else None
+                    )
+                    participants = evaluation.config.get("participants", [])
+                    binding = (
+                        evaluation.config.get("research", {})
+                        .get("campaigns", {})
+                        .get(str(campaign.pk))
+                    )
+                    own = evaluation.request_key.startswith(f"campaign:{campaign.pk}:final:")
+                    valid = campaign.evaluation_id == evaluation.pk and any(
+                        participant.get("kind") == "trained"
+                        and participant.get("job") == selected
+                        and (own or participant.get("key") == binding)
+                        for participant in participants
+                    )
+                    if not valid:
+                        return {
+                            "state": "failed",
+                            "outputs": {},
+                            "error": "The qualification receipt does not bind this selected checkpoint",
+                        }
+                elif evaluation_id:
+                    return {
+                        "state": "failed",
+                        "outputs": {},
+                        "error": "The retained qualification receipt is unavailable",
+                    }
+                if evaluation and evaluation.state in {"completed", "failed", "cancelled"}:
+                    # The campaign closes on this evaluation before the stage reports it:
+                    # what runs next reads a qualified campaign, not one still evaluating.
+                    campaign = training_campaigns.settle_qualification(campaign)
+                if evaluation and evaluation.state == "completed" and campaign.state != "completed":
+                    return {
+                        "state": "failed",
+                        "outputs": {},
+                        "error": "Final qualification ended without scoring every expected example"
+                        if campaign.state == "failed"
+                        else f"The campaign is {campaign.state}; its qualification is not a result",
+                    }
                 if evaluation and evaluation.state == "completed":
                     return {
                         "state": "completed",
@@ -553,7 +743,17 @@ def observe(action):
                             }
                         },
                     }
-                return {"state": evaluation.state if evaluation else "queued", "outputs": {}}
+                return {
+                    "state": evaluation.state if evaluation else "queued",
+                    "outputs": {},
+                    **(
+                        {"error": native_evaluation.failure(evaluation)}
+                        if evaluation
+                        and evaluation.state == "failed"
+                        and native_evaluation.failure(evaluation)
+                        else {}
+                    ),
+                }
             selected_trial = (
                 result["campaign"].get("selected_trial")
                 if action.arguments.get("operation") == "select"
@@ -613,7 +813,7 @@ def observe(action):
             else None
         )
         model = (
-            research_serving.deployments(assignment).filter(pk=submitted["deployment"]).first()
+            research_serving.observed(assignment).filter(pk=submitted["deployment"]).first()
             if submitted and submitted.get("deployment")
             else None
         )
@@ -639,6 +839,7 @@ def observe(action):
             return {
                 "state": "expired" if serving_lease.closed(model) else model.status,
                 "outputs": {},
+                "error": model.error_message,
             }
     return {"state": "recorded", "outputs": {}}
 
@@ -647,13 +848,15 @@ def arguments(node, inputs):
     operation = node["operation"]
     args = json.loads(json.dumps(operation["arguments"]))
     if operation["tool"] in {"prediction", "score", "component"}:
-        if operation["tool"] == "prediction":
-            bound = {"candidate": inputs["model"]["asset"], "cell": inputs["data"]["cell"]}
-        elif operation["tool"] == "score":
-            bound = {
-                "prediction_set": inputs["predictions"]["prediction_set"],
-                "suite": inputs["suite"]["asset"],
-            }
+        if operation["tool"] in {"prediction", "score"}:
+            bound = {}
+            for key, source in bound_arguments(operation["tool"], args["operation"]).items():
+                value = inputs
+                for part in source.split("."):
+                    if not isinstance(value, dict) or part not in value:
+                        raise InputValidationError(f"Connect a retained input providing {source}")
+                    value = value[part]
+                bound[key] = value
         else:
             bound = {"inputs": inputs}
             if node["kind"] == "component":
@@ -809,9 +1012,7 @@ def retain_outputs(action, bindings):
 def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
     if tool == "serving" and args.get("operation") in {"infer", "stop"}:
         binding = inputs.get("deployment", {})
-        deployed = (
-            research_serving.deployments(assignment).filter(pk=args.get("deployment")).first()
-        )
+        deployed = research_serving.observed(assignment).filter(pk=args.get("deployment")).first()
         if (
             not deployed
             or binding.get("generation") != str(deployed.deployment_generation)
@@ -830,7 +1031,7 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
         tool == "training"
         and args.get("operation") == "qualify"
         or tool == "serving"
-        and args.get("operation") in {"deploy", "retry"}
+        and args.get("operation") == "deploy"
     ) and not (
         research_evidence.campaigns(assignment)
         .filter(pk=args.get("campaign"), selected_trial__job_id=model.get("job"))
@@ -931,7 +1132,7 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
         tool == "serving"
         and args.get("deployment")
         and (
-            not research_serving.deployments(assignment)
+            not research_serving.observed(assignment)
             .filter(
                 pk=args["deployment"],
                 finetuning_job_id=(inputs.get("model") or inputs.get("deployment", {})).get("job"),
@@ -943,14 +1144,30 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
 
 
 def has_unconfirmed_work(assignment):
-    from overbae.models import ComponentExecution, PredictionAttempt
+    return pending_work([assignment.pk])
 
+
+def pending_work(assignments):
+    components = ComponentExecution.objects.filter(action__agent__assignment_id__in=assignments)
+    attempts = PredictionAttempt.objects.filter(row__prediction_set__assignment_id__in=assignments)
+    calls = (
+        ResearchAction.objects.filter(
+            agent__assignment_id__in=assignments,
+            tool="prediction_model",
+            state__in=["pending", "running", "unknown"],
+        )
+        .alias(prediction_attempt=KT("arguments__attempt"))
+        .filter(prediction_attempt=OuterRef("attempt_identity"))
+    )
     return (
-        experiment_native.pending(assignment)
-        or ComponentExecution.objects.filter(
-            action__agent__assignment=assignment, state__in=["queued", "running", "unknown"]
-        ).exists()
-        or PredictionAttempt.objects.filter(
-            row__prediction_set__assignment=assignment, state__in=["queued", "running", "unknown"]
-        ).exists()
+        experiment_native.pending_work(assignments)
+        or components.filter(state__in=["queued", "running"]).exists()
+        or research_effects.unconfirmed_unknown(components).exists()
+        or research_effects.unsettled_scripts(components).exists()
+        or attempts.filter(state__in=["queued", "running"]).exists()
+        or research_effects.unconfirmed_unknown(attempts)
+        .exclude(receipt__model_actions__0__isnull=False)
+        .exists()
+        or research_effects.unsettled_scripts(attempts).exists()
+        or attempts.alias(attempt_identity=Cast("pk", CharField())).filter(Exists(calls)).exists()
     )

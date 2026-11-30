@@ -19,7 +19,13 @@ def test_saved_flow_advances_once_on_worker_and_keeps_its_revision(
     key, _ = APIToken.create_for_user(user, project=experiment.project)
     rest = rest_for(key)
     path = f"/api/research-experiments/{experiment.pk}/"
-    request = {"revision": 2, "request_key": "native-execution"}
+    review = rest.request("POST", path + "plan/", json={"revision": 2})
+    assert review["cost_usd"] is None
+    request = {
+        "revision": 2,
+        "request_key": "native-execution",
+        "plan_fingerprint": review["fingerprint"],
+    }
     started = rest.request("POST", path + "run/", json=request)
     run = started["record"]["runs"][0]["id"]
 

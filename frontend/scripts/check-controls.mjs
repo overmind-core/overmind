@@ -148,6 +148,7 @@ const PRODUCT_TERMS = [
   "Pro",
   "Free",
   "Langfuse",
+  "Slack",
   "OTLP",
 ].map((term) => term.split(" "));
 

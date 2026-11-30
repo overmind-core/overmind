@@ -44,6 +44,93 @@ export function blockPorts(
   return BLOCKS[node.kind][direction === "inputs" ? "inputTypes" : "outputTypes"];
 }
 
+export function inputBindings(document: ExperimentDocument, id: string) {
+  const node = document.nodes.find((item) => item.id === id);
+  if (!node) return [];
+  return Object.keys(blockPorts(node, "inputs")).map((port) => ({
+    many: (BLOCKS[node.kind].many as readonly string[]).includes(port),
+    options: availableBindings(document, id, port),
+    port,
+    values: document.edges
+      .filter((edge) => edge.target === id && edge.input === port)
+      .map((edge) => `${edge.source}:${edge.output}`),
+  }));
+}
+
+export function bindInput(
+  document: ExperimentDocument,
+  id: string,
+  input: string,
+  value: string,
+  previous = ""
+): ExperimentDocument {
+  const binding = inputBindings(document, id).find((item) => item.port === input);
+  const option = binding?.options.find((item) => `${item.source}:${item.output}` === value);
+  const edges = document.edges.filter(
+    (edge) =>
+      edge.target !== id ||
+      edge.input !== input ||
+      (binding?.many && `${edge.source}:${edge.output}` !== previous)
+  );
+  if (
+    option &&
+    !edges.some(
+      (edge) =>
+        edge.target === id &&
+        edge.input === input &&
+        edge.source === option.source &&
+        edge.output === option.output
+    )
+  ) {
+    edges.push({ input, output: option.output, source: option.source, target: id });
+  }
+  return {
+    ...document,
+    edges,
+    nodes: document.nodes.map((node) => {
+      if (node.id !== id || !option || input !== "model") return node;
+      const { model: _, ...config } = node.config;
+      return { ...node, config };
+    }),
+  };
+}
+
+export function recipeAt(
+  document: ExperimentDocument,
+  path: string[]
+): ExperimentDocument | undefined {
+  if (!path.length) return document;
+  const group = document.nodes.find((node) => node.id === path[0] && node.kind === "map");
+  const recipe = group?.config.recipe as ExperimentDocument | undefined;
+  return recipe ? recipeAt(recipe, path.slice(1)) : undefined;
+}
+
+export function replaceRecipe(
+  document: ExperimentDocument,
+  path: string[],
+  recipe: ExperimentDocument
+): ExperimentDocument {
+  if (!path.length) return recipe;
+  return {
+    ...document,
+    nodes: document.nodes.map((node) =>
+      node.id === path[0] && node.kind === "map" && node.config.recipe
+        ? {
+            ...node,
+            config: {
+              ...node.config,
+              recipe: replaceRecipe(
+                node.config.recipe as ExperimentDocument,
+                path.slice(1),
+                recipe
+              ),
+            },
+          }
+        : node
+    ),
+  };
+}
+
 export function availableBindings(document: ExperimentDocument, target: string, input: string) {
   const targetNode = document.nodes.find((node) => node.id === target);
   const inputType = targetNode ? blockPorts(targetNode, "inputs")[input] : undefined;

@@ -14,7 +14,9 @@ export function MetricBars({
   valueFormatter,
   onSelect,
   emptyHint,
+  embedded = false,
 }: {
+  embedded?: boolean;
   title: string;
   benchmark: string;
   description?: string;
@@ -34,10 +36,17 @@ export function MetricBars({
     valueFormatter ??
     ((value: number) => (percentage ? `${(value * 100).toFixed(1)}%` : value.toFixed(4)));
   const row = hover ? rows[hover.row] : undefined;
+  const Surface = embedded ? "div" : Card;
   return (
-    <Card className="min-w-0">
-      <div className="flex items-start gap-2 border-b border-border px-5 py-4">
-        <Icon.analytics className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+    <Surface className="min-w-0">
+      <div
+        className={
+          embedded
+            ? "flex items-start gap-2 pb-3"
+            : "flex items-start gap-2 border-b border-border px-5 py-4"
+        }
+      >
+        {!embedded && <Icon.analytics className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
         <div className="min-w-0">
           <h3 className="text-sm font-medium">{title}</h3>
           {description && <p className="mt-1 text-xs text-muted-foreground">{description}</p>}
@@ -144,6 +153,6 @@ export function MetricBars({
           </div>
         </div>
       )}
-    </Card>
+    </Surface>
   );
 }

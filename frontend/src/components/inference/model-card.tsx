@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { GraphTooltip } from "@/components/ui/graph-tooltip";
 import { Icon } from "@/components/ui/icons";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   useModelActivityQuery,
   useModelLiveQuery,
@@ -73,27 +74,29 @@ export function InferenceModelCard({
                   </Link>
                 )}
                 <ModelProviderChip compact model={model.baseModelId} />
-                <ServingStatusIndicator live={live} status={model.status} />
-                {deployment && <DedicatedStatusBadge status={deployment.status ?? "offline"} />}
-                <Badge size="chip" variant="neutral">
-                  {loading
-                    ? "Loading deployment"
-                    : error
-                      ? "Deployment unavailable"
-                      : deployment
-                        ? "Dedicated"
-                        : "Serverless"}
-                </Badge>
+                <div className="flex min-w-20 shrink-0">
+                  <ServingStatusIndicator live={live} status={model.status} />
+                </div>
+                {loading ? (
+                  <Skeleton aria-label="Loading deployment" className="h-5 w-20" />
+                ) : (
+                  <>
+                    {deployment && <DedicatedStatusBadge status={deployment.status ?? "offline"} />}
+                    <Badge size="chip" variant="neutral">
+                      {error ? "Deployment unavailable" : deployment ? "Dedicated" : "Serverless"}
+                    </Badge>
+                  </>
+                )}
               </div>
               <div
                 aria-label="Inference controls"
-                className="inline-flex shrink-0 items-center"
+                className="inline-flex min-w-48 shrink-0 items-center justify-end"
                 role="group"
               >
                 <Button
                   aria-label={deployment ? "Dedicated API snippet" : "Serverless API snippet"}
                   className="rounded-r-none"
-                  disabled={deleted && !deployment}
+                  disabled={loading || (deleted && !deployment)}
                   onClick={() =>
                     setSnippet({
                       dedicated: !!deployment,
@@ -168,6 +171,7 @@ const speed = (value: number) => `${value.toFixed(1)} tok/s`;
 function QuickMetrics({ modelId }: { modelId: string }) {
   const metrics = useModelMetricsQuery(modelId, "24h", "application");
   const activity = useModelActivityQuery(modelId, "hour", "24h", "application");
+  const pending = metrics.isPending || activity.isPending;
   const data = metrics.data;
   const points =
     activity.data?.points.map((point) => ({
@@ -202,6 +206,7 @@ function QuickMetrics({ modelId }: { modelId: string }) {
   ];
   return (
     <div
+      aria-busy={pending}
       aria-label="Application traffic · last 24 hours"
       className="grid grid-cols-2 divide-x divide-border/70 md:grid-cols-4"
     >
@@ -211,51 +216,52 @@ function QuickMetrics({ modelId }: { modelId: string }) {
             <span>{item.label}</span>
             <span>24h</span>
           </div>
-          <div className="mt-2 flex items-center gap-3">
-            <span className="shrink-0 text-sm tabular-nums">
-              {item.value == null ? "—" : item.format(item.value)}
-            </span>
-            <div aria-label={`${item.label} trend`} className="h-8 min-w-0 flex-1" role="img">
-              {points.some((point) => point[item.key] != null) ? (
-                <ResponsiveContainer height="100%" width="100%">
-                  <LineChart data={points} margin={{ bottom: 3, left: 2, right: 2, top: 3 }}>
-                    <Tooltip
-                      content={({ active, payload }) => (
-                        <GraphTooltip
-                          active={active}
-                          payload={payload}
-                          valueFormatter={(value) => (value == null ? "—" : item.format(value))}
-                        />
-                      )}
-                    />
-                    <Line
-                      connectNulls={false}
-                      dataKey={item.key}
-                      dot={false}
-                      isAnimationActive={false}
-                      name={item.label}
-                      stroke="var(--chart-1)"
-                      strokeWidth={1.5}
-                      type="linear"
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  {activity.isPending
-                    ? "Loading"
-                    : activity.error
-                      ? "Unavailable"
-                      : "No measurements"}
+          <div className="mt-2 flex h-8 items-center gap-3">
+            {pending ? (
+              <Skeleton className="h-4 w-16" />
+            ) : (
+              <>
+                <span className="shrink-0 text-sm tabular-nums">
+                  {metrics.error && !data
+                    ? "Unavailable"
+                    : item.value == null
+                      ? "—"
+                      : item.format(item.value)}
                 </span>
-              )}
-            </div>
+                <div aria-label={`${item.label} trend`} className="h-8 min-w-0 flex-1" role="img">
+                  {points.some((point) => point[item.key] != null) ? (
+                    <ResponsiveContainer height="100%" width="100%">
+                      <LineChart data={points} margin={{ bottom: 3, left: 2, right: 2, top: 3 }}>
+                        <Tooltip
+                          content={({ active, payload }) => (
+                            <GraphTooltip
+                              active={active}
+                              payload={payload}
+                              valueFormatter={(value) => (value == null ? "—" : item.format(value))}
+                            />
+                          )}
+                        />
+                        <Line
+                          connectNulls={false}
+                          dataKey={item.key}
+                          dot={false}
+                          isAnimationActive={false}
+                          name={item.label}
+                          stroke="var(--chart-1)"
+                          strokeWidth={1.5}
+                          type="linear"
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {activity.error ? "Unavailable" : "No measurements"}
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
           </div>
-          {metrics.error && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {data ? "Refresh unavailable" : "Metrics unavailable"}
-            </p>
-          )}
         </div>
       ))}
     </div>

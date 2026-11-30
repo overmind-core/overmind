@@ -22,6 +22,11 @@ export function selectProject(projectId: string) {
   setStoredProjectId(projectId);
 }
 
+export function projectSwitchPath(pathname: string) {
+  const section = pathname.split("/").filter(Boolean)[0];
+  return !section || section === "experiments" ? "/" : (`/${section}` as "/");
+}
+
 /** Path id on `/projects/$projectId` (settings), not the list or nested routes. */
 export function projectIdFromProjectsDetailPath(pathname: string): string | undefined {
   const match = pathname.match(/^\/projects\/([^/]+)\/?$/);

@@ -40,6 +40,8 @@ it("collects attachments before applying them and prevents selecting sealed data
     </QueryClientProvider>
   );
   fireEvent.click(screen.getByRole("button", { name: "Datasets" }));
+  const search = screen.getByRole("textbox", { name: "Search project datasets" });
+  fireEvent.change(search, { target: { value: "version 1" } });
   const checkbox = await screen.findByRole("checkbox", { name: "Use Training cases" });
   fireEvent.click(checkbox);
   expect(checkbox.getAttribute("aria-checked")).toBe("true");
@@ -47,6 +49,8 @@ it("collects attachments before applying them and prevents selecting sealed data
     "disabled",
     true
   );
+  fireEvent.change(search, { target: { value: " final " } });
+  expect(screen.queryByRole("checkbox", { name: "Use Training cases" })).toBeNull();
   expect(change).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Done" }));

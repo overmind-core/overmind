@@ -8,6 +8,7 @@ keeps every result ever written for a span, a trajectory or a dataset row.
 from __future__ import annotations
 
 import uuid
+from copy import deepcopy
 
 from django.conf import settings
 from django.db import models
@@ -116,6 +117,8 @@ class EvalMatrix(models.Model):
     def __str__(self) -> str:
         return f"{self.name} ({self.type})"
 
+    judge_options: list[dict] | None = None
+
     def snapshot(self) -> dict:
         return {
             "name": self.name,
@@ -128,13 +131,15 @@ class EvalMatrix(models.Model):
     @classmethod
     def from_snapshot(cls, data: dict) -> EvalMatrix:
         """An unsaved row: a run grades with the matrix frozen at launch."""
-        return cls(
+        row = cls(
             name=data["name"],
             type=data["type"],
             source=data["source"],
             span_type=data.get("span_type", ""),
             span_name=data.get("span_name", ""),
         )
+        row.judge_options = data.get("options")
+        return row
 
 
 class EvalSet(models.Model):
@@ -153,6 +158,7 @@ class EvalSet(models.Model):
     )
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
+    criteria = models.JSONField(null=True, blank=True, default=None)
     rows = models.ManyToManyField(EvalMatrix, related_name="eval_sets", blank=True)
 
     created_by = models.ForeignKey(
@@ -181,6 +187,8 @@ class EvalSet(models.Model):
         return f"EvalSet {self.name} ({self.capability_id})"
 
     def matrix_snapshot(self) -> list[dict]:
+        if self.criteria is not None:
+            return deepcopy(self.criteria)
         return [row.snapshot() for row in self.rows.filter(enabled=True).order_by("name")]
 
 

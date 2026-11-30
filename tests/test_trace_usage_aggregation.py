@@ -4,15 +4,18 @@ so trace totals must sum every span sharing the ``trace_id``."""
 from __future__ import annotations
 
 import uuid
+from importlib import import_module
 
 import pytest
+from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from overbae.api.serializers import SpanSerializer, trace_usage_totals
+from overbae.api.serializers import SpanSerializer
 from overbae.models import Project, ProjectMembership, Span, User
+from overbae.services.trace_usage import trace_usage_totals
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("metrics-math")]
 
@@ -89,7 +92,7 @@ def test_helper_counts_nested_double_instrumented_call_once():
 def test_helper_counts_cross_scope_twin_spans_once():
     """A framework instrumentor and a provider instrumentor keep separate
     context chains, so the same call lands twice under DIFFERENT parents:
-    same trace, different scopes, overlapping windows, equal totals. The
+    same trace, different scopes, overlapping windows, shared response ID. The
     richer row (cost, model) wins."""
     _, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
@@ -102,7 +105,7 @@ def test_helper_counts_cross_scope_twin_spans_once():
         trace_id=trace_id,
         parent=chain.span_id,
         scope="openinference.langchain",
-        attributes={"llm.usage.total_tokens": 930},
+        attributes={"llm.usage.total_tokens": 930, "gen_ai.response.id": "response-1"},
     )
     Span.objects.filter(span_id=wrapper.span_id).update(start_time_ns=1_000, end_time_ns=5_000)
     inner = _span(
@@ -110,7 +113,12 @@ def test_helper_counts_cross_scope_twin_spans_once():
         trace_id=trace_id,
         parent=root.span_id,
         scope="opentelemetry.instrumentation.openai.v1",
-        attributes={"genai.usage.total_tokens": 930, "genai.cost": 0.02, "genai.model": "gpt-5.4"},
+        attributes={
+            "genai.usage.total_tokens": 930,
+            "genai.cost": 0.02,
+            "genai.model": "gpt-5.4",
+            "gen_ai.response.id": "response-1",
+        },
     )
     Span.objects.filter(span_id=inner.span_id).update(start_time_ns=1_200, end_time_ns=4_800)
     totals = trace_usage_totals([project.id], [trace_id])[trace_id]
@@ -142,6 +150,28 @@ def test_helper_counts_sequential_identical_calls_separately():
     Span.objects.filter(span_id=second.span_id).update(start_time_ns=200, end_time_ns=300)
     totals = trace_usage_totals([project.id], [trace_id])[trace_id]
     assert totals["total_tokens"] == 80
+
+
+@pytest.mark.parametrize("identified", [False, True])
+def test_parallel_calls_from_different_providers_keep_both_costs(identified):
+    _, project = _client_and_project()
+    trace_id = uuid.uuid4().hex
+    for scope, model, cost in [("openai", "gpt-5.4", 0.02), ("anthropic", "claude", 0.03)]:
+        span = _span(
+            project,
+            trace_id=trace_id,
+            scope=scope,
+            attributes={
+                "gen_ai.usage.total_tokens": 500,
+                "gen_ai.response.model": model,
+                "gen_ai.usage.cost": cost,
+                **({"gen_ai.response.id": scope} if identified else {}),
+            },
+        )
+        Span.objects.filter(pk=span.pk).update(start_time_ns=100, end_time_ns=200)
+    totals = trace_usage_totals([project.id], [trace_id])[trace_id]
+    assert totals["total_tokens"] == 1000
+    assert totals["total_cost"] == 0.05
 
 
 def test_helper_counts_parallel_identical_same_scope_calls_separately():
@@ -260,6 +290,65 @@ def test_detail_reports_the_same_totals_as_the_list():
     assert usage["total_cost"] == 0.015
     assert usage["model"] == "gpt-5-nano"
     assert usage["cache_read_tokens"] is None
+
+
+def test_receipt_breaks_down_retained_calls_without_counting_wrapper_usage_twice():
+    client, project = _client_and_project()
+    trace_id = uuid.uuid4().hex
+    wrapper = _span(project, trace_id=trace_id, attributes={"genai.total_tokens": 110})
+    first = _span(
+        project,
+        trace_id=trace_id,
+        parent=wrapper.span_id,
+        attributes={
+            "genai.model": "model-a",
+            "genai.prompt_tokens": 100,
+            "genai.completion_tokens": 10,
+            "genai.cache_read_tokens": 80,
+            "genai.reasoning_tokens": 4,
+            "genai.cost": 0.02,
+        },
+    )
+    second = _span(
+        project,
+        trace_id=trace_id,
+        attributes={
+            "genai.model": "model-b",
+            "gen_ai.usage.input_tokens": 200,
+            "gen_ai.usage.output_tokens": 20,
+            "genai.cost": 0.03,
+        },
+    )
+    result = client.get(f"{TRACES_URL}{trace_id}/").json()
+    rows = {row["span_id"]: row for row in result["receipt"]}
+    assert set(rows) == {first.span_id, second.span_id}
+    assert rows[first.span_id]["input_tokens"] == 100
+    assert rows[first.span_id]["output_tokens"] == 10
+    assert rows[first.span_id]["cache_read_tokens"] == 80
+    assert rows[first.span_id]["reasoning_tokens"] == 4
+    assert rows[second.span_id]["model"] == "model-b"
+    assert rows[second.span_id]["input_tokens"] == 200
+    assert rows[second.span_id]["cache_read_tokens"] is None
+    assert (
+        sum(row["total_tokens"] for row in rows.values()) == result["usage"]["total_tokens"] == 330
+    )
+    assert sum(row["total_cost"] for row in rows.values()) == result["usage"]["total_cost"] == 0.05
+
+
+def test_receipt_preserves_unreported_usage_and_zero_cost():
+    client, project = _client_and_project()
+    trace_id = uuid.uuid4().hex
+    known = _span(
+        project, trace_id=trace_id, attributes={"genai.total_tokens": 20, "genai.cost": 0}
+    )
+    unknown = _span(project, trace_id=trace_id, attributes={"genai.model": "model-a"})
+    result = client.get(f"{TRACES_URL}{trace_id}/").json()
+    rows = {row["span_id"]: row for row in result["receipt"]}
+    assert rows[known.span_id]["total_cost"] == 0
+    assert rows[known.span_id]["input_tokens"] is None
+    assert rows[known.span_id]["output_tokens"] is None
+    assert rows[unknown.span_id]["total_tokens"] is None
+    assert rows[unknown.span_id]["total_cost"] is None
 
 
 def test_list_orders_by_aggregated_total_tokens():
@@ -487,6 +576,42 @@ def test_helper_reads_the_usage_projection_not_attributes():
     assert '"attributes"' not in sql
 
 
+def test_response_identity_without_usage_does_not_hide_parent_cost():
+    _, project = _client_and_project()
+    trace_id = uuid.uuid4().hex
+    parent = _span(
+        project,
+        trace_id=trace_id,
+        attributes={"genai.total_tokens": 100, "genai.cost": 0.02},
+    )
+    _span(
+        project,
+        trace_id=trace_id,
+        parent=parent.span_id,
+        attributes={"gen_ai.response.id": "response-1"},
+    )
+    totals = trace_usage_totals([project.id], [trace_id])[trace_id]
+    assert totals["total_tokens"] == 100
+    assert totals["total_cost"] == 0.02
+
+
+def test_retained_response_identity_backfill_preserves_usage():
+    _, project = _client_and_project()
+    trace_id = uuid.uuid4().hex
+    span = _span(
+        project,
+        trace_id=trace_id,
+        attributes={"genai.total_tokens": 100, "gen_ai.response.id": "response-1"},
+    )
+    Span.objects.filter(pk=span.pk).update(usage={"genai.total_tokens": 100})
+    backfill = import_module("overbae.migrations.0092_span_response_identity").retain_response_ids
+    with connection.schema_editor(atomic=False) as editor:
+        backfill(apps, editor)
+        backfill(apps, editor)
+    span.refresh_from_db()
+    assert span.usage == {"genai.total_tokens": 100, "gen_ai.response.id": "response-1"}
+
+
 def test_list_row_reports_cache_read_tokens():
     client, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
@@ -572,3 +697,39 @@ def test_no_n_plus_one_query_growth_with_more_traces():
 
     # Per-page totals are one extra query, so the count must not grow with rows.
     assert many_count == few_count
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+def test_nonfinite_usage_does_not_break_trace_reads(value):
+    client, project = _client_and_project()
+    trace_id = uuid.uuid4().hex
+    _span(
+        project,
+        trace_id=trace_id,
+        attributes={
+            "genai.total_tokens": value,
+            "genai.cache_read_tokens": value,
+            "genai.cost": value,
+            "genai.prompt_tokens": 10,
+            "genai.completion_tokens": 2,
+        },
+    )
+    result = client.get(f"{TRACES_URL}{trace_id}/")
+    assert result.status_code == 200
+    assert result.json()["usage"]["total_tokens"] == 12
+    assert result.json()["usage"]["total_cost"] is None
+    assert result.json()["receipt"][0]["cache_read_tokens"] is None
+    assert client.get(TRACES_URL, {"project": project.id}).status_code == 200
+
+
+def test_reported_zero_input_and_output_remain_zero_in_receipt():
+    client, project = _client_and_project()
+    trace_id = uuid.uuid4().hex
+    _span(
+        project,
+        trace_id=trace_id,
+        attributes={"genai.prompt_tokens": 0, "genai.completion_tokens": 0},
+    )
+    result = client.get(f"{TRACES_URL}{trace_id}/").json()
+    assert result["usage"]["total_tokens"] == 0
+    assert result["receipt"][0]["total_tokens"] == 0

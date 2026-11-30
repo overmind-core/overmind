@@ -22,6 +22,7 @@ import { DismissibleAlert } from "@/components/ui/dismissible-alert";
 import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ResizeHandle } from "@/components/ui/resize-handle";
 import {
   Select,
   SelectContent,
@@ -92,6 +93,7 @@ export function NewDatasetDialog({
   const sourceType = fromTraces ? "traces" : initialSource;
   const [name, setName] = useState("");
   const [brief, setBrief] = useState("");
+  const [briefHeight, setBriefHeight] = useState(64);
   const [nameTouched, setNameTouched] = useState(false);
   const defaultCapabilityId =
     initialCapabilityId ?? (sourceType === "traces" ? NO_CAPABILITY : AUTO_CAPABILITY);
@@ -405,14 +407,25 @@ export function NewDatasetDialog({
                 Brief (optional)
               </Label>
               <textarea
-                className="min-h-16 max-h-40 w-full resize-y rounded-sm border border-border bg-background px-3 py-2 text-sm outline-none transition-colors focus-visible:border-primary placeholder:text-muted-foreground"
+                className="w-full resize-none rounded-sm border border-border bg-background px-3 py-2 text-sm outline-none transition-colors focus-visible:border-primary placeholder:text-muted-foreground"
                 disabled={busy}
                 id="dataset-brief"
                 maxLength={8000}
                 onChange={(event) => setBrief(event.target.value)}
                 placeholder="e.g. Prepare support conversations for fine-tuning."
                 rows={2}
+                style={{ height: briefHeight }}
                 value={brief}
+              />
+              <ResizeHandle
+                axis="y"
+                controls="dataset-brief"
+                label="Resize dataset brief"
+                max={160}
+                min={64}
+                onReset={() => setBriefHeight(64)}
+                onResize={setBriefHeight}
+                value={briefHeight}
               />
             </div>
           )}

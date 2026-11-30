@@ -5,11 +5,12 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { useSidebar } from "@/components/ui/sidebar";
-import { workspaceTabId } from "@/lib/workspace-navigation";
+import { workspaceTabDestination, workspaceTabId } from "@/lib/workspace-navigation";
 
 export { workspaceTabId } from "@/lib/workspace-navigation";
 
 import { useAuthContext } from "@/contexts/auth-context";
+import { acknowledgeLaunchedTab, useLaunchedTabs, withLaunchedTabs } from "@/lib/launched-tabs";
 import { nextSessionTab, orderSessionTabs, type SessionTab, SessionTabs } from "./session-tabs";
 
 function workspaceIcon(href: string) {
@@ -127,13 +128,17 @@ export function WorkspaceTabs({
       /* Browsers can disable session storage. */
     }
   }, [storageKey, tabs]);
-  const visible = visitWorkspaceTab(tabs, current);
+  const launched = useLaunchedTabs(user?.id, projectId);
+  const visible = withLaunchedTabs(visitWorkspaceTab(tabs, current), launched);
   useEffect(() => {
     setTabs((old) => visitWorkspaceTab(old, current));
   }, [current]);
+  useEffect(() => {
+    if (launched.some((tab) => tab.id === active)) acknowledgeLaunchedTab(active);
+  }, [active, launched]);
   const select = (id: string) => {
     const target = visible.find((t) => t.id === id);
-    if (target) void navigate({ href: target.href });
+    if (target) void navigate(workspaceTabDestination(target.href));
   };
   return (
     <div className="flex min-w-0 items-end border-b border-border bg-sidebar">
@@ -151,16 +156,22 @@ export function WorkspaceTabs({
           activeId={active}
           onClose={(id) => {
             if (id === "home") return;
+            acknowledgeLaunchedTab(id);
             onClosed(id);
             if (id === active) select(nextSessionTab(visible, id) ?? "home");
             setTabs(visible.filter((t) => t.id !== id));
           }}
-          onNew={() =>
-            void navigate({ search: { projectId, workspace: crypto.randomUUID() }, to: "/" })
-          }
           onReorder={(ids) => setTabs(orderSessionTabs(visible, ids))}
           onSelect={select}
-          sessions={visible.map((tab) => ({ ...tab, icon: workspaceIcon(tab.href) }))}
+          sessions={visible.map(
+            (tab) =>
+              ({
+                ...tab,
+                icon: workspaceIcon(tab.href),
+                unseen:
+                  launched.some((item) => item.id === tab.id && item.unseen) && tab.id !== active,
+              }) satisfies SessionTab
+          )}
         />
       </div>
     </div>

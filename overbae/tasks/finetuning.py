@@ -18,8 +18,13 @@ from django.utils import timezone
 
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
-from overbae.models import FinetuningJob
-from overbae.services import operational_progress, training_monitoring, training_submission
+from overbae.models import FinetuningJob, TrainingExecution
+from overbae.services import (
+    operational_progress,
+    training_monitoring,
+    training_provider,
+    training_submission,
+)
 from overbae.services.compute_costs import record_training_charge
 from overbae.services.finetuning_runner import get_runner
 from overbae.services.training_preparation import for_job, preparation_error
@@ -65,6 +70,25 @@ def collect_training_evidence(self, job_id):
                 raise RuntimeError(summary["collection"]["error"])
         except Exception as exc:
             raise self.retry(exc=exc, countdown=min(30 * 2**self.request.retries, 300)) from exc
+
+
+@shared_task(queue="io")
+def settle_training_publication(execution_id):
+    with acquire_task_lock(f"publication:{execution_id}", timeout=30, renew=True) as acquired:
+        if not acquired:
+            return
+        execution = TrainingExecution.objects.filter(pk=execution_id).first()
+        if execution is None:
+            return
+        training_provider.settle_publication(execution)
+        from overbae.tasks.training_campaigns import advance
+
+        for campaign_id in (
+            FinetuningJob.objects.filter(pk=execution.job_id)
+            .exclude(trial__isnull=True)
+            .values_list("trial__campaign_id", flat=True)
+        ):
+            advance.delay(str(campaign_id))
 
 
 def _enqueue_baseten_cost_sync(job) -> None:
@@ -663,9 +687,11 @@ def _run_finetuning(*, job_id: str) -> dict[str, Any]:
                     if training_submission.release_before_dispatch(job):
                         raise
                     training_submission.unknown(job, exc)
-                    return {"status": "submission_unknown", "job_id": str(job.id)}
+                    job.refresh_from_db(fields=["status"])
+                    return {"status": job.status, "job_id": str(job.id)}
             except training_submission.SubmissionUnresolvedError:
-                return {"status": "submission_unknown", "job_id": str(job.id)}
+                job.refresh_from_db(fields=["status"])
+                return {"status": job.status, "job_id": str(job.id)}
             finally:
                 for p in (training_path, validation_path):
                     if p and os.path.exists(p):

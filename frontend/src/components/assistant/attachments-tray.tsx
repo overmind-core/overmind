@@ -29,7 +29,7 @@ export function AttachmentsTray({
   return (
     <ul
       aria-label="Attached data"
-      className="assistant-attachments relative flex min-w-0 items-center gap-1.5 overflow-x-auto px-2 pt-2 pb-1"
+      className="assistant-attachments relative flex min-w-0 items-center gap-1.5 overflow-x-auto scroll-fade-x px-2 pt-2 pb-1"
     >
       <AnimatePresence initial={false}>
         {datasets.map((dataset, index) => (

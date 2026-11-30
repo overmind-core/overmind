@@ -1,4 +1,5 @@
 import json
+from contextlib import suppress
 from datetime import timedelta
 from itertools import islice
 
@@ -14,12 +15,15 @@ from overbae.modal.model_registry import get_all_models_by_backend, get_training
 from overbae.models import (
     BillingService,
     Cell,
+    ResearchAssignment,
     TrainingCampaign,
     TrainingCampaignDecision,
     TrainingControl,
 )
 from overbae.services import (
     model_catalog,
+    research_evidence,
+    research_training_evidence,
     training_agent,
     training_campaigns,
     training_diagnostics,
@@ -158,6 +162,7 @@ Do not request final data. Cite only supplied evidence identities. proposal is n
 
 
 def data_evidence(campaign, role="train"):
+    training_campaigns.require_readable_inputs(campaign)
     cell = Cell.objects.select_related("dataset").get(
         pk=campaign.specification["inputs"][role]["cell"]
     )
@@ -383,7 +388,9 @@ def execution_evidence(campaign):
                     )
                 ),
                 "repairs": list(
-                    trial.job.agent_runs.filter(reason="repair").values("state", "result", "error")
+                    trial.job.agent_runs.filter(reason="repair").values(
+                        "id", "state", "result", "error"
+                    )
                 ),
             }
         )
@@ -503,6 +510,7 @@ def inspect_evidence(campaign, request):
             limit=request.limit,
             query=request.query,
         )
+    training_campaigns.require_readable_inputs(campaign)
     if request.query is not None:
         raise InputValidationError("Source queries are only available for runtime inspection")
     if request.kind == "predictions":
@@ -587,7 +595,7 @@ def evidence_references(campaign, packet):
     references = [f"campaign:{campaign.pk}"]
     references += [node["reference"] for node in packet["context"]["nodes"]]
     references += [
-        f"inspection:{item['revision']}"
+        item["result"]["inspection"]["reference"]
         for item in packet["previous_decisions"]
         if item["result"].get("inspection")
     ]
@@ -621,35 +629,54 @@ def evidence_references(campaign, packet):
     return list(dict.fromkeys(references))
 
 
+def observation_evidence(campaign, comparisons):
+    observation = training_investigations.observation_state(campaign)
+    return {
+        "fingerprint": fingerprint([observation["fingerprint"], comparisons]),
+        "identities": observation["identities"],
+    }
+
+
 @transaction.atomic
 def claim(campaign):
     campaign = (
-        TrainingCampaign.objects.select_for_update()
+        TrainingCampaign.objects.select_for_update(of=("self",))
         .select_related("context", "created_by")
         .get(pk=campaign.pk)
     )
-    if campaign.state != "running":
+    if campaign.state != "running" or campaign.decision_owner != "planner":
         return None
-    active = campaign.decisions.filter(state="running").first()
-    if active:
-        if active.lease_expires_at > timezone.now():
-            return None
-        active.state = "failed"
-        active.error = "Planner lease expired; usage remains reserved"
-        active.completed_at = timezone.now()
-        active.save(update_fields=["state", "error", "completed_at"])
-    work_pending = (
-        campaign.decisions.filter(state="executing").exists()
-        or campaign.trials.exclude(job__status__in=training_campaigns.TERMINAL_JOBS).exists()
-    )
-    observation = training_investigations.observation_state(campaign)
+    training_campaigns.retire_expired_decisions(campaign)
+    policy = training_campaigns.supervision(campaign)
+    if policy["scope"] == "trial" and not campaign.trials.exists():
+        return None
+    if (
+        policy["authority"] == "observe"
+        and campaign.trials.exists()
+        and not training_campaigns.unsettled(campaign)
+    ):
+        training_campaigns.finish(campaign)
+        return None
+    try:
+        training_campaigns.validate_mutation(campaign, family="read")
+    except training_sources.InputAccessChangedError as exc:
+        training_campaigns.record_input_access_change(campaign, exc)
+        return None
+    except InputValidationError:
+        return None
+    if campaign.decisions.filter(state="running").exists():
+        return None
+    work_pending = training_campaigns.unsettled(campaign)
     comparisons = comparison_evidence(campaign)
-    observation["fingerprint"] = fingerprint([observation["fingerprint"], comparisons])
+    observation = observation_evidence(campaign, comparisons)
     previous = campaign.decisions.order_by("-revision").first()
     if (
         previous
         and previous.state == "completed"
-        and previous.result.get("action") in {"wait", "control"}
+        and (
+            previous.result.get("action") in {"wait", "control", "recommend"}
+            or previous.result.get("inspection_reused")
+        )
         and previous.input.get("observation", {}).get("fingerprint") == observation["fingerprint"]
     ):
         return None
@@ -658,6 +685,8 @@ def claim(campaign):
         or timezone.now() >= campaign.deadline
     ):
         if not work_pending:
+            campaign.result = {**campaign.result, "limitation": "decision_allowance_exhausted"}
+            campaign.save(update_fields=["result"])
             training_campaigns.finish(campaign)
         return None
     if (
@@ -674,14 +703,32 @@ def claim(campaign):
             ).exists()
             for trial in campaign.trials.select_related("job")
         )
+        and not any(
+            trial["health"]
+            or trial["controls"]
+            or trial["development_receipts"]
+            or trial["compute_budget_band"] in {1, 2}
+            for trial in observation["identities"]["trials"]
+        )
+        and not observation["identities"]["diagnostics"]
+        and not any(
+            trial["development"] or trial["status"] in training_campaigns.TERMINAL_JOBS
+            for comparison in comparisons
+            for trial in comparison["trials"]
+        )
         and not campaign.decisions.filter(state="executing").exists()
     ):
         return None
     packet = {
-        "observation": {"fingerprint": observation["fingerprint"]},
+        "supervision": policy,
+        "available_actions": ["inspect", "diagnose", "control", "conclude", "wait", "finish"]
+        + (["trial"] if policy["scope"] == "search" else []),
+        "observation": observation,
         "campaign": campaign_evidence(campaign),
         "comparisons": comparisons,
-        "context": training_agent.context_packet(campaign.context),
+        "context": training_agent.context_packet(
+            campaign.context, assignment=campaign.research_assignment
+        ),
         "training_data": data_evidence(campaign),
         "development_data": data_evidence(campaign, "development"),
         "executions": execution_evidence(campaign),
@@ -697,9 +744,11 @@ def claim(campaign):
             if key in campaign.specification["allowed_models"]
         },
         "previous_decisions": list(
-            campaign.decisions.order_by("revision").values("revision", "result", "error")
+            campaign.decisions.order_by("revision").values("id", "revision", "result", "error")
         ),
     }
+    if campaign.research_assignment_id:
+        packet = research_evidence.visible(campaign.research_assignment, packet)
     packet["evidence_references"] = evidence_references(campaign, packet)
     model = resolve_model(TaskType.TRAINING_AGENT)
     output_tokens = 3000 if work_pending else 6000
@@ -738,7 +787,8 @@ def claim(campaign):
 
 
 @transaction.atomic
-def accept(episode, result, usage):
+def accept(episode, result, usage, *, agent=None):
+    lock_owner(episode.campaign_id)
     campaign = TrainingCampaign.objects.select_for_update().get(pk=episode.campaign_id)
     current = TrainingCampaignDecision.objects.select_for_update().get(pk=episode.pk)
     if (
@@ -748,6 +798,27 @@ def accept(episode, result, usage):
         or campaign.state != "running"
     ):
         raise InputValidationError("This planner no longer owns its decision")
+    if (
+        campaign.decision_owner == "research"
+        and campaign.decision_agent_id != getattr(agent, "pk", None)
+    ) or (campaign.decision_owner == "planner" and agent is not None):
+        raise InputValidationError("This decision belongs to another scientific owner")
+    training_campaigns.validate_mutation(campaign, family="read")
+    policy = training_campaigns.supervision(campaign)
+    if policy["scope"] == "trial" and result.action == "trial":
+        raise InputValidationError(
+            "The campaign supervises its configured trial; amend the flow for another trial"
+        )
+    if result.action == "control" and result.control:
+        if result.control.operation not in policy["controls"]:
+            raise InputValidationError("The control is outside the supervision mandate")
+        affected = {
+            "set_learning_rate": ("learning_rate", "head_learning_rate"),
+            "set_clip_norm": ("max_grad_norm",),
+        }.get(result.control.operation, ())
+        fixed = campaign.specification["fixed_recipe"].get("hyperparameters", {})
+        if any(name in fixed and fixed[name] != result.control.value for name in affected):
+            raise InputValidationError("The control conflicts with an explicit recipe constraint")
     if set(result.evidence) - set(current.input["evidence_references"]):
         allowed = current.input["evidence_references"]
         raise InputValidationError(
@@ -758,6 +829,18 @@ def accept(episode, result, usage):
     current.usage = usage
     current.save(update_fields=["usage"])
     saved = result.model_dump(mode="json")
+    if policy["authority"] == "observe" and result.action in {"trial", "diagnose", "control"}:
+        current.result = {
+            "action": "recommend",
+            "recommendation": saved,
+            "observation": current.input.get("observation", {}),
+        }
+        current.state = "completed"
+        current.completed_at = timezone.now()
+        current.save(update_fields=["result", "state", "completed_at"])
+        return current
+    if result.action in {"trial", "diagnose", "control"}:
+        training_campaigns.validate_mutation(campaign)
     for field, action in {
         "proposal": "trial",
         "inspection": "inspect",
@@ -773,14 +856,29 @@ def accept(episode, result, usage):
     if result.action == "inspect":
         if result.inspection is None or result.proposal is not None:
             raise InputValidationError("An inspection requires one read request and no trial")
-        observed = inspect_evidence(campaign, result.inspection)
-        if len(canonical(observed).encode()) > 64000:
-            raise InputValidationError("Inspection exceeds 64 KiB; request a smaller page")
-        saved["inspection"] = {
-            "reference": f"inspection:{current.revision}",
-            "request": result.inspection.model_dump(mode="json"),
-            "result": observed,
-        }
+        request = result.inspection.model_dump(mode="json")
+        prior = (
+            campaign.decisions.filter(
+                state="completed",
+                result__inspection__request=request,
+                input__observation__fingerprint=current.input["observation"]["fingerprint"],
+            )
+            .exclude(pk=current.pk)
+            .order_by("revision")
+            .first()
+        )
+        if prior:
+            saved["inspection"] = prior.result["inspection"]
+            saved["inspection_reused"] = True
+        else:
+            observed = inspect_evidence(campaign, result.inspection)
+            if len(canonical(observed).encode()) > 64000:
+                raise InputValidationError("Inspection exceeds 64 KiB; request a smaller page")
+            saved["inspection"] = {
+                "reference": f"inspection:{current.revision}",
+                "request": request,
+                "result": observed,
+            }
     elif result.inspection is not None:
         raise InputValidationError("Only inspect can include an inspection request")
     elif result.action == "diagnose":
@@ -812,7 +910,7 @@ def accept(episode, result, usage):
     elif result.action == "finish":
         if result.proposal is not None:
             raise InputValidationError("Finish cannot start a trial")
-        finished = training_campaigns.finish(campaign)
+        finished = training_campaigns.finish(campaign, decision=current)
         saved["selected_trial"] = (
             str(finished.selected_trial_id) if finished.selected_trial_id else None
         )
@@ -824,15 +922,73 @@ def accept(episode, result, usage):
     return current
 
 
-def run(campaign):
-    episode = claim(campaign)
+def lock_owner(campaign_id):
+    # Research admission imports campaigns; resolve the parent lock owners after import.
+    from overbae.services import execution_mandates, research_science
+
+    owner = TrainingCampaign.objects.select_related("research_assignment").get(pk=campaign_id)
+    parent = owner.research_assignment
+    if parent:
+        research_science.experiment_for(parent, lock=True)
+        with suppress(InputValidationError):
+            execution_mandates.lock_parents(parent)
+        ResearchAssignment.objects.select_for_update().get(pk=parent.pk)
+
+
+@transaction.atomic
+def authorize_model(episode):
+    lock_owner(episode.campaign_id)
+    campaign = TrainingCampaign.objects.select_for_update().get(pk=episode.campaign_id)
+    current = TrainingCampaignDecision.objects.select_for_update().get(pk=episode.pk)
+    if (
+        current.lease != episode.lease
+        or current.state != "running"
+        or current.lease_expires_at <= timezone.now()
+        or campaign.decision_owner != "planner"
+    ):
+        return False
+    try:
+        training_campaigns.validate_mutation(campaign, family="read")
+    except InputValidationError as error:
+        if isinstance(error, training_sources.InputAccessChangedError):
+            training_campaigns.record_input_access_change(campaign, error)
+        current.state = "cancelled"
+        current.error = str(error)
+        current.result = {
+            **current.result,
+            "reason": getattr(error, "reason", "execution_authority_unavailable"),
+        }
+        current.completed_at = timezone.now()
+        current.save(update_fields=["state", "error", "result", "completed_at"])
+        return False
+    return True
+
+
+def run(campaign, *, episode=None):
+    episode = episode or claim(campaign)
     if episode is None:
         return None
     output, stats = None, {}
     try:
         ensure_credits(episode.campaign.created_by)
+        if not authorize_model(episode):
+            return None
+        parent = episode.campaign.research_assignment
+        if parent:
+            parent.refresh_from_db()
+        packet = {
+            **{key: value for key, value in episode.input.items() if key != "disclosure_sources"},
+            "context": training_agent.refresh_context_packet(
+                episode.campaign.context, episode.input["context"], assignment=parent
+            ),
+        }
+        if parent:
+            packet = research_evidence.visible(parent, packet)
+        if not research_training_evidence.retain_model_sources(episode, campaign.project, packet):
+            return None
+        prompt = decision_prompt(packet)
         output, stats = call_llm(
-            decision_prompt(episode.input),
+            prompt,
             system_prompt=SYSTEM,
             model=episode.model,
             response_format=ResearchCampaignDecision
@@ -846,6 +1002,21 @@ def run(campaign):
         )
         stats = {key: value for key, value in stats.items() if key != "reasoning_content"}
         return accept(episode, CampaignDecision.model_validate_json(output), stats)
+    except training_sources.InputAccessChangedError as exc:
+        training_campaigns.record_input_access_change(episode.campaign, exc)
+        TrainingCampaignDecision.objects.filter(
+            pk=episode.pk, lease=episode.lease, state="running"
+        ).update(
+            state="cancelled",
+            usage=stats,
+            error=str(exc),
+            result={
+                "reason": exc.reason,
+                **({"rejected_proposal": output} if output is not None else {}),
+            },
+            completed_at=timezone.now(),
+        )
+        return None
     except Exception as exc:
         stats = {
             key: value
@@ -864,6 +1035,10 @@ def run(campaign):
         raise
     finally:
         if stats:
+            # A cancelled lease still incurred usage even though its answer cannot act.
+            TrainingCampaignDecision.objects.filter(pk=episode.pk, lease=episode.lease).update(
+                usage=stats
+            )
             charge_llm_usage(
                 episode.campaign.created_by,
                 stats,

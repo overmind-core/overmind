@@ -12,6 +12,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from queue import Empty, Queue
 
 import pytest
 import requests
@@ -202,6 +203,8 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
         raise AssertionError(f"pipeline did not finish: {job}")
 
     stop = threading.Event()
+    training_active = threading.Event()
+    uploaded_datasets = Queue()
     errors, counts, large_bytes, pipeline_times, eval_times, trace_times, inference_times = (
         [],
         [],
@@ -238,8 +241,8 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                 began = time.monotonic()
                 dataset, size = upload(1, rows, 1024)
                 large_bytes.append(size)
-                pipeline_times.append(pipeline(1, dataset, recipes[1]))
                 overlap["imports"].append((began, time.monotonic()))
+                uploaded_datasets.put(dataset)
                 started = time.monotonic()
                 with pytest.raises(AssertionError, match="query_result_too_large"):
                     McpSurface(live_api.url, identities[1][2]).call(
@@ -250,6 +253,29 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                         },
                     )
                 oversized_queries.append(time.monotonic() - started)
+        except Exception as exc:
+            errors.append(repr(exc))
+        finally:
+            close_old_connections()
+
+    def pipeline_work():
+        try:
+            while not stop.is_set():
+                try:
+                    dataset = uploaded_datasets.get(timeout=0.1)
+                except Empty:
+                    continue
+                pipeline_times.append(pipeline(1, dataset, recipes[1]))
+        except Exception as exc:
+            errors.append(repr(exc))
+        finally:
+            close_old_connections()
+
+    def quiet_pipeline_work():
+        try:
+            while not stop.is_set():
+                quiet_jobs.append(pipeline(0, quiet_dataset, recipes[0]))
+                stop.wait(1)
         except Exception as exc:
             errors.append(repr(exc))
         finally:
@@ -445,10 +471,14 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                     assert time.monotonic() < deadline, "training lifecycle stalled"
                     fake_modal.release("prepare_")
                     if fake_modal.sandboxes:
-                        active = active or time.monotonic()
-                        if time.monotonic() - active >= 10:
+                        if active is None:
+                            active = time.monotonic()
+                            deadline = active + seconds + 120
+                        training_active.set()
+                        if stop.is_set() and provider_finished is None:
                             sft.release_training()
                             provider_finished = time.monotonic()
+                            deadline = provider_finished + 120
                     if time.monotonic() >= next_tick:
                         reconcile_preparation.delay()
                         reconcile_finetuning_jobs.delay()
@@ -515,13 +545,20 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
         resource_samples = []
         started = time.monotonic()
         try:
-            with ThreadPoolExecutor(max_workers=clients + 4) as executor:
+            with ThreadPoolExecutor(max_workers=clients + 6) as executor:
                 futures = [executor.submit(reader, i) for i in range(clients)]
                 futures.append(executor.submit(writer))
                 futures.append(executor.submit(agent_work))
                 futures.append(executor.submit(inference_work))
                 futures.append(executor.submit(preparation_work))
+                futures.append(executor.submit(pipeline_work))
                 try:
+                    deadline = time.monotonic() + 120
+                    while not training_active.wait(0.1):
+                        assert not errors, errors
+                        assert time.monotonic() < deadline, "Training never became active"
+                    started = time.monotonic()
+                    futures.append(executor.submit(quiet_pipeline_work))
                     while time.monotonic() - started < seconds:
                         if errors:
                             break
@@ -545,8 +582,6 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                                     * (1 if sys.platform == "darwin" else 1024),
                                 }
                             )
-                        if len(samples) % 20 == 0:
-                            quiet_jobs.append(pipeline(0, quiet_dataset, recipes[0]))
                         time.sleep(0.02)
                 finally:
                     stop.set()
@@ -595,7 +630,8 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                 simultaneous.extend(
                     point - started
                     for point in sorted(candidates)
-                    if all(any(c <= point < d for c, d in overlap[name]) for name in neighbours)
+                    if started <= point < started + seconds
+                    and all(any(c <= point < d for c, d in overlap[name]) for name in neighbours)
                 )
             report["all_workloads_overlap_at_seconds"] = simultaneous
             assert simultaneous, "No shared window with training and every competing workload"

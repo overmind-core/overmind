@@ -17,7 +17,12 @@ from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_monitoring import capabilities as provider_capabilities
 from modal_shared.training_monitoring import fingerprint, resolve_policy
 from overbae.models import FinetuningJob, TrainingCheckpoint, TrainingValidationRun
-from overbae.services import operational_progress, training_experience, training_quality
+from overbae.services import (
+    operational_progress,
+    research_wakes,
+    training_experience,
+    training_quality,
+)
 from overbae.services.training_release import for_job as job_release
 
 TERMINAL = {"completed", "failed", "interrupted", "skipped"}
@@ -66,10 +71,10 @@ def save_plan(job, plan):
     )
 
 
-def probe_rows(job, probe, *, offset=0, limit=25):
+def frozen_probe(job, probe):
     saved = (job.progress or {}).get("monitoring_manifest")
     if not saved:
-        return {"available": False, "count": 0, "items": [], "next_offset": None}
+        return None
     with default_storage.open(saved["path"], "rb") as stream:
         plan = json.load(stream)
     if fingerprint({"policy": plan["policy"], "probes": plan["probes"]}) != saved["identity"]:
@@ -77,6 +82,29 @@ def probe_rows(job, probe, *, offset=0, limit=25):
     selected = plan["probes"].get(probe)
     if not selected:
         raise ValueError("This probe was not requested")
+    return selected
+
+
+def probe_membership(job, probe, *, sample_fingerprint):
+    try:
+        selected = frozen_probe(job, probe)
+        if not selected or selected["fingerprint"] != sample_fingerprint:
+            return None
+        identities = selected["identities"]
+        if fingerprint(identities) != sample_fingerprint or selected["indices"] != [
+            item["index"] for item in identities
+        ]:
+            return None
+        # Materialization retains the immutable development selection's order and duplicates.
+        return fingerprint(selected["indices"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def probe_rows(job, probe, *, offset=0, limit=25):
+    selected = frozen_probe(job, probe)
+    if selected is None:
+        return {"available": False, "count": 0, "items": [], "next_offset": None}
     rows = selected["identities"]
     return {
         "available": True,
@@ -84,7 +112,7 @@ def probe_rows(job, probe, *, offset=0, limit=25):
         "items": rows[offset : offset + limit],
         "next_offset": offset + limit if offset + limit < len(rows) else None,
         "sha256": selected["fingerprint"],
-        "metadata": saved["probes"][probe],
+        "metadata": job.progress["monitoring_manifest"]["probes"][probe],
     }
 
 
@@ -97,13 +125,18 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None):
             value = {} if has_development else {"mode": "off"}
         if not isinstance(value, dict):
             raise ValueError("monitoring must be an object")
-        baseline = hyperparameters.get("pre_training_baseline")
-        if baseline is not None:
-            if type(baseline) is not bool:
-                raise ValueError("pre_training_baseline must be a boolean")
-            if "initial" in value and value["initial"] != baseline:
-                raise ValueError("monitoring.initial conflicts with pre_training_baseline")
-            value["initial"] = baseline
+        # The trainer measures the untrained model unless told not to, and refuses a policy
+        # whose initial check disagrees with that.
+        baseline = hyperparameters.get("pre_training_baseline", True)
+        if type(baseline) is not bool:
+            raise ValueError("pre_training_baseline must be a boolean")
+        if "initial" in value and value["initial"] != baseline:
+            raise ValueError(
+                "monitoring.initial is the pre-training baseline check and follows "
+                f"pre_training_baseline, which is {str(baseline).lower()}. Set "
+                "pre_training_baseline to change it and leave monitoring.initial out."
+            )
+        value["initial"] = baseline
         checkpoint = hyperparameters.get("checkpoint_policy")
         if checkpoint:
             if "selection" in value and value["selection"] != checkpoint["selection"]:
@@ -246,6 +279,15 @@ def ingest(job, payload):
             job, check, previous_state, previous_delivery, timing=payload
         )
         check.save(update_fields=["facts"])
+        if (
+            record["stream"] == "development"
+            and state in TERMINAL
+            and (
+                previous_state != state
+                or check.receipt_fingerprint != previous_delivery.get("fingerprint")
+            )
+        ):
+            research_wakes.training(job.pk)
         if examples_data is not None:
             check.evidence.save(
                 f"{check.id}-{artifact['sha256']}.json",

@@ -63,8 +63,16 @@ from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
 from overbae.api.research import ResearchViewSet
 from overbae.api.research_experiments import ResearchExperimentViewSet
+from overbae.api.research_runtime import (
+    EventProjectionView,
+    MessageAcknowledgementView,
+    NativeDispatchView,
+    RuntimeBootstrapView,
+    RuntimeHeartbeatView,
+)
 from overbae.api.robots import robots_txt
 from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
+from overbae.api.slack import SlackCallbackView, SlackIntegrationViewSet
 from overbae.api.sync import SyncView
 from overbae.api.training_agent import TrainingAgentRunViewSet, TrainingExecutionViewSet
 from overbae.api.training_campaigns import TrainingCampaignViewSet
@@ -91,6 +99,7 @@ from overbae.api.workbench import (
 from overbae.api.workshop_agent import WorkshopTaskViewSet
 
 router = DefaultRouter()
+router.register(r"slack-integrations", SlackIntegrationViewSet, basename="slack-integration")
 router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
 router.register("research-assignments", ResearchViewSet, basename="research-assignment")
 router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
@@ -161,7 +170,14 @@ router.register(r"signal-subscriptions", SignalSubscriptionViewSet, basename="si
 router.register(r"signal-events", SignalEventViewSet, basename="signalevent")
 
 
-urlpatterns = []
+urlpatterns = [
+    path("api/internal/research/bootstrap/", RuntimeBootstrapView.as_view()),
+    path("api/internal/research/heartbeat/", RuntimeHeartbeatView.as_view()),
+    path("api/internal/research/messages/", MessageAcknowledgementView.as_view()),
+    path("api/internal/research/tools/", NativeDispatchView.as_view()),
+    path("api/internal/research/events/", EventProjectionView.as_view()),
+    path("api/slack/callback/", SlackCallbackView.as_view(), name="slack-callback"),
+]
 # Register internal Overwatch metrics only when an admin token is configured.
 if settings.SALES_DASHBOARD_TOKEN:
     from overbae.api.overwatch_dashboard import (

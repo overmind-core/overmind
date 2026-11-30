@@ -5,7 +5,7 @@ from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAssignment
-from overbae.services import context_graph, research, research_workspace
+from overbae.services import context_graph, execution_mandates, research, research_workspace
 from overbae.services.experiment_settings import Investigation
 from overbae.services.training_execution import validate_program
 
@@ -20,6 +20,7 @@ def assignment_for(receipt):
 @transaction.atomic
 def start(receipt, node):
     parent = receipt.execution.assignment
+    execution_mandates.require(parent, "author")
     settings = Investigation.model_validate(node["config"])
     principal = parent.agents.get(parent__isnull=True)
     allocation = research.claim(
@@ -65,6 +66,7 @@ def start(receipt, node):
         },
         acceptance=settings.acceptance,
         context_roots=roots or parent.specification["context_roots"],
+        execution_mandate=parent.execution_mandate,
         constraints={**parent.specification["constraints"], "local_platform_data_only": True},
         budget={
             "max_seconds": seconds,

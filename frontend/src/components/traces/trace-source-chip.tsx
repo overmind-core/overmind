@@ -1,4 +1,4 @@
-import Langfuse from "@lobehub/icons/es/Langfuse";
+import Langfuse from "@lobehub/icons/es/Langfuse/components/Mono";
 
 import galileoLogo from "@/assets/galileo.png";
 import { Badge } from "@/components/ui/badge";

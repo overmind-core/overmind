@@ -1,16 +1,21 @@
+from django.conf import settings
+
 from agent_runtime.tool_contract import ToolResponse
-from overbae.core.errors import InputValidationError
-from overbae.models import ResearchAction
+from modal_shared.decisions import DECISION_OBJECTIVES, TEXT_OBJECTIVE
 from overbae.services import (
     context_graph,
     context_query,
-    research,
+    experiment_stages,
     research_requests,
     research_services,
     research_team,
+    training_monitoring,
 )
-from overbae.services.experiment_catalog import catalogue
+from overbae.services.datasets.context import CONSUMERS
+from overbae.services.experiment_asset_contract import component_authoring_contract
+from overbae.services.experiment_catalog import COMPONENTS, catalogue
 from overbae.services.experiment_compiler import authoring_contract
+from overbae.services.experiment_interfaces import BINDINGS
 from overbae.services.research_contract import TOOLS
 
 
@@ -30,135 +35,26 @@ def flow_contracts(tool, operation):
     ]
 
 
-def needs_plan(agent):
-    scope = research_requests.current(agent)
-    if scope and scope["mode"] in {"pending", "edit"}:
-        return False
-    if not agent.assignment.experiment_revision_id:
-        return False
-    if agent.assignment.experiment_revision.document.get("outputs"):
-        return False
-    return not ResearchAction.objects.filter(
-        agent__assignment=agent.assignment,
-        agent__parent__isnull=True,
-        tool="experiment",
-        arguments__operation="plan",
-        state="completed",
-    ).exists()
-
-
-def planning_schema(name):
-    if name not in {
-        "experiment",
-        "platform",
-        "training",
-        "benchmark",
-        "history",
-        "inspect_action",
-        "explore_context",
-        "inspect_source",
-        "workspace",
-        "retain_pipeline",
-        "workshop",
-        "wait",
-        "ask_user",
-    }:
-        return None
-    schema = TOOLS[name].schema(execute=set() if name == "training" else None)
-    if name == "experiment":
-        schema["properties"]["operation"]["enum"] = ["inspect", "plan"]
-    elif name == "platform":
-        schema = research_services.tool_schema(
-            research_services.OPERATIONS, execute=set(research_services.READS)
-        )
-    elif name == "training":
-        schema["properties"]["describe"] = {"const": True}
-        schema["required"] = [*schema.get("required", []), "describe"]
-    elif name == "benchmark":
-        schema["properties"]["operation"]["enum"] = ["catalog"]
-    return schema
-
-
-def resolved_operations(agent, name):
-    selected = set()
-    for action in agent.actions.filter(state="completed"):
-        if action.tool == name:
-            selected.add(action.arguments.get("operation") or action.arguments.get("name"))
-        elif action.tool == "explore_context" and action.arguments.get("kind") == f"tool:{name}":
-            path = action.arguments.get("path", "") or ""
-            parts = path.split("/")
-            if len(parts) >= 3 and parts[1] == "operations":
-                selected.add(parts[2])
-    return selected
+REPLY = (
+    "The reply the user reads, in Markdown. The outcome first; then the value of each result "
+    "the request asked to be told or shown, and of each one this summary says was made: an "
+    "evaluation as its score with the sample size, a comparison as each arm's score and their "
+    "difference, a prediction as the predicted answer with its probability. Then what limits "
+    "the result. No receipts, identifiers or process narration."
+)
 
 
 def definitions(agent):
-    scope = research_requests.current(agent)
-    if scope and scope["mode"] != "continue":
-        names = (
-            ["request_scope"]
-            if scope["mode"] == "pending"
-            else ["platform", "experiment", "history", "inspect_action", "ask_user", "finish"]
-        )
-        result = []
-        for name in names:
-            schema = TOOLS[name].schema()
-            if name == "platform":
-                schema = research_services.tool_schema(
-                    {"get_model_catalog"}, execute={"get_model_catalog"}
-                )
-            elif name == "experiment":
-                schema = {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        key: value
-                        for key, value in schema["properties"].items()
-                        if key in {"operation", "revision", "changes", "note"}
-                    },
-                    "required": ["operation"],
-                    "$defs": {"NodeChange": schema["$defs"]["NodeChange"]},
-                }
-                schema["properties"]["operation"]["enum"] = ["inspect", "patch"]
-                schema["allOf"] = [
-                    {
-                        "if": {"properties": {"operation": {"const": "patch"}}},
-                        "then": {"required": ["revision", "changes"]},
-                    }
-                ]
-            elif name == "finish":
-                schema = {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        key: value
-                        for key, value in schema["properties"].items()
-                        if key in {"outcome", "summary", "limitations"}
-                    },
-                    "required": ["outcome", "summary"],
-                }
-            result.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "description": TOOLS[name].guidance,
-                        "parameters": schema,
-                    },
-                }
-            )
-        return result
-    planning = needs_plan(agent)
-    allowance = research.allowance(agent.assignment, agent)
+    """Tool schemas for one agent. They depend only on its role: the provider caches tools
+    first, so a per-turn change would discard the whole cached transcript."""
+    bound = research_requests.flow_bound(agent.assignment)
     definitions = []
     for name, tool in TOOLS.items():
-        if name == "request_scope":
+        if bound and name in research_requests.TEAM_TOOLS:
             continue
         if not research_team.permits(agent, name):
             continue
-        schema = planning_schema(name) if planning else tool.schema()
-        if schema is None:
-            continue
+        schema = tool.schema()
         if name == "platform":
             allowed = {
                 operation
@@ -170,65 +66,80 @@ def definitions(agent):
                 for operation in allowed
                 if research_team.permits(agent, "platform", {"name": operation})
             }
-            if planning:
-                execute &= set(research_services.READS)
-            else:
-                execute &= set(research_services.READS) | resolved_operations(agent, name)
             schema = research_services.tool_schema(allowed, execute=execute)
-        elif name == "training" and not planning:
-            schema = tool.schema(execute={"inspect", "runtime"} | resolved_operations(agent, name))
-        block_schema = schema.get("$defs", {}).get("Block")
-        if block_schema:
-            kinds = block_schema["properties"]["kind"]["enum"]
-            block_schema["properties"]["kind"]["enum"] = [kind for kind in kinds if kind != "model"]
+        if name == "finish" and not agent.parent_id:
+            schema["properties"] = {
+                key: value
+                for key, value in schema["properties"].items()
+                if key not in research_team.HANDOFF
+            }
+            schema["properties"]["summary"] = {
+                **schema["properties"]["summary"],
+                "description": REPLY,
+            }
+        if name == "experiment":
+            # A model is selected on the stage that consumes it, not as a stage of its own.
+            for option in schema["properties"]["kind"]["anyOf"]:
+                if "enum" in option:
+                    option["enum"] = [kind for kind in option["enum"] if kind != "model"]
         if agent.parent_id and name in research_team.HELPER_CONSTRAINTS:
             schema.setdefault("allOf", []).append(research_team.HELPER_CONSTRAINTS[name])
-        if name == "message_agent":
-            recipients = [
-                str(member.pk)
-                for member in agent.assignment.agents.exclude(pk=agent.pk)
-                if research_team.coordination(member)["message"]
-            ]
-            if not recipients:
-                continue
-            schema["properties"]["agent"]["enum"] = recipients
-        if name == "manage_agent":
-            children = list(agent.children.all())
-            choices = []
-            for operation in ("stop", "resume"):
-                targets = [
-                    str(child.pk)
-                    for child in children
-                    if (
-                        child.state not in research.TERMINAL
-                        if operation == "stop"
-                        else research_team.resume_blocker(child) is None
-                    )
-                ]
-                if targets:
-                    choices.append(
-                        {
-                            "properties": {
-                                "agent": {"enum": targets},
-                                "operation": {"const": operation},
-                            }
-                        }
-                    )
-            if not choices:
-                continue
-            schema["anyOf"] = choices
-        if name == "experiment" and not agent.parent_id:
-            seconds = allowance["remaining_seconds"]
-            if seconds < 60:
-                operations = schema["properties"]["operation"]["enum"]
-                schema["properties"]["operation"]["enum"] = [op for op in operations if op != "run"]
         definitions.append(
             {
                 "type": "function",
-                "function": {"name": name, "description": tool.guidance, "parameters": schema},
+                "function": {
+                    "name": name,
+                    "description": tool.guidance,
+                    "parameters": schema,
+                },
             }
         )
     return definitions
+
+
+def platform_operation(name):
+    """One platform operation's contract: agents ask for these by the operation's own name."""
+    return {
+        "tool": "platform",
+        "name": name,
+        "description": research_services.OPERATIONS[name][1],
+        "call": {"name": name, "arguments": "an object matching input_schema"},
+        "input_schema": research_services.input_schema(name),
+        "effect": TOOLS["platform"].execution_effect({"name": name}),
+        "flow": flow_contracts("platform", name),
+    }
+
+
+def unknown(kind):
+    """A lookup that matched nothing answers with what can be looked up."""
+    return {
+        "found": False,
+        "kind": kind,
+        "stage_kinds": sorted(set(COMPONENTS) - {"model"}),
+        "tools": sorted(TOOLS),
+        "platform_operations": sorted(research_services.OPERATIONS),
+        "binding_formats": sorted(BINDINGS),
+        "data_consumers": sorted(CONSUMERS),
+    }
+
+
+def has_contract(name):
+    return (
+        name in COMPONENTS
+        or name in TOOLS
+        or name in research_services.OPERATIONS
+        or name in BINDINGS
+        or name in CONSUMERS
+    )
+
+
+def contract_request(request):
+    if request.operation == "contracts":
+        return request
+    named = (request.reference or "").removeprefix("contracts:")
+    if request.operation == "read" and has_contract(named):
+        return request.model_copy(update={"operation": "contracts", "kind": named})
+    return None
 
 
 def contracts(agent, request):
@@ -240,12 +151,31 @@ def contracts(agent, request):
                 "tool_response": {"operation": "contracts", "kind": "tool_response"},
             },
         )
-    if request.kind == "tool_response":
+    # Agents name a contract several ways; each resolves to the one thing it can mean.
+    kind = request.kind
+    for prefix in ("component:", "kind:", "node:", "stage:"):
+        kind = kind.removeprefix(prefix)
+    if kind in COMPONENTS:
+        contract = experiment_stages.contract(kind, request.query or None)
+        if kind == "component":
+            contract["authoring"] = component_authoring_contract()
+        if kind == "train":
+            contract["monitoring"] = {
+                objective: training_monitoring.capabilities(settings.FINETUNING_BACKEND, objective)
+                for objective in sorted({*DECISION_OBJECTIVES, TEXT_OBJECTIVE})
+            }
+        return contract
+    if kind == "tool_response":
         return context_query.content_page(ToolResponse.model_json_schema(), request)
-    if request.kind != "tools" and not request.kind.startswith("tool:"):
-        return context_query.contracts(request)
+    if kind in BINDINGS or kind in CONSUMERS:
+        return context_query.contracts(request.model_copy(update={"kind": kind}))
+    name = kind.removeprefix("tool:")
+    if name in research_services.OPERATIONS and name not in TOOLS:
+        return platform_operation(name)
+    if kind != "tools" and name not in TOOLS:
+        return unknown(request.kind)
     available = {item["function"]["name"]: item["function"] for item in definitions(agent)}
-    if request.kind == "tools":
+    if kind == "tools":
         terms = set((request.query or "").casefold().split())
         matches = []
         for name, tool in TOOLS.items():
@@ -291,15 +221,6 @@ def contracts(agent, request):
             )
         value = {"tools": [entry for _, entry in sorted(matches, key=lambda item: -item[0])]}
         return context_query.content_page(value, request)
-    name = request.kind.removeprefix("tool:")
-    if name not in TOOLS:
-        if name in research_services.OPERATIONS:
-            raise InputValidationError(
-                f"{name} is an operation of platform, not a tool. Read contracts with "
-                f"kind=tool:platform and path=/operations/{name}/input_schema, "
-                f"or call platform with name={name} and describe=true."
-            )
-        raise InputValidationError("Unknown native tool; read contracts with kind=tools")
     tool = TOOLS[name]
     operations = research_services.OPERATIONS if name == "platform" else tool.operations
     value = {

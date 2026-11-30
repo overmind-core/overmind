@@ -103,7 +103,22 @@ export const useDeleteEvalMatrixRowMutation = () => {
 export const useEvalSetsQuery = (projectId: string | undefined) =>
   useQuery({
     enabled: !!projectId,
-    queryFn: () => apiClient.evalSets.evalSetsList({ ordering: "name", pageSize: 200 }),
+    queryFn: async () => {
+      const first = await apiClient.evalSets.evalSetsList({ ordering: "name", pageSize: 200 });
+      const results = [...first.results];
+      let next = first.next;
+      for (let page = 2; next; page++) {
+        const batch = await apiClient.evalSets.evalSetsList({
+          ordering: "name",
+          page,
+          pageSize: 200,
+        });
+        results.push(...batch.results);
+        next = batch.next;
+      }
+      const scoped = results.filter((set) => set.project === projectId);
+      return { ...first, count: scoped.length, next: null, previous: null, results: scoped };
+    },
     queryKey: ["eval-sets", projectId],
   });
 
@@ -140,12 +155,16 @@ export const fetchAllEvalRuns = async (projectId: string): Promise<PaginatedEval
   return { count, next: null, previous: null, results };
 };
 
-export const useAllEvalRunsQuery = (projectId: string | undefined) =>
+export const useAllEvalRunsQuery = (
+  projectId: string | undefined,
+  idleRefetchInterval: number | false = false
+) =>
   useQuery({
     enabled: !!projectId,
     queryFn: () => fetchAllEvalRuns(projectId!),
     queryKey: ["eval-runs", "all", projectId],
-    refetchInterval: (q) => backoffPolling(q, () => runsPolling(q.state.data?.results)),
+    refetchInterval: (q) =>
+      backoffPolling(q, () => runsPolling(q.state.data?.results) || idleRefetchInterval),
   });
 
 export type EvalRunsQueryParams = {

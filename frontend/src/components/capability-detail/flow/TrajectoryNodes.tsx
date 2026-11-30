@@ -2,8 +2,7 @@ import { useState } from "react";
 
 import { Handle, type NodeProps, Position } from "@xyflow/react";
 
-import { getModelProviderInfo } from "@/components/model-provider";
-import { getProviderIcon, ModelProviderChip } from "@/components/model-provider-chip";
+import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -31,20 +30,54 @@ import type {
   TerminalNodeData,
 } from "./buildTrajectoryGraph";
 import { TrajectoryEvaluationList } from "./TrajectoryEvaluationList";
-import styles from "./TrajectoryNodes.module.css";
 import { TrajectoryScoredCount } from "./TrajectoryRunScores";
 
 const HANDLE_CLASS =
   "!size-2 !rounded-xs !border !border-background !shadow-none transition-colors";
 
 const NODE_TONES = {
-  model: "bg-cat-4/15 text-cat-4",
-  outcome: "bg-cat-5/15 text-cat-5",
-  result: "bg-cat-2/15 text-cat-2",
-  step: "bg-cat-1/15 text-cat-1",
-  task: "bg-primary/15 text-primary",
-  tool: "bg-cat-3/15 text-cat-3",
+  model: "text-cat-4",
+  outcome: "text-cat-5",
+  result: "text-cat-2",
+  step: "text-cat-1",
+  task: "text-primary",
+  tool: "text-cat-3",
 };
+
+const NODE_LABELS = {
+  model: "Model call",
+  outcome: "Outcome",
+  result: "Result",
+  step: "Step",
+  task: "Entry",
+  tool: "Tool",
+};
+
+function NodeTypeTag({
+  icon,
+  label,
+  tone,
+  controls,
+}: {
+  icon?: React.ReactNode;
+  label: string;
+  tone: keyof typeof NODE_TONES;
+  controls?: React.ReactNode;
+}) {
+  return (
+    <div className="absolute -top-3 left-4 z-10 inline-flex h-6 max-w-[calc(100%-2rem)] items-center rounded-sm border border-border bg-card text-xs">
+      <span className="inline-flex min-w-0 items-center gap-1.5 px-2">
+        {icon && <span className={cn("shrink-0 [&>svg]:size-3.5", NODE_TONES[tone])}>{icon}</span>}
+        <span className="truncate">{label}</span>
+      </span>
+      {controls && (
+        <div className="flex h-full shrink-0 items-center border-l border-border/70 [&>button]:h-full [&>button]:w-6">
+          {controls}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const TERMINAL_META: Record<
   string,
@@ -60,6 +93,7 @@ function NodeCard({
   icon,
   controls,
   title,
+  typeLabel,
   subtitle,
   headerDetail,
   footer,
@@ -81,7 +115,8 @@ function NodeCard({
 }: {
   icon?: React.ReactNode;
   controls?: React.ReactNode;
-  title: string;
+  title?: string;
+  typeLabel?: string;
   subtitle?: string;
   headerDetail?: React.ReactNode;
   footer?: React.ReactNode;
@@ -104,14 +139,14 @@ function NodeCard({
   const [evaluationsOpen, setEvaluationsOpen] = useState(false);
   return (
     <Collapsible
-      className="relative"
+      className="relative pt-3"
       onOpenChange={setEvaluationsOpen}
       open={evaluationsOpen}
       style={{ width }}
     >
       <Card
         className={cn(
-          "group relative flex flex-col overflow-hidden text-left transition-colors",
+          "group relative flex flex-col text-left transition-colors",
           // Shadows are off system-wide (`--shadow-*: none`), so selection reads
           // through border + ring.
           selected && "border-ring ring-1 ring-ring"
@@ -159,34 +194,40 @@ function NodeCard({
           />
         )}
 
-        <header className={cn(styles.header, "space-y-3 bg-wash-raised px-4 py-3")}>
-          <div className="flex items-center gap-3">
-            {icon && (
-              <span
-                className={cn(
-                  "flex size-8 shrink-0 items-center justify-center rounded-sm border border-current/20",
-                  NODE_TONES[tone]
+        <NodeTypeTag
+          controls={controls}
+          icon={icon}
+          label={typeLabel || NODE_LABELS[tone]}
+          tone={tone}
+        />
+        {(title || subtitle || headerDetail || footer) && (
+          <header className="space-y-2 px-4 pt-5 pb-3">
+            {(title || footer) && (
+              <div className="flex items-start justify-between gap-2">
+                {title && (
+                  <div className="min-w-0 break-words text-sm font-medium leading-5">{title}</div>
                 )}
-              >
-                {icon}
-              </span>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="break-words text-sm font-semibold leading-5 text-foreground">
-                {title}
+                {footer}
               </div>
-              {subtitle && (
-                <p className="mt-1 truncate text-xs text-muted-foreground" title={subtitle}>
-                  {subtitle}
-                </p>
-              )}
-            </div>
-            {footer}
-            {controls && <div className="shrink-0">{controls}</div>}
+            )}
+            {subtitle && (
+              <p className="truncate text-xs text-muted-foreground" title={subtitle}>
+                {subtitle}
+              </p>
+            )}
+            {headerDetail}
+          </header>
+        )}
+        {children ? (
+          <div
+            className={cn(
+              "space-y-3 px-4 pb-4 text-left",
+              !(title || subtitle || headerDetail || footer) && "pt-5"
+            )}
+          >
+            {children}
           </div>
-          {headerDetail}
-        </header>
-        {children ? <div className="space-y-3 p-4 text-left">{children}</div> : null}
+        ) : null}
 
         {evaluations && !evaluations.length && (
           <p
@@ -235,14 +276,6 @@ function NodeCard({
   );
 }
 
-function PixelFooter({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="shrink-0 rounded-sm bg-card px-2 py-1 text-xs leading-4 text-muted-foreground">
-      {children}
-    </span>
-  );
-}
-
 function BranchToggle({ id, data, label }: { id: string; data: BranchControls; label?: string }) {
   if (!data.childCount) return null;
   return (
@@ -271,7 +304,6 @@ function EntryNode({ data, id, selected }: NodeProps) {
       emptyEvaluationLabel="No saved whole-run evaluations"
       evaluationLabel="Whole-run evaluations · on completion"
       evaluations={d.evaluations}
-      footer={<PixelFooter>Entry</PixelFooter>}
       hasTarget={false}
       icon={<Icon.agent className="size-4" />}
       selected={selected}
@@ -336,7 +368,7 @@ function SystemPrompt({ text, excerpt }: { text: string; excerpt: boolean }) {
             {excerpt ? "Instructions · excerpt" : "Instructions"}
             <Icon.expand className="size-3 shrink-0" />
           </span>
-          <span className="block rounded-sm bg-code-surface p-3">
+          <span className="block border-l border-border pl-3">
             <span className="line-clamp-3 whitespace-pre-wrap break-words text-xs leading-5 text-foreground">
               {text}
             </span>
@@ -371,8 +403,6 @@ function StepNode({ data, id, selected }: NodeProps) {
   const shared = d.pathNames.length > 1;
   const invocation = d.actor === "model";
   const displayedModel = d.model || d.modelResolution?.defaultModel || "";
-  const provider = getModelProviderInfo(displayedModel);
-  const ProviderIcon = getProviderIcon(provider.id);
   return (
     <NodeCard
       actionHandle={d.hasActions}
@@ -380,19 +410,13 @@ function StepNode({ data, id, selected }: NodeProps) {
       dotClass={invocation ? "!bg-cat-4" : "!bg-cat-1"}
       evaluationLabel="Step evaluations · on completion"
       evaluations={d.evaluations ?? []}
-      footer={invocation ? undefined : <PixelFooter>{shared ? "Shared step" : "Step"}</PixelFooter>}
       headerDetail={
         invocation ? (
-          <div className="space-y-2" title={d.modelResolution?.selection}>
+          <div className="flex flex-wrap items-center gap-2">
             {displayedModel ? (
-              <ModelProviderChip
-                className="w-full h-8 rounded-sm border-border/60 bg-card px-3 [&>span]:text-foreground"
-                model={displayedModel}
-                showProvider={false}
-              />
+              <ModelProviderChip compact model={displayedModel} />
             ) : (
               <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Icon.model className="size-3.5" />
                 {d.modelResolution?.selection ? "Selected at runtime" : "Model not captured"}
               </span>
             )}
@@ -402,30 +426,19 @@ function StepNode({ data, id, selected }: NodeProps) {
           </div>
         ) : undefined
       }
-      icon={
-        invocation ? (
-          ProviderIcon ? (
-            <ProviderIcon className="size-5" />
-          ) : (
-            <Icon.model className="size-4" />
-          )
-        ) : (
-          <Icon.algorithm className="size-4" />
-        )
-      }
+      icon={invocation ? <Icon.model /> : <Icon.algorithm />}
       returnTarget
       selected={selected}
-      title={
-        invocation ? (provider.id === "unknown" ? "Model call" : provider.providerLabel) : d.label
-      }
+      title={invocation ? undefined : d.label}
       tone={invocation ? "model" : "step"}
+      typeLabel={invocation ? "Model call" : shared ? "Shared step" : "Step"}
       width={320}
     >
       {invocation && d.modelResolution?.selection && (
         <Preview label="Model selection" text={d.modelResolution.selection} />
       )}
       <Preview text={invocation ? d.label : d.contract?.action || ""} />
-      <section className="space-y-3 rounded-sm bg-wash-subtle p-3">
+      <section className="space-y-3 border-t border-border/70 pt-3">
         <FieldPreview label="Input" text={d.contract?.input || d.inputs.join(", ")} />
         <FieldPreview
           label="Output"
@@ -451,8 +464,7 @@ function ActionGroupNode({ data, id, selected }: NodeProps) {
   return (
     <div
       className={cn(
-        styles.header,
-        "relative w-[320px] rounded-md border border-border bg-wash-raised",
+        "relative mt-3 w-[320px] rounded-md border border-border bg-card",
         selected && "border-ring ring-1 ring-ring"
       )}
     >
@@ -465,19 +477,17 @@ function ActionGroupNode({ data, id, selected }: NodeProps) {
         style={{ left: "calc(100% - 16px)" }}
         type="source"
       />
+      <NodeTypeTag icon={<Icon.tool />} label="Tools" tone="tool" />
       <button
         aria-expanded={!d.collapsed}
         aria-label={`${d.collapsed ? "Expand" : "Collapse"} ${d.label} tools`}
-        className="nodrag nopan flex w-full items-center gap-3 rounded-sm px-4 py-3 text-left hover:bg-accent/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="nodrag nopan flex w-full items-center gap-2 rounded-sm px-4 pt-5 pb-3 text-left hover:bg-accent/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
         onClick={(event) => {
           event.stopPropagation();
           d.onToggle?.(id);
         }}
         type="button"
       >
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-sm border border-cat-3/20 bg-cat-3/15 text-cat-3">
-          <Icon.tool className="size-4" />
-        </span>
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-semibold">{d.label}</span>
           <span className="mt-1 block text-xs text-muted-foreground">
@@ -501,7 +511,6 @@ function ActionNode({ data, id, selected }: NodeProps) {
       dotClass="!bg-cat-3"
       evaluationLabel="Action evaluations · on completion"
       evaluations={d.evaluations}
-      footer={<PixelFooter>Tool</PixelFooter>}
       icon={<Icon.tool className="size-4" />}
       returnSource
       selected={selected}
@@ -511,7 +520,7 @@ function ActionNode({ data, id, selected }: NodeProps) {
       width={320}
     >
       <Preview text={d.tool.purpose} />
-      <section className="space-y-3 rounded-sm bg-wash-subtle p-3">
+      <section className="space-y-3 border-t border-border/70 pt-3">
         <FieldPreview
           label="Input"
           text={
@@ -566,7 +575,6 @@ function OutcomeNode({ data, selected }: NodeProps) {
   return (
     <NodeCard
       dotClass="!bg-cat-5"
-      footer={d.recordedInvocations ? undefined : <PixelFooter>Outcome</PixelFooter>}
       hasSource={!!d.continues}
       headerDetail={
         d.recordedInvocations && d.recordedInvocations > 1 ? (
@@ -579,13 +587,14 @@ function OutcomeNode({ data, selected }: NodeProps) {
       selected={selected}
       sourcePosition={Position.Bottom}
       targetPosition={Position.Top}
-      title={d.recordedInvocations ? "Captured result" : branch?.action || "Local outcome"}
+      title={d.recordedInvocations ? undefined : branch?.action || "Local outcome"}
       tone="outcome"
+      typeLabel={d.recordedInvocations ? "Captured result" : "Outcome"}
       width={320}
     >
       <Preview text={branch?.outcome || d.returns || "Outcome not captured"} />
       {!d.recordedInvocations && (
-        <section className="space-y-3 rounded-sm bg-wash-subtle p-3">
+        <section className="space-y-3 border-t border-border/70 pt-3">
           <FieldPreview label="Then" text={branch?.next || "Next step not captured"} />
           {branch?.transitions?.map((transition, index) => (
             <FieldPreview
@@ -645,7 +654,6 @@ function TerminalNode({ data, selected }: NodeProps) {
         )
       }
       selected={selected}
-      title="Result"
       tone="result"
       width={320}
     >

@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
 
-def response(name="python", arguments=None, text="Inspecting the values."):
+def response(name="python", arguments=None, text="Inspecting the values.", summary=()):
     return {
         "id": "resp_" + uuid4().hex,
         "object": "response",
@@ -17,7 +17,7 @@ def response(name="python", arguments=None, text="Inspecting the values."):
             {
                 "id": "rs_" + uuid4().hex,
                 "type": "reasoning",
-                "summary": [],
+                "summary": [{"type": "summary_text", "text": part} for part in summary],
                 "encrypted_content": "opaque-reasoning",
             },
             {
@@ -66,6 +66,17 @@ class ResponsesAPI:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 api.requests.append(request)
                 api.received.set()
+                reply = api.replies.popleft()
+                if isinstance(reply, int):
+                    # An HTTP status: the provider refuses before it generates anything.
+                    body = json.dumps({"error": {"message": "refused", "type": "error"}}).encode()
+                    self.send_response(reply)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Connection", "close")
@@ -76,7 +87,6 @@ class ResponsesAPI:
                     self.wfile.flush()
 
                 try:
-                    reply = api.replies.popleft()
                     if callable(reply):
                         reply = reply(send, request)
                     if reply is None:
@@ -90,6 +100,15 @@ class ResponsesAPI:
                         {"type": "response.reasoning.delta", "delta": "Private provider reasoning"}
                     )
                     for item in reply["output"]:
+                        if item["type"] == "reasoning":
+                            for part in item["summary"]:
+                                send({"type": "response.reasoning_summary_part.added"})
+                                send(
+                                    {
+                                        "type": "response.reasoning_summary_text.delta",
+                                        "delta": part["text"],
+                                    }
+                                )
                         if item["type"] == "message":
                             for content in item["content"]:
                                 send(

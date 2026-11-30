@@ -8,6 +8,7 @@ from factories import make_project, make_user
 from overbae.core.errors import InputValidationError
 from overbae.models import DeployedModel, InferenceRequest
 from overbae.services import (
+    execution_mandates,
     experiment_execution,
     experiment_native,
     experiment_serving,
@@ -35,6 +36,7 @@ def test_publication_waits_for_real_inference_and_checks_the_declared_contract(
         objective="Verify the deployed model",
         task={"deliverable": "Deployment checks"},
         budget={},
+        execution_mandate=execution_mandates.admission(families=["read", "serve"]),
     )
     lead = run.agents.get(parent__isnull=True)
     identity = "a" * 64
@@ -162,9 +164,10 @@ def test_publication_waits_for_real_inference_and_checks_the_declared_contract(
         )
         stop.experiment_inputs = {"deployment": binding}
         stop.save(update_fields=["experiment_inputs"])
-        research.complete(
-            stop, research_serving.invoke(stop, Serving.model_validate(stop.arguments)), cost=0
-        )
+        stopped = research_serving.invoke(stop, Serving.model_validate(stop.arguments))
+        research.complete(stop, stopped, cost=0)
+        # A stopped deployment reads as closed, not as one still ready to serve.
+        assert [item["state"] for item in stopped] == ["closed"]
         assert experiment_execution.observe(stop)["outputs"]["receipt"]["kind"] == "retirement"
         model.deployment_generation = uuid.uuid4()
         model.save(update_fields=["deployment_generation"])

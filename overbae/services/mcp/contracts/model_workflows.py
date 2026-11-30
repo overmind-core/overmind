@@ -3,8 +3,8 @@ from uuid import UUID
 
 from pydantic import Field
 
+from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS, Participant
 from overbae.services.evaluation_contract import InferenceSettings as NativeInferenceSettings
-from overbae.services.evaluation_contract import Participant
 from overbae.services.mcp.contracts.common import MCPModel, ResourceLinkContract
 from overbae.services.training_plan_contract import TrainingPlanRequest
 from overbae.services.training_policies import TrainingConstraints
@@ -68,7 +68,9 @@ class CreateComparisonInput(MCPModel):
     request_key: str = Field(min_length=1, max_length=128)
     final_cell: UUID
     calibration_cell: UUID | None = None
-    participants: list[ParticipantInput] = Field(min_length=1, max_length=8)
+    participants: list[ParticipantInput] = Field(
+        min_length=1, max_length=MAX_EVALUATION_PARTICIPANTS
+    )
     baseline: str
     bootstrap_samples: int = Field(default=1000, ge=2, le=10000)
     seed: int = Field(default=73491, ge=0, le=4294967295)

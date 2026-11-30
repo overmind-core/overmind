@@ -231,11 +231,13 @@ def test_train(
     )
     console.goto(f"/training?projectId={project}&groupId={group}&jobId={job}")
     console.sees("Live model")
+    console.goto(f"/training?projectId={project}&job={job}")
     console.sees("Training agent")
     console.sees("Program authoring", exact=False)
     console._browser.call(lambda: console._page.get_by_text("Training program", exact=True).click())
     console.sees("train.py", exact=True)
     console.save_evidence("native-training-agent")
+    console.goto(f"/training?projectId={project}&groupId={group}&jobId={job}")
     console._browser.call(
         lambda: console._page.get_by_role(
             "button", name=re.compile("^Copy a prompt switching to ")

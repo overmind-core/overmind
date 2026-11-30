@@ -1,25 +1,40 @@
+import hashlib
+import json
+from urllib.parse import quote, urlencode
 from uuid import UUID
 
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
-from django.db.models import F, Max
-from django.db.models.functions import JSONObject
+from django.db.models import Count, F, Max, Q, TextField
+from django.db.models.functions import Cast, JSONObject, Length
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
+    Cell,
     ExperimentNodeExecution,
     ResearchAction,
     ResearchAssignment,
+    ResearchEvent,
     ResearchExperiment,
     ResearchExperimentMessage,
     TrainingTrial,
+    WorkshopTask,
 )
 from overbae.services import (
     context_graph,
+    execution_mandates,
     research,
     research_experiments,
     research_questions,
     research_requests,
+    research_team,
+    research_workshop,
 )
+from overbae.services.research_tools import source_boundary
+
+# How a tool call the platform would not run is recorded: its arguments did not fit the
+# tool, or the request named something that is not so.
+REFUSALS = {"ValidationError", "InputValidationError"}
 
 
 def message_record(message):
@@ -33,9 +48,72 @@ def message_record(message):
     }
 
 
+def lead_run(experiment):
+    """The run the experiment's chat talks to: its newest that is not a flow run."""
+    return (
+        ResearchAssignment.objects.filter(
+            experiment_revision__experiment=experiment, execution__isnull=True
+        )
+        .order_by("-created_at")
+        .first()
+    )
+
+
+def wake(run):
+    """Advance the run's agents once the change that asks for it is committed."""
+    from overbae.tasks.research import advance  # lazy: the tasks import the agents' services
+
+    for owner in run.agents.filter(state__in=["ready", "waiting"]):
+        transaction.on_commit(
+            lambda identifier=str(owner.pk): advance.delay(identifier), robust=True
+        )
+
+
+def admit_canvas_sources(run, experiment):
+    roots = list(run.specification.get("context_roots", []))
+    attached = [
+        f"cell:{node['config']['cell']}"
+        for node in experiment.revisions.get(number=experiment.version).document["nodes"]
+        if node["kind"] == "data" and isinstance(node["config"].get("cell"), str)
+    ]
+    added = list(dict.fromkeys(root for root in attached if root not in roots))
+    if not added:
+        return
+    cells = list(
+        Cell.objects.filter(
+            pk__in=[root.split(":", 1)[1] for root in added],
+            dataset__project=experiment.project,
+            state="ok",
+        ).select_related("dataset")
+    )
+    if len(cells) != len(added):
+        raise InputValidationError("An attached dataset version is unavailable")
+    sealed, denied, hashes, sealed_hashes = source_boundary(run)
+    if any(str(cell.pk) in sealed or cell.fingerprint in sealed_hashes for cell in cells):
+        raise InputValidationError("Final holdout rows cannot be attached to this run")
+    grant = execution_mandates.admission(roots=added)
+    mandate = execution_mandates.normalize(
+        {**run.execution_mandate, "sources": [*run.execution_mandate["sources"], *grant["sources"]]}
+    )
+    run.specification = {**run.specification, "context_roots": [*roots, *added]}
+    run.fingerprint = context_graph.fingerprint(run.specification)
+    run.execution_mandate = mandate
+    run.mandate_fingerprint = execution_mandates.identity(mandate)
+    run.save(
+        update_fields=["specification", "fingerprint", "execution_mandate", "mandate_fingerprint"]
+    )
+    for cell in cells:
+        if str(cell.pk) in denied or cell.fingerprint in hashes:
+            research.event(
+                run, "input_reserved", {"cell": str(cell.pk), "dataset": cell.dataset.name}
+            )
+
+
 @transaction.atomic
 def send(experiment, user, *, text, request_key, question=None):
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
+    if experiment.deleted_at is not None:
+        raise InputValidationError("The experiment has been deleted")
     identity = context_graph.fingerprint(
         {"text": text, **({"question": str(question)} if question else {})}
     )
@@ -44,13 +122,7 @@ def send(experiment, user, *, text, request_key, question=None):
         if previous.fingerprint != identity:
             raise InputValidationError("This message request key has different text")
         return previous.assignment
-    run = (
-        ResearchAssignment.objects.filter(
-            experiment_revision__experiment=experiment, execution__isnull=True
-        )
-        .order_by("-created_at")
-        .first()
-    )
+    run = lead_run(experiment)
     if question and run is None:
         raise InputValidationError("This question is no longer waiting for an answer")
     initial = run is None
@@ -64,7 +136,6 @@ def send(experiment, user, *, text, request_key, question=None):
             request_key=request_key,
             budget=budget,
             instructions=text,
-            scoped=True,
         )
         research.event(run, "request_received", {"instructions": text, "request_key": request_key})
     else:
@@ -73,6 +144,7 @@ def send(experiment, user, *, text, request_key, question=None):
             raise InputValidationError("This question is no longer waiting for an answer")
         if run.state == "stopping":
             raise InputValidationError("Wait for the run to stop before sending another message")
+        admit_canvas_sources(run, experiment)
         if run.state in research.TERMINAL:
             resumed = True
             run = research.resume(
@@ -104,15 +176,10 @@ def deliver(agent):
     if agent.parent_id or not agent.assignment.experiment_revision_id:
         return
     run = ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
+    research_team.current_turn(agent)
     if run.state != "running":
         return
     scope = research_requests.current(agent)
-    if (
-        scope
-        and scope["mode"] in {"pending", "edit"}
-        and not run.events.filter(kind="request_completed", payload__request=scope["id"]).exists()
-    ):
-        return
     message = run.user_messages.filter(state="pending").order_by("position", "created_at").first()
     if message is None:
         return
@@ -128,7 +195,9 @@ def deliver(agent):
         },
     )
     message.state = "delivered"
-    if scope and scope["mode"] == "edit":
+    # A message that arrives while a request is open adds to it; one that follows its answer
+    # opens the next.
+    if scope and research_requests.settled(run, scope):
         research.event(
             run, "request_received", {"instructions": message.text, "message": str(message.pk)}
         )
@@ -187,15 +256,89 @@ def control(experiment, *, message, command, revision, request_key, text=None, p
     research.event(run, "message_control", {"request_key": request_key, "fingerprint": identity})
 
 
+def digest(value):
+    return hashlib.sha256(
+        json.dumps(value, cls=DjangoJSONEncoder, sort_keys=True).encode()
+    ).hexdigest()
+
+
+def revision(experiment):
+    """Two values a stream compares instead of rebuilding the chat: one that changes when a
+    run or a stage changes state, and one that changes when anything the chat shows from the
+    experiment's own runs may have. Cheap enough to read several times a second."""
+    runs = ResearchAssignment.objects.filter(experiment_revision__experiment=experiment)
+    record = digest(
+        [
+            list(runs.order_by("pk").values_list("pk", "state")),
+            list(
+                ExperimentNodeExecution.objects.filter(execution__assignment__in=runs)
+                .order_by("pk")
+                .values_list("pk", "state")
+            ),
+            experiment.revisions.aggregate(latest=Max("number"))["latest"],
+        ]
+    )
+    actions = ResearchAction.objects.filter(agent__assignment__in=runs)
+    chat = digest(
+        [
+            record,
+            actions.aggregate(n=Count("pk"), settled=Count("completed_at")),
+            # A reply still arriving grows in place.
+            list(
+                actions.filter(tool="model", state="running")
+                .annotate(written=Length(Cast("result", TextField())))
+                .values_list("pk", "written")
+            ),
+            list(
+                experiment.messages.order_by("pk").values_list(
+                    "pk", "state", "revision", "position"
+                )
+            ),
+            runs.aggregate(n=Count("events"))["n"],
+        ]
+    )
+    return record, chat
+
+
+def delivered_outputs(experiment, outputs, flow=None):
+    project = {"projectId": str(experiment.project_id)}
+    links = []
+    for name, value in outputs.items():
+        if not isinstance(value, dict):
+            continue
+        binding = flow.execution.document.get("outputs", {}).get(name) if flow else None
+        if value.get("dataset") and value.get("cell"):
+            dataset = quote(str(value["dataset"]), safe="")
+            url = f"/datasets/{dataset}?{urlencode({**project, 'cell': value['cell']})}"
+        elif value.get("deployment"):
+            url = f"/inference/{quote(str(value['deployment']), safe='')}?{urlencode(project)}"
+        elif value.get("job"):
+            url = f"/training?{urlencode({**project, 'job': value['job']})}"
+        elif binding:
+            query = urlencode(
+                {**project, "run": str(flow.pk), "focus": f"result:{binding['node']}"}
+            )
+            url = f"/experiments/{experiment.pk}?{query}"
+        else:
+            continue
+        label = name.replace("_", " ").replace("[", r"\[").replace("]", r"\]")
+        links.append(f"- [{label}]({url})")
+    if not links and flow:
+        query = urlencode({**project, "run": str(flow.pk)})
+        links.append(f"- [Flow run](/experiments/{experiment.pk}?{query})")
+    return "\n\n**Outputs**\n\n" + "\n".join(links) if links else ""
+
+
 def conversation(experiment):
     rows = []
     for message in experiment.messages.all():
         rows.append((message.created_at, 0, message_record(message)))
     runs = list(
-        ResearchAssignment.objects.filter(experiment_revision__experiment=experiment).order_by(
-            "created_at"
-        )
+        ResearchAssignment.objects.filter(experiment_revision__experiment=experiment)
+        .select_related("execution")
+        .order_by("created_at")
     )
+    flows = {str(run.pk): run for run in runs if hasattr(run, "execution")}
     parents = {
         f"flow-research:{node}": str(run)
         for node, run in ExperimentNodeExecution.objects.filter(
@@ -207,11 +350,76 @@ def conversation(experiment):
     )
     chat_runs = {str(child.pk): parents[child.request_key] for child in children}
     runs.extend(children)
+    delivered = list(
+        ResearchAction.objects.filter(
+            agent__assignment__in=runs,
+            agent__parent__isnull=True,
+            tool="finish",
+            state="completed",
+            completed_at__isnull=False,
+        )
+        .filter(Q(result__accepted__isnull=True) | ~Q(result__accepted=False))
+        .values("agent_id", "completed_at", "result__summary")
+    )
+    user_boundary = {}
+    for event in ResearchEvent.objects.filter(
+        assignment__in=runs,
+        kind="sdk_event",
+        agent__parent__isnull=True,
+        payload__kind__in=["action", "message"],
+    ).order_by("created_at", "sdk_sequence"):
+        payload = event.payload
+        if payload["kind"] == "message" and payload.get("role") == "user":
+            user_boundary[event.agent_id] = event.created_at
+        if (
+            payload["kind"] == "message"
+            and payload.get("role") == "assistant"
+            and any(
+                answer["agent_id"] == event.agent_id
+                and answer["result__summary"] == payload.get("text")
+                and answer["completed_at"] <= event.created_at
+                and (
+                    event.agent_id not in user_boundary
+                    or answer["completed_at"] > user_boundary[event.agent_id]
+                )
+                for answer in delivered
+            )
+        ):
+            continue
+        if not payload.get("text") or (
+            payload["kind"] == "message" and payload.get("role") != "assistant"
+        ):
+            continue
+        rows.append(
+            (
+                event.created_at,
+                1,
+                {
+                    "id": f"{event.assignment_id}:sdk:{event.sdk_event_id}",
+                    "role": "thinking" if payload["kind"] == "action" else "assistant",
+                    "text": payload["text"],
+                    "status": "completed",
+                },
+            )
+        )
     training_jobs = {
         str(trial.campaign_id): trial.job
         for trial in TrainingTrial.objects.filter(campaign__research_assignment__in=runs)
         .select_related("job")
         .order_by("created_at")
+    }
+    # A delegation returns at once; its line follows the Workshop task it started.
+    workshop_tasks = {
+        task.request_key: task
+        for task in WorkshopTask.objects.filter(
+            project=experiment.project,
+            request_key__in=[
+                f"research:{key}"
+                for key in ResearchAction.objects.filter(
+                    agent__assignment__in=runs, tool="workshop", arguments__operation="prepare"
+                ).values_list("pk", flat=True)
+            ],
+        )
     }
     if not experiment.messages.exists():
         rows.append(
@@ -226,6 +434,22 @@ def conversation(experiment):
                 },
             )
         )
+    for run in runs:
+        reserved = list(run.events.filter(kind="input_reserved"))
+        for entry in reserved:
+            text = f"{entry.payload['dataset']}: project data is available to the agent, including final splits."
+            rows.append(
+                (
+                    entry.created_at,
+                    1,
+                    {
+                        "id": f"{run.pk}:{entry.pk}:reserved",
+                        "role": "assistant",
+                        "text": text,
+                        "status": "completed",
+                    },
+                )
+            )
     actions = (
         ResearchAction.objects.filter(agent__assignment__in=runs)
         .filter(experimentnodeexecution__isnull=True)
@@ -234,8 +458,19 @@ def conversation(experiment):
             chat_assignment=F("agent__assignment_id"),
             chat_parent=F("agent__parent_id"),
             chat_text=F("result__text"),
+            chat_thinking=F("result__thinking"),
+            chat_executed=F("result__executed"),
             chat_accepted=F("result__accepted"),
             chat_error=F("result__error"),
+            chat_reason=F("result__reason"),
+            chat_type=F("result__type"),
+            chat_delivery=F("result__delivery"),
+            chat_outcome=F("result__outcome"),
+            chat_flow=F("result__delivered_flow"),
+            chat_prepared=F("result__prepared"),
+            chat_summary=F("result__summary"),
+            chat_review=F("result__review"),
+            chat_subject=F("arguments__subject__delivery"),
             chat_arguments=JSONObject(
                 description=F("arguments__description"),
                 operation=F("arguments__operation"),
@@ -246,24 +481,145 @@ def conversation(experiment):
         )
         .order_by("created_at")
     )
+    # Stops and resumes of each run in order: a step that ended after a stop was requested,
+    # with no resume since, was ended by that stop.
+    turns = {}
+    for run_id, kind, at in (
+        ResearchEvent.objects.filter(assignment__in=runs, kind__in=["stop_requested", "resumed"])
+        .order_by("created_at")
+        .values_list("assignment_id", "kind", "created_at")
+    ):
+        turns.setdefault(run_id, []).append((at, kind))
+
+    def stopped(action):
+        ended = action.completed_at or action.created_at
+        before = [kind for at, kind in turns.get(action.chat_assignment, ()) if at <= ended]
+        return bool(before) and before[-1] == "stop_requested"
+
+    # The newest accepted completion of each run, which that run's outcome line restates.
+    concluded = {}
+    last_answer = {}
+    deliveries = {}
     for action in actions:
         prefix = f"{chat_runs.get(str(action.chat_assignment), action.chat_assignment)}:{action.pk}"
         if action.tool == "model":
             text = action.chat_text
-            if text and action.chat_parent is None and action.chat_accepted is not False:
+            if action.chat_parent is None and action.chat_accepted is not False:
+                # A request still with the model shows what it has written so far.
+                arriving = action.state == "running"
+                if action.chat_thinking:
+                    rows.append(
+                        (
+                            action.created_at,
+                            1,
+                            {
+                                "id": f"{prefix}:thinking",
+                                "role": "thinking",
+                                "text": action.chat_thinking,
+                                "status": "streaming" if arriving and not text else "completed",
+                            },
+                        )
+                    )
+                if text:
+                    rows.append(
+                        (
+                            action.created_at,
+                            1,
+                            {
+                                "id": prefix,
+                                "role": "assistant",
+                                "text": text,
+                                "status": "streaming" if arriving else "completed",
+                            },
+                        )
+                    )
+            continue
+        if (
+            action.tool == "finish"
+            and action.state == "completed"
+            and action.chat_parent is None
+            and action.chat_accepted is not False
+            and action.chat_summary
+        ):
+            # Each request's answer stays in the chat. A run holds only its latest result, so
+            # a follow-up would otherwise replace the answer before it.
+            finished_at = action.completed_at or action.created_at
+            if action.chat_outcome == "completed" and action.chat_delivery == "outputs":
+                flow = flows.get(action.chat_flow)
+                if not flow:
+                    previous = last_answer.get(action.chat_assignment)
+                    candidates = [
+                        run
+                        for run in flows.values()
+                        if run.specification.get("task", {}).get("controller_assignment")
+                        == str(action.chat_assignment)
+                        and run.state == "completed"
+                        and run.completed_at
+                        and run.completed_at <= finished_at
+                        and (previous is None or previous < run.created_at)
+                    ]
+                    if len(candidates) == 1:
+                        flow = candidates[0]
+                if flow:
+                    deliveries[prefix] = delivered_outputs(
+                        experiment, flow.result.get("outputs", {}), flow
+                    )
+            if action.chat_outcome == "completed" and action.chat_prepared:
+                published = action.chat_prepared
+                prepared = published.get("prepared") or {}
+                outputs = {
+                    output["role"]: output
+                    for output in published.get("outputs", [])
+                    if output.get("access") == "readable"
+                }
+                if prepared.get("access") == "readable":
+                    outputs[prepared["title"]] = {**prepared, "dataset": prepared["dataset"]["id"]}
+                deliveries[prefix] = delivered_outputs(experiment, outputs)
+            last_answer[action.chat_assignment] = finished_at
+            rows.append(
+                (
+                    finished_at,
+                    1,
+                    {
+                        "id": prefix,
+                        "role": "assistant",
+                        "text": action.chat_summary,
+                        "status": "completed",
+                    },
+                )
+            )
+            concluded[action.chat_assignment] = rows[-1]
+            continue
+        if (
+            action.tool == "finish"
+            and action.state == "completed"
+            and action.chat_accepted is False
+        ):
+            # An answer sent back stays open; only a reviewer's objection is worth a line.
+            if action.chat_review:
                 rows.append(
                     (
                         action.created_at,
-                        1,
-                        {"id": prefix, "role": "assistant", "text": text, "status": "completed"},
+                        2,
+                        {
+                            "id": prefix,
+                            "role": "activity",
+                            "text": "Answer review requested changes",
+                            "status": "completed",
+                            "tool": "review",
+                            "code": "",
+                            "error": None,
+                        },
                     )
                 )
             continue
         args = action.chat_arguments
         if action.state not in {"failed", "unknown", "denied"} and (
             args.get("describe")
+            or action.chat_executed is False
             or action.tool
             in {
+                "finish",
                 "ask_user",
                 "remember",
                 "inbox",
@@ -276,6 +632,7 @@ def conversation(experiment):
                 "benchmark_allocation",
                 "flow_allocation",
             }
+            or (action.tool == "workshop" and args.get("operation") == "inspect")
         ):
             continue
         tool = (
@@ -295,9 +652,26 @@ def conversation(experiment):
         )
         if args.get("describe"):
             title = f"{title} contract"
-        state = {"pending": "preparing", "unknown": "failed", "denied": "failed"}.get(
-            action.state, action.state
+        unsettled = action.state in {"failed", "unknown", "denied"}
+        state = (
+            "cancelled"
+            if unsettled and stopped(action)
+            # The platform read the call and refused it before anything ran; the agent is
+            # sent the reason. Nothing of the experiment failed.
+            else "refused"
+            if (action.state == "failed" and action.chat_type in REFUSALS)
+            or (action.state == "denied" and action.chat_reason == "unread_user_message")
+            else {"pending": "preparing", "unknown": "failed", "denied": "failed"}.get(
+                action.state, action.state
+            )
         )
+        if action.tool == "review_model":
+            title = "Answer review" if action.chat_subject == "answer" else "Review"
+        task = workshop_tasks.get(f"research:{action.pk}")
+        if task is not None and action.state in {"running", "completed"}:
+            # The delegation is open while the Workshop works; its line says what it is doing.
+            working = task.state not in research_workshop.SETTLED and task.result.get("activity")
+            title = f"Data Workshop · {task.result['activity']}" if working else "Data Workshop"
         rows.append(
             (
                 action.created_at,
@@ -309,9 +683,7 @@ def conversation(experiment):
                     "status": state,
                     "tool": tool,
                     "code": (args.get("code") or "") if tool == "python" else "",
-                    "error": action.chat_error
-                    if action.state in {"failed", "unknown", "denied"}
-                    else None,
+                    "error": action.chat_error if state in {"failed", "refused"} else None,
                 },
             )
         )
@@ -353,11 +725,7 @@ def conversation(experiment):
                 )
                 if definition["kind"] in {"data", "model", "join"} and not node.error:
                     continue
-                state = {
-                    "waiting": "running",
-                    "skipped": "completed",
-                    "cancelled": "failed",
-                }.get(node.state, node.state)
+                state = {"waiting": "running", "skipped": "completed"}.get(node.state, node.state)
                 title = definition["title"]
                 if node.state == "waiting" and definition["kind"] == "train":
                     job = (
@@ -405,11 +773,30 @@ def conversation(experiment):
                     "admission_denied": "The run no longer has authority or time to start another action.",
                 }.get(result.get("reason"))
                 or (result.get("reason") or "").replace("_", " ")
+                or {"cancelled": "Stopped."}.get(run.state)
                 or run.state.replace("_", " ")
             )
+            restated = concluded.get(run.pk)
+            outcome_id = (
+                f"{chat_runs[str(run.pk)]}:{run.pk}:outcome"
+                if str(run.pk) in chat_runs
+                else f"{run.pk}:outcome"
+            )
+            standalone = str(run.pk) not in chat_runs and not run.specification.get("task", {}).get(
+                "controller_assignment"
+            )
+            if standalone and run.state == "completed" and str(run.pk) in flows:
+                deliveries[outcome_id] = delivered_outputs(
+                    experiment, run.result.get("outputs", {}), run
+                )
+            if restated is not None and restated[2]["text"].strip() == str(text).strip():
+                # The outcome line below is this completion: it is shown once, as the outcome.
+                rows.remove(restated)
+                if output := deliveries.pop(restated[2]["id"], None):
+                    deliveries[outcome_id] = output
             previous = next(
                 (
-                    row[2]["text"]
+                    row[2]
                     for row in reversed(rows)
                     if row[2]["role"] == "assistant" and row[2]["id"].startswith(f"{run.pk}:")
                 ),
@@ -418,17 +805,17 @@ def conversation(experiment):
             if (
                 run.state not in {"cancelled", "blocked", "exhausted"}
                 and previous
-                and previous.strip() == str(text).strip()
+                and previous["text"].strip() == str(text).strip()
             ):
+                if output := deliveries.pop(outcome_id, None):
+                    deliveries[previous["id"]] = output
                 continue
             rows.append(
                 (
                     run.completed_at or run.created_at,
                     3,
                     {
-                        "id": f"{chat_runs[str(run.pk)]}:{run.pk}:outcome"
-                        if str(run.pk) in chat_runs
-                        else f"{run.pk}:outcome",
+                        "id": outcome_id,
                         "role": "assistant",
                         "text": str(text),
                         "status": "cancelled"
@@ -439,4 +826,7 @@ def conversation(experiment):
                     },
                 )
             )
+    for _, _, row in rows:
+        if output := deliveries.get(row["id"]):
+            row["text"] += output
     return [row for _, _, row in sorted(rows, key=lambda item: (item[0], item[1]))]

@@ -95,6 +95,7 @@ it("collects choices and free text before submitting and keeps answers after fai
   fireEvent.click(screen.getByRole("button", { name: "Outcome" }));
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   await screen.findByRole("group", { name: "Which checks?" });
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Which checks?" }));
   const panel = screen.getByRole("region", { name: "Agent questions" });
   fireEvent.keyDown(panel, { key: "1" });
   fireEvent.keyDown(panel, { key: "2" });

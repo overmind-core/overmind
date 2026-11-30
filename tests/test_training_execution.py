@@ -10,7 +10,7 @@ from overbae.services import context_graph, training_execution
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
-def execution_setup():
+def execution_setup(*, runtime=None):
     project, _, _, cell, job, _ = lineage()
     job.status = "queued"
     job.save(update_fields=["status"])
@@ -24,7 +24,7 @@ def execution_setup():
         files={"train.py": "print('fixture')\n"},
         manifest={
             "entrypoint": "train.py",
-            "runtime": {"release": "fixture"},
+            "runtime": runtime or {"release": "fixture"},
             "objective": "sft",
             "controls": ["stop", "checkpoint", "evaluate", "set_learning_rate", "set_clip_norm"],
         },
@@ -48,7 +48,7 @@ def execution_setup():
             "evidence": {"fixture": "cpu"},
             "identity": {
                 "program": program.fingerprint,
-                "runtime": "fixture",
+                "runtime": program.manifest["runtime"]["release"],
                 "configuration": context_graph.fingerprint(configuration),
                 "data": cell.fingerprint,
             },

@@ -11,7 +11,7 @@ from django.http import QueryDict
 from django.utils import timezone
 
 from overbae.api.filters import SpanFilter
-from overbae.api.serializers import trace_status_map, trace_usage_totals
+from overbae.api.serializers import trace_status_map
 from overbae.innermind import health
 from overbae.models import (
     Capability,
@@ -69,6 +69,7 @@ from overbae.services.mcp.resources import (
     safe_json,
 )
 from overbae.services.model_activation import activation_progress
+from overbae.services.trace_usage import trace_usage_totals
 
 _HEALTH_METRIC_CAP = 50
 _NS_PER_SECOND = 1_000_000_000

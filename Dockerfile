@@ -10,11 +10,11 @@ FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 FROM ${PYTHON_IMAGE} AS workshop
 COPY docker/workshop/requirements.txt docker/workshop/build.sh /opt/overmind-runtime/
 RUN sh /opt/overmind-runtime/build.sh
-COPY workshop_runtime /opt/overmind-runtime/lib/workshop_runtime/
-COPY agent_runtime /opt/overmind-runtime/lib/agent_runtime/
+# What a retained package's script can import: workshop_runtime/environment.py lists the same files.
+COPY workshop_runtime/__init__.py workshop_runtime/environment.py /opt/overmind-runtime/lib/workshop_runtime/
 COPY modal_shared/__init__.py modal_shared/decisions.py /opt/overmind-runtime/lib/modal_shared/
 COPY overbae/core/errors.py /opt/overmind-runtime/lib/overbae/core/
-COPY overbae/services/datasets/examples.py overbae/services/datasets/partition.py overbae/services/datasets/partition_assignment.py overbae/services/datasets/row_values.py overbae/services/datasets/pipeline_graph.py overbae/services/datasets/package_contract.py /opt/overmind-runtime/lib/overbae/services/datasets/
+COPY overbae/services/datasets/pipeline_graph.py overbae/services/datasets/package_contract.py /opt/overmind-runtime/lib/overbae/services/datasets/
 RUN /opt/overmind-runtime/venv/bin/python -m workshop_runtime.environment > /opt/overmind-runtime/runtime.json
 ENV TIKTOKEN_CACHE_DIR=/opt/overmind-runtime/tokenizers MPLBACKEND=Agg HF_HUB_OFFLINE=1
 
@@ -80,7 +80,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/git/bin:/code/.venv/bin:$PATH" \
     VIRTUAL_ENV="/code/.venv" \
     PIP_NO_CACHE_DIR=1 \
-    SANDBOX_PACKAGE_PYTHON=/opt/overmind-runtime/venv/bin/python
+    SANDBOX_PACKAGE_PYTHON=/opt/overmind-runtime/venv/bin/python \
+    TIKTOKEN_CACHE_DIR=/opt/sandbox/tiktoken
 
 COPY --from=workshop /opt/overmind-runtime /opt/overmind-runtime
 COPY --from=deps /opt/git /opt/git

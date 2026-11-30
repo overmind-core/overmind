@@ -241,6 +241,16 @@ def advance(request_id):
     owned = InferenceRequest.objects.filter(pk=request.pk, claim=claim)
     changes = {}
     try:
+        if request.state == "queued":
+            try:
+                serving_lease.require_inference(request)
+            except InputValidationError:
+                changes = {
+                    "state": "failed",
+                    "error_code": "serving_prerequisite_failed",
+                    "completed_at": now,
+                }
+                return
         if request.deadline <= now and request.state != "unresolved":
             changes = {
                 "state": "unresolved",
@@ -294,20 +304,15 @@ def advance(request_id):
                 current = InferenceRequest.objects.select_for_update().get(pk=request.pk)
                 if current.claim != claim or current.state != "queued":
                     return
-                if current.payload.get("serving_allocation"):
-                    try:
-                        lease = serving_lease.require_open(current_model)
-                        if lease["allocation"] != current.payload["serving_allocation"]:
-                            raise InputValidationError(
-                                "The inference allocation has been superseded"
-                            )
-                    except InputValidationError:
-                        changes = {
-                            "state": "failed",
-                            "error_code": "serving_prerequisite_failed",
-                            "completed_at": now,
-                        }
-                        return
+                try:
+                    serving_lease.require_inference(current, deployed=current_model)
+                except InputValidationError:
+                    changes = {
+                        "state": "failed",
+                        "error_code": "serving_prerequisite_failed",
+                        "completed_at": now,
+                    }
+                    return
                 owned.update(state="submitting", updated_at=now)
             request.is_cold = is_cold_start(request.deployment)
             owned.update(is_cold=request.is_cold)

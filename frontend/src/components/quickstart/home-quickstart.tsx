@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -8,18 +8,13 @@ import apiClient from "@/client";
 import type { ComposerDraft } from "@/components/assistant/assistant-composer";
 import { PromptAgentActions } from "@/components/quickstart/prompt-agent-actions";
 import { SetupChecklist } from "@/components/quickstart/setup-checklist";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icons";
 import { Progress } from "@/components/ui/progress";
 import { config } from "@/config";
 import { useOnboardingMilestones } from "@/hooks/use-activity";
+import { usePersistedState } from "@/hooks/use-persisted-state";
 import { onboardingPrompt } from "@/lib/mcp-setup";
+import { ContextualPrompts } from "./contextual-prompts";
 
 export function HomeQuickstart({
   projectId,
@@ -28,41 +23,39 @@ export function HomeQuickstart({
   projectId: string;
   onPrompt?: (draft: ComposerDraft) => void;
 }) {
+  const [phase, setPhase] = usePersistedState<"scanned" | "complete" | null>(
+    `home-setup:${projectId}`,
+    null
+  );
   const graph = useQuery({
+    enabled: !phase,
     queryFn: () => apiClient.agent.agentRetrieve({ project: projectId }),
     queryKey: ["agent-graph", projectId],
     refetchInterval: 30_000,
   });
-  const milestones = useOnboardingMilestones(projectId, "agent");
-  const [preview, setPreview] = useState("live");
-  const devPreview =
-    import.meta.env.DEV || ["localhost", "127.0.0.1"].includes(window.location.hostname);
-  const mode = devPreview ? preview : "live";
-  const previewInstallation = mode === "onboarding" || mode === "installing";
-  const steps = previewInstallation
-    ? [
-        { completedAt: mode === "installing" ? new Date(0) : null, label: "Install Overmind" },
-        { completedAt: mode === "installing" ? new Date(0) : null, label: "Connect project" },
-        { completedAt: null, label: "Inspect repository" },
-        { completedAt: null, label: "Sync capabilities" },
-      ]
-    : milestones.data;
-  const actualScan =
+  const milestones = useOnboardingMilestones(projectId, "agent", !phase);
+  const steps = milestones.data;
+  const scanned = !!(
     graph.data?.repositorySnapshot ||
     graph.data?.lastSyncedAt ||
     (graph.data?.capabilities.length ?? 0) > 0 ||
-    milestones.data?.some((step) => step.kind === "repository_synced" && step.completedAt);
+    steps?.some((step) => step.kind === "repository_synced" && step.completedAt)
+  );
+  useEffect(() => {
+    if (!phase && scanned) setPhase((current) => current ?? "scanned");
+  }, [phase, scanned, setPhase]);
+  const completeSetup = useCallback(() => setPhase("complete"), [setPhase]);
+  const stage = phase ?? (scanned ? "scanned" : "installation");
 
-  const scanned = mode === "live" ? actualScan : !previewInstallation;
   const reduce = useReducedMotion();
 
   // An unavailable graph is not evidence that this project needs setup.
-  if (!graph.data && !scanned && mode === "live") return null;
+  if (!graph.data && stage === "installation") return null;
 
   const completed = steps?.filter((step) => step.completedAt).length ?? 0;
   const next = steps?.find((step) => !step.completedAt);
   const lastCompleted = steps?.filter((step) => step.completedAt).at(-1);
-  const unavailable = mode === "live" && milestones.isError;
+  const unavailable = milestones.isError;
   const prompt = onboardingPrompt(window.location.origin, config.apiUrl, { projectId });
   const status = unavailable
     ? "Installation status unavailable"
@@ -76,53 +69,18 @@ export function HomeQuickstart({
 
   return (
     <motion.div layout="size" transition={{ duration: reduce ? 0 : 0.28 }}>
-      {devPreview && (
-        <div className="mb-2 flex items-center justify-end gap-2">
-          {mode !== "live" && (
-            <span className="text-xs text-muted-foreground">Preview · project data unchanged</span>
-          )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="sm" variant="outline">
-                Dev preview
-                <Icon.chevronDown />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {[
-                ["live", "Live project"],
-                ["onboarding", "Onboarding · waiting"],
-                ["installing", "Onboarding · installing"],
-                ["0", "Guide · upload dataset"],
-                ["1", "Guide · create eval set"],
-                ["2", "Guide · train model"],
-                ["3", "Guide · deploy to inference"],
-                ["4", "Guide · complete"],
-              ].map(([value, label]) => (
-                <DropdownMenuItem key={value} onSelect={() => setPreview(value)}>
-                  {label}
-                  {mode === value && <Icon.success className="ml-auto size-3" />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      )}
       <AnimatePresence initial={false} mode="wait">
         <motion.div
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: reduce ? 0 : -6 }}
           initial={{ opacity: 0, y: reduce ? 0 : 8 }}
-          key={scanned ? "guide" : "installation"}
+          key={stage}
           transition={{ duration: reduce ? 0 : 0.2 }}
         >
-          {scanned ? (
-            <SetupChecklist
-              key={mode}
-              onPrompt={onPrompt}
-              previewCompleted={mode === "live" ? undefined : Number(mode)}
-              projectId={projectId}
-            />
+          {stage === "complete" ? (
+            <ContextualPrompts onPrompt={onPrompt} projectId={projectId} />
+          ) : stage === "scanned" ? (
+            <SetupChecklist onComplete={completeSetup} onPrompt={onPrompt} projectId={projectId} />
           ) : (
             <section
               aria-label="Agent quickstart"

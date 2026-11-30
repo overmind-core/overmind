@@ -100,7 +100,7 @@ export const evaluationsSearchSchema = projectIdSearchSchema.extend({
     .optional()
     .default("all")
     .catch("all"),
-  view: z.enum(["runs", "sets", "matrix"]).optional().default("runs").catch("runs"),
+  view: z.enum(["runs", "sets", "online"]).optional().default("runs").catch("runs"),
 });
 
 export type EvaluationsSearch = z.infer<typeof evaluationsSearchSchema>;

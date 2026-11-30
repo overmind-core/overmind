@@ -165,6 +165,22 @@ export function SourceLanding({
     setError("");
     upload.add(files);
   };
+  if (landing) {
+    return (
+      <article aria-label="Source" className="relative w-full px-3 py-3">
+        <div className="relative z-10 inline-flex h-6 items-center gap-1.5 rounded-sm border border-border bg-card px-2 text-xs">
+          <Icon.file className="size-3" />
+          Source
+        </div>
+        <div className="-mt-3 rounded-md border border-border bg-card px-3 pt-7 pb-4">
+          <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+            <Spinner className="size-3" />
+            <span className="status-shimmer">{landingStatus || "Reading source data"}</span>
+          </p>
+        </div>
+      </article>
+    );
+  }
   return (
     <article aria-label="Source" className="m-3 rounded-sm border border-border">
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2 text-xs">
@@ -183,65 +199,54 @@ export function SourceLanding({
         {brief && (
           <p className="max-w-prose whitespace-pre-wrap text-sm leading-relaxed">{brief}</p>
         )}
-        {landing ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Spinner className="size-3" />
-            {landingStatus || "Reading source data"}
-          </p>
-        ) : (
-          <>
-            <p className="text-xs text-muted-foreground">
-              Drop tables, documents, PNG, JPEG or WebP images here.
-            </p>
-            {upload.files.length > 0 && (
-              <ul aria-label="Selected files" className="flex flex-wrap gap-2">
-                {upload.files.map((file) => (
-                  <Attachment
-                    disabled={attach.isPending}
-                    entry={file}
-                    key={file.id}
-                    onRemove={() => upload.remove(file.id)}
-                    onRetry={() => upload.retry(file)}
-                  />
-                ))}
-              </ul>
-            )}
-            <input
-              accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
-              aria-label="Attach source files"
-              className="hidden"
-              multiple
-              onChange={(event) => {
-                add(Array.from(event.target.files ?? []));
-                event.target.value = "";
-              }}
-              ref={input}
-              type="file"
-            />
-            <div className="flex gap-2">
-              <Button
+        <p className="text-xs text-muted-foreground">
+          Drop tables, documents, PNG, JPEG or WebP images here.
+        </p>
+        {upload.files.length > 0 && (
+          <ul aria-label="Selected files" className="flex flex-wrap gap-2">
+            {upload.files.map((file) => (
+              <Attachment
                 disabled={attach.isPending}
-                onClick={() => input.current?.click()}
-                size="sm"
-                variant="secondary"
-              >
-                <Icon.add />
-                Add files
-              </Button>
-              {upload.files.length > 0 && (
-                <Button
-                  disabled={busy || !ready || attach.isPending}
-                  onClick={() =>
-                    attach.mutate({ uploads: upload.files.map((file) => file.uploadId!) })
-                  }
-                  size="sm"
-                >
-                  {attach.isPending && <Spinner className="size-3" />}Read source
-                </Button>
-              )}
-            </div>
-          </>
+                entry={file}
+                key={file.id}
+                onRemove={() => upload.remove(file.id)}
+                onRetry={() => upload.retry(file)}
+              />
+            ))}
+          </ul>
         )}
+        <input
+          accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
+          aria-label="Attach source files"
+          className="hidden"
+          multiple
+          onChange={(event) => {
+            add(Array.from(event.target.files ?? []));
+            event.target.value = "";
+          }}
+          ref={input}
+          type="file"
+        />
+        <div className="flex gap-2">
+          <Button
+            disabled={attach.isPending}
+            onClick={() => input.current?.click()}
+            size="sm"
+            variant="secondary"
+          >
+            <Icon.add />
+            Add files
+          </Button>
+          {upload.files.length > 0 && (
+            <Button
+              disabled={busy || !ready || attach.isPending}
+              onClick={() => attach.mutate({ uploads: upload.files.map((file) => file.uploadId!) })}
+              size="sm"
+            >
+              {attach.isPending && <Spinner className="size-3" />}Read source
+            </Button>
+          )}
+        </div>
         {error && (
           <p className="text-xs text-muted-foreground" role="alert">
             {error}

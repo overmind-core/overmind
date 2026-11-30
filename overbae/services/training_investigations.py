@@ -52,6 +52,13 @@ def observation_state(campaign):
                 if execution
                 else [],
                 "latest_observation_sequence": observed,
+                "development_receipts": list(
+                    trial.job.validation_runs.filter(
+                        stream="development", state__in=["completed", "failed", "interrupted"]
+                    )
+                    .order_by("pk")
+                    .values("id", "state", "receipt_fingerprint", "sample_fingerprint")
+                ),
                 "health": training_execution.health_state(execution),
                 "compute_budget_band": budget_band,
             }
@@ -59,12 +66,13 @@ def observation_state(campaign):
     diagnostics = list(
         campaign.decisions.filter(result__action="diagnose")
         .order_by("revision")
-        .values("revision", "state", "result__diagnostic__outcome")
+        .values("id", "revision", "state", "result__diagnostic__outcome")
     )
     return {
         "fingerprint": fingerprint([state, diagnostics]),
         "trials": state,
         "diagnostics": diagnostics,
+        "identities": {"trials": state, "diagnostics": diagnostics},
     }
 
 

@@ -1,21 +1,33 @@
-import { type ComponentType, type CSSProperties, type SVGProps, useEffect, useState } from "react";
+import {
+  type ComponentProps,
+  type ComponentType,
+  type CSSProperties,
+  type SVGProps,
+  useEffect,
+  useState,
+} from "react";
 
-import { Link, useRouterState, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { identifyUser, trackEvent } from "@/analytics";
 import overmindEyeIcon from "@/assets/overmind-eye-copper.svg";
 import { AccountMenu } from "@/components/account-menu";
 import { FeedbackDialog } from "@/components/feedback-dialog";
-import { HeaderCredits } from "@/components/header-credits";
 import {
   JobNotificationBadge,
   type JobNotificationBadgeTone,
 } from "@/components/job-notification-badge";
 import { ProjectSelector } from "@/components/project-selector";
 import { RunningJobsButton } from "@/components/running-jobs-button";
-import { SettingsMenuButton } from "@/components/settings-menu";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icons";
 import {
   Sidebar,
@@ -33,16 +45,15 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ExperimentSessions } from "@/components/workspace/experiment-sessions";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { useOptimizerExperimentsQuery } from "@/hooks/use-optimizer";
-import { useOnboardingStatus } from "@/hooks/use-query";
 import { useUnseenSignalCountQuery } from "@/hooks/use-signals";
 import { featureFlags } from "@/lib/feature-flags";
 import { isGuestAllowedPath } from "@/lib/guest";
-import { PUBLIC_PRICING_URL } from "@/lib/marketing";
 import { isMac } from "@/lib/platform";
 import { buildRunningJobs, type RunningJobKind } from "@/lib/running-jobs";
 import {
@@ -51,6 +62,7 @@ import {
   useUnseenCompletions,
 } from "@/lib/unseen-job-completions";
 import { cn } from "@/lib/utils";
+import styles from "./app-sidebar.module.css";
 
 type IconType = ComponentType<SVGProps<SVGSVGElement>>;
 type Flag = keyof typeof featureFlags;
@@ -117,11 +129,6 @@ export const navLinks: NavLeaf[] = [
   ...configNav,
 ];
 
-const externalLinks = [
-  { href: "https://docs.overmindlab.ai", icon: Icon.docs, label: "Docs" },
-  { href: "https://discord.gg/TPF722ZKuj", icon: Icon.discord, label: "Discord" },
-];
-
 const isLeafActive = (pathname: string, to: string): boolean =>
   pathname === to ||
   (to !== "/" && pathname.startsWith(to)) ||
@@ -182,9 +189,31 @@ function useNavJobBadges(): Record<string, NavJobBadge> {
 function NavJobCountBadge({ badge }: { badge: NavJobBadge }) {
   return (
     <JobNotificationBadge
-      className="sidebar-label ml-auto shrink-0"
+      className={cn("sidebar-label ml-auto shrink-0", styles.label)}
       count={badge.count}
       tone={badge.tone}
+    />
+  );
+}
+
+function NavDestination({ leaf, onClick, ...props }: ComponentProps<"a"> & { leaf: NavLeaf }) {
+  const { to } = leaf;
+  const guard = useGuestGate();
+  const { isMobile, setOpenMobile } = useSidebar();
+  return (
+    <Link
+      {...props}
+      onClick={(event) => {
+        if (!isGuestAllowedPath(to)) guard()(event);
+        if (!event.defaultPrevented) onClick?.(event);
+        if (isMobile && !event.defaultPrevented) setOpenMobile(false);
+      }}
+      search={(prev) => ({
+        projectId: prev.projectId,
+        workspaceTab: undefined,
+        ...(to === "/observability" ? { view: "sessions" } : {}),
+      })}
+      to={to}
     />
   );
 }
@@ -198,93 +227,135 @@ function NavLink({
   pathname: string;
   badge?: NavJobBadge;
 }) {
-  const { icon: Icon, label, to } = leaf;
-  const guard = useGuestGate();
-  const handleClick = isGuestAllowedPath(to) ? undefined : guard();
+  const { icon: Glyph, label, to } = leaf;
+  const active = isLeafActive(pathname, to);
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton asChild isActive={isLeafActive(pathname, to)} tooltip={label}>
-        <Link
-          className="!py-2.5"
-          onClick={handleClick}
-          search={(e) => ({
-            projectId: e.projectId,
-            workspaceTab: undefined,
-            ...(to === "/observability" ? { view: "sessions" } : {}),
-          })}
-          to={to}
-        >
-          <Icon className="!size-[17px]" />
-          <span className="sidebar-label">{label}</span>
+      <SidebarMenuButton asChild isActive={active} tooltip={label}>
+        <NavDestination aria-current={active ? "page" : undefined} leaf={leaf}>
+          <Glyph className="!size-[17px]" />
+          <span className={cn("sidebar-label truncate", styles.label)}>{label}</span>
           {badge ? <NavJobCountBadge badge={badge} /> : null}
-        </Link>
+        </NavDestination>
       </SidebarMenuButton>
     </SidebarMenuItem>
   );
 }
 
-// The trigger deliberately takes no `tooltip` prop: `CollapsibleTrigger asChild`
-// and the tooltip wrapper clash over the ref and swallow the toggle click.
 function NavGroupItem({
   group,
   pathname,
   badges,
+  iconOnly,
 }: {
   group: NavGroup;
   pathname: string;
   badges: Record<string, NavJobBadge>;
+  iconOnly: boolean;
 }) {
-  const { icon: IconCmp, items, label } = group;
-  const guard = useGuestGate();
+  const { icon: Glyph, items, label } = group;
   const hasActiveChild = items.some((item) => isLeafActive(pathname, item.to));
+  const [open, setOpen] = useState(hasActiveChild);
+  const hiddenBadges = items.flatMap((item) => (badges[item.to] ? [badges[item.to]] : []));
+  const summaryBadge = hiddenBadges.find((badge) => badge.tone === "success") ?? hiddenBadges[0];
+
+  if (iconOnly) {
+    return (
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <SidebarMenuButton
+              aria-label={label}
+              className="relative overflow-visible"
+              isActive={hasActiveChild}
+              tooltip={label}
+            >
+              <Glyph className="!size-[17px]" />
+              {summaryBadge && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute top-1 right-1 size-1.5 rounded-xs",
+                    summaryBadge.tone === "success" ? "bg-success" : "bg-info"
+                  )}
+                />
+              )}
+            </SidebarMenuButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="min-w-40 motion-reduce:animate-none"
+            side="right"
+            sideOffset={8}
+          >
+            {items.map((item) => (
+              <DropdownMenuItem asChild key={item.to} onSelect={() => setOpen(true)}>
+                <NavDestination
+                  aria-current={isLeafActive(pathname, item.to) ? "page" : undefined}
+                  className="aria-[current=page]:bg-wash-raised"
+                  leaf={item}
+                >
+                  <item.icon />
+                  {item.label}
+                  {badges[item.to] && (
+                    <JobNotificationBadge className="ml-auto" {...badges[item.to]} />
+                  )}
+                </NavDestination>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    );
+  }
+
   return (
-    <Collapsible asChild className="group/collapsible" defaultOpen>
+    <Collapsible asChild onOpenChange={setOpen} open={open}>
       <SidebarMenuItem>
         <CollapsibleTrigger asChild>
-          <SidebarMenuButton className="!py-2.5" isActive={hasActiveChild}>
-            <IconCmp className="!size-[17px]" />
-            <span className="sidebar-label flex-1">{label}</span>
-            <Icon.chevronRight className="ml-auto !size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+          <SidebarMenuButton isActive={hasActiveChild && !open}>
+            <Glyph className="!size-[17px]" />
+            <span className={cn("sidebar-label flex-1 truncate", styles.label)}>{label}</span>
+            {!open && summaryBadge && <NavJobCountBadge badge={summaryBadge} />}
+            <Icon.chevronRight className={cn("!size-3.5 text-muted-foreground", styles.chevron)} />
           </SidebarMenuButton>
         </CollapsibleTrigger>
-        <CollapsibleContent>
-          {/* border-l-0 drops the primitive's 1px trunk; each item draws its own. */}
-          <SidebarMenuSub className="mr-0 border-l-0 pr-0">
-            {items.map((item, index) => {
-              const ItemIcon = item.icon;
-              const active = isLeafActive(pathname, item.to);
-              return (
-                <SidebarMenuSubItem
-                  // `.sidebar-elbow::before` (styles.css) draws each item's own
-                  // connector. Every trunk starts at one shared point 0.75rem
-                  // above the FIRST row's centre and ends at its own row's
-                  // centre — hence the row pitch (2rem) times index. The active
-                  // line is raised above the muted ones, and its colour must
-                  // stay on the sidebar's semantic palette.
-                  className={cn("sidebar-elbow", active && "z-10")}
-                  key={item.to}
-                  style={
-                    {
-                      "--elbow-h": `calc(${index} * 2rem + 0.75rem)`,
-                      ...(active && { "--elbow-color": "var(--sidebar-foreground)" }),
-                    } as CSSProperties
-                  }
-                >
-                  <SidebarMenuSubButton asChild isActive={active}>
-                    <Link
-                      onClick={isGuestAllowedPath(item.to) ? undefined : guard()}
-                      search={(e) => ({ projectId: e.projectId, workspaceTab: undefined })}
-                      to={item.to}
-                    >
-                      <ItemIcon className="!size-[15px]" />
-                      <span className="sidebar-label">{item.label}</span>
-                      {badges[item.to] ? <NavJobCountBadge badge={badges[item.to]} /> : null}
-                    </Link>
-                  </SidebarMenuSubButton>
-                </SidebarMenuSubItem>
-              );
-            })}
-          </SidebarMenuSub>
+        <CollapsibleContent className={styles.disclosure} forceMount inert={!open}>
+          <div>
+            {/* border-l-0 drops the primitive's 1px trunk; each item draws its own. */}
+            <SidebarMenuSub className="mr-0 border-l-0 pr-0">
+              {items.map((item, index) => {
+                const ItemIcon = item.icon;
+                const active = isLeafActive(pathname, item.to);
+                return (
+                  <SidebarMenuSubItem
+                    // `.sidebar-elbow::before` (styles.css) draws each item's own
+                    // connector. Every trunk starts at one shared point 0.75rem
+                    // above the FIRST row's centre and ends at its own row's
+                    // centre — hence the row pitch (2rem) times index. The active
+                    // line is raised above the muted ones, and its colour must
+                    // stay on the sidebar's semantic palette.
+                    className={cn("sidebar-elbow", active && ["z-10", styles.selectedConnector])}
+                    key={item.to}
+                    style={
+                      {
+                        "--elbow-h": `calc(${index} * 2rem + 0.75rem)`,
+                        ...(active && { "--elbow-color": "var(--sidebar-foreground)" }),
+                      } as CSSProperties
+                    }
+                  >
+                    <SidebarMenuSubButton asChild className={styles.session} isActive={active}>
+                      <NavDestination aria-current={active ? "page" : undefined} leaf={item}>
+                        <ItemIcon className="!size-[15px]" />
+                        <span className="sidebar-label">{item.label}</span>
+                        {badges[item.to] ? <NavJobCountBadge badge={badges[item.to]} /> : null}
+                      </NavDestination>
+                    </SidebarMenuSubButton>
+                  </SidebarMenuSubItem>
+                );
+              })}
+            </SidebarMenuSub>
+          </div>
         </CollapsibleContent>
       </SidebarMenuItem>
     </Collapsible>
@@ -310,32 +381,17 @@ function NavSection({
             <NavLink badge={badges[entry.to]} key={entry.to} leaf={entry} pathname={pathname} />
           );
         }
-        return iconOnly ? (
-          entry.items.map((leaf) => (
-            <NavLink badge={badges[leaf.to]} key={leaf.to} leaf={leaf} pathname={pathname} />
-          ))
-        ) : (
-          <NavGroupItem badges={badges} group={entry} key={entry.label} pathname={pathname} />
+        return (
+          <NavGroupItem
+            badges={badges}
+            group={entry}
+            iconOnly={iconOnly}
+            key={entry.label}
+            pathname={pathname}
+          />
         );
       })}
     </>
-  );
-}
-
-function ExternalNavLink({ href, icon: Icon, label }: (typeof externalLinks)[number]) {
-  return (
-    <SidebarMenuItem>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button asChild size="icon" variant="ghost">
-            <a aria-label={label} href={href} rel="noreferrer" target="_blank">
-              <Icon className="size-[17px]" />
-            </a>
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="right">{label}</TooltipContent>
-      </Tooltip>
-    </SidebarMenuItem>
   );
 }
 
@@ -347,16 +403,23 @@ interface AppSidebarProps {
 }
 
 export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarProps) {
+  const { projectId } = useSearch({ from: "/_auth" });
   const { location } = useRouterState();
-  const { state, isMobile, toggleSidebar, openMobile } = useSidebar();
-  // The 3 rem rail has no room for dropdown groups, so it flattens to leaves.
-  const iconOnly = state === "collapsed" && !isMobile;
+  const navigate = useNavigate();
+  const { state, isMobile, toggleSidebar, openMobile, setOpenMobile, setOpen } = useSidebar();
+  const iconOnly = state === "collapsed" && !isMobile && collapsible === "icon";
+  const sidebarOpen = isMobile ? openMobile : state === "expanded";
+  const toggleLabel = sidebarOpen ? "Collapse sidebar" : "Expand sidebar";
   const { isSignedIn, isGuest, requestUpgrade, user } = useAuthContext();
   const navJobBadges = useNavJobBadges();
-  const { data: me } = useOnboardingStatus(isSignedIn);
-  const planLabel = me?.plan === "pro" ? "Pro" : "Free";
-  const showPlan = me?.billingEnabled === true;
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [showSessions, setShowSessions] = useState(false);
+  const sessionsView = showSessions && !iconOnly && !!projectId && !isGuest;
+  const reducedMotion = useReducedMotion();
+  const newExperiment = () => {
+    if (isMobile) setOpenMobile(false);
+    void navigate({ search: { projectId, workspace: crypto.randomUUID() }, to: "/" });
+  };
   const clerkUserId = user?.id ?? "";
   const userEmail = user?.email ?? "";
   const userName = user?.name ?? "";
@@ -377,172 +440,194 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
   }, [location.pathname]);
   return (
     <Sidebar collapsible={collapsible}>
-      {/* px-3 plus a size-8 slot matches the nav column's 12px inset
-          (SidebarContent px-1 + SidebarGroup p-2), so the collapsed rail's logo
-          lands on the same axis as the icons below it. */}
-      <SidebarHeader className="mt-2 flex h-14 shrink-0 flex-row items-center gap-2 px-3 py-0">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              aria-expanded={isMobile ? openMobile : state === "expanded"}
-              aria-label={iconOnly ? "Expand sidebar" : "Collapse sidebar"}
-              className="group/brand relative shrink-0"
-              onClick={toggleSidebar}
-              size="icon"
-              variant="ghost"
+      <div className={cn("flex h-full min-h-0 flex-col", styles.shell)} data-compact={iconOnly}>
+        <SidebarHeader className={cn("shrink-0 items-start px-2.5 pt-4 pb-0", styles.header)}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                aria-expanded={sidebarOpen}
+                aria-label={toggleLabel}
+                className="group/brand relative shrink-0"
+                onClick={toggleSidebar}
+                size="icon"
+                variant="ghost"
+              >
+                <img
+                  alt=""
+                  className="size-6 object-contain transition-opacity duration-200 group-hover/brand:opacity-0 group-focus-visible/brand:opacity-0 motion-reduce:transition-none"
+                  src={overmindEyeIcon}
+                />
+                <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover/brand:opacity-100 group-focus-visible/brand:opacity-100 motion-reduce:transition-none">
+                  {sidebarOpen ? <Icon.panelLeftClose /> : <Icon.panelLeftOpen />}
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{toggleLabel}</TooltipContent>
+          </Tooltip>
+          {onSearchOpen && (
+            <SidebarMenuButton
+              aria-label="Search"
+              className={cn("min-w-0 bg-wash-subtle", styles.search)}
+              onClick={() => {
+                if (isMobile) setOpenMobile(false);
+                onSearchOpen();
+              }}
+              tooltip="Search"
             >
-              <img
-                alt=""
-                className="size-6 object-contain transition-opacity duration-200 group-hover/brand:opacity-0 group-focus-visible/brand:opacity-0 motion-reduce:transition-none"
-                src={overmindEyeIcon}
-              />
-              <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover/brand:opacity-100 group-focus-visible/brand:opacity-100 motion-reduce:transition-none">
-                {iconOnly ? <Icon.panelLeftOpen /> : <Icon.panelLeftClose />}
-              </span>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="right">
-            {iconOnly ? "Expand sidebar" : "Collapse sidebar"}
-          </TooltipContent>
-        </Tooltip>
-        <button
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-wash-subtle px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 group-data-[collapsible=icon]:hidden"
-          onClick={onSearchOpen}
-          type="button"
-        >
-          <Icon.search className="!size-[17px] shrink-0" />
-          <span className="sidebar-label flex-1 truncate">Search</span>
-          <span className="sidebar-label ml-auto hidden items-center gap-1 sm:flex">
-            <kbd className="inline-flex h-5 items-center justify-center rounded-sm border border-border bg-muted px-1.5 font-mono text-xs font-medium text-foreground">
-              {isMac ? "⌘" : "Ctrl"}
-            </kbd>
-            <kbd className="inline-flex h-5 items-center justify-center rounded-sm border border-border bg-muted px-1.5 font-mono text-xs font-medium text-foreground">
-              K
-            </kbd>
-          </span>
-        </button>
-      </SidebarHeader>
+              <Icon.search className="!size-[17px]" />
+              <span className={cn("sidebar-label flex-1 truncate", styles.label)}>Search</span>
+              <kbd
+                className={cn(
+                  "shrink-0 rounded-sm bg-wash-raised px-1.5 font-mono text-xs text-muted-foreground",
+                  styles.label
+                )}
+              >
+                {isMac ? "⌘ K" : "Ctrl K"}
+              </kbd>
+            </SidebarMenuButton>
+          )}
+        </SidebarHeader>
 
-      <SidebarContent className="px-1 py-2">
-        <SidebarGroup className="py-0">
-          <SidebarGroupContent>
-            <SidebarMenu className="gap-1.5">
-              {/* The collapsed rail has no header search field, so it exposes a
-                  Search icon here instead. */}
-              {iconOnly && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    className="!py-2.5 text-muted-foreground hover:text-foreground"
-                    onClick={onSearchOpen}
-                    tooltip="Search"
+        {projectId && !isGuest && (
+          <SidebarMenu
+            aria-label="Experiments"
+            className={cn("shrink-0 pt-1", iconOnly ? "px-2" : "px-2.5 pb-1.5")}
+          >
+            <SidebarMenuItem className="flex items-center gap-1">
+              <SidebarMenuButton
+                aria-label={sessionsView ? "Back to navigation" : "Experiments"}
+                className={iconOnly ? "flex-none" : "min-w-0 flex-1"}
+                onClick={() => {
+                  if (iconOnly) setOpen(true);
+                  setShowSessions(!sessionsView);
+                }}
+                tooltip="Experiments"
+              >
+                <AnimatePresence initial={false} mode="popLayout">
+                  <motion.span
+                    animate={{ filter: "blur(0px)", opacity: 1, y: 0 }}
+                    className={cn("flex min-w-0 items-center gap-2", iconOnly && "shrink-0")}
+                    exit={{ filter: reducedMotion ? "none" : "blur(4px)", opacity: 0, y: -3 }}
+                    initial={{ filter: reducedMotion ? "none" : "blur(4px)", opacity: 0, y: 3 }}
+                    key={sessionsView ? "back" : "experiments"}
+                    transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
                   >
-                    <Icon.search className="!size-[17px] shrink-0" />
-                    <span className="sidebar-label">Search</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
-              <NavSection
-                badges={navJobBadges}
-                entries={platformNav}
-                iconOnly={iconOnly}
-                pathname={location.pathname}
-              />
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-
-        <SidebarGroup aria-label="Workspace controls" className="mt-auto pb-0 pt-4">
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {!isGuest && (
-                <SidebarMenuItem>
-                  <RunningJobsButton />
-                </SidebarMenuItem>
-              )}
-              <SidebarMenuItem>
-                <SettingsMenuButton />
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup aria-label="Help and community" className="py-0">
-          <SidebarGroupContent>
-            <SidebarMenu className="flex-row gap-1 group-data-[collapsible=icon]:flex-col">
-              {externalLinks.map((link) => (
-                <ExternalNavLink key={link.label} {...link} />
-              ))}
-              <SidebarMenuItem>
+                    {sessionsView ? (
+                      <Icon.back className="size-[17px] shrink-0" />
+                    ) : (
+                      <Icon.history className="size-[17px] shrink-0" />
+                    )}
+                    {!iconOnly && (
+                      <span className={cn("sidebar-label truncate", styles.label)}>
+                        {sessionsView ? "Back" : "Experiments"}
+                      </span>
+                    )}
+                  </motion.span>
+                </AnimatePresence>
+              </SidebarMenuButton>
+              {!iconOnly && !sessionsView && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
-                      aria-label="Feedback"
-                      onClick={() => setFeedbackOpen(true)}
+                      aria-label="New experiment"
+                      onClick={newExperiment}
                       size="icon"
                       variant="ghost"
                     >
-                      <Icon.megaphone className="size-[17px]" />
+                      <Icon.add />
                     </Button>
                   </TooltipTrigger>
-                  <TooltipContent side="right">Feedback</TooltipContent>
+                  <TooltipContent side="right">New experiment</TooltipContent>
                 </Tooltip>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      </SidebarContent>
-
-      <SidebarFooter className="mx-3 mb-2 gap-1 border-t border-border/70 px-0 pb-0 pt-2 group-data-[collapsible=icon]:mr-1">
-        {!isGuest && (
-          <div className="px-2 group-data-[collapsible=icon]:hidden">
-            <HeaderCredits />
-          </div>
+              )}
+            </SidebarMenuItem>
+          </SidebarMenu>
         )}
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <ProjectSelector compact={iconOnly} />
-          </SidebarMenuItem>
-          {isGuest ? (
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                className="!py-2.5"
-                onClick={requestUpgrade}
-                tooltip="Create account"
-              >
-                <Icon.login className="!size-[17px]" />
-                <span className="sidebar-label">Create account</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          ) : isSignedIn ? (
-            <SidebarMenuItem>
-              <div className="flex items-center gap-1 rounded-md transition-colors hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
-                <AccountMenu />
-                {showPlan ? (
-                  <a
-                    className="chip-label mr-1 shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-sidebar-accent-foreground/30 hover:text-sidebar-accent-foreground group-data-[collapsible=icon]:hidden"
-                    href={PUBLIC_PRICING_URL}
-                    rel="noreferrer"
-                    target="_blank"
-                    title="View plans"
-                  >
-                    {planLabel}
-                  </a>
-                ) : null}
-              </div>
-            </SidebarMenuItem>
-          ) : (
-            <SidebarMenuItem>
-              <SidebarMenuButton asChild tooltip="Sign in">
-                <Link className="!py-2.5" to="/login">
-                  <Icon.login className="!size-[17px]" />
-                  <span className="sidebar-label">Sign in</span>
-                </Link>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          )}
-        </SidebarMenu>
-      </SidebarFooter>
 
-      <FeedbackDialog onOpenChange={setFeedbackOpen} open={feedbackOpen} />
+        <SidebarContent className="overflow-hidden px-2 pt-1 pb-2">
+          <AnimatePresence initial={false} mode="wait">
+            <motion.div
+              animate={{ filter: "blur(0px)", opacity: 1, x: 0 }}
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain group-data-[collapsible=icon]:[scrollbar-width:none]"
+              exit={{
+                filter: reducedMotion ? "none" : "blur(4px)",
+                opacity: 0,
+                x: reducedMotion ? 0 : -6,
+              }}
+              initial={{
+                filter: reducedMotion ? "none" : "blur(4px)",
+                opacity: 0,
+                x: reducedMotion ? 0 : 6,
+              }}
+              key={sessionsView ? "sessions" : "navigation"}
+              transition={{ duration: reducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {sessionsView && projectId ? (
+                <ExperimentSessions
+                  key={`${user?.id}:${projectId}`}
+                  onNew={newExperiment}
+                  projectId={projectId}
+                />
+              ) : (
+                <SidebarGroup
+                  aria-label="Platform"
+                  className="px-0.5 py-0 group-data-[collapsible=icon]:px-0"
+                >
+                  <SidebarGroupContent>
+                    <SidebarMenu className="gap-1">
+                      <NavSection
+                        badges={navJobBadges}
+                        entries={platformNav}
+                        iconOnly={iconOnly}
+                        pathname={location.pathname}
+                      />
+                    </SidebarMenu>
+                  </SidebarGroupContent>
+                </SidebarGroup>
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </SidebarContent>
+
+        <SidebarFooter className="mx-2 mb-2 shrink-0 gap-1 px-0.5 pt-2 pb-0 group-data-[collapsible=icon]:px-0">
+          {!isGuest && (
+            <div className="mb-1">
+              <RunningJobsButton />
+            </div>
+          )}
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <ProjectSelector compact={iconOnly} />
+            </SidebarMenuItem>
+            {isGuest ? (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  className="!py-2.5"
+                  onClick={requestUpgrade}
+                  tooltip="Create account"
+                >
+                  <Icon.login className="!size-[17px]" />
+                  <span className={cn("sidebar-label", styles.label)}>Create account</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ) : !isSignedIn ? (
+              <SidebarMenuItem>
+                <SidebarMenuButton asChild tooltip="Sign in">
+                  <Link className="!py-2.5" to="/login">
+                    <Icon.login className="!size-[17px]" />
+                    <span className={cn("sidebar-label", styles.label)}>Sign in</span>
+                  </Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ) : null}
+            <SidebarMenuItem>
+              <AccountMenu onFeedback={() => setFeedbackOpen(true)} />
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+
+        <FeedbackDialog onOpenChange={setFeedbackOpen} open={feedbackOpen} />
+      </div>
     </Sidebar>
   );
 }

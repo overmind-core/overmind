@@ -24,21 +24,22 @@ export function WorkshopPrompt({
     <ThreadPrimitive.Root asChild>
       <Card
         className={cn(
-          "workshop-chat-surface workshop-composer w-full p-1.5",
+          "workshop-chat-surface w-full p-0 transition-colors focus-within:border-input",
           dragging && "border-ring"
         )}
       >
-        <PromptInput asChild className="workshop-chat-inner">
+        <PromptInput
+          asChild
+          className="workshop-chat-inner grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 border-0 p-2"
+        >
           <ComposerPrimitive.Root {...formProps}>
-            <span aria-hidden="true" className="workshop-prompt-mark">
-              &gt;
-            </span>
             <ComposerPrimitive.Input
               addAttachmentOnPaste={false}
               cancelOnEscape={false}
               maxLength={16000}
               {...inputProps}
-              className="workshop-chat-input block w-full outline-none min-h-28 max-h-56 resize-none border-0 bg-transparent px-4 py-4 text-sm focus-visible:ring-0 md:text-sm"
+              className="workshop-chat-input col-start-2 row-start-1 block min-h-7 max-h-52 w-full resize-none border-0 bg-transparent px-1 py-1.5 text-xs leading-4 outline-none focus-visible:ring-0"
+              rows={1}
             />
             {children}
           </ComposerPrimitive.Root>

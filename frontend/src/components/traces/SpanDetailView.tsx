@@ -1,6 +1,7 @@
 import type React from "react";
 import { Fragment, useId, useMemo, useState } from "react";
 
+import { FileCode } from "@/components/ai-components/file-code";
 import { EvaluationMethodBadge } from "@/components/evaluations/evaluation-method-badge";
 import { type MetricResult, metricResults } from "@/components/evaluations/metric-list";
 import { ScoreChip } from "@/components/evaluations/run-comparison";
@@ -13,13 +14,15 @@ import {
   InspectorSection as Section,
   StackTraceContent,
 } from "@/components/traces/inspector-section";
+import { traceWindow } from "@/components/traces/lib/tree-building";
+import { TraceMarkdown, TraceText, traceCodeLanguage } from "@/components/traces/trace-code";
 import { TraceErrorDetailsView } from "@/components/traces/trace-error-details";
 import { Badge } from "@/components/ui/badge";
 import { BlockActions } from "@/components/ui/block-actions";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
-import { isLikelyMarkdown, MarkdownContent } from "@/components/ui/markdown";
+import { isLikelyMarkdown } from "@/components/ui/markdown";
 import {
   Select,
   SelectContent,
@@ -100,10 +103,15 @@ function KeyValueRows({ entries }: { entries: Array<[string, unknown]> }) {
               ) : value !== null && typeof value === "object" ? (
                 <FormattedValue value={value} />
               ) : (
-                <ExpandableContent label={key} text={formatAttributeValue(value)}>
-                  <pre className="whitespace-pre-wrap break-words font-mono leading-5">
-                    {formatAttributeValue(value)}
-                  </pre>
+                <ExpandableContent
+                  label={key}
+                  text={
+                    traceCodeLanguage(formatAttributeValue(value), key)
+                      ? ""
+                      : formatAttributeValue(value)
+                  }
+                >
+                  <TraceText label={key} text={formatAttributeValue(value)} />
                 </ExpandableContent>
               )}
             </dd>
@@ -249,29 +257,11 @@ function ToolCallBadge() {
 // OpenAI wire shape, or the flat {name, arguments} the backend normalizes to.
 function ToolCallBlock({ tc }: { tc: ToolCallItem }) {
   const args = tc.function?.arguments ?? tc.arguments;
-  const prettyArgs = useMemo(() => {
-    if (args === undefined || args === null || args === "") return "";
-    if (typeof args !== "string") return JSON.stringify(args, null, 2);
-    try {
-      return JSON.stringify(JSON.parse(args), null, 2);
-    } catch {
-      return args;
-    }
-  }, [args]);
-
+  const name = tc.function?.name ?? tc.name ?? "tool";
   return (
-    <div className="mt-1 rounded-sm border border-border/60 bg-wash-raised px-2 py-1.5">
-      <span className="font-semibold text-cat-2">{tc.function?.name ?? tc.name ?? "tool"}</span>
-      {prettyArgs && (
-        <ExpandableContent
-          label={`${tc.function?.name ?? tc.name ?? "Tool"} arguments`}
-          text={prettyArgs}
-        >
-          <pre className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
-            {prettyArgs}
-          </pre>
-        </ExpandableContent>
-      )}
+    <div className="mt-2 min-w-0">
+      <span className="font-semibold text-cat-2">{name}</span>
+      {args != null && args !== "" && <JsonBlock inline title={`${name} arguments`} value={args} />}
     </div>
   );
 }
@@ -425,7 +415,11 @@ function MessageRow({ msg }: { msg: TranscriptMessage }) {
   const text = contentText(msg.content ?? msg.parts, msg.role);
   const isTool = msg.role === "tool";
   const canMarkdown =
-    !isTool && typeof text === "string" && text.length > 0 && isLikelyMarkdown(text);
+    !isTool &&
+    typeof text === "string" &&
+    text.length > 0 &&
+    !traceCodeLanguage(text) &&
+    isLikelyMarkdown(text);
   const [mode, setMode] = useState<"raw" | "markdown">(canMarkdown ? "markdown" : "raw");
 
   return (
@@ -458,13 +452,13 @@ function MessageRow({ msg }: { msg: TranscriptMessage }) {
             {content}
           </>
         )}
-        text={text}
+        text={traceCodeLanguage(text) || canMarkdown ? "" : text}
       >
         {text !== "" &&
           (mode === "markdown" && canMarkdown ? (
-            <MarkdownContent compact>{text}</MarkdownContent>
+            <TraceMarkdown>{text}</TraceMarkdown>
           ) : (
-            <div className={cn(PROSE, "whitespace-pre-wrap text-xs")}>{text}</div>
+            <TraceText markdown={false} text={text} />
           ))}
       </ExpandableContent>
       {toolCalls.map((tc, tcIdx) => (
@@ -474,17 +468,25 @@ function MessageRow({ msg }: { msg: TranscriptMessage }) {
   );
 }
 
-type JsonView = "formatted" | "tree";
+type JsonView = "formatted" | "tree" | "code";
 
 function JsonValue({
   value,
   depth = 0,
   label,
+  language,
 }: {
   value: unknown;
   depth?: number;
   label?: string;
+  language?: string;
 }) {
+  if (
+    typeof value === "string" &&
+    (traceCodeLanguage(value, language ?? label) || isLikelyMarkdown(value))
+  ) {
+    return <TraceText label={label} language={language} text={value} />;
+  }
   if (value === null || typeof value !== "object") {
     const text = JSON.stringify(value) ?? "null";
     return (
@@ -526,7 +528,13 @@ function JsonValue({
       </summary>
       <div className="ml-2 border-l border-border/70 pl-4">
         {children.map(([key, item]) => (
-          <JsonValue depth={depth + 1} key={key} label={key} value={item} />
+          <JsonValue
+            depth={depth + 1}
+            key={key}
+            label={key}
+            language={/(?:^|_)(code|source|script)$/.test(key) ? payloadLanguage(value) : undefined}
+            value={item}
+          />
         ))}
       </div>
       <span className="pl-4 text-muted-foreground">{closing}</span>
@@ -556,10 +564,25 @@ function isPlainScalar(value: unknown): boolean {
   );
 }
 
-function FormattedValue({ value }: { value: unknown }) {
+function payloadLanguage(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const hint = record.language ?? record.filename ?? record.file_path;
+  return typeof hint === "string" ? hint : undefined;
+}
+
+function FormattedValue({
+  value,
+  label,
+  language,
+}: {
+  value: unknown;
+  label?: string;
+  language?: string;
+}) {
   if (typeof value === "string") {
     if (value.length === 0) return <span className="text-muted-foreground">""</span>;
-    return <div className={cn(PROSE, "whitespace-pre-wrap break-words")}>{value}</div>;
+    return <TraceText label={label} language={language} text={value} />;
   }
   if (value === null || typeof value === "number" || typeof value === "boolean") {
     return <span className="break-all font-mono">{value === null ? "null" : String(value)}</span>;
@@ -596,7 +619,10 @@ function FormattedValue({ value }: { value: unknown }) {
       {entries.map(([key, val]) => {
         const inline =
           isPlainScalar(val) &&
-          !(typeof val === "string" && (val.includes("\n") || val.length > 60));
+          !(
+            typeof val === "string" &&
+            (val.includes("\n") || val.length > 60 || traceCodeLanguage(val, key))
+          );
         if (inline) {
           return (
             <div
@@ -622,7 +648,13 @@ function FormattedValue({ value }: { value: unknown }) {
             return (
               <div className="space-y-2" key={key}>
                 <p className="font-mono text-muted-foreground">{key}</p>
-                <FormattedValue value={val} />
+                <FormattedValue
+                  label={key}
+                  language={
+                    /(?:^|_)(code|source|script)$/.test(key) ? payloadLanguage(value) : undefined
+                  }
+                  value={val}
+                />
               </div>
             );
           return (
@@ -634,7 +666,13 @@ function FormattedValue({ value }: { value: unknown }) {
                 </span>
               </summary>
               <div className="mt-3">
-                <FormattedValue value={val} />
+                <FormattedValue
+                  label={key}
+                  language={
+                    /(?:^|_)(code|source|script)$/.test(key) ? payloadLanguage(value) : undefined
+                  }
+                  value={val}
+                />
               </div>
             </details>
           );
@@ -643,8 +681,21 @@ function FormattedValue({ value }: { value: unknown }) {
           <div key={key}>
             <span className="min-w-0 break-words font-mono text-muted-foreground">{key}</span>
             <div className="mt-1">
-              <ExpandableContent label={key} text={formatAttributeValue(val)}>
-                <FormattedValue value={val} />
+              <ExpandableContent
+                label={key}
+                text={
+                  typeof val === "string" && (traceCodeLanguage(val, key) || isLikelyMarkdown(val))
+                    ? ""
+                    : formatAttributeValue(val)
+                }
+              >
+                <FormattedValue
+                  label={key}
+                  language={
+                    /(?:^|_)(code|source|script)$/.test(key) ? payloadLanguage(value) : undefined
+                  }
+                  value={val}
+                />
               </ExpandableContent>
             </div>
           </div>
@@ -667,6 +718,7 @@ function ViewToggle({ onChange, value }: { onChange: (next: JsonView) => void; v
       <SelectContent>
         <SelectItem value="formatted">Formatted</SelectItem>
         <SelectItem value="tree">Tree</SelectItem>
+        <SelectItem value="code">Code</SelectItem>
       </SelectContent>
     </Select>
   );
@@ -675,11 +727,13 @@ function ViewToggle({ onChange, value }: { onChange: (next: JsonView) => void; v
 function JsonBlock({
   badge,
   id,
+  inline = false,
   title,
   value,
 }: {
   badge?: React.ReactNode;
   id?: string;
+  inline?: boolean;
   title: string;
   value: unknown;
 }) {
@@ -697,7 +751,11 @@ function JsonBlock({
   const isStringValue = typeof parsedValue === "string";
   const messageList = isMessageList(parsedValue) ? parsedValue : null;
   const messageObject = !messageList && isMessageLike(parsedValue) ? parsedValue : null;
-  const canMarkdown = isStringValue && parsedValue.length > 0 && isLikelyMarkdown(parsedValue);
+  const canMarkdown =
+    isStringValue &&
+    parsedValue.length > 0 &&
+    !traceCodeLanguage(parsedValue) &&
+    isLikelyMarkdown(parsedValue);
 
   // Hidden only when both views would render identically (short single-line string).
   const stringNeedsToggle =
@@ -710,6 +768,7 @@ function JsonBlock({
   );
 
   if (value === null || value === undefined) {
+    if (inline) return <p className="py-2 text-xs text-muted-foreground">Not captured</p>;
     return (
       <Section label={title}>
         <Card className="bg-wash-subtle px-3 py-2">
@@ -719,10 +778,16 @@ function JsonBlock({
     );
   }
 
-  const jsonPre = "whitespace-pre-wrap break-words font-mono text-xs leading-5";
-
   let content: React.ReactNode;
-  if (view === "tree") {
+  if (view === "code") {
+    content = (
+      <FileCode
+        language={isStringValue ? (traceCodeLanguage(parsedValue) ?? "text") : "json"}
+        source={isStringValue ? parsedValue : prettyJson}
+        title={title}
+      />
+    );
+  } else if (view === "tree") {
     content = (
       <div className="font-mono text-xs leading-5">
         <JsonValue value={parsedValue} />
@@ -747,10 +812,10 @@ function JsonBlock({
   } else if (isStringValue) {
     content = canMarkdown ? (
       <div className="min-w-0">
-        <MarkdownContent compact>{parsedValue}</MarkdownContent>
+        <TraceMarkdown>{parsedValue}</TraceMarkdown>
       </div>
     ) : (
-      <pre className={jsonPre}>{parsedValue || '""'}</pre>
+      <TraceText text={parsedValue} />
     );
   } else {
     content = (
@@ -763,28 +828,38 @@ function JsonBlock({
   return (
     <ExpandableContent
       label={`${title} content`}
-      render={(body, toggle) => (
-        <Section
-          actions={
-            <div className="flex items-center gap-1.5">
-              {showToggle && <ViewToggle onChange={setView} value={view} />}
-              {toggle}
-              <BlockActions
-                mode="raw"
-                onToggleMode={NOOP}
-                showToggle={false}
-                text={isStringValue ? parsedValue : prettyJson}
-              />
+      render={(body, toggle) => {
+        const actions = (
+          <div className="flex items-center gap-1.5">
+            {showToggle && <ViewToggle onChange={setView} value={view} />}
+            {toggle}
+            <BlockActions
+              mode="raw"
+              onToggleMode={NOOP}
+              showToggle={false}
+              text={isStringValue ? parsedValue : prettyJson}
+            />
+          </div>
+        );
+        return inline ? (
+          <div className="min-w-0 space-y-2">
+            <div className="flex items-center justify-end gap-2">
+              {badge}
+              {actions}
             </div>
-          }
-          badge={badge}
-          id={id}
-          label={title}
-        >
-          <Card className="min-w-0 bg-wash-subtle px-3 py-2">{body}</Card>
-        </Section>
-      )}
-      text={isStringValue && view !== "tree" ? parsedValue : ""}
+            <div className="min-w-0">{body}</div>
+          </div>
+        ) : (
+          <Section actions={actions} badge={badge} id={id} label={title}>
+            <Card className="min-w-0 bg-wash-subtle px-3 py-2">{body}</Card>
+          </Section>
+        );
+      }}
+      text={
+        isStringValue && view === "formatted" && !traceCodeLanguage(parsedValue) && !canMarkdown
+          ? parsedValue
+          : ""
+      }
     >
       {content}
     </ExpandableContent>
@@ -1001,7 +1076,12 @@ interface SpanDetailViewProps {
 }
 
 export function SpanDetailView({ span }: SpanDetailViewProps) {
-  const { projectId } = useTraceData();
+  const { projectId, spans } = useTraceData();
+  const { start } = traceWindow(spans);
+  const offset =
+    span.startTimeUnixNano > 0 && span.startTimeUnixNano >= start
+      ? (span.startTimeUnixNano - start) / 1_000_000
+      : null;
   const { groups: overmindGroups, rest: spanAttributeEntries } = groupSpanAttributes(
     span.spanAttributes,
     [span.inputAttribute, span.outputAttribute]
@@ -1070,7 +1150,7 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
   });
 
   return (
-    <div className="flex h-full min-w-0 flex-col overflow-hidden bg-card text-card-foreground">
+    <div className="flex min-w-0 flex-col rounded-md border border-border bg-wash-subtle text-card-foreground">
       <div className="shrink-0 px-3 py-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -1090,34 +1170,66 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
               {span.name || span.scopeName || "Unnamed span"}
             </h3>
           </div>
-          {span.model && <FinetuningModelChip compact model={span.model} projectId={projectId} />}
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums text-muted-foreground">
-          <span className={isError ? "text-destructive" : undefined}>
-            {spanStatusLabel(span.statusCode)}
+          <span
+            className="max-w-40 truncate font-mono text-xs text-muted-foreground"
+            title={span.spanId}
+          >
+            {span.spanId}
           </span>
-          {span.startTimeUnixNano > 0 && (
-            <time dateTime={new Date(span.startTimeUnixNano / 1_000_000).toISOString()}>
-              {new Date(span.startTimeUnixNano / 1_000_000).toLocaleString()}
-            </time>
+        </div>
+        <dl className="mt-3 flex flex-wrap items-start gap-x-5 gap-y-2 text-xs tabular-nums">
+          {offset != null && (
+            <div>
+              <dt className="text-muted-foreground">Started</dt>
+              <dd>{offset === 0 ? "0ms" : formatDuration(offset)}</dd>
+            </div>
           )}
-          <span>
-            {span.durationNano > 0
-              ? formatDuration(span.durationNano / 1_000_000)
-              : "Duration unavailable"}
-          </span>
-          {span.totalTokens != null && <span>{formatNumber(span.totalTokens)} tokens</span>}
-          {span.totalCost != null && <span>{formatCost(span.totalCost)}</span>}
-        </div>
+          {span.durationNano > 0 && (
+            <div>
+              <dt className="text-muted-foreground">Duration</dt>
+              <dd>{formatDuration(span.durationNano / 1_000_000)}</dd>
+            </div>
+          )}
+          {span.model && (
+            <div>
+              <dt className="text-muted-foreground">Model</dt>
+              <dd>
+                <FinetuningModelChip compact model={span.model} projectId={projectId} />
+              </dd>
+            </div>
+          )}
+          {span.totalTokens != null && (
+            <div>
+              <dt className="text-muted-foreground">Tokens</dt>
+              <dd>{formatNumber(span.totalTokens)}</dd>
+            </div>
+          )}
+          {span.totalCost != null && (
+            <div>
+              <dt className="text-muted-foreground">Cost</dt>
+              <dd>{formatCost(span.totalCost)}</dd>
+            </div>
+          )}
+          {isError && (
+            <div>
+              <dt className="text-muted-foreground">Status</dt>
+              <dd className="text-destructive">Failed</dd>
+            </div>
+          )}
+        </dl>
       </div>
       {span.errorDetails && <TraceErrorDetailsView details={span.errorDetails} />}
-      <Tabs className="flex min-h-0 flex-1 flex-col" defaultValue="preview">
+      <Tabs
+        className="flex min-h-0 flex-1 flex-col"
+        defaultValue={span.inputs == null && span.outputs != null ? "output" : "input"}
+      >
         <TabsList
           aria-label="Span details"
           className="mx-3 my-1 h-8 max-w-[calc(100%-1.5rem)] shrink-0 self-start justify-start gap-0.5 overflow-x-auto border border-border bg-background p-0.5"
         >
           {[
-            { label: "Preview", value: "preview" },
+            { label: "Input", value: "input" },
+            { label: "Output", value: "output" },
             { label: "Attributes", value: "attributes" },
             { count: scoreCount, label: "Scores", value: "scores" },
             { count: span.events.length, label: "Events", value: "events" },
@@ -1140,34 +1252,23 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
             </TabsTrigger>
           ))}
         </TabsList>
-        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="preview">
-          <JsonBlock title="Input" value={span.inputs} />
+        <TabsContent className="mt-0 min-h-0 flex-1 px-3 py-2" value="input">
+          <JsonBlock inline title="Input" value={span.inputs} />
+        </TabsContent>
+        <TabsContent className="mt-0 min-h-0 flex-1 px-3 py-2" value="output">
           <JsonBlock
             badge={
               span.spanAttributes?.response_type === "tool_calls" ? <ToolCallBadge /> : undefined
             }
+            inline
             title="Output"
             value={span.outputs}
           />
-          {(spanAttributeEntries.length > 0 || modelUsageEntries.length > 0) && (
-            <Section label="Attributes">
-              <KeyValueRows entries={[...modelUsageEntries, ...spanAttributeEntries]} />
-            </Section>
-          )}
-          {eventSections}
-          {Array.isArray(span.spanAttributes?.available_tools) &&
-            span.spanAttributes.available_tools.length > 0 && (
-              <details className="py-2">
-                <summary className="cursor-pointer text-xs text-muted-foreground">
-                  Available tools ({span.spanAttributes.available_tools.length})
-                </summary>
-                <AvailableToolsBlock
-                  tools={span.spanAttributes.available_tools as ToolDefinition[]}
-                />
-              </details>
-            )}
         </TabsContent>
-        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="attributes">
+        <TabsContent
+          className="mt-0 min-h-0 flex-1 overflow-auto scroll-fade-y px-3 py-2"
+          value="attributes"
+        >
           <Section label="Span">
             <KeyValueRows entries={spanInfoEntries} />
           </Section>
@@ -1191,6 +1292,17 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
               <KeyValueRows entries={spanAttributeEntries} />
             </Section>
           )}
+          {Array.isArray(span.spanAttributes?.available_tools) &&
+            span.spanAttributes.available_tools.length > 0 && (
+              <details className="py-2">
+                <summary className="cursor-pointer text-xs text-muted-foreground">
+                  Available tools ({span.spanAttributes.available_tools.length})
+                </summary>
+                <AvailableToolsBlock
+                  tools={span.spanAttributes.available_tools as ToolDefinition[]}
+                />
+              </details>
+            )}
         </TabsContent>
         <TabsContent className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" value="scores">
           {scoreCount > 0 ? (
@@ -1204,7 +1316,10 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
             />
           )}
         </TabsContent>
-        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="events">
+        <TabsContent
+          className="mt-0 min-h-0 flex-1 overflow-auto scroll-fade-y px-3 py-2"
+          value="events"
+        >
           {span.events.length === 0 ? (
             <EmptyState
               description="This span has no captured events."

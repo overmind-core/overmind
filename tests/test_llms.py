@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import openai
 import pytest
@@ -294,4 +296,72 @@ def test_direct_openai_failure_does_not_fall_back_to_router(monkeypatch, scripte
         call_llm_tools(
             [{"role": "user", "content": "Inspect"}], [], model="gpt-5.6-terra", max_attempts=1
         )
+    assert not fake_llm.requests
+
+
+def test_direct_openai_streams_text_and_its_reasoning_summary_when_progress_is_wanted(
+    monkeypatch, scripted, fake_llm
+):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "direct-test-key")
+    api = scripted("https://api.openai.com")
+    output = [
+        {
+            "type": "reasoning",
+            "id": "rs_test",
+            "summary": [{"type": "summary_text", "text": "The target is Survived."}],
+            "encrypted_content": "opaque",
+        },
+        {
+            "type": "message",
+            "id": "msg_test",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": "Preparing the data.", "annotations": []}],
+        },
+        {
+            "type": "function_call",
+            "id": "fc_test",
+            "call_id": "call_test",
+            "name": "inspect",
+            "arguments": "{}",
+            "status": "completed",
+        },
+    ]
+    events = [
+        {"type": "response.created", "response": {"id": "resp_test"}},
+        {"type": "response.reasoning_summary_part.added"},
+        {"type": "response.reasoning_summary_text.delta", "delta": "The target "},
+        {"type": "response.reasoning_summary_text.delta", "delta": "is Survived."},
+        {"type": "response.output_text.delta", "delta": "Preparing "},
+        {"type": "response.output_text.delta", "delta": "the data."},
+        {"type": "response.completed", "response": response_body(output)},
+    ]
+    api.reply(
+        text="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+        headers={"content-type": "text/event-stream"},
+    )
+    seen = []
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "inspect", "parameters": {"type": "object", "properties": {}}},
+        }
+    ]
+    text, calls, stats = call_llm_tools(
+        [{"role": "user", "content": "Prepare the data"}],
+        tools,
+        model="gpt-5.6-terra",
+        tool_choice="required",
+        on_progress=lambda text, thinking: seen.append((text, thinking)),
+    )
+    assert seen[0] == ("", "The target ")
+    assert seen[-1] == ("Preparing the data.", "The target is Survived.")
+    assert text == "Preparing the data." and calls[0]["id"] == "call_test"
+    assert stats["thinking"] == "The target is Survived."
+    # The reply is replayed to the provider exactly, encrypted reasoning included.
+    assert stats["assistant_message"]["_responses_output"] == output
+    sent = api.calls[-1].json
+    assert sent["stream"] is True
+    assert sent["reasoning"] == {"effort": "medium", "summary": "auto"}
     assert not fake_llm.requests

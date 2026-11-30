@@ -1,4 +1,4 @@
-import { MatrixRowLabel } from "@/components/evaluations/matrix-row-label";
+import { CriteriaCard } from "@/components/evaluations/criteria-card";
 import {
   Dialog,
   DialogBody,
@@ -31,20 +31,17 @@ export function EvalSetDetailDialog({
         <DialogHeader>
           <div>
             <DialogTitle>{set?.name}</DialogTitle>
-            <DialogDescription>{ids.size} rows</DialogDescription>
+            <DialogDescription>{set?.criteria?.length ?? ids.size} criteria</DialogDescription>
           </div>
         </DialogHeader>
         <DialogBody>
-          <ul aria-label="Eval set rows" className="space-y-2">
-            {rows.map((row) => (
-              <li
-                className="flex flex-wrap items-center gap-3 rounded-sm border border-border bg-muted px-3 py-2 text-sm"
-                key={row.id}
-              >
-                <MatrixRowLabel row={row} />
-              </li>
-            ))}
-          </ul>
+          <CriteriaCard
+            criteria={
+              set?.criteria ??
+              rows.map((row) => ({ name: row.name, source: row.source, type: row.type }))
+            }
+            name={set?.name ?? "Benchmark"}
+          />
         </DialogBody>
       </DialogContent>
     </Dialog>

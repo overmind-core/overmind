@@ -13,9 +13,14 @@ on:
       - "Dockerfile"
       - "overbae/**"
       - "sandbox/**"
+      - "agent_runtime/**"
+      - "workshop_runtime/**"
+      - "training_runtime/**"
+      - "modal_shared/**"
       - "docker/**"
       - "scripts/deploy_ecs.py"
       - "pyproject.toml"
+      - "uv.lock"
       - "manage.py"
       - ".github/workflows/deploy-api.yml"
   release:
@@ -205,6 +210,8 @@ jobs:
           - celery-assistant-worker
           - celery-batch-worker
           - celery-interactive-worker
+          - research-agent
+          - workshop-agent
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4

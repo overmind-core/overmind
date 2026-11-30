@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 
 import pytest
@@ -24,9 +25,9 @@ def telemetry(settings, monkeypatch):
 
 def test_native_receipts_export_correlated_usage_without_payloads(settings, telemetry):
     packets, statuses = telemetry
-    settings.RESEARCH_TELEMETRY_API_KEY = "ovr_harness_test"
-    settings.RESEARCH_TELEMETRY_PROJECT_ID = "00000000-0000-0000-0000-000000000001"
     work, lead = assignment()
+    settings.RESEARCH_TELEMETRY_API_KEY = "ovr_harness_test"
+    settings.RESEARCH_TELEMETRY_PROJECT_ID = str(work.project_id)
     action = research.claim(lead, "model:one", "model", {"prompt": "private-source-content"})
     action.started_at = timezone.now() - timedelta(seconds=2)
     action.save(update_fields=["started_at"])
@@ -97,3 +98,51 @@ def test_native_receipts_export_correlated_usage_without_payloads(settings, tele
     tracing.flush_traces(timeout_millis=1000)
     another.refresh_from_db()
     assert another.state == "completed"
+
+    statuses.append(200)
+    settings.RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = True
+    model = research.claim(lead, "model:payload", "model", {"appended": ["new turn only"]})
+    research.complete(
+        model,
+        {
+            "text": "The tool found two items",
+            "calls": [{"function": {"arguments": '{"api_key":"private-test-key","limit":2}'}}],
+        },
+        trace_inputs={
+            "messages": [
+                {"role": "system", "content": "First instruction"},
+                {"role": "user", "content": "Read two items"},
+                {"role": "assistant", "reasoning_details": "private-encrypted-reasoning"},
+            ],
+            "tools": [{"function": {"name": "read"}}],
+        },
+    )
+    tool = research.claim(lead, "tool:payload", "workspace", {"code": "print(2)"})
+    research.complete(tool, {"stdout": "2"})
+    _, another_lead = assignment()
+    outside = research.claim(another_lead, "tool:outside", "workspace", {"code": "private-outside"})
+    research.complete(outside, {"stdout": "private-outside"})
+    tracing.flush_traces(timeout_millis=1000)
+    captured = {}
+    for packet in packets:
+        for resource in ExportTraceServiceRequest.FromString(packet).resource_spans:
+            for scope in resource.scope_spans:
+                for span in scope.spans:
+                    values = {item.key: item.value.string_value for item in span.attributes}
+                    if span.name == "research.action":
+                        captured[values["research.action.id"]] = values
+    model_io = captured[str(model.pk)]
+    assert model_io["overmind.span.type"] == "llm_call"
+    assert json.loads(model_io["inputs"])["messages"][0]["content"] == "First instruction"
+    assert json.loads(model_io["inputs"])["tools"][0]["function"]["name"] == "read"
+    assert json.loads(model_io["outputs"])["calls"][0]["function"]["arguments"] == {
+        "api_key": "<redacted>",
+        "limit": 2,
+    }
+    assert "private-" not in model_io["inputs"] + model_io["outputs"]
+    tool_io = captured[str(tool.pk)]
+    assert tool_io["overmind.span.type"] == "tool_call"
+    assert json.loads(tool_io["inputs"]) == {"code": "print(2)"}
+    assert json.loads(tool_io["outputs"]) == {"stdout": "2"}
+    assert "inputs" not in captured[str(outside.pk)]
+    assert "outputs" not in captured[str(outside.pk)]

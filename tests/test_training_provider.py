@@ -1,18 +1,83 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from io import StringIO
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
 
 import modal
 import pytest
+from django.core.management import call_command
+from django.db import close_old_connections
 from django.utils import timezone
 from test_training_execution import event, execution_setup
 
+from modal_shared.stacks import train_function_name
+from modal_shared.training_release import identity as training_release_identity
 from overbae.core.errors import InputValidationError
-from overbae.models import TrainingCampaign, TrainingTrial, User
-from overbae.services import training_execution, training_provider
+from overbae.management.commands.local_research_driver import DeliveryQueue, reconcile_publications
+from overbae.models import (
+    ProjectMembership,
+    TrainingCampaign,
+    TrainingExecution,
+    TrainingTrial,
+    User,
+)
+from overbae.services import (
+    execution_mandates,
+    native_training,
+    research,
+    training_campaigns,
+    training_cancellation,
+    training_execution,
+    training_provider,
+)
 from overbae.services.context_graph import fingerprint
-from overbae.tasks.finetuning import observe_finetuning_job
+from overbae.services.finetuning_runner import progress_from_snapshot
+from overbae.services.training_preparation import live_progress_for_job
+from overbae.tasks.finetuning import (
+    collect_training_evidence,
+    observe_finetuning_job,
+    settle_training_publication,
+)
+from overbae.tasks.finetuning_reconciler import reconcile_finetuning_jobs
+from overbae.tasks.training_campaigns import advance as advance_campaign
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
+
+
+@pytest.mark.parametrize("total", [200, None])
+def test_native_poll_retains_reported_step_total_for_progress(fake_modal, scripted, total):
+    execution, package = staged(fake_modal)
+    identity = training_provider.launch(execution, package)
+    api = scripted(f"https://sandbox.test/{identity}")
+    api.reply(
+        json_body={"identity": execution.program.fingerprint, "process": {"state": "running"}}
+    )
+    api.reply(
+        json_body={
+            "generation": 1,
+            "events": [
+                event(
+                    1,
+                    "metrics",
+                    {"loss": 0.1, **({"total_steps": total} if total else {})},
+                    step=50,
+                )
+            ],
+        }
+    )
+    snapshot = native_training.poll(f"training:{execution.pk}")
+
+    progress = progress_from_snapshot(snapshot)
+    assert progress["trained_steps"] == 50
+    assert progress["total_steps"] == total
+    assert progress["percent"] == (25 if total else None)
+    execution.job.progress = {"trained_steps": 50}
+    retained = live_progress_for_job(execution.job)
+    assert retained.get("total_steps") == total
+    assert retained.get("percent") == (25 if total else None)
 
 
 @pytest.mark.covers("ledger")
@@ -154,27 +219,155 @@ def test_publication_deadline_terminates_the_saved_call_without_restarting(fake_
     assert fake_modal.spawns().count("publish_native_training") == 1
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("late_error", ["provider_timeout", "poll_timeout"])
+@pytest.mark.parametrize("replacement_complete", [False, True])
+def test_late_publication_timeout_cannot_replace_a_newer_attempt(
+    fake_modal, late_error, replacement_complete
+):
+    execution, _ = staged(fake_modal)
+    artifact = {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}}
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(
+                1,
+                "state",
+                {"state": "succeeded", "artifact": artifact, "identity": fingerprint(artifact)},
+            )
+        ],
+    )
+    execution.submission = {"run_id": "ft-fixture", "volume": "fixture-volume"}
+    execution.save(update_fields=["submission"])
+    fake_modal.deploy(
+        "fixture-training",
+        "publish_native_training",
+        lambda **kw: {"execution_artifact": kw["identity"]},
+        held=True,
+    )
+    assert training_provider.publish(execution) is None
+    execution.refresh_from_db()
+    first = fake_modal.calls[execution.submission["publication"]["call_id"]]
+    execution.submission["publication"]["started_at"] = (
+        timezone.now() - timedelta(hours=1)
+    ).isoformat()
+    execution.save(update_fields=["submission"])
+    first.error = modal.exception.FunctionTimeoutError("Provider confirmed the first timeout")
+    first.state = "failed"
+    observed, release = Event(), Event()
+
+    def delayed_response():
+        first.on_get = None
+        observed.set()
+        assert release.wait(30)
+        if late_error == "provider_timeout":
+            raise modal.exception.FunctionTimeoutError("Delayed timeout for the first attempt")
+        raise TimeoutError("Delayed poll response for the first attempt")
+
+    def poll():
+        close_old_connections()
+        try:
+            return training_provider.publish(execution)
+        finally:
+            close_old_connections()
+
+    first.on_get = delayed_response
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        delayed = pool.submit(poll)
+        try:
+            assert observed.wait(30)
+            assert training_provider.publish(execution) is None
+            assert training_provider.publish(execution) is None
+            execution.refresh_from_db()
+            second = fake_modal.calls[execution.submission["publication"]["call_id"]]
+            assert second.object_id != first.object_id
+            expected = None
+            if replacement_complete:
+                second.run()
+                expected = training_provider.publish(execution)
+        finally:
+            release.set()
+        assert delayed.result(timeout=30) == expected
+
+    assert training_provider.publish(execution) == expected
+    execution.refresh_from_db()
+    assert execution.submission["publication"]["call_id"] == second.object_id
+    assert execution.submission["publication"]["state"] == (
+        "succeeded" if replacement_complete else "running"
+    )
+    assert fake_modal.spawns().count("publish_native_training") == 2
+    assert fake_modal.cancelled == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("publication_complete", [False, True])
+def test_delayed_exit_poll_preserves_concurrent_publication(fake_modal, publication_complete):
+    execution, package = staged(fake_modal)
+    provider_id = training_provider.launch(execution, package)
+    artifact = {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}}
+    terminal = event(
+        1,
+        "state",
+        {"state": "succeeded", "artifact": artifact, "identity": fingerprint(artifact)},
+    )
+    execution = training_execution.observe(execution, generation=1, events=[terminal])
+    fake_modal.files[package["volume"] + ":events.json"] = json.dumps([terminal]).encode()
+    fake_modal.sandboxes[provider_id].exit_code = 0
+    fake_modal.deploy(
+        "fixture-training",
+        "publish_native_training",
+        lambda **kw: {"execution_artifact": kw["identity"]},
+        held=not publication_complete,
+    )
+    entered, release = Event(), Event()
+
+    def delayed_read(path):
+        assert path == package["volume"] + ":events.json"
+        fake_modal.volume_read_handler = None
+        entered.set()
+        assert release.wait(30)
+
+    def poll():
+        close_old_connections()
+        try:
+            return training_provider.poll(TrainingExecution.objects.get(pk=execution.pk))
+        finally:
+            close_old_connections()
+
+    fake_modal.volume_read_handler = delayed_read
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        delayed = pool.submit(poll)
+        try:
+            assert entered.wait(30)
+            current = training_provider.poll(execution)
+            receipt = training_provider.publish(current)
+            current.refresh_from_db()
+            publication = current.submission["publication"]
+            exit_at = current.submission["exit_confirmed_at"]
+        finally:
+            release.set()
+        delayed.result(timeout=30)
+
+    execution.refresh_from_db()
+    assert execution.submission["publication"] == publication
+    assert execution.submission["exit_confirmed_at"] == exit_at
+    assert training_provider.publish(execution) == receipt
+    assert fake_modal.spawns().count("publish_native_training") == 1
+
+
 def staged(fake_modal, *, source_release=False, uncapped=False):
-    job, arguments = execution_setup()
+    runtime = {"release": "fixture", "app": "fixture-training", "environment": "fixture"}
+    if source_release:
+        runtime["release"] = training_release_identity(Path(__file__).resolve().parents[1])[
+            "release"
+        ]
+    job, arguments = execution_setup(runtime=runtime)
     if uncapped:
         arguments["limits"]["max_cost_usd"] = None
     job.hyperparameters = {"execution_limits": arguments["limits"]}
     job.save(update_fields=["hyperparameters"])
-    program = arguments["program"]
-    program.manifest["runtime"].update(app="fixture-training", environment="fixture")
-    if source_release:
-        from pathlib import Path
-
-        from modal_shared.training_release import identity
-
-        release = identity(Path(__file__).resolve().parents[1])["release"]
-        program.manifest["runtime"]["release"] = release
-        arguments["qualification"]["identity"]["runtime"] = release
-    program.manifest["parameters"] = {}
-    program.save(update_fields=["manifest"])
     execution = training_execution.begin(job, **arguments)
-    from modal_shared.stacks import train_function_name
-
     fake_modal.deploy("fixture-training", train_function_name("default"), lambda: None)
     package = training_provider.stage(
         execution,
@@ -359,6 +552,7 @@ def test_failed_execution_repairs_or_resumes_once_after_confirmed_exit(
     job.triggered_by = User.objects.create_user(email="recovery@example.test")
     job.requested_configuration = {"runtime": execution.program.manifest["runtime"]}
     job.save(update_fields=["triggered_by", "requested_configuration"])
+    ProjectMembership.objects.create(project=job.project, user=job.triggered_by)
     identity = training_provider.launch(execution, package)
     events = [event(1, "state", {"state": "running"})]
     if checkpoint:
@@ -475,6 +669,7 @@ def test_agent_rolls_back_to_chosen_full_state_only_after_exit_and_user_cancel_w
     job = execution.job
     job.triggered_by = User.objects.create_user(email="rollback@example.test")
     job.save(update_fields=["triggered_by"])
+    ProjectMembership.objects.create(project=job.project, user=job.triggered_by)
     identity = training_provider.launch(execution, package)
     events = [event(1, "state", {"state": "running"})]
     for sequence, step in [(2, 10), (3, 20)]:
@@ -706,8 +901,12 @@ def test_terminal_publication_timeout_fails_the_job_without_replaying_training(f
     job.requested_configuration = {"runtime": execution.program.manifest["runtime"]}
     job.provider = "modal"
     job.save(update_fields=["status", "remote_job_id", "requested_configuration", "provider"])
-    observe_finetuning_job(job)
-    job.refresh_from_db()
+    for attempt in range(1, training_provider.PUBLICATION_ATTEMPTS + 1):
+        # Each observation submits one attempt and reads its timeout.
+        assert job.status == "running"
+        observe_finetuning_job(job)
+        job.refresh_from_db()
+        assert fake_modal.spawns().count("publish_native_training") == attempt
     execution.refresh_from_db()
     assert job.status == "failed"
     assert "publication timed out" in job.error_message
@@ -715,5 +914,502 @@ def test_terminal_publication_timeout_fails_the_job_without_replaying_training(f
     assert execution.submission["publication"]["state"] == "failed"
     with pytest.raises(InputValidationError, match="publication timed out"):
         training_provider.publish(execution)
-    assert fake_modal.spawns().count("publish_native_training") == 1
+    assert fake_modal.spawns().count("publish_native_training") == attempt
     assert len(fake_modal.sandboxes) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_late_create_response_preserves_reconciled_running_execution(
+    fake_modal, scripted, monkeypatch
+):
+    execution, package = staged(fake_modal)
+    accepted, release_ack = Event(), Event()
+    create = modal.Sandbox.create
+
+    def held_response(*args, **kwargs):
+        sandbox = create(*args, **kwargs)
+        accepted.set()
+        assert release_ack.wait(timeout=20)
+        return sandbox
+
+    def launch():
+        close_old_connections()
+        try:
+            current = type(execution).objects.get(pk=execution.pk)
+            return training_provider.launch(current, package)
+        finally:
+            close_old_connections()
+
+    monkeypatch.setattr(modal.Sandbox, "create", held_response)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(launch)
+        try:
+            assert accepted.wait(timeout=15)
+            execution.refresh_from_db()
+            recovered = training_provider.reconcile(execution)
+            provider_id = recovered.provider_id
+            api = scripted(f"https://sandbox.test/{provider_id}")
+            api.reply(
+                json_body={
+                    "identity": recovered.program.fingerprint,
+                    "process": {"state": "running"},
+                }
+            )
+            api.reply(
+                json_body={
+                    "generation": recovered.generation,
+                    "events": [event(1, "state", {"state": "running"})],
+                }
+            )
+            observed = training_provider.poll(recovered)
+            assert observed.state == "running"
+            acknowledged = dict(observed.submission)
+        finally:
+            release_ack.set()
+        assert result.result(timeout=20) == provider_id
+
+    observed.refresh_from_db()
+    assert observed.state == "running"
+    assert observed.submission == acknowledged
+    assert len(fake_modal.sandboxes) == 1
+    control = training_execution.request_control(
+        observed,
+        request_key="post-reconciliation-control",
+        expected_revision=observed.revision,
+        operation="set_learning_rate",
+        arguments={"value": 0.00005},
+        origin="user",
+        reason="Apply the authorized adjustment to the running execution",
+    )
+    api.reply(
+        json_body={
+            "identity": observed.program.fingerprint,
+            "process": {"state": "running"},
+        }
+    )
+    api.reply(json_body={"generation": observed.generation, "events": []})
+    api.reply(json_body={"accepted": [str(control.pk)]})
+    training_provider.poll(observed)
+    deliveries = [
+        call.json["commands"] for call in api.calls if call.json and "commands" in call.json
+    ]
+    assert [[command["id"] for command in commands] for commands in deliveries] == [
+        [str(control.pk)]
+    ]
+
+
+def publication_ready(fake_modal):
+    execution, package = staged(fake_modal)
+    artifact = {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}}
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(
+                1,
+                "state",
+                {"state": "succeeded", "artifact": artifact, "identity": fingerprint(artifact)},
+            )
+        ],
+    )
+    execution.submission = {**package, "exit_confirmed_at": timezone.now().isoformat()}
+    execution.save(update_fields=["submission"])
+    fake_modal.deploy(
+        "fixture-training",
+        "publish_native_training",
+        lambda **kw: {"execution_artifact": kw["identity"]},
+        held=True,
+    )
+    return execution, artifact
+
+
+@pytest.mark.parametrize("outcome", ["success", "timeout", "deadline"])
+def test_publication_requires_original_and_child_exit_before_output_or_retry(fake_modal, outcome):
+    execution, artifact = publication_ready(fake_modal)
+    assert training_provider.publish(execution) is None
+    execution.refresh_from_db()
+    remote = fake_modal.calls[execution.submission["publication"]["call_id"]]
+    remote.cancel_deferred = True
+    child = fake_modal.adopt("fc-publication-child")
+    remote.children.append(child)
+    if outcome == "success":
+        remote.run()
+    elif outcome == "timeout":
+        remote.state = "failed"
+        remote.error = modal.exception.FunctionTimeoutError("Parent timeout")
+    else:
+        execution.submission["publication"]["started_at"] = (
+            timezone.now() - timedelta(hours=1)
+        ).isoformat()
+        execution.save(update_fields=["submission"])
+    for _ in range(2):
+        assert training_provider.publish(execution) is None
+    assert training_provider.pending_publications(
+        TrainingExecution.objects.filter(pk=execution.pk)
+    ).exists()
+    assert fake_modal.spawns().count("publish_native_training") == 1
+    if outcome == "deadline":
+        assert fake_modal.cancelled
+        remote.state = "cancelled"
+        assert training_provider.publish(execution) is None
+    child.state = "cancelled"
+    if outcome == "deadline":
+        with pytest.raises(InputValidationError):
+            training_provider.publish(execution)
+    else:
+        receipt = training_provider.publish(execution)
+        assert receipt == (
+            {"execution_artifact": fingerprint(artifact)} if outcome == "success" else None
+        )
+    assert not training_provider.pending_publications(
+        TrainingExecution.objects.filter(pk=execution.pk)
+    ).exists()
+    assert fake_modal.spawns().count("publish_native_training") == 1
+    if outcome == "timeout":
+        assert training_provider.publish(execution) is None
+        assert fake_modal.spawns().count("publish_native_training") == 2
+        execution.refresh_from_db()
+        assert execution.submission["publication_history"][0]["call_id"] == remote.object_id
+
+
+@pytest.mark.parametrize("driver", ["global", "local"])
+def test_campaign_stop_retains_publication_ownership_and_periodic_recovery(
+    fake_modal, django_capture_on_commit_callbacks, driver
+):
+    execution, _ = publication_ready(fake_modal)
+    job = execution.job
+    owner = User.objects.create_user(email="publication-owner@example.test")
+    ProjectMembership.objects.create(project=job.project, user=owner)
+    campaign = TrainingCampaign.objects.create(
+        project=job.project,
+        created_by=owner,
+        context=execution.context,
+        request_key="publication-stop",
+        fingerprint="publication-stop",
+        specification={},
+        runtime={},
+        state="running",
+        deadline=timezone.now() + timedelta(hours=1),
+    )
+    TrainingTrial.objects.create(
+        campaign=campaign,
+        job=job,
+        request_key="trial",
+        fingerprint="trial",
+        proposal={},
+        reservation_usd=1,
+    )
+    assert training_provider.publish(execution) is None
+    execution.refresh_from_db()
+    remote = fake_modal.calls[execution.submission["publication"]["call_id"]]
+    remote.cancel_deferred = True
+    child = fake_modal.adopt("fc-publication-stop-child")
+    remote.children.append(child)
+    job.status = "running"
+    job.save(update_fields=["status"])
+    with (
+        patch.object(settle_training_publication, "delay"),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        training_campaigns.stop(campaign)
+    job.refresh_from_db()
+    assert job.status == "cancelled"
+    assert training_campaigns.unsettled(campaign)
+    if driver == "local":
+        job.project.slug = "publication-owner-context"
+        job.project.save(update_fields=["slug"])
+        job.deployed_model.model_id = "publication-owner-model"
+        job.deployed_model.save(update_fields=["model_id"])
+        outside, _ = publication_ready(fake_modal)
+        assert training_provider.publish(outside) is None
+        outside.refresh_from_db()
+        outside_submission = dict(outside.submission)
+        outside_call = fake_modal.calls[outside.submission["publication"]["call_id"]]
+    with (
+        patch("celery.app.control.Inspect._request", return_value={}),
+        patch.object(settle_training_publication, "delay") as recovered,
+    ):
+        if driver == "global":
+            reconcile_finetuning_jobs()
+        else:
+            deliveries = DeliveryQueue()
+            campaigns = training_campaigns.reconcilable(
+                TrainingCampaign.objects.filter(pk=campaign.pk)
+            )
+            reconcile_publications(campaigns, deliveries.enqueue)
+            reconcile_publications(campaigns, deliveries.enqueue)
+    recovered.assert_called_once_with(str(execution.pk))
+    if driver == "local":
+        outside.refresh_from_db()
+        assert outside.submission == outside_submission
+        assert outside_call.object_id not in [call for call, _ in fake_modal.cancelled]
+    with patch.object(advance_campaign, "delay"):
+        settle_training_publication(str(execution.pk))
+    assert remote.object_id in [call for call, _ in fake_modal.cancelled]
+    assert training_campaigns.unsettled(campaign)
+    remote.state = "cancelled"
+    with patch.object(advance_campaign, "delay"):
+        settle_training_publication(str(execution.pk))
+    assert training_campaigns.unsettled(campaign)
+    child.state = "cancelled"
+    with patch.object(advance_campaign, "delay"):
+        settle_training_publication(str(execution.pk))
+    assert not training_campaigns.unsettled(campaign)
+    advance_campaign(str(campaign.pk))
+    campaign.refresh_from_db()
+    assert campaign.state == "stopped"
+    assert not training_campaigns.reconcilable(
+        TrainingCampaign.objects.filter(pk=campaign.pk)
+    ).exists()
+    assert fake_modal.spawns().count("publish_native_training") == (2 if driver == "local" else 1)
+    assert not fake_modal.sandboxes
+
+
+def test_stop_during_publication_ack_retains_and_cancels_original_call(
+    fake_modal, django_capture_on_commit_callbacks
+):
+    execution, _ = publication_ready(fake_modal)
+
+    def stop_before_ack(call):
+        fake_modal.function_spawn_acknowledger = None
+        call.cancel_deferred = True
+        training_cancellation.cancel(execution.job)
+
+    fake_modal.function_spawn_acknowledger = stop_before_ack
+    with (
+        patch.object(settle_training_publication, "delay"),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        assert training_provider.publish(execution) is None
+    execution.refresh_from_db()
+    publication = execution.submission["publication"]
+    remote = fake_modal.calls[publication["call_id"]]
+    assert publication["cancel_requested_at"]
+    assert remote.object_id in [call for call, _ in fake_modal.cancelled]
+    assert training_provider.pending_publications().filter(pk=execution.pk).exists()
+    remote.state = "cancelled"
+    training_provider.settle_publication(execution)
+    assert not training_provider.pending_publications().filter(pk=execution.pk).exists()
+    assert fake_modal.spawns().count("publish_native_training") == 1
+
+
+def test_terminal_evidence_collection_cannot_start_publication(fake_modal):
+    execution, _ = publication_ready(fake_modal)
+    job = execution.job
+    job.status = "cancelled"
+    job.remote_job_id = f"training:{execution.pk}"
+    job.requested_configuration = {"runtime": execution.program.manifest["runtime"]}
+    job.provider = "modal"
+    job.save()
+    collect_training_evidence(str(job.pk))
+    assert fake_modal.spawns() == []
+    assert not fake_modal.sandboxes
+
+
+def test_lost_publication_ack_can_be_repaired_after_stop_without_resubmission(
+    fake_modal, tmp_path, django_capture_on_commit_callbacks
+):
+    execution, artifact = publication_ready(fake_modal)
+
+    def lose_ack(call):
+        fake_modal.function_spawn_acknowledger = None
+        call.cancel_deferred = True
+        raise TimeoutError("Accepted publication acknowledgement was lost")
+
+    fake_modal.function_spawn_acknowledger = lose_ack
+    with pytest.raises(InputValidationError, match="acknowledgement is unknown"):
+        training_provider.publish(execution)
+    remote = next(
+        call for call in fake_modal.calls.values() if call.name == "publish_native_training"
+    )
+    with (
+        patch.object(settle_training_publication, "delay"),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        training_cancellation.cancel(execution.job)
+    execution.refresh_from_db()
+    saved = execution.submission["publication"]
+    owner = User.objects.create_user(email="publication-recovery@example.test")
+    outsider = User.objects.create_user(email="publication-foreign@example.test")
+    ProjectMembership.objects.create(project=execution.job.project, user=owner)
+    receipt = {
+        "execution": str(execution.pk),
+        "provider_id": remote.object_id,
+        "attempt": saved["attempt"],
+        "started_at": saved["started_at"],
+        "app": "fixture-training",
+        "environment": "fixture",
+        "function": "publish_native_training",
+        "run_id": execution.submission["run_id"],
+        "volume": execution.submission["volume"],
+        "artifact": fingerprint(artifact),
+        "source": "Provider creation record",
+    }
+    for field, value in [
+        ("attempt", 99),
+        ("execution", "foreign"),
+        ("artifact", "f" * 64),
+        ("provider_id", "fc-other"),
+        ("source", ""),
+        ("extra", "x" * 32769),
+    ]:
+        with pytest.raises(InputValidationError):
+            training_provider.resolve_intent(
+                execution,
+                provider_id=remote.object_id,
+                receipt={**receipt, field: value},
+                operator=owner,
+            )
+    with pytest.raises(InputValidationError):
+        training_provider.resolve_intent(
+            execution, provider_id=remote.object_id, receipt=receipt, operator=outsider
+        )
+    path = tmp_path / "publication-receipt.json"
+    path.write_text(json.dumps(receipt))
+    with (
+        patch.object(settle_training_publication, "delay"),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        for _ in range(2):
+            call_command(
+                "resolve_training_intent",
+                str(execution.pk),
+                kind="publication",
+                provider_id=remote.object_id,
+                receipt=str(path),
+                operator=str(owner.pk),
+                stdout=StringIO(),
+            )
+    execution.refresh_from_db()
+    assert (
+        execution.submission["publication"]["cancel_requested_at"] == saved["cancel_requested_at"]
+    )
+    assert execution.submission["publication"]["call_id"] == remote.object_id
+    training_provider.settle_publication(execution)
+    assert training_provider.pending_publications().filter(pk=execution.pk).exists()
+    with pytest.raises(InputValidationError):
+        training_provider.resolve_intent(
+            execution,
+            provider_id="fc-replacement",
+            receipt={**receipt, "provider_id": "fc-replacement"},
+            operator=owner,
+        )
+    remote.state = "cancelled"
+    training_provider.settle_publication(execution)
+    assert not training_provider.pending_publications().filter(pk=execution.pk).exists()
+    assert fake_modal.spawns().count("publish_native_training") == 1
+    assert not fake_modal.sandboxes
+
+
+def test_cancelled_publication_before_dispatch_has_a_confirmed_non_submission(
+    fake_modal, django_capture_on_commit_callbacks
+):
+    execution, _ = publication_ready(fake_modal)
+
+    def cancel_before_dispatch(function):
+        assert function.name == "publish_native_training"
+        fake_modal.function_options_handler = None
+        training_cancellation.cancel(execution.job)
+
+    fake_modal.function_options_handler = cancel_before_dispatch
+    with (
+        patch.object(settle_training_publication, "delay"),
+        django_capture_on_commit_callbacks(execute=True),
+        pytest.raises(InputValidationError),
+    ):
+        training_provider.publish(execution)
+    execution.refresh_from_db()
+    saved = execution.submission["publication"]
+    assert saved["submission_rejected"] and saved["exit_confirmed_at"]
+    assert saved["cancel_requested_at"]
+    assert not saved.get("call_id")
+    assert not training_provider.pending_publications().filter(pk=execution.pk).exists()
+    assert fake_modal.spawns() == []
+    assert not fake_modal.sandboxes
+
+
+def test_late_publication_ack_preserves_a_confirmed_timeout_and_its_retry(fake_modal):
+    execution, artifact = publication_ready(fake_modal)
+    owner = User.objects.create_user(email="publication-late-ack@example.test")
+    ProjectMembership.objects.create(project=execution.job.project, user=owner)
+
+    def recover_and_finish_before_ack(call):
+        fake_modal.function_spawn_acknowledger = None
+        execution.refresh_from_db()
+        saved = execution.submission["publication"]
+        receipt = {
+            "execution": str(execution.pk),
+            "provider_id": call.object_id,
+            "attempt": saved["attempt"],
+            "started_at": saved["started_at"],
+            "app": "fixture-training",
+            "environment": "fixture",
+            "function": "publish_native_training",
+            "run_id": execution.submission["run_id"],
+            "volume": execution.submission["volume"],
+            "artifact": fingerprint(artifact),
+            "source": "Provider accepted creation",
+        }
+        training_provider.resolve_intent(
+            execution, provider_id=call.object_id, receipt=receipt, operator=owner
+        )
+        call.state = "failed"
+        call.error = modal.exception.FunctionTimeoutError("Original upload timed out")
+        training_provider.settle_publication(execution)
+
+    fake_modal.function_spawn_acknowledger = recover_and_finish_before_ack
+    with patch.object(settle_training_publication, "delay"):
+        assert training_provider.publish(execution) is None
+    execution.refresh_from_db()
+    first = execution.submission["publication"]
+    assert first["state"] == "timed_out" and first["exit_confirmed_at"]
+    assert training_provider.publish(execution) is None
+    execution.refresh_from_db()
+    assert execution.submission["publication"]["call_id"] != first["call_id"]
+    assert execution.submission["publication_history"] == [first]
+    assert fake_modal.spawns().count("publish_native_training") == 2
+
+
+def test_observation_supervision_can_publish_the_previously_admitted_execution(fake_modal):
+    execution, artifact = publication_ready(fake_modal)
+    owner = User.objects.create_user(email="publication-observer@example.test")
+    ProjectMembership.objects.create(project=execution.job.project, user=owner)
+    assignment = research.initialize(
+        execution.job.project,
+        user=owner,
+        request_key="observe-admitted-trial",
+        objective="Retain the already admitted trial outcome",
+        task={"deliverable": "Measured result"},
+        execution_mandate=execution_mandates.admission(
+            roots=[f"cell:{execution.job.cell_id}"], authority="observe"
+        ),
+        budget={},
+    )
+    campaign = TrainingCampaign.objects.create(
+        project=execution.job.project,
+        created_by=owner,
+        context=execution.context,
+        research_assignment=assignment,
+        request_key="observed-publication",
+        fingerprint="observed-publication",
+        specification={"supervision": {"authority": "observe"}},
+        runtime={},
+        state="running",
+        deadline=timezone.now() + timedelta(hours=1),
+    )
+    TrainingTrial.objects.create(
+        campaign=campaign,
+        job=execution.job,
+        request_key="trial",
+        fingerprint="trial",
+        proposal={},
+        reservation_usd=1,
+    )
+    assert training_provider.publish(execution) is None
+    execution.refresh_from_db()
+    original = fake_modal.calls[execution.submission["publication"]["call_id"]]
+    original.run()
+    assert training_provider.publish(execution) == {"execution_artifact": fingerprint(artifact)}
+    assert fake_modal.spawns() == ["publish_native_training"]
+    assert not fake_modal.sandboxes
+    assert not execution.controls.exists()

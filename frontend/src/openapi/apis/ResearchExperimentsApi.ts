@@ -15,24 +15,58 @@
 
 import * as runtime from '../runtime';
 import type {
+  ExperimentAutomation,
+  ExperimentCode,
+  ExperimentCodeInputRequest,
   ExperimentCreateRequest,
   ExperimentDetail,
+  ExperimentEventInputRequest,
+  ExperimentEventReceipt,
+  ExperimentList,
   ExperimentMessageInputRequest,
+  ExperimentPlan,
+  ExperimentPlanInputRequest,
+  ExperimentPreview,
+  ExperimentPreviewInputRequest,
   ExperimentRetryInputRequest,
   ExperimentRevisionInputRequest,
   ExperimentRunInputRequest,
   ExperimentSource,
   ExperimentStopInputRequest,
+  ExperimentTrigger,
+  ExperimentTriggerInputRequest,
   PaginatedExperimentListList,
+  PatchedExperimentRenameRequest,
+  PatchedExperimentTriggerInputRequest,
   WorkshopMessageControlRequest,
 } from '../models/index';
 import {
+    ExperimentAutomationFromJSON,
+    ExperimentAutomationToJSON,
+    ExperimentCodeFromJSON,
+    ExperimentCodeToJSON,
+    ExperimentCodeInputRequestFromJSON,
+    ExperimentCodeInputRequestToJSON,
     ExperimentCreateRequestFromJSON,
     ExperimentCreateRequestToJSON,
     ExperimentDetailFromJSON,
     ExperimentDetailToJSON,
+    ExperimentEventInputRequestFromJSON,
+    ExperimentEventInputRequestToJSON,
+    ExperimentEventReceiptFromJSON,
+    ExperimentEventReceiptToJSON,
+    ExperimentListFromJSON,
+    ExperimentListToJSON,
     ExperimentMessageInputRequestFromJSON,
     ExperimentMessageInputRequestToJSON,
+    ExperimentPlanFromJSON,
+    ExperimentPlanToJSON,
+    ExperimentPlanInputRequestFromJSON,
+    ExperimentPlanInputRequestToJSON,
+    ExperimentPreviewFromJSON,
+    ExperimentPreviewToJSON,
+    ExperimentPreviewInputRequestFromJSON,
+    ExperimentPreviewInputRequestToJSON,
     ExperimentRetryInputRequestFromJSON,
     ExperimentRetryInputRequestToJSON,
     ExperimentRevisionInputRequestFromJSON,
@@ -43,14 +77,35 @@ import {
     ExperimentSourceToJSON,
     ExperimentStopInputRequestFromJSON,
     ExperimentStopInputRequestToJSON,
+    ExperimentTriggerFromJSON,
+    ExperimentTriggerToJSON,
+    ExperimentTriggerInputRequestFromJSON,
+    ExperimentTriggerInputRequestToJSON,
     PaginatedExperimentListListFromJSON,
     PaginatedExperimentListListToJSON,
+    PatchedExperimentRenameRequestFromJSON,
+    PatchedExperimentRenameRequestToJSON,
+    PatchedExperimentTriggerInputRequestFromJSON,
+    PatchedExperimentTriggerInputRequestToJSON,
     WorkshopMessageControlRequestFromJSON,
     WorkshopMessageControlRequestToJSON,
 } from '../models/index';
 
 export interface ResearchExperimentsCreateRequest {
     experimentCreateRequest: ExperimentCreateRequest;
+}
+
+export interface ResearchExperimentsDestroyRequest {
+    id: string;
+}
+
+export interface ResearchExperimentsEventsCreateRequest {
+    id: string;
+    experimentEventInputRequest: ExperimentEventInputRequest;
+}
+
+export interface ResearchExperimentsEventsRetrieveRequest {
+    id: string;
 }
 
 export interface ResearchExperimentsListRequest {
@@ -69,6 +124,29 @@ export interface ResearchExperimentsMessagesControlCreateRequest {
 export interface ResearchExperimentsMessagesCreateRequest {
     id: string;
     experimentMessageInputRequest: ExperimentMessageInputRequest;
+}
+
+export interface ResearchExperimentsPartialUpdateRequest {
+    id: string;
+    patchedExperimentRenameRequest?: PatchedExperimentRenameRequest;
+}
+
+export interface ResearchExperimentsPlanCreateRequest {
+    id: string;
+    experimentPlanInputRequest: ExperimentPlanInputRequest;
+}
+
+export interface ResearchExperimentsPreviewsCreateRequest {
+    id: string;
+    experimentPreviewInputRequest: ExperimentPreviewInputRequest;
+}
+
+export interface ResearchExperimentsPreviewsListRequest {
+    id: string;
+    node: string;
+    ordering?: string;
+    project?: string;
+    search?: string;
 }
 
 export interface ResearchExperimentsRetrieveRequest {
@@ -90,6 +168,18 @@ export interface ResearchExperimentsRunCreateRequest {
     experimentRunInputRequest: ExperimentRunInputRequest;
 }
 
+export interface ResearchExperimentsSaveSourceCreateRequest {
+    id: string;
+    experimentCodeInputRequest: ExperimentCodeInputRequest;
+}
+
+export interface ResearchExperimentsSourceRetrieveRequest {
+    id: string;
+    node: string;
+    revision: number;
+    run?: string;
+}
+
 export interface ResearchExperimentsSourcesListRequest {
     project: string;
     ordering?: string;
@@ -99,6 +189,39 @@ export interface ResearchExperimentsSourcesListRequest {
 export interface ResearchExperimentsStopCreateRequest {
     id: string;
     experimentStopInputRequest: ExperimentStopInputRequest;
+}
+
+export interface ResearchExperimentsTriggerFiresRetrieveRequest {
+    id: string;
+    cursor?: string;
+    evidenceCursor?: number;
+    evidenceFire?: string;
+    limit?: number;
+    state?: ResearchExperimentsTriggerFiresRetrieveStateEnum;
+    trigger?: string;
+}
+
+export interface ResearchExperimentsTriggersCreateRequest {
+    id: string;
+    experimentTriggerInputRequest: ExperimentTriggerInputRequest;
+}
+
+export interface ResearchExperimentsTriggersDestroyRequest {
+    id: string;
+    trigger: string;
+}
+
+export interface ResearchExperimentsTriggersListRequest {
+    id: string;
+    ordering?: string;
+    project?: string;
+    search?: string;
+}
+
+export interface ResearchExperimentsTriggersPartialUpdateRequest {
+    id: string;
+    trigger: string;
+    patchedExperimentTriggerInputRequest?: PatchedExperimentTriggerInputRequest;
 }
 
 /**
@@ -160,6 +283,184 @@ export class ResearchExperimentsApi extends runtime.BaseAPI {
      */
     async researchExperimentsCreate(requestParameters: ResearchExperimentsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentDetail> {
         const response = await this.researchExperimentsCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsDestroyRaw(requestParameters: ResearchExperimentsDestroyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsDestroy().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'DELETE',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     */
+    async researchExperimentsDestroy(requestParameters: ResearchExperimentsDestroyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.researchExperimentsDestroyRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     * The experiment\'s chat as it changes, and a value that changes with its runs.
+     */
+    async researchExperimentsEventsCreateRaw(requestParameters: ResearchExperimentsEventsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentEventReceipt>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsEventsCreate().'
+            );
+        }
+
+        if (requestParameters['experimentEventInputRequest'] == null) {
+            throw new runtime.RequiredError(
+                'experimentEventInputRequest',
+                'Required parameter "experimentEventInputRequest" was null or undefined when calling researchExperimentsEventsCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/events/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: ExperimentEventInputRequestToJSON(requestParameters['experimentEventInputRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentEventReceiptFromJSON(jsonValue));
+    }
+
+    /**
+     * The experiment\'s chat as it changes, and a value that changes with its runs.
+     */
+    async researchExperimentsEventsCreate(requestParameters: ResearchExperimentsEventsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentEventReceipt> {
+        const response = await this.researchExperimentsEventsCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * The experiment\'s chat as it changes, and a value that changes with its runs.
+     */
+    async researchExperimentsEventsRetrieveRaw(requestParameters: ResearchExperimentsEventsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Blob>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsEventsRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/events/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.BlobApiResponse(response);
+    }
+
+    /**
+     * The experiment\'s chat as it changes, and a value that changes with its runs.
+     */
+    async researchExperimentsEventsRetrieve(requestParameters: ResearchExperimentsEventsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Blob> {
+        const response = await this.researchExperimentsEventsRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 
@@ -357,6 +658,272 @@ export class ResearchExperimentsApi extends runtime.BaseAPI {
      */
     async researchExperimentsMessagesCreate(requestParameters: ResearchExperimentsMessagesCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentDetail> {
         const response = await this.researchExperimentsMessagesCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsPartialUpdateRaw(requestParameters: ResearchExperimentsPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentList>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsPartialUpdate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'PATCH',
+            headers: headerParameters,
+            query: queryParameters,
+            body: PatchedExperimentRenameRequestToJSON(requestParameters['patchedExperimentRenameRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentListFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsPartialUpdate(requestParameters: ResearchExperimentsPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentList> {
+        const response = await this.researchExperimentsPartialUpdateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsPlanCreateRaw(requestParameters: ResearchExperimentsPlanCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentPlan>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsPlanCreate().'
+            );
+        }
+
+        if (requestParameters['experimentPlanInputRequest'] == null) {
+            throw new runtime.RequiredError(
+                'experimentPlanInputRequest',
+                'Required parameter "experimentPlanInputRequest" was null or undefined when calling researchExperimentsPlanCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/plan/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: ExperimentPlanInputRequestToJSON(requestParameters['experimentPlanInputRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentPlanFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsPlanCreate(requestParameters: ResearchExperimentsPlanCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentPlan> {
+        const response = await this.researchExperimentsPlanCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsPreviewsCreateRaw(requestParameters: ResearchExperimentsPreviewsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentPreview>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsPreviewsCreate().'
+            );
+        }
+
+        if (requestParameters['experimentPreviewInputRequest'] == null) {
+            throw new runtime.RequiredError(
+                'experimentPreviewInputRequest',
+                'Required parameter "experimentPreviewInputRequest" was null or undefined when calling researchExperimentsPreviewsCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/previews/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: ExperimentPreviewInputRequestToJSON(requestParameters['experimentPreviewInputRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentPreviewFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsPreviewsCreate(requestParameters: ResearchExperimentsPreviewsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentPreview> {
+        const response = await this.researchExperimentsPreviewsCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsPreviewsListRaw(requestParameters: ResearchExperimentsPreviewsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ExperimentPreview>>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsPreviewsList().'
+            );
+        }
+
+        if (requestParameters['node'] == null) {
+            throw new runtime.RequiredError(
+                'node',
+                'Required parameter "node" was null or undefined when calling researchExperimentsPreviewsList().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['node'] != null) {
+            queryParameters['node'] = requestParameters['node'];
+        }
+
+        if (requestParameters['ordering'] != null) {
+            queryParameters['ordering'] = requestParameters['ordering'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
+        }
+
+        if (requestParameters['search'] != null) {
+            queryParameters['search'] = requestParameters['search'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/previews/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ExperimentPreviewFromJSON));
+    }
+
+    /**
+     */
+    async researchExperimentsPreviewsList(requestParameters: ResearchExperimentsPreviewsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ExperimentPreview>> {
+        const response = await this.researchExperimentsPreviewsListRaw(requestParameters, initOverrides);
         return await response.value();
     }
 
@@ -612,6 +1179,152 @@ export class ResearchExperimentsApi extends runtime.BaseAPI {
 
     /**
      */
+    async researchExperimentsSaveSourceCreateRaw(requestParameters: ResearchExperimentsSaveSourceCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentCode>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsSaveSourceCreate().'
+            );
+        }
+
+        if (requestParameters['experimentCodeInputRequest'] == null) {
+            throw new runtime.RequiredError(
+                'experimentCodeInputRequest',
+                'Required parameter "experimentCodeInputRequest" was null or undefined when calling researchExperimentsSaveSourceCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/save-source/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: ExperimentCodeInputRequestToJSON(requestParameters['experimentCodeInputRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentCodeFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsSaveSourceCreate(requestParameters: ResearchExperimentsSaveSourceCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentCode> {
+        const response = await this.researchExperimentsSaveSourceCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsSourceRetrieveRaw(requestParameters: ResearchExperimentsSourceRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentCode>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsSourceRetrieve().'
+            );
+        }
+
+        if (requestParameters['node'] == null) {
+            throw new runtime.RequiredError(
+                'node',
+                'Required parameter "node" was null or undefined when calling researchExperimentsSourceRetrieve().'
+            );
+        }
+
+        if (requestParameters['revision'] == null) {
+            throw new runtime.RequiredError(
+                'revision',
+                'Required parameter "revision" was null or undefined when calling researchExperimentsSourceRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['node'] != null) {
+            queryParameters['node'] = requestParameters['node'];
+        }
+
+        if (requestParameters['revision'] != null) {
+            queryParameters['revision'] = requestParameters['revision'];
+        }
+
+        if (requestParameters['run'] != null) {
+            queryParameters['run'] = requestParameters['run'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/source/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentCodeFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsSourceRetrieve(requestParameters: ResearchExperimentsSourceRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentCode> {
+        const response = await this.researchExperimentsSourceRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
     async researchExperimentsSourcesListRaw(requestParameters: ResearchExperimentsSourcesListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ExperimentSource>>> {
         if (requestParameters['project'] == null) {
             throw new runtime.RequiredError(
@@ -741,4 +1454,356 @@ export class ResearchExperimentsApi extends runtime.BaseAPI {
         return await response.value();
     }
 
+    /**
+     */
+    async researchExperimentsTriggerFiresRetrieveRaw(requestParameters: ResearchExperimentsTriggerFiresRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentAutomation>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsTriggerFiresRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['cursor'] != null) {
+            queryParameters['cursor'] = requestParameters['cursor'];
+        }
+
+        if (requestParameters['evidenceCursor'] != null) {
+            queryParameters['evidence_cursor'] = requestParameters['evidenceCursor'];
+        }
+
+        if (requestParameters['evidenceFire'] != null) {
+            queryParameters['evidence_fire'] = requestParameters['evidenceFire'];
+        }
+
+        if (requestParameters['limit'] != null) {
+            queryParameters['limit'] = requestParameters['limit'];
+        }
+
+        if (requestParameters['state'] != null) {
+            queryParameters['state'] = requestParameters['state'];
+        }
+
+        if (requestParameters['trigger'] != null) {
+            queryParameters['trigger'] = requestParameters['trigger'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/trigger-fires/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentAutomationFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsTriggerFiresRetrieve(requestParameters: ResearchExperimentsTriggerFiresRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentAutomation> {
+        const response = await this.researchExperimentsTriggerFiresRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersCreateRaw(requestParameters: ResearchExperimentsTriggersCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentTrigger>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsTriggersCreate().'
+            );
+        }
+
+        if (requestParameters['experimentTriggerInputRequest'] == null) {
+            throw new runtime.RequiredError(
+                'experimentTriggerInputRequest',
+                'Required parameter "experimentTriggerInputRequest" was null or undefined when calling researchExperimentsTriggersCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/triggers/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: ExperimentTriggerInputRequestToJSON(requestParameters['experimentTriggerInputRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentTriggerFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersCreate(requestParameters: ResearchExperimentsTriggersCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentTrigger> {
+        const response = await this.researchExperimentsTriggersCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersDestroyRaw(requestParameters: ResearchExperimentsTriggersDestroyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsTriggersDestroy().'
+            );
+        }
+
+        if (requestParameters['trigger'] == null) {
+            throw new runtime.RequiredError(
+                'trigger',
+                'Required parameter "trigger" was null or undefined when calling researchExperimentsTriggersDestroy().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/triggers/{trigger}/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+        urlPath = urlPath.replace(`{${"trigger"}}`, encodeURIComponent(String(requestParameters['trigger'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'DELETE',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersDestroy(requestParameters: ResearchExperimentsTriggersDestroyRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.researchExperimentsTriggersDestroyRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersListRaw(requestParameters: ResearchExperimentsTriggersListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ExperimentTrigger>>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsTriggersList().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['ordering'] != null) {
+            queryParameters['ordering'] = requestParameters['ordering'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
+        }
+
+        if (requestParameters['search'] != null) {
+            queryParameters['search'] = requestParameters['search'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/triggers/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ExperimentTriggerFromJSON));
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersList(requestParameters: ResearchExperimentsTriggersListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ExperimentTrigger>> {
+        const response = await this.researchExperimentsTriggersListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersPartialUpdateRaw(requestParameters: ResearchExperimentsTriggersPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentTrigger>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling researchExperimentsTriggersPartialUpdate().'
+            );
+        }
+
+        if (requestParameters['trigger'] == null) {
+            throw new runtime.RequiredError(
+                'trigger',
+                'Required parameter "trigger" was null or undefined when calling researchExperimentsTriggersPartialUpdate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/research-experiments/{id}/triggers/{trigger}/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+        urlPath = urlPath.replace(`{${"trigger"}}`, encodeURIComponent(String(requestParameters['trigger'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'PATCH',
+            headers: headerParameters,
+            query: queryParameters,
+            body: PatchedExperimentTriggerInputRequestToJSON(requestParameters['patchedExperimentTriggerInputRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentTriggerFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async researchExperimentsTriggersPartialUpdate(requestParameters: ResearchExperimentsTriggersPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentTrigger> {
+        const response = await this.researchExperimentsTriggersPartialUpdateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
 }
+
+/**
+ * @export
+ */
+export const ResearchExperimentsTriggerFiresRetrieveStateEnum = {
+    pending: 'pending',
+    admitted: 'admitted',
+    completed: 'completed',
+    failed: 'failed',
+    suppressed: 'suppressed',
+    revoked: 'revoked'
+} as const;
+export type ResearchExperimentsTriggerFiresRetrieveStateEnum = typeof ResearchExperimentsTriggerFiresRetrieveStateEnum[keyof typeof ResearchExperimentsTriggerFiresRetrieveStateEnum];

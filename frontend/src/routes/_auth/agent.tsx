@@ -3,14 +3,12 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
-import desktopMonitorIcon from "@/assets/desktop-monitor.svg";
 import apiClient from "@/client";
 import { CapabilityBrowser } from "@/components/capability-grid";
 import { CodingAgentIcon } from "@/components/coding-agent-icon";
 import { CreateProjectDialog } from "@/components/create-project";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
 import { QuickstartEmbed } from "@/components/quickstart/quickstart-embed";
-import { RepositorySnapshot } from "@/components/repository-snapshot";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
@@ -23,33 +21,13 @@ import { useProjectsList } from "@/hooks/use-projects";
 import { getGuestProjectId } from "@/lib/guest";
 import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import type { AgentGraph, CapabilityList } from "@/openapi";
 
 export const Route = createFileRoute("/_auth/agent")({
   component: AgentPage,
+  search: { middlewares: [retainWorkspaceTab("/agent")] },
 });
-
-function AgentHeader({ graph }: { graph?: AgentGraph }) {
-  return (
-    <header className="space-y-3">
-      <PageHeader
-        actions={graph && <RepositorySnapshot graph={graph} />}
-        className="flex-col sm:flex-row sm:flex-wrap [&>div:last-child]:max-w-full [&>div:last-child]:min-w-0"
-        description="Capabilities, prompts, tools and evals."
-        icon={
-          <img
-            alt=""
-            aria-hidden="true"
-            className="size-6 shrink-0 [image-rendering:pixelated] invert"
-            src={desktopMonitorIcon}
-          />
-        }
-        title="Agent"
-        variant="workspace"
-      />
-    </header>
-  );
-}
 
 function OnboardingStrip({ projectId }: { projectId: string }) {
   const storageKey = `onboarding-dismissed:${projectId}`;
@@ -197,7 +175,7 @@ function AgentPage() {
   const createProjectDialog = (
     <CreateProjectDialog onOpenChange={setCreateOpen} open={createOpen} />
   );
-  const header = <AgentHeader graph={graphQuery.data} />;
+  const header = <PageHeader title="Agent" variant="workspace" />;
 
   if (projectsLoading) {
     return (

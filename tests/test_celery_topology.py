@@ -45,8 +45,8 @@ def _routed_queues() -> set[str]:
     return routed | {DEFAULT_QUEUE}
 
 
-def _compose_services() -> dict[str, dict]:
-    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
+def _compose_services(filename="docker-compose.yml") -> dict[str, dict]:
+    compose = yaml.safe_load((REPO_ROOT / filename).read_text())
     return {
         name: service
         for name, service in (compose.get("services") or {}).items()
@@ -54,9 +54,9 @@ def _compose_services() -> dict[str, dict]:
     }
 
 
-def _compose_worker_queues() -> dict[str, set[str]]:
+def _compose_worker_queues(filename="docker-compose.yml") -> dict[str, set[str]]:
     workers = {}
-    for name, service in _compose_services().items():
+    for name, service in _compose_services(filename).items():
         queues = _worker_queues(service["command"])
         if queues is not None:
             workers[name] = queues
@@ -68,13 +68,15 @@ def _makefile_worker_queues() -> set[str]:
     match = re.search(r"^worker:\n((?:\t.*\n?)+)", text, re.M)
     assert match, "Makefile no longer has a `worker:` target"
     recipe = match.group(1).replace("\\\n", " ")
-    queues = _worker_queues(recipe)
-    assert queues is not None, "Makefile `worker:` target no longer runs a celery worker"
-    return queues
+    workers = _compose_worker_queues("docker-compose.local.yml")
+    selected = set(re.findall(r"celery-[a-z]+-worker", recipe))
+    assert selected and selected <= set(workers)
+    return set().union(*(workers[name] for name in selected))
 
 
-def test_docker_compose_drains_every_routed_queue():
-    workers = _compose_worker_queues()
+@pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.local.yml"])
+def test_docker_compose_drains_every_routed_queue(filename):
+    workers = _compose_worker_queues(filename)
     assert workers, "no celery worker services found in docker-compose.yml"
 
     consumed = set().union(*workers.values())
@@ -165,13 +167,11 @@ def test_time_limited_tasks_run_on_a_prefork_worker():
 
 
 def test_makefile_worker_drains_every_routed_queue():
-    """One solo-pool process stands in for the whole compose worker fleet, so it
-    must subscribe to every queue explicitly."""
     consumed = _makefile_worker_queues()
     orphaned = _routed_queues() - consumed
     assert not orphaned, (
         f"`make worker` does not drain {sorted(orphaned)} — a dev running it would see "
-        f"those tasks silently never execute. Add them to its -Q flag. Drains: {sorted(consumed)}"
+        f"those tasks silently never execute. Drains: {sorted(consumed)}"
     )
 
 

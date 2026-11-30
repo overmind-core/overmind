@@ -409,7 +409,7 @@ class Network:
         self.vendors: list[Any] = []
         self._respx = respx.mock(assert_all_called=False, assert_all_mocked=True)
         self._responses = responses.RequestsMock(assert_all_requests_are_fired=False)
-        # Vendor SDKs generated from OpenAPI (Daytona) send through urllib3 directly.
+        # Vendor SDKs generated from OpenAPI send through urllib3 directly.
         self._urllib3 = [
             mock.patch.object(manager, "urlopen", self._pool(manager.urlopen))
             for manager in (urllib3.PoolManager, urllib3.ProxyManager)

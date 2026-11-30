@@ -9,12 +9,14 @@ import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { featureFlags } from "@/lib/feature-flags";
 import { type OptimiserSearch, optimiserSearchSchema } from "@/lib/schemas";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/optimiser/")({
   beforeLoad: () => {
     if (!featureFlags.evaluations) throw redirect({ replace: true, to: "/" });
   },
   component: OptimiserPage,
+  search: { middlewares: [retainWorkspaceTab("/optimiser")] },
   validateSearch: optimiserSearchSchema,
 });
 

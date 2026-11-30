@@ -5,15 +5,33 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
-from overbae.models import ComponentExecution, ResearchAssignment
-from overbae.services import experiment_assets, experiment_components, research
+from overbae.models import ComponentExecution
+from overbae.services import (
+    execution_mandates,
+    experiment_assets,
+    experiment_components,
+    research_context_authorship,
+    research_evidence,
+    research_team,
+)
 from overbae.services.experiment_asset_contract import ComponentRequest
 
 ACTIVE = {"queued", "running"}
 
 
-def describe(execution):
-    return {
+def authorized(assignment, *, continuation=False):
+    try:
+        authorize = (
+            execution_mandates.require_continuation if continuation else execution_mandates.require
+        )
+        authorize(assignment, "prepare")
+    except InputValidationError:
+        return False
+    return True
+
+
+def describe(execution, *, assignment=None):
+    result = {
         "execution": str(execution.pk),
         "component": str(execution.component_id),
         "state": execution.state,
@@ -21,21 +39,41 @@ def describe(execution):
         "outputs": execution.outputs,
         "error": execution.error,
     }
+    if assignment is None:
+        return result
+    # Native tool dispatch imports the component worker.
+    from overbae.services.research_tools import source_boundary
+
+    _, denied, _, _ = source_boundary(assignment)
+    sources = research_evidence.input_sources(
+        assignment.project, execution.request.get("inputs", {})
+    )
+    if execution.error:
+        sources |= research_context_authorship.asset_use_sources(execution.component)
+    if denied and sources & (denied | {"unresolved_evidence"}):
+        return {
+            **{key: result[key] for key in ("execution", "component", "state")},
+            "access": "sealed_data",
+            "error": "Details of held-out source rows are unavailable." if execution.error else "",
+        }
+    return result
 
 
 @transaction.atomic
 def create(action, request):
-    assignment = ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
+    agent = research_team.current_turn(action.agent)
+    assignment = agent.assignment
     existing = ComponentExecution.objects.filter(action=action).first()
     if existing:
         return existing
     if (
         assignment.state != "running"
         or assignment.deadline <= timezone.now()
-        or not research.authorized(assignment)
+        or not authorized(assignment)
     ):
         raise InputValidationError("This assignment no longer has component execution authority")
     component = experiment_assets.get(assignment.project, request.component, "component")
+    research_context_authorship.require_asset(assignment, component)
     execution = ComponentExecution.objects.create(
         action=action,
         component=component,
@@ -75,11 +113,7 @@ def execute(identifier):
         assignment = execution.action.agent.assignment
         if execution.state != "queued" or execution.expires_at <= timezone.now():
             return
-        if (
-            assignment.state != "running"
-            or assignment.deadline <= timezone.now()
-            or not research.authorized(assignment)
-        ):
+        if not authorized(assignment, continuation=True):
             execution.state = "cancelled"
             execution.completed_at = timezone.now()
             execution.save(update_fields=["state", "completed_at"])
@@ -91,14 +125,14 @@ def execute(identifier):
     receipt = {}
 
     def progress():
-        return bool(
+        ComponentExecution.objects.filter(pk=identifier).update(receipt=receipt)
+        return authorized(assignment, continuation=True) and bool(
             ComponentExecution.objects.filter(
                 pk=identifier,
                 state="running",
                 expires_at__gt=timezone.now(),
-                action__agent__assignment__state="running",
                 action__agent__assignment__deadline__gt=timezone.now(),
-            ).update(receipt=receipt)
+            ).exists()
         )
 
     try:
@@ -109,6 +143,7 @@ def execute(identifier):
             request.parameters,
             receipt=receipt,
             progress=progress,
+            assignment=assignment,
         )
         experiment_components.publish(
             execution.action, execution.component, request, outputs, receipt, execution=execution
@@ -116,9 +151,12 @@ def execute(identifier):
     except Exception as exc:
         state = (
             "unknown"
-            if receipt.get("submission_started_at") and "exit_code" not in receipt
+            if receipt.get("submission_started_at")
+            and not receipt.get("submission_rejected")
+            and "exit_code" not in receipt
             else "failed"
         )
+        ComponentExecution.objects.filter(pk=identifier).update(receipt=receipt)
         ComponentExecution.objects.filter(pk=identifier, state="running").update(
             state=state,
             receipt=receipt,
@@ -133,11 +171,7 @@ def reconcile(assignment):
         action__agent__assignment=assignment, state__in=ACTIVE
     ).select_related("action__agent"):
         now = timezone.now()
-        if (
-            assignment.state != "running"
-            or assignment.deadline <= now
-            or not research.authorized(assignment)
-        ):
+        if not authorized(assignment, continuation=True):
             state, error = "cancelled", "Execution owner stopped"
         elif execution.expires_at <= now:
             state = "unknown" if execution.state == "running" else "failed"
@@ -160,8 +194,8 @@ def cancel(assignment):
 
 def observations(assignment):
     return [
-        describe(item)
-        for item in ComponentExecution.objects.filter(
-            action__agent__assignment=assignment
-        ).order_by("pk")
+        describe(item, assignment=assignment)
+        for item in ComponentExecution.objects.filter(action__agent__assignment=assignment)
+        .select_related("component")
+        .order_by("pk")
     ]

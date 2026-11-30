@@ -1,12 +1,10 @@
-import uuid
-
 import pytest
 from mcp_fixtures import mcp_context
 from rest_framework.test import APIClient
 
-from overbae.models import Cell, Dataset, WorkshopWorkspace
+from overbae.models import Cell, Dataset
 from overbae.services.datasets.lifecycle import DatasetError
-from overbae.services.workshop_agent import conversation, lifecycle, model_stream, resident
+from overbae.services.workshop_agent import conversation, lifecycle
 from overbae.services.workshop_agent.contracts import ControlMessage, SendMessage, StartTask
 from workshop_runtime import presentation
 
@@ -15,7 +13,6 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
 def fixture():
     grant = mcp_context(["read", "write"])
-    WorkshopWorkspace.objects.create(project=grant.project, sandbox_id=str(uuid.uuid4()))
     dataset = Dataset.objects.create(project=grant.project, name="Presentation")
     task = lifecycle.start(
         grant, StartTask(dataset=dataset.pk, objective="Inspect", request_key="initial")
@@ -71,13 +68,10 @@ def fixture():
     return grant, task, cell, value
 
 
-def test_presentation_relay_replays_exact_data_and_validated_answer_once():
+def test_presentation_retains_exact_data_once_and_takes_a_validated_answer_once():
     grant, task, cell, value = fixture()
-    request = {"id": str(uuid.uuid4()), "turn": 1, "kind": "present", "arguments": value}
-    with model_stream.ModelStream(api_key="test") as model:
-        receipt = resident.relay(task, request, model)
-        assert "error" not in receipt, receipt
-        assert resident.relay(task, request, model) == receipt
+    receipt = conversation.present(task, 1, value)
+    assert conversation.present(task, 1, value) == receipt
     client = APIClient()
     client.force_authenticate(grant.user, grant.token)
     response = client.get(

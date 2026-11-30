@@ -1,10 +1,10 @@
-import { newWorkspaceTab } from "@/lib/workspace-navigation";
+import { newWorkspaceTab, retainWorkspaceTab } from "@/lib/workspace-navigation";
 // Filter params follow django-filter conventions (`field` eq, `field__lookup`
 // otherwise), so the URL doubles as the DRF query.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { createFileRoute, Link, Outlet, useMatches } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useMatches } from "@tanstack/react-router";
 import type { OnChangeFn, RowSelectionState, VisibilityState } from "@tanstack/react-table";
 
 import { NewDatasetDialog } from "@/components/datasets/new-dataset-dialog";
@@ -15,6 +15,7 @@ import {
   serializeFiltersToSearchParams,
   useRecentFilterParams,
 } from "@/components/traces/filters";
+import { RunDetail } from "@/components/traces/run-detail";
 import { sessionsColumns } from "@/components/traces/sessions-columns";
 import { SignalEvents } from "@/components/traces/signal-events";
 import { TraceSelectionBar } from "@/components/traces/trace-selection-bar";
@@ -81,6 +82,7 @@ function nextOrdering(next: string | undefined, current: string, fallback: strin
 
 export const Route = createFileRoute("/_auth/observability")({
   component: TracesPage,
+  search: { middlewares: [retainWorkspaceTab("/observability")] },
   validateSearch: tracesSearchSchema,
 });
 
@@ -123,7 +125,7 @@ function TracesPage() {
     !!searchTerm ||
     timeRange !== "all" ||
     status !== "all" ||
-    !!session ||
+    (!isSessionsView && !!session) ||
     (featureFlags.signals && !!signalEvent);
 
   const [searchInput, setSearchInput] = useState(searchTerm ?? "");
@@ -290,6 +292,10 @@ function TracesPage() {
       trace_id: false,
     }
   );
+  const [runColumns, setRunColumns] = usePersistedState<VisibilityState>(
+    "observability:runColumnVisibility",
+    { capability: false, session_score: false, span_count: false, total_tokens: false }
+  );
 
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   // tanstack's `rowSelection` only resolves rows on the current page, so picks
@@ -388,23 +394,22 @@ function TracesPage() {
   );
 
   const handleCloseTrace = useCallback(() => {
-    navigate({ resetScroll: false, search: { ...search }, to: "/observability" });
+    navigate({
+      resetScroll: false,
+      search: { ...search, detailExpanded: false },
+      to: "/observability",
+    });
   }, [navigate, search]);
+
+  const runOpen = isSessionsView && !!session && !!projectId;
+  const closeInspector = traceId ? handleCloseTrace : () => setSearch({ session: undefined });
 
   const header = (
     <PageHeader
-      actions={
-        <Button asChild size="sm" variant="secondary">
-          <Link search={(prev) => prev} to="/observability/integrations">
-            <Icon.integrations />
-            Integrations
-          </Link>
-        </Button>
-      }
       description={
         featureFlags.signals
-          ? "Explore sessions, investigate signals and inspect their traces."
-          : "Explore sessions and inspect their traces."
+          ? "Explore runs, investigate signals and inspect their traces."
+          : "Explore runs and inspect their traces."
       }
       icon={
         <Icon.observabilityTitle
@@ -453,10 +458,10 @@ function TracesPage() {
         setSearchInput("");
         handleClearSelection();
       }}
-      value={traceId || (view === "signals" && !featureFlags.signals) ? "roots" : view}
+      value={view === "signals" && !featureFlags.signals ? "roots" : view}
     >
       <TabsList aria-label="Observability views">
-        <TabsTrigger value="sessions">Sessions</TabsTrigger>
+        <TabsTrigger value="sessions">Runs</TabsTrigger>
         {featureFlags.signals && <TabsTrigger value="signals">Signals</TabsTrigger>}
         <TabsTrigger value="roots">Traces</TabsTrigger>
       </TabsList>
@@ -492,6 +497,7 @@ function TracesPage() {
       ) : isSessionsView ? (
         <DataTable<SessionRow>
           columns={sessionsColumns}
+          columnVisibility={runColumns}
           data={sessionsData}
           emptyState={<SessionsEmptyState />}
           error={sessionsError}
@@ -501,7 +507,9 @@ function TracesPage() {
           // isLoading false while holding no rows, which would render the empty
           // state over data still on its way.
           isLoading={!sessionsFetched}
+          isRowActive={(row) => session === row.id}
           onClearFilters={handleResetAll}
+          onColumnVisibilityChange={setRunColumns}
           onOrderingChange={(next) =>
             setSearch({
               ordering: nextOrdering(next, sessionOrdering, DEFAULT_SESSIONS_ORDERING),
@@ -511,24 +519,13 @@ function TracesPage() {
           onPageChange={(p) => setSearch({ page: p })}
           onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
           onRetry={() => refetchSessions()}
-          onRowClick={(row) =>
-            setSearch({
-              ordering: undefined,
-              page: 1,
-              session: row.id,
-              signal_event: undefined,
-              view: "roots",
-            })
-          }
+          onRowClick={(row) => setSearch({ detailExpanded: false, session: row.id })}
           onRowOpenInTab={(row) =>
             navigate({
               search: {
                 ...search,
-                ordering: undefined,
-                page: 1,
+                detailExpanded: false,
                 session: row.id,
-                signal_event: undefined,
-                view: "roots",
                 workspaceTab: newWorkspaceTab("/observability"),
               },
               to: "/observability",
@@ -646,25 +643,39 @@ function TracesPage() {
       <Sheet
         modal={false}
         onOpenChange={(next) => {
-          if (!next) handleCloseTrace();
+          if (!next) closeInspector();
         }}
-        open={!!traceId}
+        open={!!traceId || runOpen}
       >
         <SheetContent
           blurBackgroundOnHover
-          onEscapeKeyDown={handleCloseTrace}
+          className={traceId ? undefined : "max-w-full"}
+          onEscapeKeyDown={closeInspector}
           onInteractOutside={(e) => e.preventDefault()}
           showCloseButton={false}
           showOverlay={false}
           side="right"
-          size={detailExpanded ? "viewport" : "inspector"}
+          size={traceId ? (detailExpanded ? "viewport" : "inspector") : "md"}
         >
-          <SheetTitle className="sr-only">Trace detail</SheetTitle>
+          <SheetTitle className="sr-only">{traceId ? "Trace detail" : "Run detail"}</SheetTitle>
           <SheetDescription className="sr-only">
-            Spans, timings and payloads for the selected trace.
+            {traceId
+              ? "Spans, timings and payloads for the selected trace."
+              : "Recorded traces for the selected run."}
           </SheetDescription>
           <SheetBody className="flex flex-col overflow-hidden p-0">
-            <Outlet />
+            {runOpen && session && projectId && (
+              <div className={traceId ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+                <RunDetail
+                  key={session}
+                  onClose={() => setSearch({ session: undefined })}
+                  onOpenTrace={handleTraceClick}
+                  projectId={projectId}
+                  sessionId={session}
+                />
+              </div>
+            )}
+            {traceId && <Outlet />}
           </SheetBody>
         </SheetContent>
       </Sheet>
@@ -680,12 +691,12 @@ function SessionsEmptyState() {
         <>
           Stamp a <code className="font-mono text-sm">conversation.id</code> on your traces (e.g.
           via the SDK&apos;s <code className="font-mono text-sm">set_conversation_id</code>) to
-          group multi-turn interactions into sessions.
+          group multi-turn interactions into runs.
         </>
       }
       icon={Icon.session}
       size="section"
-      title="No sessions found"
+      title="No runs found"
     />
   );
 }

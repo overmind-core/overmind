@@ -7,12 +7,19 @@ from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAction, ResearchAgent, ResearchAssignment
-from overbae.services import context_graph, experiment_assets, research
+from overbae.services import (
+    context_graph,
+    execution_mandates,
+    experiment_assets,
+    research,
+    research_context_authorship,
+    research_evidence,
+)
 from overbae.services.isolated_execution import execute_jsonl
 from overbae.services.research_contract import Artifact
 
 
-def execute(component, inputs, parameters, *, receipt, progress):
+def execute(component, inputs, parameters, *, receipt, progress, assignment, source_asset=None):
     manifest = component.definition
     if set(inputs) != set(manifest["inputs"]):
         raise InputValidationError("Connect every declared component input exactly once")
@@ -29,6 +36,7 @@ def execute(component, inputs, parameters, *, receipt, progress):
             )
     outputs = {}
     with tempfile.TemporaryDirectory(prefix="experiment-component-") as directory:
+        research_context_authorship.require_asset(assignment, source_asset or component)
         for record in execute_jsonl(
             manifest=manifest,
             records=[{"port": name, "value": value} for name, value in inputs.items()],
@@ -119,9 +127,13 @@ def publish(action, component, request, outputs, receipt, *, execution=None):
     agent = ResearchAgent.objects.select_for_update().get(pk=action.agent_id)
     action = ResearchAction.objects.select_for_update().get(pk=action.pk)
     if (
-        assignment.state != "running"
+        execution is None
+        and assignment.state != "running"
         or assignment.deadline <= timezone.now()
         or agent.state in research.TERMINAL
+        and not (
+            execution is not None and research.continues_admitted_work(assignment, agent=agent)
+        )
         or action.state
         not in ({"pending", "running", "completed"} if execution else {"pending", "running"})
         or not research.authorized(assignment)
@@ -129,8 +141,19 @@ def publish(action, component, request, outputs, receipt, *, execution=None):
         raise InputValidationError("Component execution no longer has publication authority")
     if execution is not None:
         execution = type(execution).objects.select_for_update().get(pk=execution.pk)
-        if execution.state != "running" or execution.expires_at <= timezone.now():
+        if (
+            execution.state != "running"
+            or execution.expires_at <= timezone.now()
+            or execution.action_id != action.pk
+            or execution.component_id != component.pk
+            or execution.request != request.model_dump(mode="json", by_alias=True)
+        ):
             raise InputValidationError("Component execution no longer has publication authority")
+        execution_mandates.require_continuation(assignment, "prepare")
+    else:
+        execution_mandates.require(assignment, "prepare")
+    source_cells = research_evidence.input_sources(assignment.project, request.inputs)
+    source_cells |= research_context_authorship.asset_use_sources(component)
     bindings = {}
     for port, value in outputs.items():
         retained = research.claim(
@@ -138,6 +161,7 @@ def publish(action, component, request, outputs, receipt, *, execution=None):
             f"component-output:{action.pk}:{port}",
             "artifact",
             {"component": str(component.pk), "port": port},
+            effect=execution,
         )
         if retained.state == "denied":
             raise InputValidationError("Component output publication was denied")
@@ -157,6 +181,7 @@ def publish(action, component, request, outputs, receipt, *, execution=None):
                 },
             ),
             json.dumps(value, allow_nan=False).encode(),
+            source_cells=source_cells,
         )
         research.complete(retained, research.artifact_record(artifact), cost=0)
         bindings[port] = {

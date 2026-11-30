@@ -1,16 +1,28 @@
+import math
 from datetime import datetime, timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.modal.model_registry import get_model_config_any_backend
-from overbae.models import Cell, ExperimentAsset, NativeEvaluationPlan, ResearchAssignment
+from overbae.models import (
+    Cell,
+    FinetuningJob,
+    NativeEvaluationPlan,
+    TrainingCampaign,
+    TrainingTrial,
+)
 from overbae.services import (
     context_graph,
+    generation_evaluation,
     native_evaluation,
     research,
     research_evidence,
+    research_science,
+    research_team,
+    training_campaigns,
     training_provider,
 )
 from overbae.services.decision_providers import catalog, qualify_participants
@@ -20,6 +32,158 @@ def candidate_identity(participant):
     return context_graph.fingerprint(
         {k: v for k, v in participant.items() if k not in {"key", "name"}}
     )
+
+
+def qualification_descriptor(assignment, request, *, retained=None):
+    generation = request.generation.model_dump(mode="json") if request.generation else None
+    qualified = qualify_participants(
+        assignment.project,
+        [p.model_dump(mode="json", exclude_none=True) for p in request.participants],
+        tool_calls=generation is not None,
+    )
+    cell = Cell.objects.filter(pk=request.cell, dataset__project=assignment.project).first()
+    if cell is None:
+        raise InputValidationError("The pinned final input is unavailable")
+    developed = {}
+    for previous in NativeEvaluationPlan.objects.filter(
+        project=assignment.project,
+        state="completed",
+        config__purpose="development",
+        config__research__assignment__in=[
+            str(key) for key in research_evidence.investigation(assignment)
+        ],
+    ).order_by("created_at", "pk"):
+        if previous.results.get("completion", {}).get("status") != "complete":
+            continue
+        configured = {candidate_identity(p) for p in previous.config.get("participants", [])}
+        for participant in previous.results.get("participants", []):
+            identity = candidate_identity(participant)
+            candidate = (
+                previous.results.get("comparisons", {})
+                .get(participant["key"], {})
+                .get("raw", {})
+                .get("candidate", {})
+            )
+            cards = candidate.get("benchmarks", {})
+
+            def finite_metric(value):
+                if isinstance(value, dict):
+                    return any(finite_metric(child) for child in value.values())
+                return type(value) in {int, float} and math.isfinite(value)
+
+            if (
+                identity in configured
+                and cards
+                and candidate.get("suite_manifest_sha256")
+                and candidate.get("predictions_sha256")
+                and all(
+                    card.get("expected", 0) > 0
+                    and card.get("scored") == card["expected"]
+                    and finite_metric(card.get("metrics", {}))
+                    for card in cards.values()
+                )
+            ):
+                developed[identity] = {
+                    "evaluation": str(previous.pk),
+                    "candidate": identity,
+                    "sample_manifest": candidate["suite_manifest_sha256"],
+                    "predictions": candidate["predictions_sha256"],
+                    "fingerprint": context_graph.fingerprint([previous.config, previous.results]),
+                }
+                prediction = previous.calls.get(f"final_{participant['key']}", {})
+                if prediction.get("state") == "completed":
+                    developed[identity]["artifact_identity"] = prediction.get("receipt", {}).get(
+                        "artifact_identity"
+                    )
+    candidates, evidence = [], []
+    for participant in sorted(qualified, key=lambda item: item["kind"] != "trained"):
+        identity = candidate_identity(participant)
+        proof, checkpoint = developed.get(identity), None
+        baseline_identity = None
+        if participant["kind"] == "trained":
+            trial = (
+                TrainingTrial.objects.select_related("job", "campaign")
+                .filter(job_id=participant["job"], campaign__project=assignment.project)
+                .first()
+            )
+            selected = (
+                training_campaigns.selection_evidence(trial, trial.campaign.specification["metric"])
+                if trial
+                else None
+            )
+            job = FinetuningJob.objects.filter(
+                project=assignment.project, pk=participant["job"]
+            ).first()
+            published = training_campaigns.published_checkpoint(job) if job else None
+            if published and published["eligible"]:
+                checkpoint = published["checkpoint"]["identity"]
+                if proof is not None and (
+                    not published["artifact_identity"]
+                    or proof.get("artifact_identity") != published["artifact_identity"]
+                ):
+                    proof = None
+                if (
+                    selected
+                    and selected["eligible"]
+                    and not participant.get("instructions")
+                    and proof is None
+                ):
+                    proof = {
+                        "trial": str(trial.pk),
+                        "checkpoint": checkpoint,
+                        "fingerprint": context_graph.fingerprint(selected),
+                    }
+            if checkpoint is None:
+                raise InputValidationError(
+                    "Final trained candidates require exact eligible checkpoint evidence"
+                )
+        if (
+            proof is None
+            and participant["kind"] == "foundation"
+            and participant["key"] == request.baseline
+            and participant.get("job")
+            and not participant.get("instructions")
+        ):
+            companion = next(
+                (
+                    candidate
+                    for candidate in candidates
+                    if candidate["participant"]["kind"] == "trained"
+                    and candidate["participant"].get("job") == participant["job"]
+                ),
+                None,
+            )
+            if companion:
+                baseline_identity = {
+                    "kind": "unchanged_job_base",
+                    "job": participant["job"],
+                    "model": participant["model"],
+                    "companion_checkpoint": companion["checkpoint"],
+                    "companion_identity": companion["identity"],
+                }
+        if proof is None and baseline_identity is None:
+            raise InputValidationError(
+                "Every final candidate must have complete retained development measurements before selection"
+            )
+        candidate = {"participant": participant, "identity": identity, "checkpoint": checkpoint}
+        if baseline_identity:
+            candidate["baseline_identity"] = baseline_identity
+        candidates.append(candidate)
+        if proof is not None:
+            evidence.append(proof)
+    return {
+        "candidates": candidates,
+        "sealed": [{"cell": str(cell.pk), "fingerprint": cell.fingerprint}],
+        "protocol": {
+            "generation": generation,
+            "baseline": request.baseline,
+            "inference": request.inference.model_dump(mode="json"),
+            "bootstrap_samples": 1000,
+            "seed": 73491,
+            "runtime": retained["protocol"]["runtime"] if retained else native_evaluation.runtime(),
+        },
+        "development": evidence,
+    }
 
 
 def plans(assignment, *, observe=False):
@@ -59,28 +223,172 @@ def report_summary(results):
     }
 
 
+_METRIC_FIELDS = ("mean", "interval_95", "decisions", "groups")
+_CARD_FIELDS = (
+    "scored",
+    "expected",
+    "coverage",
+    "missing_predictions",
+    "invalid_predictions",
+    "incompatible_predictions",
+    "macro_f1",
+    "expected_top1_ece",
+)
+
+
+def recorded_api_cost(plan, participant):
+    """What the evaluation requests recorded, without a rate card or a pricing refresh."""
+    usages = [
+        attempt.get("usage", {})
+        for row in plan.requests.filter(participant=participant)
+        for attempt in (row.attempts or [{"usage": row.usage}])
+    ]
+    return {
+        "recorded_evaluation_api_usd": sum(usage.get("response_cost") or 0 for usage in usages),
+        "unknown_api_attempts": sum(usage.get("response_cost") is None for usage in usages),
+    }
+
+
+def measurements(plan):
+    """Scores a completed benchmark recorded, without curves or provider receipts."""
+    if plan.state != "completed" or not isinstance(plan.results, dict):
+        return []
+    owner = str((plan.config.get("research") or {}).get("assignment") or "")
+    completion = plan.results.get("completion") or {}
+    rows = []
+    for participant in plan.results.get("participants") or []:
+        if not isinstance(participant, dict):
+            continue
+        modes = plan.results.get("comparisons", {}).get(participant.get("key"), {})
+        if not isinstance(modes, dict):
+            continue
+        spent = recorded_api_cost(plan, participant.get("key"))
+        for mode, comparison in modes.items():
+            candidate = (comparison or {}).get("candidate") or {}
+            for name, card in (candidate.get("benchmarks") or {}).items():
+                if not isinstance(card, dict):
+                    continue
+                metrics = card.get("metrics") if isinstance(card.get("metrics"), dict) else {}
+                rows.append(
+                    {
+                        "run": owner,
+                        "evaluation": str(plan.pk),
+                        "phase": plan.config.get("purpose"),
+                        "benchmark": name,
+                        "calibration": mode,
+                        "participant": {
+                            key: participant.get(key) for key in ("key", "name", "model")
+                        },
+                        "completion": completion.get("status"),
+                        "metrics": {
+                            metric: {key: value[key] for key in _METRIC_FIELDS if key in value}
+                            for metric, value in metrics.items()
+                            if isinstance(value, dict)
+                        },
+                        **{key: card[key] for key in _CARD_FIELDS if key in card},
+                        **{
+                            key: spent[key]
+                            for key in (
+                                "recorded_evaluation_api_usd",
+                                "unknown_api_attempts",
+                            )
+                            if key in spent
+                        },
+                    }
+                )
+    return rows
+
+
 def score_reports(plan, binding):
     reports = []
-    for participant in plan.results.get("participants", []):
+    participants = plan.results.get("participants", [])
+    baseline = next(
+        (item for item in participants if item["key"] == plan.config.get("baseline")), None
+    )
+    for participant in participants:
         modes = plan.results.get("comparisons", {}).get(participant["key"], {})
         for mode, comparison in modes.items():
             candidate = comparison.get("candidate", {})
-            for name, card in candidate.get("benchmarks", {}).items():
-                report = {
-                    **binding,
-                    "participant": participant,
-                    "benchmark": name,
-                    "calibration": mode,
-                    "protocol": context_graph.fingerprint(
-                        {"protocol": binding["protocol"], "benchmark": name, "calibration": mode}
-                    ),
-                    "report": {
-                        **card,
-                        "completion": plan.results.get("completion", {}),
-                        "predictions_sha256": candidate.get("predictions_sha256"),
-                    },
+            cards = candidate.get("benchmarks", {})
+            if not cards:
+                continue
+            single = len(cards) == 1
+            name = next(iter(cards)) if single else None
+            card = (
+                cards[name]
+                if single
+                else {
+                    "benchmarks": cards,
+                    "macro_across_benchmarks": candidate.get("macro_across_benchmarks", {}),
                 }
-                reports.append({**report, "fingerprint": context_graph.fingerprint(report)})
+            )
+            paired = comparison.get("benchmarks", {}).get(name, {}) if single else {}
+            paired_metrics = {}
+            for benchmark, measurements in comparison.get("benchmarks", {}).items():
+                for metric, values in measurements.get("metrics", {}).items():
+                    path = (
+                        f"/report/metrics/{metric}/mean"
+                        if single
+                        else f"/report/benchmarks/{benchmark}/metrics/{metric}/mean"
+                    )
+                    paired_metrics[path] = {
+                        "difference": values.get("candidate_minus_baseline"),
+                        "interval_95": values.get("interval_95"),
+                        "paired_decisions": measurements.get("paired_decisions"),
+                        "expected": measurements.get("expected"),
+                    }
+            report = {
+                **binding,
+                "candidate_identity": candidate_identity(participant),
+                "participant": participant,
+                "benchmark": name,
+                "calibration": mode,
+                "protocol": context_graph.fingerprint(
+                    {
+                        "protocol": binding["protocol"],
+                        "benchmark": name,
+                        "calibration": mode,
+                        "scorer": comparison.get("scorer"),
+                        **({"benchmarks": sorted(cards)} if not single else {}),
+                    }
+                ),
+                "sample_manifest": candidate.get("suite_manifest_sha256"),
+                "evidence": {
+                    "evaluation": str(plan.pk),
+                    "predictions": candidate.get("predictions_sha256"),
+                    "sample_manifest": candidate.get("suite_manifest_sha256"),
+                    "benchmarks": {
+                        benchmark: {
+                            key: value.get(key)
+                            for key in (
+                                "scored",
+                                "expected",
+                                "missing_predictions",
+                                "invalid_predictions",
+                            )
+                        }
+                        for benchmark, value in cards.items()
+                    },
+                },
+                "paired_comparison": {
+                    "baseline": candidate_identity(baseline) if baseline else None,
+                    "baseline_predictions": comparison.get("baseline", {}).get(
+                        "predictions_sha256"
+                    ),
+                    "candidate_predictions": candidate.get("predictions_sha256"),
+                    "sample_manifest": candidate.get("suite_manifest_sha256"),
+                    "paired_sha256": comparison.get("paired_sha256"),
+                    "paired_decisions": paired.get("paired_decisions"),
+                    "expected": paired.get("expected"),
+                    "metrics": paired_metrics,
+                },
+                "report": {
+                    **card,
+                    "completion": plan.results.get("completion", {}),
+                    "predictions_sha256": candidate.get("predictions_sha256"),
+                },
+            }
+            reports.append({**report, "fingerprint": context_graph.fingerprint(report)})
     return reports
 
 
@@ -117,9 +425,14 @@ def describe(plan, *, detail=True):
 
 
 def active(plan):
-    return plan.state not in {"completed", "failed", "paused", "cancelled"} or any(
-        call.get("lease") or call.get("state") in {"submitting", "running", "submission_unknown"}
-        for call in plan.calls.values()
+    return (
+        plan.state not in {"completed", "failed", "paused", "cancelled"}
+        or any(
+            call.get("lease")
+            or call.get("state") in {"submitting", "running", "submission_unknown"}
+            for call in plan.calls.values()
+        )
+        or plan.requests.filter(state__in=["submitting", "running", "submission_unknown"]).exists()
     )
 
 
@@ -134,15 +447,55 @@ def reconcile(assignment, *, cancelling=False):
             native_evaluation.cancel(plan)
 
 
-@transaction.atomic
-def invoke(action, request):
-    # Research tools own source admission and import this native service for dispatch.
-    from overbae.services.research_tools import lock_selection, owned_work, source_cell
+def owned_campaigns(assignment):
+    return TrainingCampaign.objects.filter(project=assignment.project).filter(
+        Q(research_assignment_id__in=research_evidence.owners(assignment))
+        | Q(pk__in=research_evidence.campaigns(assignment).values("pk"))
+    )
 
+
+def admitted_jobs(assignment):
+    return {
+        str(job.pk)
+        for job in FinetuningJob.objects.filter(project=assignment.project).prefetch_related(
+            "retained_checkpoints"
+        )
+        if training_campaigns.published_checkpoint(job)["eligible"]
+    }
+
+
+def invoke(action, request):
     agent, assignment = action.agent, action.agent.assignment
     if request.operation == "catalog":
-        models = []
+        models, checkpoints = [], []
+        jobs = admitted_jobs(assignment)
         for option in catalog(assignment.project):
+            if option["kind"] == "trained":
+                checkpoints.append(
+                    {
+                        "job": option["id"],
+                        "name": option["name"],
+                        "model": option["model"],
+                        "admission": "eligible"
+                        if option["id"] in jobs
+                        else "requires_verified_published_checkpoint",
+                        "qualification": option["qualification"],
+                        "participants": [
+                            {
+                                "key": "base",
+                                "name": "Unchanged job base",
+                                "kind": "foundation",
+                                "job": option["id"],
+                            },
+                            {
+                                "key": "candidate",
+                                "name": "Trained checkpoint",
+                                "kind": "trained",
+                                "job": option["id"],
+                            },
+                        ],
+                    }
+                )
             if option["kind"] != "foundation":
                 continue
             config = get_model_config_any_backend(option["id"])
@@ -153,13 +506,22 @@ def invoke(action, request):
                     "kind": "foundation",
                     "parameters_b": config["total_params_b"],
                     "context_length": config["finetuning"]["context_length"],
-                    "protocols": ["decision", "rouge", "tool_calls"],
+                    "protocols": ["decision", "rouge", "tool_calls"]
+                    if generation_evaluation.qualifiable(option["id"])
+                    else ["decision"],
                 }
             )
         return {
             "provider": "Modal",
             "models": sorted(models, key=lambda item: (item["parameters_b"], item["model"])),
-            "checkpoints": "Verified project candidates use kind=trained and their retained job identity.",
+            "checkpoints": checkpoints[request.offset : request.offset + 20],
+            "next_offset": request.offset + 20 if len(checkpoints) > request.offset + 20 else None,
+            "baseline_contract": (
+                "Compare a retained trained checkpoint with its unchanged job base using the "
+                "same job id for kind=trained and kind=foundation. A flow's train → qualify "
+                "stages create this paired comparison on its reserved final data. A standalone "
+                "catalogue foundation is a separately selected model, not an inferred baseline."
+            ),
         }
     participants = [p.model_dump(mode="json", exclude_none=True) for p in request.participants]
     generation = request.generation.model_dump(mode="json") if request.generation else None
@@ -167,43 +529,56 @@ def invoke(action, request):
     if request.operation == "inspect":
         owned = plans(assignment, observe=True)
         if request.evaluation:
-            owned = owned.filter(pk=request.evaluation)
+            owned = NativeEvaluationPlan.objects.filter(
+                pk=request.evaluation,
+                project=assignment.project,
+            )
             if not owned.exists():
-                raise InputValidationError(
-                    "Select a benchmark owned by this assignment or its executed flows"
-                )
-        return [describe(plan, detail=request.detail) for plan in owned]
+                raise InputValidationError("The requested benchmark is unavailable in this project")
+        return research_evidence.visible(
+            assignment, [describe(plan, detail=request.detail) for plan in owned]
+        )
     if agent.parent_id:
         raise InputValidationError("Only the research owner may launch or stop benchmarks")
-    assignment = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
     if request.operation == "stop":
         plan = owned.filter(pk=request.evaluation).first()
         if plan is None:
             raise InputValidationError("Select an evaluation owned by this assignment")
-        native_evaluation.cancel(plan)
+        native_evaluation.cancel(plan, actor=agent)
         return describe(plan)
+    return create(action, request, participants, generation)
+
+
+@transaction.atomic
+def create(action, request, participants, generation):
+    # Research tools own source admission and import this native service for dispatch.
+    from overbae.services.research_tools import owned_work, source_cell
+
+    agent, assignment = action.agent, action.agent.assignment
+    research_science.experiment_for(assignment, lock=True)
+    assignment = research_team.current_turn(agent).assignment
+    owned = plans(assignment)
     prior = owned.filter(request_key=f"research:{action.pk}").first()
     if prior:
         return describe(prior)
+    research_team.admit_mutation(agent)
     if assignment.result.get("selection_locked") and request.phase == "development":
         raise InputValidationError("Development is closed after final selection")
     if not participants or any(p.get("kind") == "external" for p in participants):
-        raise InputValidationError("Choose one to four native model participants")
-    jobs = {str(j) for j in assignment.campaigns.values_list("trials__job_id", flat=True) if j}
-    for asset in ExperimentAsset.objects.filter(
-        project=assignment.project, kind="candidate", definition__kind="checkpoint"
-    ):
-        binding = asset.definition["checkpoint"]
-        if research_evidence.verified_model(assignment.project, binding):
-            jobs.add(str(binding["job"]))
+        raise InputValidationError(
+            "Choose native foundation models or verified trained checkpoints"
+        )
+    jobs = admitted_jobs(assignment)
     if any(p.get("job") and str(p["job"]) not in jobs for p in participants):
         raise InputValidationError(
-            "Trained participants must be owned by this assignment or published as verified project candidates"
+            "Job participants require a succeeded, reload-verified published checkpoint in this project"
         )
     if request.phase == "development":
         cell = source_cell(assignment, request.cell)
     else:
-        _, partitions = owned_work(assignment)
+        _, partitions = owned_work(assignment, observe=True)
+        # A later run of the experiment compares the models an earlier run trained.
+        campaigns = owned_campaigns(assignment)
         finals = (
             {
                 str(c)
@@ -211,47 +586,29 @@ def invoke(action, request):
                     "members__cell_id", flat=True
                 )
             }
-            | {str(c) for c in assignment.campaigns.values_list("final_cell_id", flat=True)}
+            | {str(c) for c in campaigns.values_list("final_cell_id", flat=True)}
             | set(assignment.specification.get("sealed_cells", []))
         )
         if str(request.cell) not in finals or request.cell is None:
             raise InputValidationError("Final comparison requires an owned sealed final cell")
         if (
-            owned.filter(final_cell_id=request.cell)
+            plans(assignment, observe=True)
+            .filter(final_cell_id=request.cell)
             .exclude(config__purpose="development", config__purpose__isnull=False)
             .exists()
         ):
             raise InputValidationError("This sealed comparison has already been admitted")
-        if assignment.campaigns.filter(
-            final_cell_id=request.cell, evaluation__isnull=False
-        ).exists():
+        if campaigns.filter(final_cell_id=request.cell, evaluation__isnull=False).exists():
             raise InputValidationError("This sealed comparison has already been admitted")
         cell = Cell.objects.select_related("dataset").get(
             pk=request.cell, dataset__project=assignment.project
         )
-        qualified = qualify_participants(
-            assignment.project, participants, tool_calls=generation is not None
+        descriptor = qualification_descriptor(
+            assignment,
+            request,
+            retained=research_science.retained_qualification(assignment, action),
         )
-        developed = {
-            candidate_identity(p)
-            for previous in owned.filter(state="completed", config__purpose="development")
-            for p in previous.config["participants"]
-        }
-        for participant in qualified:
-            measured_training = (
-                participant["kind"] == "trained"
-                and not participant.get("instructions")
-                and assignment.campaigns.filter(
-                    trials__job_id=participant.get("job"),
-                    trials__job__validation_runs__state="completed",
-                    trials__job__validation_runs__stream="development",
-                ).exists()
-            )
-            if candidate_identity(participant) not in developed and not measured_training:
-                raise InputValidationError(
-                    "Every final candidate must have retained development measurements before selection"
-                )
-        lock_selection(assignment)
+        research_science.freeze(assignment, action=action, **descriptor)
     remaining = int((assignment.deadline - timezone.now()).total_seconds())
     if remaining < 180:
         raise InputValidationError("The assignment has insufficient time for a native benchmark")
@@ -275,6 +632,7 @@ def invoke(action, request):
         inference=request.inference.model_dump(),
         generation=generation,
         purpose=request.phase,
+        pinned_runtime=descriptor["protocol"]["runtime"] if request.phase == "final" else None,
         triggered_by=assignment.created_by,
     )
     leases = {
@@ -314,9 +672,13 @@ def invoke(action, request):
     }
     if request.phase == "final":
         bindings = {}
+        admitted_campaigns = TrainingCampaign.objects.filter(
+            research_assignment_id__in=research_evidence.investigation(assignment),
+            project=assignment.project,
+        )
         selected_jobs = {
             str(job)
-            for job in assignment.campaigns.filter(final_cell=cell, state="selected").values_list(
+            for job in admitted_campaigns.filter(final_cell=cell, state="selected").values_list(
                 "selected_trial__job_id", flat=True
             )
         }
@@ -330,7 +692,7 @@ def invoke(action, request):
         for participant in plan.config["participants"]:
             if participant["kind"] != "trained":
                 continue
-            campaigns = assignment.campaigns.select_for_update().filter(
+            campaigns = admitted_campaigns.select_for_update().filter(
                 selected_trial__job_id=participant.get("job"), final_cell=cell
             )
             for campaign in campaigns:

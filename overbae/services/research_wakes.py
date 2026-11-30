@@ -12,8 +12,15 @@ from overbae.models import (
 )
 
 
-@transaction.atomic
 def request(assignment_id):
+    # Recorded after commit: a business transaction that held another assignment's wake row
+    # deadlocked against that assignment's own writers. A crash before the callback is
+    # recovered by periodic reconciliation, which re-drives every runnable agent and flow.
+    transaction.on_commit(lambda: record(assignment_id), robust=True)
+
+
+@transaction.atomic
+def record(assignment_id):
     # Task delivery imports the native executors, which produce these notifications.
     from overbae.tasks.research import dispatch_wakes
 
@@ -24,13 +31,16 @@ def request(assignment_id):
     transaction.on_commit(lambda: dispatch_wakes.delay(), robust=True)
 
 
-def deliver():
+def deliver(assignments=None):
     from overbae.tasks.research import advance, advance_flow
 
+    pending = ResearchWake.objects.all()
+    if assignments is not None:
+        pending = pending.filter(assignment_id__in=assignments)
     for _ in range(100):
         with transaction.atomic():
             wake = (
-                ResearchWake.objects.select_for_update(skip_locked=True)
+                pending.select_for_update(skip_locked=True)
                 .filter(generation__gt=F("delivered_generation"))
                 .order_by("pk")
                 .first()
@@ -77,6 +87,12 @@ def evaluation(plan):
 
 def notify(assignment):
     request(assignment.pk)
+    if assignment.state in {"completed", "unmet", "blocked", "cancelled", "exhausted"}:
+        from overbae.services import research_triggers  # Trigger admission writes wake records.
+
+        experiment = assignment.execution_mandate.get("experiment")
+        if experiment:
+            transaction.on_commit(lambda: research_triggers.wake_pending(experiment), robust=True)
     task = assignment.specification.get("task", {})
     for identifier in {task.get("flow_run"), task.get("controller_assignment")} - {None}:
         if ResearchAssignment.objects.filter(
@@ -86,9 +102,15 @@ def notify(assignment):
 
 
 def training(job_id):
-    for identifier in (
-        TrainingCampaign.objects.filter(trials__job_id=job_id)
-        .exclude(research_assignment_id=None)
-        .values_list("research_assignment_id", flat=True)
+    for owner in TrainingCampaign.objects.filter(trials__job_id=job_id).select_related(
+        "research_assignment"
     ):
-        request(identifier)
+        campaign(owner.pk)
+        if owner.research_assignment_id:
+            notify(owner.research_assignment)
+
+
+def campaign(identifier):
+    from overbae.tasks.training_campaigns import advance  # Domain writes deliver after commit.
+
+    transaction.on_commit(lambda: advance.delay(str(identifier)), robust=True)

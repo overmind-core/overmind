@@ -127,6 +127,7 @@ def compare(source, *, baseline, candidate, seed):
             section["scored"] += 1
             examples.append(
                 {
+                    "benchmark": reference["benchmark"],
                     "row": reference["key"],
                     "key": reference["input_sha256"],
                     "group": reference["group"],
@@ -161,20 +162,27 @@ def compare(source, *, baseline, candidate, seed):
     paired["interpretation"] = (
         "Sealed final paired predictions; one-seed uncertainty, not a repeated-testing guarantee"
     )
-    benchmarks = {
-        name: {
+    benchmarks = {}
+    for name, card in cards["candidate"]["benchmarks"].items():
+        left = [item for item in evidence["baseline"] if item["benchmark"] == name]
+        right = [item for item in evidence["candidate"] if item["benchmark"] == name]
+        matched = paired_generation_metrics(left, right, seed=seed)
+        benchmarks[name] = {
+            "paired_decisions": len(
+                {item["row"] for item in left} & {item["row"] for item in right}
+            ),
+            "expected": card["expected"],
             "metrics": {
                 "accuracy": {
-                    "candidate_minus_baseline": paired["delta"],
-                    "interval_95": paired["interval_95"],
+                    "candidate_minus_baseline": matched["delta"],
+                    "interval_95": matched["interval_95"],
                 }
-            }
+            },
         }
-        for name in cards["candidate"]["benchmarks"]
-    }
     return {
         **cards,
         "benchmarks": benchmarks,
+        "scorer": "tool_call_exact_v1",
         "paired": paired_generation_metrics(evidence["baseline"], evidence["candidate"], seed=seed),
         "interpretation": "First tool-call prediction; exact ordered names and typed arguments. No external tool execution.",
     }

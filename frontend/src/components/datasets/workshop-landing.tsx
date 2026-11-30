@@ -1,8 +1,7 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { ConnectionBackground } from "@/components/connection-scene";
 import { Button } from "@/components/ui/button";
-import { CountChip } from "@/components/ui/count-chip";
 import { Icon } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
@@ -12,8 +11,6 @@ export function WorkshopLanding({
   title,
   label,
   collection,
-  icon: Glyph,
-  count,
   focused,
   onFocusChange,
   composer,
@@ -24,8 +21,6 @@ export function WorkshopLanding({
   title: string;
   label: string;
   collection: string;
-  icon: ComponentType<{ className?: string }>;
-  count?: number;
   focused: boolean;
   onFocusChange: (focused: boolean) => void;
   composer: ReactNode;
@@ -86,12 +81,7 @@ export function WorkshopLanding({
           </TooltipContent>
         </Tooltip>
         <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 pt-6 md:px-6 md:pb-6">
-          <div className="flex shrink-0 items-center gap-2">
-            <Glyph className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-medium">{collection}</h2>
-            {count !== undefined && <CountChip count={count} />}
-            {trailing}
-          </div>
+          {trailing && <div className="flex shrink-0 items-center gap-2">{trailing}</div>}
           {toolbar}
           {children}
         </div>

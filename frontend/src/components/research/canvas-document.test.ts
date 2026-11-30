@@ -1,7 +1,13 @@
 // covers: console-logic
 import { expect, it } from "vitest";
 
-import { availableBindings, fromEditorBlock, toEditorBlock } from "./canvas-document";
+import {
+  availableBindings,
+  bindInput,
+  fromEditorBlock,
+  inputBindings,
+  toEditorBlock,
+} from "./canvas-document";
 import type { ExperimentDocument } from "./document";
 
 const document: ExperimentDocument = {
@@ -65,4 +71,32 @@ it("only offers compatible upstream bindings and prevents feedback cycles", () =
     "source",
   ]);
   expect(availableBindings(training, "source", "data")).toEqual([]);
+});
+
+it("edits collection bindings individually without dropping other candidates", () => {
+  const comparison: ExperimentDocument = {
+    edges: ["first", "second"].map((source) => ({
+      input: "scores",
+      output: "scores",
+      source,
+      target: "compare",
+    })),
+    nodes: [
+      ...["first", "second", "third"].map((id) => ({
+        ...document.nodes[0],
+        id,
+        kind: "evaluate" as const,
+      })),
+      { ...document.nodes[1], id: "compare", kind: "compare" },
+    ],
+  };
+  expect(
+    inputBindings(comparison, "compare").find((input) => input.port === "scores")?.values
+  ).toEqual(["first:scores", "second:scores"]);
+  const replaced = bindInput(comparison, "compare", "scores", "third:scores", "first:scores");
+  expect(replaced.edges.map((edge) => edge.source)).toEqual(["second", "third"]);
+  const removed = bindInput(replaced, "compare", "scores", "", "second:scores");
+  expect(removed.edges.map((edge) => edge.source)).toEqual(["third"]);
+  const added = bindInput(removed, "compare", "scores", "first:scores");
+  expect(added.edges.map((edge) => edge.source)).toEqual(["third", "first"]);
 });

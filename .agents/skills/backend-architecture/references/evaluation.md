@@ -31,6 +31,20 @@ Training has four persisted choices: `eval_model_before` and `eval_model_after` 
 
 API modules: `api/eval_views.py`, `api/signal_views.py`.
 
-Native Research uses `benchmark.catalog` to discover Modal foundation candidates supported by the evaluation runtime, ordered by parameter count. Chat generation evaluates catalogue foundations directly or verified published chat checkpoints with the same frozen input/reference separation. Foundation preparation retains the weight-download call ID and immutable base manifest; prediction verifies that identity and uses the base tokenizer. A checkpoint remains mandatory for trained candidates. ROUGE measures lexical overlap, not task correctness.
+Native Research uses `benchmark.catalog` to discover Modal foundation candidates supported by the evaluation runtime, ordered by parameter count. Native agent, MCP and provider validation share `MAX_EVALUATION_PARTICIPANTS` from `evaluation_contract.py`. An evaluate stage includes its connected model in that total, alongside explicit reference participants. Chat generation evaluates catalogue foundations directly or verified published chat checkpoints with the same frozen input/reference separation. Foundation preparation retains the weight-download call ID and immutable base manifest; prediction verifies that identity and uses the base tokenizer. A checkpoint remains mandatory for trained candidates. ROUGE measures lexical overlap, not task correctness.
 
 Research controllers and independent evaluators can inspect benchmarks owned by their exact child flows. This grants observation only, not stop or mutation authority. Inspection returns per-participant metrics, coverage, prediction hashes and compact costs; `detail=true` returns full retained evidence and rate cards. Native flow scores retain a per-participant report collection; Compare uses `/report/metrics/<metric>/mean` for generation benchmarks. Reuse verifies completed native evaluation identity and fingerprints; routine provider-stage changes do not wake a waiting research agent.
+
+## Offline criterion editor
+
+`EvalSet.criteria` stores platform-authored offline criteria independently of online `EvalMatrix` rows. A non-null criteria list is the run snapshot; a null value selects the set’s code-managed row membership. Judge criteria use yes/no or multiple-choice answer labels with finite scores from 0 to 1. Jev computes their probability-weighted score. Python criteria use the shared deterministic audit on preview and save; output shape remains code-defined. Editing a benchmark never changes live rules or frozen runs. The Console displays online rules as individual read-only cards; there is no Eval Matrix tab.
+
+MCP-ready: `create_eval_set` accepts the same criteria and the eval-set resource exposes them. Run, training and optimiser readiness use the criterion snapshot.
+
+Missing native provider identities are reconciled through the trusted `resolve_evaluation_intent` management command with an exact bounded creation receipt and active project operator. REST/MCP resume accepts only an already-retained stage identity. Cancelled or expired-owner recovery settles that original call without admitting dependent stages.
+
+## Provider exit evidence
+
+`provider_calls.finished` checks a bounded Modal call-graph snapshot. A truncated response, missing root or input record, nonterminal status, schema mismatch or unavailable RPC keeps ownership unresolved. Successful native results do not admit dependent stages until this check passes. The adapter pins Modal 1.6.4 and uses its internal RPC on the SDK event loop because the public method discards the truncation flag; hydration and network waits are bounded.
+
+Modal documents call graphs as best-effort and not real-time. A terminal snapshot establishes that all reported inputs are terminal; it is not authoritative proof that every descendant was reported. Neither repeated snapshots nor elapsed time strengthens that evidence into such a proof. Stronger descendant guarantees require durable child-submission receipts and a provider completion contract.

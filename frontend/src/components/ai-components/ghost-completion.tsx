@@ -1,6 +1,8 @@
 // Adapted from AI SDK Agents ghost-completion; see NOTICE.md.
 import { type KeyboardEvent, type SyntheticEvent, useEffect, useId, useState } from "react";
 
+import { Kbd } from "@/components/ui/kbd";
+
 export const CHAT_COMPLETIONS = [
   "Explore the data and help me prepare it for model training.",
   "Explain the latest results in plain English.",
@@ -11,7 +13,12 @@ export const CHAT_COMPLETIONS = [
   "Continue from the retained results and explain the next step.",
 ];
 
-export function completionFor(value: string, candidates: readonly string[]) {
+export function completionFor(
+  value: string,
+  candidates: readonly string[],
+  suggestOnEmpty = false
+) {
+  if (value === "" && suggestOnEmpty) return candidates[0] ?? "";
   if (value.trim().length < 3 || value.includes("@") || value.includes("\n")) return "";
   const match = candidates.find(
     (candidate) =>
@@ -23,7 +30,8 @@ export function completionFor(value: string, candidates: readonly string[]) {
 export function useGhostCompletion(
   value: string,
   onValueChange: (value: string) => void,
-  candidates: readonly string[] = CHAT_COMPLETIONS
+  candidates: readonly string[] = CHAT_COMPLETIONS,
+  suggestOnEmpty = false
 ) {
   const [ready, setReady] = useState("");
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -36,8 +44,8 @@ export function useGhostCompletion(
     return () => clearTimeout(timer);
   }, [value]);
   const suffix =
-    eligible && !composing && dismissed !== value && ready && value.startsWith(ready)
-      ? completionFor(value, candidates)
+    eligible && !composing && dismissed !== value && ready === value
+      ? completionFor(value, candidates, suggestOnEmpty)
       : "";
   const track = (event: SyntheticEvent<HTMLTextAreaElement>) => {
     const field = event.currentTarget;
@@ -73,6 +81,7 @@ export function useGhostCompletion(
       event.preventDefault();
       event.stopPropagation();
       const next = value + (word ? (/^\s*\S+/.exec(suffix)?.[0] ?? suffix) : suffix);
+      setReady(next);
       onValueChange(next);
       requestAnimationFrame(() => field.setSelectionRange(next.length, next.length));
     }
@@ -99,16 +108,21 @@ export function useGhostCompletion(
       onSelect: track,
     },
     layer: suffix ? (
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div
+        aria-hidden="true"
+        className={
+          suggestOnEmpty
+            ? "pointer-events-none col-start-1 row-start-1 overflow-hidden"
+            : "pointer-events-none absolute inset-0 overflow-hidden"
+        }
+      >
         <div
           className="ghost-completion-text whitespace-pre-wrap break-words text-xs leading-4"
           style={{ transform: `translate(${-scroll.left}px, ${-scroll.top}px)` }}
         >
           <span className="invisible">{value}</span>
           <span className="text-muted-foreground">{suffix}</span>
-          <kbd className="ml-1 rounded-sm bg-wash-raised px-1 text-xs text-muted-foreground">
-            Tab
-          </kbd>
+          <Kbd className="ml-1">Tab</Kbd>
         </div>
       </div>
     ) : null,

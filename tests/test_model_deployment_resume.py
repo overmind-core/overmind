@@ -12,7 +12,7 @@ from fakes.modal import FakeCall
 
 from modal_shared.modelfam import serve_image_key
 from overbae.models import APIToken, DeployedModel, FinetuningJob, Project
-from overbae.services import deployment, inference_requests
+from overbae.services import deployment, inference_requests, serving_lease
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
 from overbae.tasks.inference_controller import reconcile_deployments
@@ -342,6 +342,55 @@ def test_retry_resets_generation_only_on_explicit_request(deployed):
     assert retried.deployment_generation != old_generation
     assert retried.deployment_attempts == 1
     assert retried.status == "queued"
+
+
+def test_retry_of_a_leased_decision_deployment_keeps_where_it_is_served(deployed, monkeypatch):
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "serving-test")
+    lease = {
+        "assignment": str(uuid.uuid4()),
+        "allocation": "first",
+        "deadline": (timezone.now() + timedelta(hours=1)).isoformat(),
+    }
+    DeployedModel.objects.filter(pk=deployed.pk).update(
+        status="failed",
+        inference_contract="decision",
+        serving_runtime={
+            "environment": "serving-test",
+            "archive_call_id": "fc-old",
+            "lease": lease,
+        },
+    )
+    retried = deployment.retry_deployment(deployed.pk, lease={**lease, "allocation": "second"})
+    # Every later step names this environment; the previous attempt's calls are gone.
+    assert retried.serving_runtime["environment"] == "serving-test"
+    assert retried.serving_runtime["lease"]["allocation"] == "second"
+    assert "archive_call_id" not in retried.serving_runtime
+
+
+def test_a_serving_lease_counts_its_duration_from_when_the_deployment_is_ready(
+    deployed, fake_modal
+):
+    boot = warming(deployed, fake_modal)
+    admitted = timezone.now()
+    lease = {
+        "assignment": str(uuid.uuid4()),
+        "allocation": "first",
+        **serving_lease.admitted(180, admitted, admitted + timedelta(hours=4)),
+    }
+    # Three minutes of serving do not have to cover the minutes a deployment takes to start.
+    assert timezone.datetime.fromisoformat(lease["deadline"]) - admitted > timedelta(minutes=30)
+    DeployedModel.objects.filter(pk=deployed.pk).update(serving_runtime={"lease": lease})
+    boot.result = {
+        "status": 200,
+        "body": json.dumps(
+            {"choices": [{"message": {"content": "ready"}, "finish_reason": "stop"}]}
+        ),
+    }
+    boot.state = "done"
+    advance(deployed)
+    assert deployed.status == "ready"
+    serves = timezone.datetime.fromisoformat(deployed.serving_runtime["lease"]["deadline"])
+    assert timedelta(seconds=170) < serves - timezone.now() <= timedelta(seconds=180)
 
 
 def test_baseline_notifies_all_waiting_jobs_without_training_link(deployed):

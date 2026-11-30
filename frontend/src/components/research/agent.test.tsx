@@ -5,15 +5,29 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  type Dataset,
+  DatasetFromJSON,
+  type ExperimentSource,
+  type WorkshopMessage,
+} from "@/openapi";
 import { ExperimentAgent } from "./agent";
 import type { ExperimentRecord } from "./document";
 
-const api = vi.hoisted(() => ({ change: vi.fn(), send: vi.fn(), stop: vi.fn() }));
+const api = vi.hoisted(() => ({
+  change: vi.fn(),
+  list: vi.fn(),
+  send: vi.fn(),
+  sources: vi.fn(),
+  stop: vi.fn(),
+}));
 vi.mock("@/client", () => ({
   default: {
+    datasets: { datasetsList: api.list },
     researchExperiments: {
       researchExperimentsMessagesControlCreate: api.change,
       researchExperimentsMessagesCreate: api.send,
+      researchExperimentsSourcesList: api.sources,
       researchExperimentsStopCreate: api.stop,
     },
   },
@@ -46,7 +60,33 @@ const record: ExperimentRecord = {
   ],
   version: 1,
 };
-function setup(shownRecord = record) {
+const liveMessages: WorkshopMessage[] = [
+  { id: "run:user", role: "user", status: "delivered", text: "Compare models" },
+  {
+    code: "print(1)",
+    id: "run:activity",
+    role: "activity",
+    status: "running",
+    text: "Inspecting the source",
+    tool: "python",
+  },
+  {
+    id: "run:queued",
+    queuePosition: 0,
+    revision: 2,
+    role: "user",
+    status: "pending",
+    text: "Also compare latency",
+  },
+];
+function setup(
+  shownRecord = record,
+  messages = liveMessages,
+  datasets: Dataset[] = [],
+  sources: ExperimentSource[] = []
+) {
+  api.list.mockResolvedValue({ next: null, results: datasets });
+  api.sources.mockResolvedValue(sources);
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -70,26 +110,10 @@ function setup(shownRecord = record) {
       <TooltipProvider>
         <ExperimentAgent
           beforeSend={beforeSend}
-          messages={[
-            { id: "run:user", role: "user", status: "delivered", text: "Compare models" },
-            {
-              code: "print(1)",
-              id: "run:activity",
-              role: "activity",
-              status: "running",
-              text: "Inspecting the source",
-              tool: "python",
-            },
-            {
-              id: "run:queued",
-              queuePosition: 0,
-              revision: 2,
-              role: "user",
-              status: "pending",
-              text: "Also compare latency",
-            },
-          ]}
+          messages={messages}
+          onAttach={() => {}}
           onSelect={() => {}}
+          projectId="project"
           readOnly={false}
           record={shownRecord}
         />
@@ -99,13 +123,160 @@ function setup(shownRecord = record) {
   fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   return { beforeSend, client };
 }
+
+it("accepts a progress suggestion with Tab while the experiment is running", async () => {
+  const { client } = setup();
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Research follow-up" });
+  input.focus();
+  await screen.findByText("Tab", { exact: true });
+  fireEvent.keyDown(input, { key: "Tab" });
+  expect(input.value).toBe("Summarize progress and flag anything that needs my input.");
+  expect(api.send).not.toHaveBeenCalled();
+  client.clear();
+});
+
+it("shows selected canvas references in the draft and sends them as links", async () => {
+  const { client } = setup({
+    ...record,
+    document: {
+      edges: [],
+      nodes: [
+        {
+          config: {},
+          id: "data_1",
+          kind: "data",
+          notes: "",
+          operation: null,
+          position: { x: 0, y: 0 },
+          title: "Training cases",
+        },
+      ],
+    },
+  });
+  expect(screen.queryByRole("button", { name: "Reference canvas item" })).toBeNull();
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Research follow-up" });
+  fireEvent.change(input, { target: { value: "Check @Train" } });
+  fireEvent.click(screen.getByRole("option", { name: "Training cases" }));
+  expect(input.value).toBe("Check @Training cases ");
+  expect(
+    screen
+      .getAllByText("Training cases")
+      .some((node) => node.getAttribute("data-slot") === "chat-inline-citation")
+  ).toBe(true);
+  expect(api.send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Add attachment" }));
+  expect(screen.getByRole("button", { name: "Attach files" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Existing dataset" })).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "Project datasets" })).toBeNull();
+  fireEvent.change(input, { target: { value: "Check @Training cases tomorrow" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() =>
+    expect(api.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        experimentMessageInputRequest: expect.objectContaining({
+          text: "Check [@Training cases](#node=data_1) tomorrow",
+        }),
+      })
+    )
+  );
+  client.clear();
+});
+
+it("uses the home attachment menu and tray for project datasets", async () => {
+  const dataset = DatasetFromJSON({
+    active: "cell",
+    cells: [{ fingerprint: "pinned", id: "cell", state: "ok" }],
+    id: "dataset",
+    name: "Training cases",
+    roles: ["source"],
+    rows: 40,
+    state: "idle",
+  });
+  const { client } = setup(
+    record,
+    liveMessages,
+    [dataset],
+    [
+      {
+        available: true,
+        dataset: "dataset",
+        fingerprint: "pinned",
+        id: "cell",
+        name: "Training cases",
+        reason: "",
+        title: "Source",
+        version: 1,
+      },
+    ]
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Add attachment" }));
+  fireEvent.click(screen.getByRole("button", { name: "Existing dataset" }));
+  const choice = await screen.findByRole("button", { name: "Training cases" });
+  fireEvent.click(choice);
+  expect(screen.getByRole("list", { name: "Attached data" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Training cases from chat" })).toBeTruthy();
+  client.clear();
+});
+
+it.each([
+  { label: "Verifying results", phase: "verifying", state: "running" },
+  { label: "Request complete", phase: "completed", state: "completed" },
+  { label: "Blocked", phase: "blocked", state: "blocked" },
+  { label: "Cancelled before execution", phase: "cancelled", state: "cancelled" },
+  { label: "Waiting for your answer", phase: "drafting", state: "running", waiting: true },
+])("keeps the request status ($label) distinct from finished tools", ({
+  label,
+  phase,
+  state,
+  waiting,
+}) => {
+  const { client } = setup({ ...record, runs: [{ ...record.runs[0], phase, state }] }, [
+    liveMessages[0],
+    { ...liveMessages[1], status: "completed" },
+    waiting
+      ? {
+          id: "run:question",
+          question: "target",
+          questions: [
+            {
+              id: "target",
+              multiSelect: false,
+              options: ["Outcome", "Label"],
+              question: "Which target?",
+            },
+          ],
+          role: "assistant",
+          status: "question_pending",
+          text: "Questions",
+        }
+      : {
+          id: "run:reply",
+          role: "assistant",
+          status: "completed",
+          text: "I found two candidates.",
+        },
+  ]);
+  const activity = screen.getByRole("region", { name: "Assistant activity" });
+  expect(
+    activity.querySelector('[data-slot="thinking-state-glyph"][data-status="done"]')
+  ).toBeNull();
+  const status = screen.queryByText(label, { exact: true });
+  expect(!!status).toBe(state === "running");
+  expect(!!status?.parentElement?.querySelector('[data-slot="spinner"]')).toBe(
+    state === "running" && !waiting
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
+  expect(
+    screen.getByRole("textbox", { name: "Research follow-up" }).getAttribute("placeholder")
+  ).toBe(label);
+  client.clear();
+});
 it("shows real activity, restores a rejected follow-up, and stops the run", async () => {
   api.send.mockRejectedValue(new Error("Request could not be saved"));
   api.stop.mockResolvedValue({ id: "experiment" });
   const { client, beforeSend } = setup();
-  expect(
-    await screen.findByRole("button", { name: /Inspecting the source.*Running/ })
-  ).toBeTruthy();
+  const inspecting = await screen.findByText("Inspecting the source");
+  expect(inspecting.closest("li")?.textContent).toContain("Running");
   expect(screen.getByText("Also compare latency")).toBeTruthy();
   fireEvent.change(screen.getByRole("textbox", { name: "Research follow-up" }), {
     target: { value: "Compare accuracy too" },
@@ -130,6 +301,27 @@ it("shows real activity, restores a rejected follow-up, and stops the run", asyn
   expect(screen.queryByText("Compare models")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   expect(screen.getByText("Compare models")).toBeTruthy();
+  client.clear();
+});
+
+it("keeps output links in the regular chat without a follow-up action on interruption", () => {
+  const { client } = setup({ ...record, runs: [{ ...record.runs[0], state: "cancelled" }] }, [
+    liveMessages[0],
+    { id: "run:progress", role: "assistant", status: "completed", text: "Preparing the data." },
+    {
+      id: "run:answer",
+      role: "assistant",
+      status: "completed",
+      text: "Prepared 40 rows.\n\n**Outputs**\n\n- [Training data](/datasets/training?cell=prepared)",
+    },
+    { id: "run:stopped", role: "assistant", status: "cancelled", text: "Stopped." },
+  ]);
+  expect(screen.getByText("Prepared 40 rows.")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Final answer" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Draft follow-up" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Training data" }).getAttribute("href")).toBe(
+    "/datasets/training?cell=prepared"
+  );
   client.clear();
 });
 
@@ -173,4 +365,26 @@ it("edits a queued message using its persisted revision", async () => {
     })
   );
   client.clear();
+});
+it("keeps request metrics out of the conversation footer", () => {
+  setup({
+    ...record,
+    runs: [
+      {
+        ...record.runs[0],
+        metrics: {
+          cached_tokens: null,
+          completion_tokens: 300,
+          estimated_model_cost_usd: null,
+          model_calls: 1,
+          model_calls_before_run: 1,
+          model_seconds: 2.3,
+          prompt_tokens: 25875,
+          seconds_to_first_model_call: 0.4,
+          seconds_to_run: 7.5,
+        },
+      },
+    ],
+  });
+  expect(screen.queryByLabelText("Request figures")).toBeNull();
 });

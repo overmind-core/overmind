@@ -1,11 +1,10 @@
 import { type ReactNode, useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 
 import api from "@/client";
 import { JudgeModelSelect } from "@/components/evaluations/judge-model-select";
-import { SearchableSelect } from "@/components/evaluations/searchable-select";
 import { WARNING_SELECT } from "@/components/finetuning/train/context-checks";
 import { Field } from "@/components/finetuning/train/field";
 import { EvaluationStartButton } from "@/components/finetuning/train/start-button";
@@ -25,14 +24,17 @@ import {
 import { DismissibleAlert } from "@/components/ui/dismissible-alert";
 import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuthContext } from "@/contexts/auth-context";
 import {
   useEvalSetsQuery,
   useModelCatalogQuery,
   useProjectCapabilitiesQuery,
   useProjectDatasetsForEvalQuery,
 } from "@/hooks/use-evaluations";
+import { launchRecordedTab } from "@/lib/launched-tabs";
 import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 import type { EvalRunCreateRequest, EvaluationContextRequestRequest } from "@/openapi";
@@ -40,7 +42,7 @@ import type { EvalRunCreateRequest, EvaluationContextRequestRequest } from "@/op
 export function CreateRunDialog({ projectId }: { projectId: string }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState("generative");
-  const navigate = useNavigate();
+  const { user } = useAuthContext();
   const queryClient = useQueryClient();
   const modeControl = (
     <Tabs onValueChange={setMode} value={mode}>
@@ -66,10 +68,13 @@ export function CreateRunDialog({ projectId }: { projectId: string }) {
             onCreated={(id) => {
               setOpen(false);
               void queryClient.invalidateQueries({ queryKey: ["eval-runs"] });
-              void navigate({
-                params: { runId: id },
+              launchRecordedTab({
+                jobKey: `native:${id}`,
+                path: `/evaluations/runs/${id}`,
                 search: { format: "decision", projectId },
-                to: "/evaluations/runs/$runId",
+                section: "/evaluations",
+                title: "Evaluation",
+                userId: user?.id,
               });
             }}
             projectId={projectId}
@@ -98,8 +103,8 @@ function CreateRunForm({
   const sets = useEvalSetsQuery(projectId);
   const catalog = useModelCatalogQuery();
   const capabilities = useProjectCapabilitiesQuery(projectId);
+  const { user } = useAuthContext();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const [name, setName] = useState("");
   const [datasetId, setDatasetId] = useState("");
   const [evalSetId, setEvalSetId] = useState("");
@@ -110,7 +115,7 @@ function CreateRunForm({
   const evalSets = (sets.data?.results ?? []).filter(
     (row) =>
       row.project === projectId &&
-      (row.rows?.length ?? 0) > 0 &&
+      (row.criteria?.length ?? row.rows?.length ?? 0) > 0 &&
       (!dataset?.capability || !row.capability || row.capability === dataset.capability)
   );
   const evalSet = evalSets.find((row) => row.id === evalSetId);
@@ -159,13 +164,18 @@ function CreateRunForm({
         },
       }),
     onSuccess: (group) => {
+      const run = group.runs[0];
+      if (run)
+        launchRecordedTab({
+          jobKey: `eval:${run.id}`,
+          path: `/evaluations/runs/${run.id}`,
+          search: { projectId },
+          section: "/evaluations",
+          title: run.name?.trim() || "Eval run",
+          userId: user?.id,
+        });
       void queryClient.invalidateQueries({ queryKey: ["eval-runs"] });
       onClose();
-      void navigate({
-        params: { runId: group.runs[0].id },
-        search: { projectId },
-        to: "/evaluations/runs/$runId",
-      });
     },
   });
   const checks = preview.data?.checks ?? [];

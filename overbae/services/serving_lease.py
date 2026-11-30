@@ -1,6 +1,7 @@
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
+from uuid import UUID
 
 import modal
 from asgiref.sync import async_to_sync
@@ -12,6 +13,8 @@ from modal_shared.shared import base_pool_name, rel_weights_path, worker_cls_nam
 from modal_shared.stacks import WORKER_MEMORY_MIB
 from overbae.core.errors import InputValidationError
 from overbae.modal.model_registry import get_hf_base
+from overbae.models import DeployedModel, ResearchAction
+from overbae.services import execution_mandates
 
 
 def staged_base(job, environment):
@@ -43,11 +46,84 @@ def closed(deployed):
     )
 
 
+# The longest a deployment may take to start. A lease allows it and its quote reserves it.
+STARTUP_SECONDS = 2400
+
+
+def admitted(ttl_seconds, now, limit):
+    """A new lease's time. Serving counts from ready, so until then its deadline allows the
+    startup as well."""
+    return {
+        "ttl_seconds": ttl_seconds,
+        "deadline": min(limit, now + timedelta(seconds=STARTUP_SECONDS + ttl_seconds)).isoformat(),
+    }
+
+
+def started(lease, now):
+    """The lease of a deployment that has just become ready: its serving time starts now."""
+    # A lease admitted before its duration was recorded keeps the deadline it was given.
+    if "ttl_seconds" not in lease:
+        return lease
+    until = now + timedelta(seconds=lease["ttl_seconds"])
+    return {**lease, "deadline": min(datetime.fromisoformat(lease["deadline"]), until).isoformat()}
+
+
 def require_open(deployed):
-    lease = policy(deployed)
-    if closed(deployed):
+    expected = policy(deployed)
+    if expected is None:
+        return None
+    current = DeployedModel.objects.filter(pk=deployed.pk).first()
+    lease = policy(current) if current else None
+    if (
+        not lease
+        or current.deployment_generation != deployed.deployment_generation
+        or any(lease.get(key) != expected.get(key) for key in ("allocation", "assignment"))
+    ):
+        raise InputValidationError("This serving allocation has been superseded")
+    if closed(current):
         raise InputValidationError("This serving allocation has expired")
+    execution_mandates.require_serving_lease(current)
     return lease
+
+
+def require_inference(request, *, deployed=None):
+    if request.payload.get("source") != "research" and not request.payload.get(
+        "serving_allocation"
+    ):
+        return
+    deployed = deployed or request.deployment
+    lease = require_open(deployed)
+    if (
+        not lease
+        or deployed.status != "ready"
+        or request.project_id != deployed.project_id
+        or request.payload.get("deployment") != str(deployed.pk)
+        or request.payload.get("deployment_generation") != str(deployed.deployment_generation)
+        or request.payload.get("serving_allocation") != lease["allocation"]
+    ):
+        raise InputValidationError("The inference allocation has been superseded")
+    prefix, _, identifier = request.request_key.partition(":")
+    try:
+        action_id = UUID(identifier)
+    except (ValueError, AttributeError) as exc:
+        raise InputValidationError("Research inference has no retained request owner") from exc
+    action = (
+        ResearchAction.objects.select_related("agent__assignment")
+        .filter(
+            pk=action_id,
+            agent__assignment__project_id=request.project_id,
+            agent__assignment__created_by_id=request.user_id,
+            agent__parent__isnull=True,
+            tool="serving",
+            arguments__operation="infer",
+            arguments__deployment=str(deployed.pk),
+            state__in=["pending", "running", "unknown", "completed"],
+        )
+        .first()
+    )
+    if prefix != "research" or action is None:
+        raise InputValidationError("Research inference has no retained request owner")
+    execution_mandates.require_action_continuation(action, "serve")
 
 
 def options(lease, *, gpu=False):

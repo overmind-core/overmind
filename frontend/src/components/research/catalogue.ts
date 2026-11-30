@@ -199,22 +199,26 @@ export const BLOCKS = {
     selectable: false,
   },
   map: {
-    description: "Execute a pinned subflow for each declared parameter binding",
-    group: "Control",
-    inputs: ["data", "model"],
+    description: "Execute explicit candidates using one shared recipe and pinned inputs",
+    group: "Models",
+    inputs: ["data", "development", "model", "program", "suite"],
     inputTypes: {
       data: "data",
+      development: "data",
       model: "model",
+      program: "program",
+      suite: "suite",
     },
-    label: "Map",
+    label: "Variants",
     many: [],
     operations: [],
-    outputs: ["scores"],
+    outputs: ["scores", "variants"],
     outputTypes: {
       scores: "scores",
+      variants: "variants",
     },
     required: [],
-    selectable: false,
+    selectable: true,
   },
   model: {
     description: "A model and its inference configuration",
@@ -295,10 +299,7 @@ export const BLOCKS = {
     },
     label: "Deploy",
     many: [],
-    operations: [
-      ["serving", "deploy"],
-      ["serving", "retry"],
-    ],
+    operations: [["serving", "deploy"]],
     outputs: ["deployment"],
     outputTypes: {
       deployment: "deployment",
@@ -370,7 +371,8 @@ export const BLOCKS = {
     selectable: true,
   },
   stop_deployment: {
-    description: "Close the connected deployment and retain its retirement receipt",
+    description:
+      "Close the connected deployment after the stages that use it and retain its retirement receipt",
     group: "Deployment",
     inputs: ["deployment"],
     inputTypes: {
@@ -467,7 +469,8 @@ export const BLOCKS = {
     selectable: true,
   },
   transform: {
-    description: "Reusable transformations and their retained cells",
+    description:
+      "Prepared training data from a transform spec, or a retained transformation package",
     group: "Data",
     inputs: ["data"],
     inputTypes: {
@@ -477,6 +480,7 @@ export const BLOCKS = {
     many: [],
     operations: [
       ["workspace", "python"],
+      ["platform", "prepare_dataset"],
       ["platform", "run_dataset_pipeline"],
     ],
     outputs: ["data"],

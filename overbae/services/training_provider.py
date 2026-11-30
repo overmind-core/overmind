@@ -2,6 +2,7 @@ import io
 import json
 import math
 import re
+from contextlib import suppress
 from datetime import timedelta
 from pathlib import PurePosixPath
 
@@ -14,8 +15,15 @@ from modal_shared.stacks import train_function_name
 from modal_shared.training_control import TERMINAL
 from modal_shared.training_monitoring import fingerprint
 from overbae.core.errors import InputValidationError
-from overbae.models import TrainingExecution
-from overbae.services import provider_pricing, training_execution, training_supervisor
+from overbae.models import FinetuningJob, ProjectMembership, TrainingExecution
+from overbae.services import (
+    provider_calls,
+    provider_pricing,
+    research_training_evidence,
+    training_execution,
+    training_submission,
+    training_supervisor,
+)
 
 
 def compute_allowance(limits, *, gpu_type, gpu_count, cpu_count=8, memory_gib=32):
@@ -106,6 +114,7 @@ def recovery_allowance(execution):
 
 
 def stage(execution, *, run_id, engine_environment, gpu_type, gpu_count):
+    research_training_evidence.require_program(execution.job, execution.program)
     release = execution.program.manifest["runtime"]
     image_id = (
         modal.Function.from_name(
@@ -213,11 +222,13 @@ def stage(execution, *, run_id, engine_environment, gpu_type, gpu_count):
 
 @transaction.atomic
 def claim(execution, staged):
+    training_submission.require_authority(execution.job, continuation=True)
     current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
     if current.submission:
         raise InputValidationError("An existing sandbox submission must be reconciled")
     if current.state not in {"qualified", "qualifying"} or current.job.status == "cancelled":
         raise InputValidationError("This execution no longer admits a provider submission")
+    research_training_evidence.require_program(current.job, current.program)
     current.submission = {**staged, "state": "submitting", "intent_at": timezone.now().isoformat()}
     current.state = "submitting"
     current.save(update_fields=["submission", "state"])
@@ -288,8 +299,10 @@ def launch(execution, staged):
 @transaction.atomic
 def acknowledge(execution, provider_id):
     current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
-    if current.provider_id and current.provider_id != provider_id:
-        raise InputValidationError("This execution already belongs to another sandbox")
+    if current.provider_id:
+        if current.provider_id != provider_id:
+            raise InputValidationError("This execution already belongs to another sandbox")
+        return current
     if current.state in TERMINAL:
         raise InputValidationError("A terminal execution cannot acknowledge new provider work")
     current.provider_id = provider_id
@@ -356,17 +369,19 @@ def poll(execution):
                 )
         except (modal.exception.NotFoundError, FileNotFoundError):
             pass
-        if execution.state not in TERMINAL:
-            execution.state = "stopped" if execution.state == "stopping" else "failed"
-            execution.completed_at = timezone.now()
-            execution.save(update_fields=["state", "completed_at"])
-        if not execution.submission.get("exit_confirmed_at"):
-            execution.submission = {
-                **execution.submission,
-                "exit_code": exit_code,
-                "exit_confirmed_at": timezone.now().isoformat(),
-            }
-            execution.save(update_fields=["submission"])
+        with transaction.atomic():
+            execution = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
+            if execution.state not in TERMINAL:
+                execution.state = "stopped" if execution.state == "stopping" else "failed"
+                execution.completed_at = timezone.now()
+                execution.save(update_fields=["state", "completed_at"])
+            if not execution.submission.get("exit_confirmed_at"):
+                execution.submission = {
+                    **execution.submission,
+                    "exit_code": exit_code,
+                    "exit_confirmed_at": timezone.now().isoformat(),
+                }
+                execution.save(update_fields=["submission"])
         training_supervisor.verify_controls(execution)
         return execution
     if execution.state in TERMINAL:
@@ -389,8 +404,6 @@ def poll_active(execution, sandbox):
     status = request(sandbox, "/status")
     if status.get("identity") != execution.program.fingerprint:
         raise ValueError("Provider sandbox identity does not match the retained program")
-    if not status["process"] and execution.state != "stopping":
-        request(sandbox, "/start", payload={"identity": execution.program.fingerprint})
     # Drain progress before delivering decisions made against an older observation cursor.
     while True:
         page = request(sandbox, f"/events?after={execution.observed_sequence}")
@@ -400,6 +413,9 @@ def poll_active(execution, sandbox):
         if len(page["events"]) < 100:
             break
     commands = training_execution.pending_controls(execution)
+    execution.refresh_from_db(fields=["state"])
+    if not status["process"] and execution.state not in {*TERMINAL, "stopping"}:
+        request(sandbox, "/start", payload={"identity": execution.program.fingerprint})
     if commands:
         request(sandbox, "/commands", payload={"commands": commands})
     if execution.state == "stopping":
@@ -415,9 +431,318 @@ def poll_active(execution, sandbox):
     return execution
 
 
+PUBLICATION_ATTEMPTS = 3
+
+
+def pending_publications(executions=None):
+    executions = executions if executions is not None else TrainingExecution.objects.all()
+    return executions.filter(
+        submission__has_key="publication",
+        submission__publication__exit_confirmed_at__isnull=True,
+    ).exclude(submission__has_key="published_artifact")
+
+
+def publication_authority(execution):
+    job = FinetuningJob.objects.get(pk=execution.job_id)
+    if job.is_terminal:
+        raise InputValidationError("Terminal training jobs cannot start artifact publication")
+    if (
+        job.triggered_by_id
+        and not ProjectMembership.objects.filter(
+            project_id=job.project_id,
+            project__is_active=True,
+            user_id=job.triggered_by_id,
+            user__is_active=True,
+        ).exists()
+    ):
+        raise InputValidationError("Training publication authority was revoked")
+    training_submission.require_authority(job, family="read", continuation=True)
+
+
+@transaction.atomic
+def retain_publication(execution, expected, publication, *, receipt=None):
+    current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
+    if (
+        current.submission.get("published_artifact")
+        or current.submission.get("publication") != expected
+    ):
+        return current
+    current.submission = {**current.submission, "publication": publication}
+    if receipt is not None:
+        current.submission["published_artifact"] = receipt
+    current.save(update_fields=["submission"])
+    return current
+
+
+@transaction.atomic
+def acknowledge_publication(execution, expected, call_id):
+    current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
+    saved = current.submission.get("publication", {})
+    if any(saved.get(key) != expected.get(key) for key in ("attempt", "started_at")):
+        return current
+    if saved.get("call_id") not in {None, call_id}:
+        raise InputValidationError("The publication attempt already has a provider identity")
+    current.submission = {
+        **current.submission,
+        "publication": {
+            **saved,
+            "call_id": call_id,
+            "state": saved["state"] if saved.get("exit_confirmed_at") else "running",
+        },
+    }
+    current.save(update_fields=["submission"])
+    return current
+
+
+@transaction.atomic
+def reject_publication(execution, expected, error):
+    current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
+    saved = current.submission.get("publication", {})
+    if saved.get("call_id") or any(
+        saved.get(key) != expected.get(key) for key in ("attempt", "started_at")
+    ):
+        return current
+    current.submission = {
+        **current.submission,
+        "publication": {
+            **saved,
+            "state": "failed",
+            "error": "Artifact publication could not be admitted",
+            "error_type": type(error).__name__,
+            "submission_rejected": True,
+            "exit_confirmed_at": timezone.now().isoformat(),
+        },
+    }
+    current.save(update_fields=["submission"])
+    return current
+
+
+@transaction.atomic
+def resolve_intent(execution, *, provider_id, receipt, operator):
+    # Intent repair only schedules collection; it never calls the training runner.
+    from overbae.tasks.finetuning import settle_training_publication
+
+    current = (
+        TrainingExecution.objects.select_for_update(of=("self",))
+        .select_related("program", "job")
+        .get(pk=execution.pk)
+    )
+    if not ProjectMembership.objects.filter(
+        project_id=current.job.project_id, user_id=operator.pk, user__is_active=True
+    ).exists():
+        raise InputValidationError("Intent resolution requires active project membership")
+    publication = current.submission.get("publication", {})
+    terminal = (
+        current.observations.filter(kind="state", payload__state="succeeded")
+        .order_by("-sequence")
+        .first()
+    )
+    if (
+        not publication.get("started_at")
+        or terminal is None
+        or not isinstance(provider_id, str)
+        or not re.fullmatch(r"fc-[A-Za-z0-9_-]{1,252}", provider_id)
+        or not isinstance(receipt, dict)
+        or len(json.dumps(receipt).encode()) > 32768
+    ):
+        raise InputValidationError(
+            "Resolve an exact retained publication intent with a bounded receipt"
+        )
+    runtime = current.program.manifest["runtime"]
+    expected = {
+        "execution": str(current.pk),
+        "provider_id": provider_id,
+        "attempt": publication["attempt"],
+        "started_at": publication["started_at"],
+        "app": runtime["app"],
+        "environment": runtime["environment"],
+        "function": "publish_native_training",
+        "run_id": current.submission["run_id"],
+        "volume": current.submission["volume"],
+        "artifact": terminal.payload["identity"],
+    }
+    if any(receipt.get(key) != value for key, value in expected.items()) or not receipt.get(
+        "source"
+    ):
+        raise InputValidationError(
+            "The creation receipt must identify this exact publication and its source"
+        )
+    identity = fingerprint({"receipt": receipt, "operator": str(operator.pk)})
+    prior = publication.get("intent_resolution")
+    if prior:
+        if prior["fingerprint"] != identity:
+            raise InputValidationError("This intent already has a different retained resolution")
+        return current
+    if publication.get("call_id") not in {None, provider_id}:
+        raise InputValidationError("A resolution cannot replace an acknowledged provider identity")
+    current.submission = {
+        **current.submission,
+        "publication": {
+            **publication,
+            "call_id": provider_id,
+            "intent_resolution": {
+                "receipt": receipt,
+                "operator": str(operator.pk),
+                "fingerprint": identity,
+                "at": timezone.now().isoformat(),
+                "verification": "operator_attestation",
+            },
+        },
+    }
+    current.save(update_fields=["submission"])
+    transaction.on_commit(lambda: settle_training_publication.delay(str(current.pk)))
+    return current
+
+
+@transaction.atomic
+def request_publication_stop(execution, *, reason="Artifact publication was cancelled"):
+    # The task imports this service to settle receipts without admitting another upload.
+    from overbae.tasks.finetuning import settle_training_publication
+
+    current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
+    saved = current.submission.get("publication")
+    if not saved or saved.get("exit_confirmed_at") or current.submission.get("published_artifact"):
+        return current
+    if saved.get("cancel_requested_at"):
+        return current
+    current.submission = {
+        **current.submission,
+        "publication": {
+            **saved,
+            "cancel_requested_at": saved.get("cancel_requested_at") or timezone.now().isoformat(),
+            "error": reason,
+        },
+    }
+    current.save(update_fields=["submission"])
+    transaction.on_commit(lambda: settle_training_publication.delay(str(current.pk)))
+    return current
+
+
+def settle_publication(execution):
+    execution = TrainingExecution.objects.select_related("program").get(pk=execution.pk)
+    if receipt := execution.submission.get("published_artifact"):
+        return receipt
+    publication = execution.submission.get("publication")
+    if not publication or publication.get("exit_confirmed_at"):
+        return None
+    try:
+        publication_authority(execution)
+    except InputValidationError as exc:
+        execution = request_publication_stop(execution, reason=str(exc))
+        publication = execution.submission["publication"]
+    call_id = publication.get("call_id")
+    if not call_id:
+        return None
+    call = modal.FunctionCall.from_id(call_id)
+    deadline = parse_datetime(publication["started_at"]) + timedelta(
+        seconds=min(300, execution.limits["max_seconds"]) + 30
+    )
+    if publication.get("cancel_requested_at"):
+        with suppress(Exception):
+            call.cancel(terminate_containers=True)
+        if provider_calls.finished(call):
+            retain_publication(
+                execution,
+                publication,
+                {
+                    **publication,
+                    "state": "failed",
+                    "exit_confirmed_at": timezone.now().isoformat(),
+                },
+            )
+        return None
+    try:
+        receipt = call.get(timeout=0)
+    except modal.exception.FunctionTimeoutError:
+        if not provider_calls.finished(call):
+            return None
+        retain_publication(
+            execution,
+            publication,
+            {
+                **publication,
+                "state": "timed_out"
+                if publication.get("attempt", 1) < PUBLICATION_ATTEMPTS
+                else "failed",
+                "error": "Artifact publication timed out after training completed; the execution checkpoint is retained",
+                "exit_confirmed_at": timezone.now().isoformat(),
+            },
+        )
+        return None
+    except TimeoutError:
+        if timezone.now() >= deadline:
+            current = retain_publication(
+                execution,
+                publication,
+                {
+                    **publication,
+                    "cancel_requested_at": timezone.now().isoformat(),
+                    "error": "Artifact publication exceeded its deadline",
+                },
+            )
+            if current.submission.get("publication", {}).get("call_id") == call_id:
+                return settle_publication(current)
+        return None
+    except (Exception, modal.exception.InputCancellation) as exc:
+        if provider_calls.finished(call):
+            retain_publication(
+                execution,
+                publication,
+                {
+                    **publication,
+                    "state": "failed",
+                    "error": "Artifact publication failed before producing a verified artifact",
+                    "error_type": type(exc).__name__,
+                    "exit_confirmed_at": timezone.now().isoformat(),
+                },
+            )
+        return None
+    if not provider_calls.finished(call):
+        if timezone.now() >= deadline:
+            request_publication_stop(execution, reason="Artifact publication exceeded its deadline")
+        return None
+    terminal = (
+        execution.observations.filter(kind="state", payload__state="succeeded")
+        .order_by("-sequence")
+        .first()
+    )
+    if (
+        terminal is None
+        or not isinstance(receipt, dict)
+        or receipt.get("execution_artifact") != terminal.payload["identity"]
+    ):
+        retain_publication(
+            execution,
+            publication,
+            {
+                **publication,
+                "state": "failed",
+                "error": "Published artifact differs from the retained execution output",
+                "exit_confirmed_at": timezone.now().isoformat(),
+            },
+        )
+        return None
+    current = retain_publication(
+        execution,
+        publication,
+        {
+            **publication,
+            "state": "succeeded",
+            "exit_confirmed_at": timezone.now().isoformat(),
+        },
+        receipt=receipt,
+    )
+    return current.submission.get("published_artifact")
+
+
 def publish(execution):
     with transaction.atomic():
-        execution = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
+        FinetuningJob.objects.select_for_update().get(pk=execution.job_id)
+        execution = (
+            TrainingExecution.objects.select_for_update()
+            .select_related("program")
+            .get(pk=execution.pk)
+        )
         if receipt := execution.submission.get("published_artifact"):
             return receipt
         terminal = (
@@ -430,29 +755,31 @@ def publish(execution):
                 "Only a confirmed successful execution can publish an artifact"
             )
         publication = execution.submission.get("publication")
-        start = publication is None
+        start = publication is None or (
+            publication.get("state") == "timed_out" and publication.get("exit_confirmed_at")
+        )
         if start:
-            now = timezone.now()
+            publication_authority(execution)
+            previous = execution.submission.get("publication_history", [])
+            if publication:
+                previous = [*previous, publication]
             publication = {
                 "state": "submitting",
-                "started_at": now.isoformat(),
+                "started_at": timezone.now().isoformat(),
+                "attempt": (publication or {}).get("attempt", 0) + 1,
             }
-            execution.submission = {**execution.submission, "publication": publication}
+            execution.submission = {
+                **execution.submission,
+                "publication": publication,
+                "publication_history": previous,
+            }
             execution.save(update_fields=["submission"])
-    release = execution.program.manifest["runtime"]
-    if publication.get("state") == "failed":
-        raise InputValidationError(
-            publication.get("error") or "Artifact publication exceeded its deadline"
-        )
-    deadline = parse_datetime(publication["started_at"]) + timedelta(
-        seconds=min(300, execution.limits["max_seconds"]) + 30
-    )
     if start:
-        call = (
-            modal.Function.from_name(
+        release = execution.program.manifest["runtime"]
+        try:
+            function = modal.Function.from_name(
                 release["app"], "publish_native_training", environment_name=release["environment"]
-            )
-            .with_options(
+            ).with_options(
                 timeout=min(300, execution.limits["max_seconds"]),
                 scaledown_window=2,
                 buffer_containers=0,
@@ -460,64 +787,40 @@ def publish(execution):
                 cpu=(2, 2),
                 memory=(4096, 4096),
             )
-            .spawn(
-                run_id=execution.submission["run_id"],
-                volume_name=execution.submission["volume"],
-                manifest=terminal.payload["artifact"],
-                identity=terminal.payload["identity"],
-            )
-        )
-        publication = {**publication, "state": "running", "call_id": call.object_id}
-        with transaction.atomic():
-            current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
-            current.submission = {**current.submission, "publication": publication}
-            current.save(update_fields=["submission"])
-    elif not publication.get("call_id"):
+            publication_authority(execution)
+        except Exception as exc:
+            reject_publication(execution, publication, exc)
+        else:
+            try:
+                call = function.spawn(
+                    run_id=execution.submission["run_id"],
+                    volume_name=execution.submission["volume"],
+                    manifest=terminal.payload["artifact"],
+                    identity=terminal.payload["identity"],
+                )
+            except Exception as exc:
+                retain_publication(
+                    execution,
+                    publication,
+                    {
+                        **publication,
+                        "state": "submission_unknown",
+                        "error": "Artifact publication acknowledgement is unknown",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+            else:
+                acknowledge_publication(execution, publication, call.object_id)
+    receipt = settle_publication(execution)
+    execution.refresh_from_db(fields=["submission"])
+    saved = execution.submission.get("publication", {})
+    if saved.get("state") == "failed" and saved.get("exit_confirmed_at"):
+        raise InputValidationError(saved.get("error") or "Artifact publication failed")
+    if not saved.get("call_id") and not saved.get("exit_confirmed_at"):
         raise InputValidationError(
             "Artifact publication acknowledgement is unknown; reconcile the saved intent before retrying"
         )
-    try:
-        receipt = modal.FunctionCall.from_id(publication["call_id"]).get(timeout=0)
-    except modal.exception.FunctionTimeoutError:
-        error = "Artifact publication timed out after training completed; the execution checkpoint is retained"
-        with transaction.atomic():
-            current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
-            current.submission = {
-                **current.submission,
-                "publication": {
-                    **publication,
-                    "state": "failed",
-                    "error": error,
-                    "completed_at": timezone.now().isoformat(),
-                },
-            }
-            current.save(update_fields=["submission"])
-        raise InputValidationError(error) from None
-    except TimeoutError:
-        if timezone.now() >= deadline:
-            modal.FunctionCall.from_id(publication["call_id"]).cancel(terminate_containers=True)
-            execution.submission = {
-                **execution.submission,
-                "publication": {**publication, "state": "failed"},
-            }
-            execution.save(update_fields=["submission"])
-            raise InputValidationError("Artifact publication exceeded its deadline") from None
-        return None
-    if receipt.get("execution_artifact") != terminal.payload["identity"]:
-        raise ValueError("Published artifact differs from the retained execution output")
-    with transaction.atomic():
-        current = TrainingExecution.objects.select_for_update().get(pk=execution.pk)
-        current.submission = {
-            **current.submission,
-            "published_artifact": receipt,
-            "publication": {
-                **publication,
-                "state": "succeeded",
-                "completed_at": timezone.now().isoformat(),
-            },
-        }
-        current.save(update_fields=["submission"])
-    return receipt
+    return receipt or execution.submission.get("published_artifact")
 
 
 def inspect_artifact(execution, *, path, offset=0, limit=8000):

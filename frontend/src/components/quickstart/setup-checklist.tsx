@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -11,15 +11,14 @@ import { Icon } from "@/components/ui/icons";
 import { Progress } from "@/components/ui/progress";
 import { useProjectDatasetsQuery } from "@/hooks/use-datasets";
 import { cn } from "@/lib/utils";
-import { ContextualPrompts } from "./contextual-prompts";
 
 export function SetupChecklist({
   projectId,
-  previewCompleted,
+  onComplete,
   onPrompt,
 }: {
   projectId: string;
-  previewCompleted?: number;
+  onComplete: () => void;
   onPrompt?: (draft: ComposerDraft) => void;
 }) {
   const datasets = useProjectDatasetsQuery(projectId);
@@ -97,11 +96,7 @@ export function SetupChecklist({
       title: "Deploy to inference",
       to: "/inference" as const,
     },
-  ].map((step, index) =>
-    previewCompleted === undefined
-      ? step
-      : { ...step, done: index < previewCompleted, error: false }
-  );
+  ];
   const reduce = useReducedMotion();
   const [selected, setSelected] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -110,8 +105,13 @@ export function SetupChecklist({
   const next = steps.find((step) => !step.done)?.id;
   const open = selected ?? next;
 
-  if (known && completed === steps.length)
-    return <ContextualPrompts onPrompt={onPrompt} projectId={projectId} />;
+  const complete = known && completed === steps.length;
+  useEffect(() => {
+    if (complete) onComplete();
+  }, [complete, onComplete]);
+
+  if (complete || [datasets, evalSets, training, inference].some((query) => query.isPending))
+    return null;
 
   return (
     <Card aria-label="Setup guide" className="p-2" role="region">

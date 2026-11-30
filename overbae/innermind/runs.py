@@ -432,14 +432,20 @@ def revoke(run: EvalRun) -> int:
     return len(task_ids)
 
 
-def cancel(run: EvalRun) -> int:
+def cancel(run: EvalRun, *, actor=None) -> int:
+    # Native Research dispatch imports this evaluation lifecycle service.
+    from overbae.services import research_team
+
     now = timezone.now()
-    if (
-        not EvalRun.objects.filter(pk=run.pk)
-        .exclude(status__in=EvalRun.TERMINAL)
-        .update(status=EvalRun.Status.CANCELLED, completed_at=now, updated_at=now)
-    ):
-        return 0
+    with transaction.atomic():
+        if actor is not None:
+            research_team.current_turn(actor)
+        if (
+            not EvalRun.objects.filter(pk=run.pk)
+            .exclude(status__in=EvalRun.TERMINAL)
+            .update(status=EvalRun.Status.CANCELLED, completed_at=now, updated_at=now)
+        ):
+            return 0
     run.refresh_from_db()
     revoked = revoke(run)
     on_terminal(run)

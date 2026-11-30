@@ -1,8 +1,16 @@
+import json
+
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAssignment
+
+
+def flow_bound(assignment):
+    """An experiment chat has one lead; an adaptive Research stage has its own evaluator."""
+    return bool(assignment.experiment_revision_id) and not hasattr(assignment, "execution")
 
 
 def current(agent):
@@ -11,87 +19,135 @@ def current(agent):
     return for_assignment(agent.assignment)
 
 
-def for_assignment(assignment):
-    boundary = (
-        assignment.events.filter(kind__in=["resumed", "request_received"]).order_by("-pk").first()
+def boundary_of(assignment):
+    """The event that opened the request in hand. A recovery from a provider outage resumes
+    the same request: it carries no instructions and opens nothing."""
+    return (
+        assignment.events.filter(kind__in=["resumed", "request_received"])
+        .exclude(kind="resumed", payload__has_key="automatic")
+        .order_by("-pk")
+        .first()
     )
+
+
+def for_assignment(assignment):
+    boundary = boundary_of(assignment)
     if boundary is None:
         return None
-    scope = assignment.events.filter(kind="request_scoped", payload__request=boundary.pk).first()
-    return {
-        "id": boundary.pk,
-        "text": boundary.payload["instructions"],
-        "started_at": boundary.created_at,
-        "mode": scope.payload["mode"] if scope else "pending",
+    text = boundary.payload["instructions"]
+    for amendment in amendments(assignment, after=boundary.pk):
+        if amendment.get("questions"):
+            text += "\n\nQuestion:\n" + json.dumps(amendment["questions"])
+        text += "\n\nUser follow-up:\n" + amendment["text"]
+    return {"id": boundary.pk, "text": text, "started_at": boundary.created_at}
+
+
+def amendments(assignment, *, after=0):
+    messages = list(
+        assignment.events.filter(
+            Q(payload__has_key="user_message") | Q(payload__has_key="question"),
+            pk__gt=after,
+            kind="agent_message",
+            payload__sender="user",
+        )
+        .order_by("pk")
+        .values_list("payload", flat=True)
+    )
+    questions = {
+        payload["question"]: payload["questions"]
+        for payload in assignment.events.filter(
+            kind="user_question",
+            payload__question__in=[
+                message["question"] for message in messages if "question" in message
+            ],
+        ).values_list("payload", flat=True)
     }
+    return [
+        {
+            "text": message["message"],
+            **(
+                {"questions": questions[message["question"]]}
+                if message.get("question") in questions
+                else {}
+            ),
+        }
+        for message in messages
+    ]
+
+
+def settled(assignment, request):
+    """Whether the request has been answered, so the next message opens another."""
+    return assignment.events.filter(
+        kind="request_completed", payload__request=request["id"]
+    ).exists()
+
+
+def instruction_history(assignment):
+    messages = {
+        item["request_key"]: str(item["id"])
+        for item in assignment.user_messages.values("request_key", "id")
+    }
+    events = (
+        assignment.events.filter(
+            Q(kind__in=["request_received", "resumed", "question_answered"])
+            | Q(kind="agent_message", agent__isnull=True, payload__sender="user")
+        )
+        .exclude(kind="resumed", payload__has_key="automatic")
+        .order_by("-pk")
+    )
+    questions = {
+        event["payload"]["question"]: event["payload"]["questions"]
+        for event in assignment.events.filter(kind="user_question").values("payload")
+    }
+    records, size, seen = [], 0, set()
+    for event in events[:200]:
+        payload = event.payload
+        text = payload.get("instructions") or payload.get("message") or payload.get("text")
+        if not text:
+            continue
+        message_id = payload.get("user_message") or (
+            payload.get("message") or messages.get(payload.get("request_key"))
+            if "instructions" in payload
+            else None
+        )
+        if message_id and message_id in seen:
+            continue
+        entry = {
+            "event": event.pk,
+            "at": event.created_at.isoformat(),
+            "kind": event.kind,
+            "user_message": message_id,
+            "question": payload.get("question"),
+            "questions": questions.get(payload.get("question")),
+            "text": text,
+        }
+        length = len(json.dumps(entry))
+        if size + length > 32000:
+            break
+        records.append(entry)
+        size += length
+        if message_id:
+            seen.add(message_id)
+    return {
+        "authority": "User instruction provenance; only the current request defines work to complete.",
+        "entries": list(reversed(records)),
+        "omitted_events": max(0, events.count() - len(records)),
+    }
+
+
+# Tools that address a teammate. A lead that works alone has none to address.
+TEAM_TOOLS = {"delegate", "manage_agent", "review_handoff", "message_agent", "inspect_agent"}
+# Experiment operations that save the flow.
+AUTHORING = ("stage", "define", "remove")
 
 
 def permits(agent, tool, arguments):
-    if agent.parent_id:
-        request = for_assignment(agent.assignment)
-        if request and request["mode"] in {"pending", "edit"}:
-            return False
-    request = current(agent)
-    if request is None or request["mode"] == "continue":
-        return tool != "request_scope"
-    if request["mode"] == "pending":
-        return tool == "request_scope"
-    if tool == "platform":
-        return arguments.get("name") == "get_model_catalog"
-    if tool == "experiment":
-        return arguments.get("operation") in {"inspect", "patch"}
-    return tool in {"history", "inspect_action", "ask_user", "finish"}
+    return not (flow_bound(agent.assignment) and (agent.parent_id or tool in TEAM_TOOLS))
 
 
 @transaction.atomic
-def select(action, request):
-    # Lock the same owner as resume and finish so a scope cannot straddle requests.
-    ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
-    boundary = current(action.agent)
-    if boundary is None or boundary["mode"] != "pending":
-        raise InputValidationError("This request already has a scope")
-    from overbae.services import research  # Research exposes the shared tool contract.
-
-    research.event(
-        action.agent.assignment,
-        "request_scoped",
-        {"request": boundary["id"], "mode": request.mode, "action": str(action.pk)},
-    )
-    if request.mode == "continue":
-        research.ensure_evaluator(action.agent.assignment)
-    return {"request": boundary["id"], "mode": request.mode}
-
-
-def projection(agent):
-    request = current(agent)
-    if request is None or request["mode"] == "continue":
-        return None
-    from overbae.services import research_experiments  # Experiment edits dispatch native tools.
-
-    revision = research_experiments.current_revision(agent.assignment)
-    return {
-        "request": {key: value for key, value in request.items() if key != "started_at"},
-        "experiment": {
-            "revision": revision.number,
-            "document": research_experiments.inline_models(revision.document),
-        },
-        "receipts": [
-            {
-                "id": str(a.pk),
-                "tool": a.tool,
-                "state": a.state,
-                "arguments": a.arguments,
-                "result": a.result,
-            }
-            for a in agent.actions.filter(created_at__gte=request["started_at"])
-            .exclude(tool="model")
-            .order_by("created_at")
-        ],
-    }
-
-
-@transaction.atomic
-def finish(action, request):
+def finish(action, request, *, reviews=None, record=None):
+    """Retain the reviewed answer or definition and close its current request."""
     from overbae.services import (  # Native completion shares the research lease.
         research,
         research_experiments,
@@ -102,27 +158,34 @@ def finish(action, request):
     assignment = ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
     scope = current(agent)
     queued = assignment.user_messages.filter(state="pending").exists()
-    receipts = list(
-        agent.actions.filter(
-            created_at__gte=scope["started_at"],
-            tool="experiment",
-            arguments__operation="patch",
-            state="completed",
-        ).order_by("created_at")
-    )
     revision = research_experiments.current_revision(assignment)
-    if request.outcome == "completed" and (
-        not receipts or receipts[-1].result.get("fingerprint") != revision.fingerprint
-    ):
-        raise InputValidationError("Completion requires a verified saved edit for this request")
     result = {
         **request.model_dump(mode="json"),
-        "delivery": "definition",
         "request": scope["id"],
         "revision": revision.number,
         "fingerprint": revision.fingerprint,
-        "verified_changes": [receipt.result for receipt in receipts],
     }
+    if request.delivery == "answer":
+        # The reply is the deliverable; its review ran before this lock was taken.
+        result |= {"acceptance_reviews": reviews or [], **(record or {})}
+    else:
+        receipts = list(
+            agent.actions.filter(
+                created_at__gte=scope["started_at"],
+                tool="experiment",
+                arguments__operation__in=AUTHORING,
+                state="completed",
+            ).order_by("created_at")
+        )
+        if request.outcome == "completed" and (
+            not receipts or receipts[-1].result.get("fingerprint") != revision.fingerprint
+        ):
+            raise InputValidationError(
+                "A definition is delivered once this request has saved the flow. Save the "
+                "change with experiment(operation=stage) or experiment(operation=define), "
+                "or finish with outcome unmet or blocked and say why."
+            )
+        result |= {"verified_changes": [receipt.result for receipt in receipts]}
     agent = research_team.transition(
         agent,
         fence=agent.lease,

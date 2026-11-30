@@ -249,8 +249,25 @@ def test_preflight_refuses_a_consumer_missing_its_container(monkeypatch):
         return {"taskDefinition": {"containerDefinitions": containers}}
 
     monkeypatch.setattr(
-        deploy_ecs, "describe_service", lambda cluster, name: {"taskDefinition": name + ":1"}
+        deploy_ecs,
+        "describe_service",
+        lambda cluster, name: {"taskDefinition": name + ":1", "desiredCount": 1},
     )
     monkeypatch.setattr(deploy_ecs, "aws", aws)
     with pytest.raises(ValueError, match="Missing sandbox container"):
         deploy_ecs.preflight("test")
+
+
+def test_preflight_refuses_a_consumer_without_capacity(monkeypatch):
+    monkeypatch.setattr(deploy_ecs, "describe_service", lambda cluster, name: {"desiredCount": 0})
+    with pytest.raises(ValueError, match="no configured capacity"):
+        deploy_ecs.preflight("test")
+
+
+@pytest.mark.parametrize("service", ["research-agent", "workshop-agent"])
+def test_release_updates_temporal_worker_command(definition, service):
+    definition["containerDefinitions"][0]["name"] = service
+    rendered = render_task_definition(definition, service=service, image="repo:new", cluster="test")
+    worker = rendered["containerDefinitions"][0]
+    assert worker["image"] == "repo:new"
+    assert worker["command"] == ["python", "manage.py", service.replace("-", "_") + "_worker"]

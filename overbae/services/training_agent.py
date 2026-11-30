@@ -1,5 +1,6 @@
 import math
 import uuid
+from contextlib import suppress
 from datetime import timedelta
 from typing import Literal
 
@@ -15,10 +16,20 @@ from overbae.models import (
     BillingService,
     FinetuningJob,
     Prompt,
+    ResearchAssignment,
     TrainingAgentRun,
+    TrainingCampaign,
     TrainingExecution,
+    TrainingTrial,
 )
-from overbae.services import context_graph, model_catalog, training_execution, training_sources
+from overbae.services import (
+    context_graph,
+    model_catalog,
+    research_training_evidence,
+    training_execution,
+    training_sources,
+    training_submission,
+)
 from overbae.services.billing_ledger import charge_llm_usage, ensure_credits
 
 SYSTEM = """You are the native Training agent. Your entrypoint is a training job, not chat.
@@ -264,6 +275,13 @@ def reserve_model_call(episode, text, schema, maximum, *, system):
     return maximum
 
 
+def program_repair_allowed(job):
+    proposal = TrainingTrial.objects.filter(job=job).values_list("proposal", flat=True).first()
+    return proposal is None or (
+        proposal.get("procedure", "platform") == "authored" and not proposal.get("program")
+    )
+
+
 def admits_episode(episode):
     if episode.job.status == "cancelled":
         return False
@@ -276,6 +294,89 @@ def admits_episode(episode):
             and not execution.controls.filter(operation="stop", origin="user").exists()
         )
     return execution.state == "running" and not training_execution.optimizer_finished(execution)
+
+
+def locked_episode(episode):
+    # Research admission imports Training, so resolve its ownership services after initialization.
+    from overbae.services import execution_mandates, research_science
+
+    # Cancellation locks Research controllers before campaigns and jobs; acceptance follows it.
+    trial = (
+        TrainingTrial.objects.select_related("campaign__research_assignment")
+        .filter(job_id=episode.job_id)
+        .first()
+    )
+    if trial:
+        parent = trial.campaign.research_assignment
+        if parent:
+            research_science.experiment_for(parent, lock=True)
+            # Invalid ancestry must still allow the original call's usage to settle.
+            with suppress(InputValidationError):
+                execution_mandates.lock_parents(parent)
+            ResearchAssignment.objects.select_for_update().get(pk=parent.pk)
+        TrainingCampaign.objects.select_for_update().get(pk=trial.campaign_id)
+    job = (
+        FinetuningJob.objects.select_for_update(of=("self",))
+        .select_related("project")
+        .get(pk=episode.job_id)
+    )
+    current = (
+        TrainingAgentRun.objects.select_for_update(of=("self",))
+        .select_related("context")
+        .get(pk=episode.pk)
+    )
+    current.job = job
+    if current.execution_id:
+        current.execution = TrainingExecution.objects.select_for_update().get(
+            pk=current.execution_id
+        )
+    return current
+
+
+def admission_failure(episode):
+    if not admits_episode(episode):
+        return {"reason": "training_stopped", "error": "Training no longer admits agent work"}
+    if episode.reason == "repair" and not program_repair_allowed(episode.job):
+        return {
+            "reason": "program_repair_not_admitted",
+            "error": "This trial does not permit program reauthoring",
+        }
+    try:
+        training_submission.require_authority(episode.job, continuation=True)
+        training_sources.require_readable_inputs(
+            episode.job.project,
+            [
+                episode.job.cell_id,
+                episode.job.validation_cell_id if episode.job.validation_enabled else None,
+            ],
+        )
+    except InputValidationError as error:
+        return {
+            "reason": getattr(error, "reason", "execution_authority_unavailable"),
+            "error": str(error),
+        }
+    return None
+
+
+@transaction.atomic
+def authorize_model(episode):
+    current = locked_episode(episode)
+    if (
+        current.lease != episode.lease
+        or current.state != "running"
+        or current.lease_expires_at <= timezone.now()
+    ):
+        return False
+    failure = admission_failure(current)
+    if failure is None:
+        return True
+    current.result = {"reason": failure["reason"], "model_call_not_started": True}
+    current.error = failure["error"]
+    current.state = "cancelled"
+    current.completed_at = timezone.now()
+    current.input.pop("cost_reservation_usd", None)
+    current.save(update_fields=["result", "error", "state", "completed_at", "input"])
+    return False
 
 
 @transaction.atomic
@@ -319,12 +420,12 @@ def enqueue(job, *, reason, request_key, execution=None, evidence=None):
         raise InputValidationError("The execution review allowance has been exhausted")
     if not execution and job.agent_runs.filter(reason__in=["setup", "recovery"]).count() >= 3:
         raise InputValidationError("The training authoring allowance has been exhausted")
-    context_graph.refresh_operational(job.project)
     roots = [f"training_run:{job.pk}"]
     if job.capability_id:
         prompt = Prompt.objects.filter(capability_id=job.capability_id).order_by("-version").first()
         if prompt:
             roots.append(f"prompt:{prompt.pk}")
+    context_graph.observe(job.project, roots=roots)
     snapshot = context_graph.capture(
         job.project,
         roots=roots,
@@ -352,17 +453,15 @@ def enqueue(job, *, reason, request_key, execution=None, evidence=None):
 
 @transaction.atomic
 def claim(episode):
-    episode = (
-        TrainingAgentRun.objects.select_for_update(of=("self",))
-        .select_related("job", "execution")
-        .get(pk=episode.pk)
-    )
+    episode = locked_episode(episode)
     if episode.state != "queued":
         return None
-    if not admits_episode(episode):
+    if failure := admission_failure(episode):
         episode.state = "cancelled"
+        episode.result = {"reason": failure["reason"], "model_call_not_started": True}
+        episode.error = failure["error"]
         episode.completed_at = timezone.now()
-        episode.save(update_fields=["state", "completed_at"])
+        episode.save(update_fields=["state", "result", "error", "completed_at"])
         return None
     episode.lease = uuid.uuid4()
     episode.lease_expires_at = timezone.now() + timedelta(minutes=5)
@@ -382,8 +481,10 @@ def validate_evidence(episode, references):
         )
 
 
-def context_packet(snapshot, *, maximum=32000):
-    manifest = snapshot.manifest
+def context_packet(snapshot, *, maximum=32000, assignment=None):
+    from overbae.services import research_evidence  # Research evidence consumes Training packets.
+
+    manifest = research_evidence.context_snapshot(snapshot, assignment=assignment)
     roots = set(manifest["roots"])
     priority = {
         "training_run": 0,
@@ -444,13 +545,40 @@ def context_packet(snapshot, *, maximum=32000):
     return result
 
 
+def refresh_context_packet(snapshot, previous, *, assignment=None):
+    from overbae.services import research_evidence  # Research evidence consumes Training packets.
+
+    current = {
+        node["reference"]: node
+        for node in research_evidence.context_snapshot(snapshot, assignment=assignment)["nodes"]
+    }
+    nodes = []
+    for selected in previous["nodes"]:
+        fresh = current[selected["reference"]]
+        node = {
+            **{key: value for key, value in fresh.items() if key in selected or key == "access"},
+            "facts": {
+                key: value
+                for key, value in fresh["facts"].items()
+                if key in selected["facts"] or key == "access"
+            },
+        }
+        # Keep the admitted evidence selection and byte reservation; do not repack omitted nodes.
+        ceiling = len(context_graph.canonical(selected).encode())
+        if len(context_graph.canonical(node).encode()) > ceiling:
+            node = {
+                "reference": selected["reference"],
+                "facts": {"access": fresh["facts"].get("access", "metadata_only")},
+            }
+            if len(context_graph.canonical(node).encode()) > ceiling:
+                node["facts"] = {}
+        nodes.append(node)
+    return {**previous, "nodes": nodes}
+
+
 @transaction.atomic
 def accept(episode, result, usage):
-    current = (
-        TrainingAgentRun.objects.select_for_update(of=("self",))
-        .select_related("job", "context", "execution", "job__project")
-        .get(pk=episode.pk)
-    )
+    current = locked_episode(episode)
     if (
         current.lease != episode.lease
         or current.state != "running"
@@ -458,16 +586,16 @@ def accept(episode, result, usage):
     ):
         raise InputValidationError("This Training agent episode no longer owns its result")
     current.usage = usage
-    if current.execution_id:
-        current.execution = TrainingExecution.objects.select_for_update().get(
-            pk=current.execution_id
-        )
-    stopped = not admits_episode(current)
-    if stopped:
-        current.result = result.model_dump()
+    if failure := admission_failure(current):
+        current.result = {
+            **result.model_dump(),
+            "accepted": False,
+            "reason": failure["reason"],
+        }
+        current.error = failure["error"]
         current.state = "cancelled"
         current.completed_at = timezone.now()
-        current.save(update_fields=["usage", "result", "state", "completed_at"])
+        current.save(update_fields=["usage", "result", "error", "state", "completed_at"])
         return current
     validate_evidence(current, result.evidence)
     if isinstance(result, ProgramProposal):
@@ -584,19 +712,31 @@ def run(episode):
             "recovery": RecoveryDecision,
             "review": ReviewDecision,
         }[episode.reason]
+        trial = getattr(episode.job, "trial", None)
+        assignment = trial.campaign.research_assignment if trial else None
         packet = {
             "reason": episode.reason,
-            "context": context_packet(episode.context),
-            **episode.input,
+            "context": context_packet(episode.context, assignment=assignment),
+            **{key: value for key, value in episode.input.items() if key != "disclosure_sources"},
         }
         if episode.reason == "repair":
             evidence = dict(packet["evidence"])
             if evidence.get("failed_program") == evidence.get("original_program", {}).get("files"):
                 evidence["failed_program"] = {"same_as": "original_program.files"}
             packet["evidence"] = evidence
-        trial = getattr(episode.job, "trial", None)
         if trial:
-            packet["campaign_strategy"] = trial.proposal
+            # Research's dispatcher imports the Training agent.
+            from overbae.services.research_tools import sources_permitted
+
+            strategy = trial.proposal
+            if assignment and not sources_permitted(
+                assignment,
+                research_training_evidence.record_sources(
+                    episode.job.project, f"training_trial:{trial.pk}"
+                ),
+            ):
+                strategy = research_training_evidence.proposal_metadata(strategy)
+            packet["campaign_strategy"] = strategy
             packet["strategy_contract"] = (
                 "The campaign owns the engineering objective across trials. For setup, implement "
                 "its implementation hypothesis using the supplied reference and retained recipe. "
@@ -702,6 +842,43 @@ def run(episode):
             + (REPAIR_GUIDE if episode.reason == "repair" else "")
         )
         maximum = reserve_model_call(episode, text, schema, maximum, system=system)
+        if not authorize_model(episode):
+            return None
+        if assignment:
+            assignment.refresh_from_db()
+        packet["context"] = refresh_context_packet(
+            episode.context, packet["context"], assignment=assignment
+        )
+        if (
+            trial
+            and assignment
+            and not sources_permitted(
+                assignment,
+                research_training_evidence.record_sources(
+                    episode.job.project, f"training_trial:{trial.pk}"
+                ),
+            )
+        ):
+            packet["campaign_strategy"] = research_training_evidence.proposal_metadata(
+                packet["campaign_strategy"]
+            )
+        sources = set()
+        if trial and research_training_evidence.protected_paths(
+            f"training_trial:{trial.pk}", {"proposal": packet["campaign_strategy"]}
+        ):
+            sources |= research_training_evidence.record_sources(
+                episode.job.project, f"training_trial:{trial.pk}"
+            )
+        if episode.execution_id:
+            research_training_evidence.require_program(episode.job, episode.execution.program)
+            sources |= research_training_evidence.record_sources(
+                episode.job.project, f"training_program:{episode.execution.program_id}"
+            )
+        if not research_training_evidence.retain_model_sources(
+            episode, episode.job.project, packet, extra=sources
+        ):
+            return None
+        text = context_graph.canonical(packet)
         output, stats = call_llm(
             text,
             system_prompt=system,
@@ -731,6 +908,8 @@ def run(episode):
         raise
     finally:
         if stats:
+            # A revoked or expired turn still owns its reported provider usage.
+            TrainingAgentRun.objects.filter(pk=episode.pk, lease=episode.lease).update(usage=stats)
             charge_llm_usage(
                 episode.job.triggered_by,
                 stats,

@@ -100,6 +100,38 @@ def test_activity_read_state_is_per_user_scoped_and_cannot_acknowledge_future_ch
     assert client.get("/api/activity/", {"project": project}).data["unseen_count"] == 1
 
 
+def test_mark_all_read_covers_unloaded_pages_and_preserves_newer_activity():
+    context = mcp_context(permission=["read", "write"])
+    project = str(context.project.pk)
+    client = client_for(context)
+    Activity.objects.bulk_create(
+        [
+            Activity(project=context.project, key=f"mark-all:{index}", kind="test", action="Test")
+            for index in range(30)
+        ]
+    )
+    before = client.get("/api/activity/", {"project": project}).data
+    assert before["next_offset"] is not None
+
+    newer = Activity.objects.create(
+        project=context.project, key="mark-all:newer", kind="test", action="New activity"
+    )
+    seen = client.post(
+        "/api/activity/mark-seen/",
+        {"project": project, "all": True, "ids": [], "through": before["observed_at"]},
+        format="json",
+    )
+    assert seen.status_code == 200, seen.data
+    assert seen.data["updated"] == before["unseen_count"]
+
+    after = client.get("/api/activity/", {"project": project}).data
+    assert after["unseen_count"] == 1
+    assert str(after["results"][0]["id"]) == str(newer.pk)
+    assert not after["results"][0]["seen"]
+    earlier = client.get("/api/activity/", {"project": project, "offset": 25}).data
+    assert earlier["results"] and all(row["seen"] for row in earlier["results"])
+
+
 def test_sync_milestones_and_training_cancellation_are_deduplicated_outcomes():
     context = mcp_context(permission=["read", "write"], client_name="claude-code")
     call(context, "list_datasets")

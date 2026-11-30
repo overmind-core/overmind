@@ -51,7 +51,6 @@ import { PredictionLabels } from "@/components/finetuning/prediction-labels";
 import { RunConfiguration } from "@/components/finetuning/run-configuration";
 import { StageProgress } from "@/components/finetuning/stage-progress";
 import { scrubInfraLeak, userFacingJobError } from "@/components/finetuning/train/model-config";
-import { TrainingAgent } from "@/components/finetuning/training-agent";
 import { getModelProviderInfo } from "@/components/model-provider";
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Alert } from "@/components/ui/alert";
@@ -119,17 +118,7 @@ export function WizardMonitor({
     <TooltipProvider>
       <PageShell
         className="min-h-0"
-        header={
-          <PageHeader
-            icon={
-              <Icon.finetuning
-                aria-hidden
-                className="size-6 shrink-0 [image-rendering:pixelated] invert"
-              />
-            }
-            title="Training run"
-          />
-        }
+        header={<PageHeader title="Training run" variant="workspace" />}
         variant="full"
       >
         {isLoading ? (
@@ -139,7 +128,7 @@ export function WizardMonitor({
             {errorMessage(error, "Couldn't load this training run.")}
           </Alert>
         ) : jobs.length > 0 ? (
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="min-h-0 flex-1 overflow-auto scroll-fade-y">
             <TrainingMonitorPanel
               focusJobId={focusJob?.id ?? null}
               groupJobs={jobs}
@@ -431,7 +420,6 @@ export function TrainingMonitorPanel({
       )}
 
       {/* Focus mode only: per-experiment configs differ in All mode. */}
-      {focus && job && <TrainingAgent jobId={job.id} terminal={isTerminalStatus(job.status)} />}
       {focus && (
         <RunConfiguration
           datasetNames={

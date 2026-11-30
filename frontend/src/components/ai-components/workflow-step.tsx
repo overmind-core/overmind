@@ -5,7 +5,6 @@ import { useEffect, useState } from "react";
 
 import type { LanguageModelUsage } from "ai";
 
-import { FolderOutline } from "@/components/ui/folder-outline";
 import { Icon as AppIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -155,6 +154,7 @@ export interface WorkflowStepProps {
   icon?: ReactNode;
   inputs?: readonly WorkflowStepPort[];
   outputs?: readonly WorkflowStepPort[];
+  portLabels?: boolean;
   run?: WorkflowStepRun;
   now?: number;
   selected?: boolean;
@@ -332,6 +332,7 @@ export const WorkflowStep = ({
   icon,
   inputs = DEFAULT_INPUTS,
   outputs = DEFAULT_OUTPUTS,
+  portLabels = true,
   run,
   now,
   selected = false,
@@ -346,7 +347,8 @@ export const WorkflowStep = ({
   const status = run?.status ?? "idle";
   const name = title ?? KIND_TITLE[kind];
   // Several ways out, or any with a name, are listed so each has its own row.
-  const listed = outputs.length > 1 || outputs.some((port) => port.label !== undefined);
+  const listed =
+    portLabels && (outputs.length > 1 || outputs.some((port) => port.label !== undefined));
   // A finished run with nothing said about its way out left through every output.
   const isTaken = (port: WorkflowStepPort): boolean =>
     status === "done" && (run?.taken === undefined || run.taken.includes(port.id));
@@ -501,7 +503,7 @@ export const WorkflowStep = ({
       aria-label={`${name}, ${KIND_TITLE[kind].toLowerCase()}, ${STATUS_TEXT[status].toLowerCase()}`}
       className={cn(
         THEME_VARS,
-        "folder-card relative flex w-[280px] max-w-full flex-col p-2.5 text-card-foreground  outline-2 outline-offset-1 outline-transparent transition-[box-shadow,opacity,outline-color] duration-200 ease-out  motion-reduce:transition-none",
+        "relative flex w-[280px] max-w-full flex-col rounded-md border border-border bg-card p-2.5 text-card-foreground outline-2 outline-offset-1 outline-transparent transition-[opacity,outline-color] duration-200 ease-out motion-reduce:transition-none",
         className,
         classNames?.root
       )}
@@ -512,9 +514,8 @@ export const WorkflowStep = ({
       role="group"
       style={style}
     >
-      <FolderOutline />
       <div
-        className={cn("folder-card-heading flex min-w-0 items-start gap-2", classNames?.header)}
+        className={cn("flex min-w-0 items-start gap-2", classNames?.header)}
         data-slot="workflow-step-header"
       >
         {onSelect ? (
@@ -559,8 +560,12 @@ export const WorkflowStep = ({
       ))}
       {listed
         ? null
-        : outputs.map((port) => (
-            <span className="absolute top-10 right-0 size-0" key={port.id}>
+        : outputs.map((port, index) => (
+            <span
+              className="absolute top-10 right-0 size-0"
+              key={port.id}
+              style={{ marginTop: index * PORT_GAP_PX }}
+            >
               <Port
                 className={classNames?.port}
                 port={{ ...port, side: "out", taken: isTaken(port) }}

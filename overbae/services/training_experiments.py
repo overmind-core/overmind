@@ -24,6 +24,7 @@ from overbae.models import (
 )
 from overbae.services import native_evaluation, training_plans, training_release
 from overbae.services.datasets import rows, use
+from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS
 from overbae.services.recommendation.candidates import dataset_total_tokens
 from overbae.services.training_contract import dataset_objective
 from overbae.services.training_forecast import forecast
@@ -121,8 +122,13 @@ def create(
         raise InputValidationError("Select a source comparison when reusing predictions")
     if evaluation and evaluation.project_id != project.pk:
         raise InputValidationError("The evaluation protocol must belong to this project")
-    if evaluation and len(evaluation.config["participants"]) + len(variants) > 8:
-        raise InputValidationError("A comparison supports at most eight participants")
+    if (
+        evaluation
+        and len(evaluation.config["participants"]) + len(variants) > MAX_EVALUATION_PARTICIPANTS
+    ):
+        raise InputValidationError(
+            f"A comparison supports at most {MAX_EVALUATION_PARTICIPANTS} participants"
+        )
     fingerprints = {}
     boundaries = {}
     for index, variant in enumerate(variants):

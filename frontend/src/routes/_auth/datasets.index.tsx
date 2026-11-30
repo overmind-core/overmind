@@ -17,12 +17,14 @@ import { useProjectCapabilitiesQuery } from "@/hooks/use-evaluations";
 import { datasetWorkspaces } from "@/lib/dataset-workspaces";
 import { featureFlags } from "@/lib/feature-flags";
 import { datasetsSearchSchema } from "@/lib/schemas";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/datasets/")({
   beforeLoad: () => {
     if (!featureFlags.datasets) throw redirect({ replace: true, to: "/" });
   },
   component: DatasetsIndexPage,
+  search: { middlewares: [retainWorkspaceTab("/datasets")] },
   validateSearch: datasetsSearchSchema,
 });
 
@@ -122,9 +124,7 @@ function ProjectDatasets({ projectId }: { projectId: string }) {
             projectId={projectId}
           />
         }
-        count={query.data ? datasets.length : undefined}
         focused={tableFocused}
-        icon={Icon.dataset}
         label="Data Workshop"
         onFocusChange={setTableFocused}
         title="Ready to train"

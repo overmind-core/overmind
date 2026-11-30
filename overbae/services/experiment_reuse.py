@@ -11,6 +11,7 @@ from overbae.models import (
     NativeEvaluationPlan,
     PredictionEvaluation,
     PredictionSet,
+    ResearchArtifact,
 )
 from overbae.services import context_graph, experiment_execution, research_evidence
 from overbae.services.datasets import workbench
@@ -28,7 +29,8 @@ def reusable_operation(node):
     return (
         node["kind"] == "train"
         and operation.get("tool") == "training"
-        or node["kind"] in {"transform", "split"}
+        # A check or an export of an exact dataset version writes the same receipt again.
+        or node["kind"] in {"transform", "split", "check_data", "export_data"}
         and operation.get("tool") == "platform"
         or node["kind"] == "evaluate"
         and (
@@ -43,6 +45,8 @@ def reusable_operation(node):
 def measured(binding):
     if binding.get("kind") != "scores":
         return False
+    if binding.get("coverage", {}).get("complete") is False:
+        return False
     if binding.get("report"):
         return (
             binding.get("phase") == "development"
@@ -51,10 +55,20 @@ def measured(binding):
     if binding.get("selected"):
         return measured(binding["selected"]["input"])
     reports = binding.get("reports")
-    return bool(reports) and all(measured(report) for report in reports)
+    return bool(reports) and all(measured(report.get("input", report)) for report in reports)
 
 
 def retained(project, binding):
+    if binding.get("kind") == "variants":
+        return bool(binding.get("variants")) and all(
+            variant["state"] == "completed"
+            and all(retained(project, output) for output in variant["outputs"].values())
+            for variant in binding["variants"]
+        )
+    if binding.get("artifact"):
+        return ResearchArtifact.objects.filter(
+            assignment__project=project, pk=binding["artifact"], sha256=binding.get("fingerprint")
+        ).exists()
     if binding.get("asset"):
         return ExperimentAsset.objects.filter(
             project=project, pk=binding["asset"], fingerprint=binding.get("fingerprint")
@@ -142,17 +156,9 @@ def retained_implementation(project, node, previous):
     ) == workbench.execution_definition(recipe)
 
 
-def candidates(project, document, identifier, rerun_from):
-    # The document service imports the executor; resolve its identity helper after loading.
-    from overbae.services.research_experiments import node_identity
-
-    nodes = {node["id"]: node for node in document["nodes"]}
-    if set(rerun_from) - nodes.keys():
-        raise InputValidationError("Select existing nodes to rerun")
+def source_scope(project, identifier):
     if not identifier:
-        if rerun_from:
-            raise InputValidationError("Select a previous run when reusing upstream results")
-        return {}
+        return None
     source = ExperimentExecution.objects.filter(
         pk=identifier, assignment__project=project, assignment__state__in=["completed", "unmet"]
     ).first()
@@ -163,10 +169,26 @@ def candidates(project, document, identifier, rerun_from):
         or source.nodes.filter(action__state__in=["unknown", "running", "pending"]).exists()
     ):
         raise InputValidationError("Settle provider acknowledgements before reusing this run")
-    prior = {
-        item.node: item
-        for item in source.nodes.filter(scope__parent__isnull=True).order_by("attempt")
-    }
+    return source.scopes.get(parent__isnull=True)
+
+
+def candidates(project, document, identifier, rerun_from):
+    nodes = {node["id"] for node in document["nodes"]}
+    if set(rerun_from) - nodes:
+        raise InputValidationError("Select existing nodes to rerun")
+    if not identifier and rerun_from:
+        raise InputValidationError("Select a previous run when reusing upstream results")
+    return scope_candidates(project, document, source_scope(project, identifier), rerun_from)
+
+
+def scope_candidates(project, document, scope, rerun_from=(), *, include_sources=False):
+    # The document service imports execution, so identity is resolved after loading.
+    from overbae.services.research_experiments import node_identity
+
+    if scope is None:
+        return {}
+    nodes = {node["id"]: node for node in document["nodes"]}
+    prior = {item.node: item for item in scope.nodes.order_by("attempt")}
     parents = {
         key: [edge["source"] for edge in document["edges"] if edge["target"] == key]
         for key in nodes
@@ -192,9 +214,53 @@ def candidates(project, document, identifier, rerun_from):
         key: prior[key]
         for key in nodes
         if unchanged(key)
+        # A dataset stage is admitted again as the source stands now: rows of it may have
+        # been held out since the earlier run read it.
+        and (include_sources or nodes[key]["kind"] != "data")
         and prior[key].outputs
         and all(retained(project, value) for value in prior[key].outputs.values())
     }
+
+
+def child_scope(scope, node, *, key="", index=0):
+    if scope is None:
+        return None
+    receipt = scope.nodes.filter(node=node).order_by("-attempt").first()
+    seen = set()
+    while receipt and receipt.reused_from_id:
+        if receipt.pk in seen:
+            return None
+        seen.add(receipt.pk)
+        receipt = receipt.reused_from
+    if receipt is None:
+        return None
+    return receipt.scopes.filter(**({"variant_key": key} if key else {"index": index})).first()
+
+
+def nested_candidates(scope):
+    task = scope.execution.assignment.specification.get("task", {})
+    prior = source_scope(scope.execution.assignment.project, task.get("reuse_run"))
+    if prior is None or scope.parent_id is None:
+        return {}
+    trail, current = [], scope
+    while current.parent_id:
+        trail.append(current)
+        current = current.parent.scope
+    forced = set(task.get("rerun_from", []))
+    for _ in current.document["nodes"]:
+        forced.update(
+            edge["target"] for edge in current.document["edges"] if edge["source"] in forced
+        )
+    if trail[-1].parent.node in forced:
+        return {}
+    for child in reversed(trail):
+        prior = child_scope(prior, child.parent.node, key=child.variant_key, index=child.index)
+        if prior is None:
+            return {}
+        # Stable keys identify candidates; current bindings must also match their exact inputs.
+        if prior.parent.inputs != child.parent.inputs:
+            return {}
+    return scope_candidates(scope.execution.assignment.project, scope.document, prior)
 
 
 def apply(scope, candidates):

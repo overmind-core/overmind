@@ -3,7 +3,12 @@ import { expect, it } from "vitest";
 
 import { CellFromJSON, type DatasetPreparation } from "@/openapi";
 import type { ExperimentDocument } from "./document";
-import { combinePreparations, workshopDeckOutput, workshopReferences } from "./workshop-graph";
+import {
+  combinePreparations,
+  preparationLineage,
+  workshopDeckOutput,
+  workshopReferences,
+} from "./workshop-graph";
 
 const document: ExperimentDocument = {
   edges: [{ input: "data", output: "data", source: "source", target: "train" }],
@@ -53,6 +58,27 @@ it("pins the experiment source while admitting current outputs as separate Works
   expect(references).toEqual([{ cell: "source-cell", dataset: "dataset", fingerprint: "pinned" }]);
   combinePreparations([preparation]);
   expect(document.nodes[0].config.cell).toBe("source-cell");
+});
+
+it("keeps source and transformation cells connected to a pinned output without pulling later experiments into its group", () => {
+  const later = { ...preparation.nodes[1], cell: { ...preparation.nodes[1].cell, id: "later" } };
+  const full = {
+    ...preparation,
+    edges: [
+      ...preparation.edges,
+      { kind: "split" as const, source: "new-training-partition", target: "later", value: "train" },
+    ],
+    nodes: [...preparation.nodes, later],
+  };
+  const group = preparationLineage(full, new Set(["new-training-partition"]));
+  expect(group.nodes.map((entry) => entry.cell.id)).toEqual([
+    "source-cell",
+    "new-training-partition",
+  ]);
+  expect(group.edges).toEqual(preparation.edges);
+  expect(
+    preparationLineage(full, new Set(["source-cell"])).nodes.map((entry) => entry.cell.id)
+  ).toEqual(["source-cell"]);
 });
 
 it("renders overlapping source and output preparations once with their owning dataset and role", () => {

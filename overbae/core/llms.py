@@ -541,6 +541,64 @@ def _reasoning_extra_body(
     return None
 
 
+def _stream_openai_response(arguments, deadline, on_progress):
+    """One streamed Responses call: the completed response and the reasoning summary.
+    ``on_progress`` receives the text and the summary so far, in the caller's thread. Sent
+    once: a stream that started may already be billed."""
+    provider = PROVIDERS["openai"]
+    api_key = provider.key()
+    if not api_key:
+        raise RuntimeError(f"{provider.key_env} is required for LLM completions")
+    budget = deadline if deadline > 0 else _REQUEST_TIMEOUT
+    text, thinking, response = "", "", None
+    started = time.monotonic()
+    expired = threading.Event()
+    with (
+        OpenAI(
+            api_key=api_key, base_url=provider.base_url, timeout=_REQUEST_TIMEOUT, max_retries=0
+        ) as client,
+        client.responses.create(**arguments, stream=True) as stream,
+    ):
+        # A provider can hold a stream open without sending: the deadline closes it.
+        timer = threading.Timer(budget, lambda: (expired.set(), stream.close()))
+        timer.daemon = True
+        timer.start()
+        try:
+            for event in stream:
+                kind = event.type
+                if kind == "response.output_text.delta":
+                    text += event.delta
+                elif kind == "response.reasoning_summary_part.added":
+                    thinking += "\n\n" if thinking else ""
+                    continue
+                elif kind == "response.reasoning_summary_text.delta":
+                    thinking += event.delta
+                elif kind in {"response.completed", "response.incomplete"}:
+                    # An incomplete response is returned too: its caller reports what it held.
+                    response = event.response
+                    continue
+                elif kind in {"response.failed", "error"}:
+                    raise RuntimeError("The model response ended without a complete answer.")
+                else:
+                    continue
+                on_progress(text, thinking)
+        except Exception:
+            if expired.is_set():
+                raise CompletionDeadlineExceededError(
+                    f"Completion deadline exceeded after {budget:g}s"
+                ) from None
+            raise
+        finally:
+            timer.cancel()
+    if response is None:
+        if expired.is_set():
+            raise CompletionDeadlineExceededError(f"Completion deadline exceeded after {budget:g}s")
+        raise RuntimeError("The model stream ended without a complete response.")
+    with suppress(AttributeError, TypeError):
+        object.__setattr__(response, "_response_ms", (time.monotonic() - started) * 1000)
+    return response, thinking
+
+
 def _direct_openai_response(
     messages,
     tools,
@@ -553,6 +611,7 @@ def _direct_openai_response(
     response_format=None,
     reasoning_effort=None,
     request_kwargs=None,
+    on_progress=None,
 ):
     selected = normalize_model_name((model or _get_default_model()).removeprefix("openai/"))
     entry = registered_model(selected)
@@ -593,6 +652,9 @@ def _direct_openai_response(
     if entry.supports_reasoning:
         arguments["reasoning"] = {"effort": reasoning_effort or "medium"}
         arguments["include"] = ["reasoning.encrypted_content"]
+        if on_progress is not None:
+            # A summary of the reasoning for display; the reasoning itself stays encrypted.
+            arguments["reasoning"]["summary"] = "auto"
     if tools:
         arguments["tools"] = [
             {"type": "function", **tool["function"], "strict": False} for tool in tools
@@ -604,14 +666,20 @@ def _direct_openai_response(
     options = dict(request_kwargs or {})
     if "max_tokens" in options:
         arguments["max_output_tokens"] = options.pop("max_tokens")
-    response = _do_openai_completion(
-        _provider_client("openai"),
-        arguments,
-        options,
-        retry_deadline,
-        max_attempts,
-        responses_api=True,
-    )
+    thinking = ""
+    if on_progress is None:
+        response = _do_openai_completion(
+            _provider_client("openai"),
+            arguments,
+            options,
+            retry_deadline,
+            max_attempts,
+            responses_api=True,
+        )
+    else:
+        response, thinking = _stream_openai_response(
+            {**arguments, **options}, retry_deadline, on_progress
+        )
     output = [item.model_dump(mode="json", exclude_none=True) for item in response.output]
     calls = [
         {
@@ -643,6 +711,7 @@ def _direct_openai_response(
             "tool_calls": calls,
             "_responses_output": output,
         },
+        **({"thinking": thinking} if thinking else {}),
     }
     estimate = openai_costs.estimate(
         selected,
@@ -849,12 +918,15 @@ def call_llm_tools(
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
     tool_choice: Literal["auto", "required"] = "auto",
+    on_progress: Callable[[str, str], None] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict]:
     """One tool-calling completion returning ``(text, tool_calls, stats)``.
 
     :func:`call_llm` drops ``tool_calls`` whenever the model also returns text;
     this keeps both, which agentic loops need when a model narrates while
-    proposing calls.
+    proposing calls. With ``on_progress`` the completion is streamed and sent once: it
+    receives the text and the model's reasoning summary so far, and ``stats["thinking"]``
+    holds the whole summary.
     """
     if completion_provider().name == "openai":
         return _direct_openai_response(
@@ -865,7 +937,31 @@ def call_llm_tools(
             retry_deadline,
             max_attempts,
             tool_choice=tool_choice,
+            on_progress=on_progress,
         )
+    if on_progress is not None:
+        text, tool_calls, stats = stream_llm_tools(
+            messages,
+            tools,
+            model,
+            fallback_models,
+            max_tokens=max_tokens,
+            tool_choice=tool_choice,
+            deadline=retry_deadline,
+            on_reasoning=on_progress,
+        )
+        stats["assistant_message"] = {
+            "role": "assistant",
+            "content": text,
+            "tool_calls": tool_calls,
+            # The provider needs these back unchanged with the reply's tool results.
+            **(
+                {"reasoning_details": stats["reasoning_details"]}
+                if stats["reasoning_details"]
+                else {}
+            ),
+        }
+        return text, tool_calls, stats
     completion_kwargs, selected = _tool_completion_kwargs(
         messages, tools, model, max_tokens, fallback_models
     )
@@ -904,6 +1000,13 @@ _REASONING_TEXT = ("text", "summary", "data")
 STREAM_MAX_TOKENS = 8000
 
 
+def _shown_reasoning(details) -> str:
+    """The reasoning a provider streams in the clear: its summaries, else its text. Encrypted
+    records hold neither."""
+    parts = [detail.get("summary") or detail.get("text") or "" for detail in details]
+    return "\n\n".join(part for part in parts if isinstance(part, str) and part)
+
+
 @lru_cache(maxsize=1)
 def _stream_client() -> OpenAI:
     """A synchronous client, shared by the worker's threads: a stream's ``on_progress``
@@ -927,18 +1030,24 @@ def stream_llm_tools(
     model: str | None = None,
     fallback_models: list[str] | None = None,
     on_progress: Callable[[str, list[dict]], None] | None = None,
+    *,
+    max_tokens: int = STREAM_MAX_TOKENS,
+    tool_choice: Literal["auto", "required"] | None = None,
+    deadline: float = RETRY_DEADLINE_BACKGROUND,
+    on_reasoning: Callable[[str, str], None] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict]:
     """:func:`call_llm_tools`, streamed. ``on_progress`` receives the text so far and the
-    tool calls as far as they are written; an exception it raises ends the stream and
-    propagates.
+    tool calls as far as they are written; ``on_reasoning`` the text and the reasoning the
+    provider shows so far. An exception either raises ends the stream and propagates.
 
     Never retried: a stream that started may already be billed.
     """
     completion_kwargs, selected = _tool_completion_kwargs(
-        messages, tools, model, STREAM_MAX_TOKENS, fallback_models
+        messages, tools, model, max_tokens, fallback_models
     )
     completion_kwargs |= {"stream": True, "stream_options": {"include_usage": True}}
-    deadline = RETRY_DEADLINE_BACKGROUND
+    if tools and tool_choice:
+        completion_kwargs["tool_choice"] = tool_choice
     text, calls, usage, served, finish = "", {}, None, None, None
     reasoning: dict[tuple, dict] = {}
     started = time.monotonic()
@@ -980,6 +1089,8 @@ def stream_llm_tools(
                                 call["function"]["arguments"] += piece.function.arguments or ""
                         if on_progress is not None:
                             on_progress(text, [calls[index] for index in sorted(calls)])
+                        if on_reasoning is not None:
+                            on_reasoning(text, _shown_reasoning(reasoning.values()))
                 if expired.is_set():
                     raise CompletionDeadlineExceededError(
                         f"Completion deadline exceeded after {deadline:g}s"
@@ -999,6 +1110,9 @@ def stream_llm_tools(
     stats["finish_reason"] = finish
     # The provider needs these back unchanged with the reply's tool results.
     stats["reasoning_details"] = list(reasoning.values())
+    shown = _shown_reasoning(reasoning.values())
+    if shown:
+        stats["thinking"] = shown
     if stats["finish_reason"] in INCOMPLETE_FINISH_REASONS:
         raise IncompleteCompletionError(text, stats)
     return text, tool_calls, stats

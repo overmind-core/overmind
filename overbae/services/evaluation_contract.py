@@ -5,6 +5,8 @@ from pydantic import Field, field_validator
 
 from agent_runtime.contracts import Contract
 
+MAX_EVALUATION_PARTICIPANTS = 8
+
 
 class Participant(Contract):
     key: str = Field(
@@ -13,7 +15,15 @@ class Participant(Contract):
     name: str = Field(min_length=1, max_length=255)
     kind: Literal["foundation", "trained", "external"]
     model: str | None = None
-    job: UUID | None = None
+    job: UUID | None = Field(
+        default=None,
+        description=(
+            "Saved training job in this project. With kind=trained, evaluates its retained "
+            "trained checkpoint; with kind=foundation, evaluates that job's unchanged base "
+            "model. Model identity comes from the job, not a similar catalogue model. "
+            "The job base is not necessarily a parent-initialized trial's initial checkpoint."
+        ),
+    )
     served_model: str | None = None
 
     @field_validator("key")

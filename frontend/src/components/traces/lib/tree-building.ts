@@ -90,3 +90,15 @@ export function collectAllNodeIds(nodes: SpanTreeNode[]): string[] {
   nodes.forEach(walk);
   return ids;
 }
+
+export function traceWindow(spans: SpanRow[]) {
+  let start = Infinity;
+  let end = 0;
+  for (const span of spans) {
+    if (!Number.isFinite(span.startTimeUnixNano) || span.startTimeUnixNano <= 0) continue;
+    start = Math.min(start, span.startTimeUnixNano);
+    const duration = Number.isFinite(span.durationNano) ? Math.max(0, span.durationNano) : 0;
+    end = Math.max(end, span.startTimeUnixNano + duration);
+  }
+  return { elapsed: end > start ? end - start : 0, start };
+}

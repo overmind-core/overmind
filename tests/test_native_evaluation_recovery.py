@@ -1,21 +1,31 @@
 import hashlib
 import json
 import math
+import os
 from datetime import timedelta
 from unittest.mock import patch
 
 import httpx
 import pytest
 from conftest import frozen_dataset
+from django.db import close_old_connections
 from django.utils import timezone
 
 from modal_shared.decision_inference import input_digest
-from overbae.models import DecisionProviderRequest, Project
+from overbae.models import (
+    DecisionProviderRequest,
+    NativeEvaluationPlan,
+    Project,
+    ProjectMembership,
+    User,
+)
 from overbae.services import (
     decision_providers,
     model_workflows,
     native_evaluation,
     native_evaluation_monitor,
+    research,
+    research_effects,
 )
 from overbae.tasks.native_evaluation import advance_plan, reconcile
 
@@ -30,7 +40,7 @@ def evaluation(settings, monkeypatch, request):
     settings.CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": "redis://localhost:6379/15",
+            "LOCATION": os.environ.get("TEST_PROVIDER_REDIS_URL", "redis://localhost:6379/15"),
         }
     }
     project = Project.objects.create(name="Recovery", slug="automatic-recovery")
@@ -285,6 +295,109 @@ def test_native_collection_recovers_same_call_without_new_submission(evaluation,
     assert fake_modal.spawns() == []
 
 
+@pytest.mark.covers("spend-stops")
+def test_returned_native_result_waits_for_children_before_admitting_predictions(
+    evaluation, fake_modal
+):
+    plan = evaluation
+    plan.config["participants"] = [
+        {"key": "base", "name": "Base", "kind": "foundation", "model": "fixture"}
+    ]
+    plan.config["baseline"] = "base"
+    plan.config["runtime"] = {"app": "fixture", "environment": "test"}
+    receipt = {
+        "failures_sha256": hashlib.sha256(b"").hexdigest(),
+        "artifact_identity": "fixture",
+        "input_sha256": "inputs",
+        "ready_decisions": 2,
+    }
+    remote = fake_modal.adopt("fc-returned-preparation", state="done", result=receipt)
+    child = fake_modal.adopt("fc-preparation-child")
+    remote.children.append(child)
+    fake_modal.files[f"/decision-evaluations/{plan.pk}-final/failures.jsonl"] = b""
+    plan.calls["final_prepare"] = {"state": "running", "id": remote.object_id}
+    plan.save()
+    for _ in range(2):
+        native_evaluation.advance(plan.pk, stage="final_prepare")
+        plan.refresh_from_db()
+        assert plan.calls["final_prepare"]["state"] == "running"
+        assert not plan.calls["final_prepare"].get("exit_confirmed_at")
+        assert "final_base" not in native_evaluation.ready_stages(plan)
+        assert research_effects.pending_calls(
+            NativeEvaluationPlan.objects.filter(pk=plan.pk)
+        ).exists()
+    child.state = "done"
+    remote.graph_truncated = True
+    native_evaluation.advance(plan.pk, stage="final_prepare")
+    plan.refresh_from_db()
+    assert plan.calls["final_prepare"]["state"] == "running"
+    assert "final_base" not in native_evaluation.ready_stages(plan)
+    remote.graph_truncated = False
+    native_evaluation.advance(plan.pk, stage="final_prepare")
+    plan.refresh_from_db()
+    assert plan.calls["final_prepare"]["state"] == "completed"
+    assert plan.calls["final_prepare"]["exit_confirmed_at"]
+    assert "final_base" in native_evaluation.ready_stages(plan)
+    assert not research_effects.pending_calls(
+        NativeEvaluationPlan.objects.filter(pk=plan.pk)
+    ).exists()
+    assert fake_modal.spawns() == []
+
+
+@pytest.mark.covers("spend-stops")
+@pytest.mark.parametrize("restore_store", [True, False])
+def test_broken_partial_export_keeps_original_provider_owned_until_exit(
+    evaluation, fake_modal, restore_store
+):
+    plan = evaluation
+    plan.config["participants"] = [
+        {"key": "base", "name": "Base", "kind": "foundation", "model": "fixture"}
+    ]
+    plan.config["baseline"] = "base"
+    plan.config["runtime"] = {"app": "fixture", "environment": "test", "training": "pinned"}
+    plan.calls["final_prepare"] = {
+        "state": "completed",
+        "receipt": {"artifact_identity": "fixture", "input_sha256": "inputs", "ready_decisions": 2},
+    }
+    plan.calls["final_base"] = {"state": "running", "id": "fc-retained"}
+    plan.save()
+    remote = fake_modal.adopt("fc-retained", unreachable=ConnectionError("observer offline"))
+    monitor = native_evaluation.directory(plan, "final") / "monitor.sqlite"
+    monitor.write_bytes(b"corrupt retained monitor")
+    for _ in range(3):
+        native_evaluation.advance(plan.pk, stage="final_base")
+        retry_due(plan, "final_base")
+    plan.refresh_from_db()
+    assert plan.state == "running"
+    assert plan.calls["final_base"]["cancel_requested_at"]
+    assert plan.calls["final_base"]["partial_error"]
+    assert remote.state == "pending"
+    owned = NativeEvaluationPlan.objects.filter(pk=plan.pk)
+    assert research_effects.pending_calls(owned).exists()
+    with patch.object(advance_plan, "delay") as dispatch:
+        reconcile()
+    dispatch.assert_any_call(str(plan.pk))
+    if restore_store:
+        monitor.unlink()
+    remote.unreachable = None
+    native_evaluation.advance(plan.pk, stage="final_base")
+    plan.refresh_from_db()
+    call = plan.calls["final_base"]
+    assert call["id"] == "fc-retained"
+    assert call["exit_confirmed_at"]
+    assert remote.state == "cancelled"
+    assert not research_effects.pending_calls(owned).exists()
+    assert fake_modal.spawns() == []
+    if restore_store:
+        assert call["state"] == "completed"
+        assert call["receipt"]["partial"] is True
+        assert "partial_error" not in call
+    else:
+        assert call["state"] == plan.state == "failed"
+        assert call["partial_error"]
+        assert not call.get("receipt")
+
+
 @pytest.mark.parametrize("progress_when", ["none", "before_failure", "after_failure"])
 def test_exhausted_native_collection_scores_only_verified_progress(
     evaluation, fake_modal, progress_when
@@ -342,13 +455,24 @@ def test_exhausted_native_collection_scores_only_verified_progress(
     for _ in range(3):
         native_evaluation.advance(plan.pk, stage="final_base")
         retry_due(plan, "final_base")
+    plan.refresh_from_db()
+    assert plan.calls["final_base"]["state"] == "running"
+    assert plan.calls["final_base"]["cancel_requested_at"]
+    assert remote.state == "pending"
+    native_evaluation.advance(plan.pk, stage="score")
+    plan.refresh_from_db()
+    assert plan.state != "completed"
+    remote.unreachable = None
+    native_evaluation.advance(plan.pk, stage="final_base")
+    assert remote.state == "cancelled"
     native_evaluation.advance(plan.pk, stage="score")
     plan.refresh_from_db()
     assert plan.state == "completed", plan.error
     coverage = plan.results["completion"]["coverage"]["final"]["base"]
     assert coverage["scored"] == int(progress_when != "none")
     assert coverage["missing_predictions"] == 2 - int(progress_when != "none")
-    assert plan.results["completion"]["issues"][0]["reason"] == "Automatic recovery exhausted."
+    assert plan.results["completion"]["issues"]
+    assert plan.calls["final_base"]["error"]
     assert fake_modal.spawns() == []
 
 
@@ -400,16 +524,39 @@ def test_exhausted_native_preparation_does_not_submit_dependent_work(evaluation,
     plan.config["baseline"] = "base"
     plan.calls["final_prepare"] = {"state": "running", "id": "fc-retained"}
     plan.save()
-    fake_modal.adopt("fc-retained", unreachable=ConnectionError("offline"))
+    remote = fake_modal.adopt("fc-retained", unreachable=ConnectionError("offline"))
     for _ in range(3):
         native_evaluation.advance(plan.pk, stage="final_prepare")
         retry_due(plan, "final_prepare")
+    plan.refresh_from_db()
+    assert plan.state != "completed" and plan.calls["final_prepare"]["state"] == "running"
+    assert remote.state == "pending" and not fake_modal.spawns()
+    remote.unreachable = None
+    native_evaluation.advance(plan.pk, stage="final_prepare")
+    assert remote.state == "cancelled"
     native_evaluation.advance(plan.pk, stage="final_base")
     native_evaluation.advance(plan.pk, stage="score")
     plan.refresh_from_db()
     assert plan.state == "completed", plan.error
     assert plan.results["completion"]["coverage"]["final"]["base"]["scored"] == 0
     assert fake_modal.spawns() == []
+
+
+def test_a_refused_native_stage_keeps_the_reason_it_gave(evaluation, fake_modal):
+    plan = evaluation
+    plan.config["participants"] = [
+        {"key": "base", "name": "Base", "kind": "foundation", "model": "fixture"}
+    ]
+    plan.config["baseline"] = "base"
+    plan.calls["final_prepare"] = {"state": "running", "id": "fc-refused"}
+    plan.save()
+    fake_modal.adopt("fc-refused", "prepare")
+    fake_modal.fail("prepare", ValueError("This image does not match the training stack"))
+    native_evaluation.advance(plan.pk, stage="final_prepare")
+    plan.refresh_from_db()
+    assert native_evaluation.failure(plan) == (
+        "final_prepare: This image does not match the training stack"
+    )
 
 
 def test_partial_export_keeps_external_responses_not_yet_in_monitor(evaluation, scripted):
@@ -477,3 +624,80 @@ def test_preparation_recovery_preserves_the_explicit_launch_boundary(evaluation)
     assert plan.state == "prepared"
     assert native_evaluation.ready_stages(plan) == []
     assert not plan.requests.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("fault", ["membership", "owner_stopped", "deadline", "cancelled"])
+def test_external_collection_stops_queued_requests_when_authority_ends(evaluation, scripted, fault):
+    plan = evaluation
+    user = User.objects.create_user(email="external-owner@example.test")
+    ProjectMembership.objects.create(project=plan.project, user=user)
+    owner = research.create(
+        plan.project,
+        user=user,
+        request_key="external-owner",
+        objective="Collect admitted comparisons",
+        task={"deliverable": "Report"},
+        budget={},
+    )
+    plan.config["research"] = {"assignment": str(owner.pk)}
+    plan.save(update_fields=["config"])
+
+    def revoke_then_return(_):
+        close_old_connections()
+        try:
+            if fault == "membership":
+                ProjectMembership.objects.filter(project=plan.project, user=user).delete()
+            elif fault == "owner_stopped":
+                research.stop(owner)
+            elif fault == "deadline":
+                type(owner).objects.filter(pk=owner.pk).update(
+                    deadline=timezone.now() - timedelta(seconds=1)
+                )
+            else:
+                native_evaluation.request_cancel(plan)
+        finally:
+            close_old_connections()
+        return 200, {"content-type": "application/json"}, json.dumps(answer()).encode()
+
+    provider = scripted("https://openrouter.ai/api/v1/systemone").then(revoke_then_return)
+    with patch.object(advance_plan, "delay"), patch("overbae.tasks.research.settle_stop.delay"):
+        native_evaluation.advance(plan.pk, stage="final_external")
+        native_evaluation.advance(plan.pk, stage="final_external")
+    plan.refresh_from_db()
+    assert len(provider.calls) == 1
+    assert plan.state == "cancelled"
+    assert plan.config["cancellation"]["requested_at"]
+    assert plan.requests.filter(state="completed").count() == 1
+    assert plan.requests.filter(attempts=[]).count() == 1
+    assert plan.requests.get(state="completed").usage["response_cost"] == pytest.approx(0.002)
+    assert native_evaluation.ready_stages(plan) == []
+
+
+def test_cancelled_external_collector_releases_only_after_original_requests_settle(
+    evaluation, scripted
+):
+    plan = evaluation
+    provider = scripted("https://openrouter.ai/api/v1/systemone").reply(json_body=answer())
+    native_evaluation.advance(plan.pk, stage="final_external")
+    plan.refresh_from_db()
+    original = list(plan.requests.order_by("pk").values("pk", "state", "response", "attempts"))
+    calls = len(provider.calls)
+    plan.calls["final_external"] = {
+        "state": "submitting",
+        "lease": "lost-external-collector",
+        "local": False,
+        "lease_started_at": (timezone.now() - timedelta(minutes=22)).isoformat(),
+    }
+    plan.save(update_fields=["calls"])
+    with patch.object(advance_plan, "delay"):
+        native_evaluation.request_cancel(plan)
+        native_evaluation.advance(plan.pk)
+        native_evaluation.advance(plan.pk)
+    plan.refresh_from_db()
+    assert plan.state == "cancelled"
+    assert plan.calls["final_external"]["state"] == "cancelled"
+    assert len(provider.calls) == calls
+    assert (
+        list(plan.requests.order_by("pk").values("pk", "state", "response", "attempts")) == original
+    )

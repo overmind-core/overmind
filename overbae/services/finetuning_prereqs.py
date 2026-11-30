@@ -173,7 +173,7 @@ def finetune_prerequisite_report(
             "eval dataset — create an eval dataset whose version fits the eval contract "
             "(wizard needs it for in-training judge evals)"
         )
-    if evaluate and (eval_set is None or not eval_set.rows.filter(enabled=True).exists()):
+    if evaluate and (eval_set is None or not eval_set.matrix_snapshot()):
         missing.append(
             "eval set — select an eval set with enabled eval matrix rows in this project"
         )

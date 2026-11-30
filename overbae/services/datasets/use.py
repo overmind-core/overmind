@@ -81,6 +81,18 @@ def use(dataset: Dataset, intent: str, *, cell: Cell | None = None, verify: bool
     return cell
 
 
+def check_held_out(train: Cell, final: Cell) -> None:
+    """A model's final evaluation says nothing once it has trained on the rows it is
+    evaluated on. Rows match on their content and on every row they were derived from."""
+    overlap = rows.contamination(train, final)["overlap_count"]
+    if overlap:
+        raise DatasetError(
+            f"{overlap} of {train.rows} rows of {train.dataset.name} are also in "
+            f"{final.dataset.name}, the data held out for final evaluation.",
+            code="held_out",
+        )
+
+
 def freeze(*cells: Cell | None) -> None:
     for cell in cells:
         if cell is not None and cell.used_at is None:

@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from modal_shared.decisions import decision_line
 from overbae.models import Cell, Dataset
-from overbae.services.datasets import alignment, contract, lineage, store
+from overbae.services.datasets import alignment, column_profile, contract, lineage, store
 from overbae.services.datasets.analytics import Analytics
 from overbae.services.datasets.examples import missing, native_decision
 
@@ -99,6 +99,7 @@ def describe_frame(
     stats = statistics.result()
     if analytics.decisions:
         stats["analytics"] = {**analytics.report(), "fingerprint": fingerprint}
+    stats["profile"] = column_profile.measure(path, manifest)
     return dict(
         state=Cell.State.OK,
         error="",
@@ -156,7 +157,11 @@ def frame(
     **fields,
 ) -> Cell:
     Cell.objects.filter(pk=cell.pk).update(
-        **{**describe_frame(dataset, path, inherited=inherited), **fields}
+        **{
+            **describe_frame(dataset, path, inherited=inherited),
+            "published_at": timezone.now(),
+            **fields,
+        }
     )
     cell.refresh_from_db()
     return cell

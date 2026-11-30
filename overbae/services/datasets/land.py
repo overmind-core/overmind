@@ -202,11 +202,14 @@ def publish(dataset, prepared, *, user=None):
             dataset=locked,
             position=0,
             title="Source",
+            published_at=timezone.now(),
             created_by=user if getattr(user, "pk", None) else None,
             **prepared.cell_fields,
         )
     else:
-        Cell.objects.filter(pk=source.pk).update(**prepared.cell_fields)
+        Cell.objects.filter(pk=source.pk).update(
+            **prepared.cell_fields, published_at=timezone.now()
+        )
     Dataset.objects.filter(pk=locked.pk).update(
         **prepared.dataset_fields, updated_at=timezone.now()
     )

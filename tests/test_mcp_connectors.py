@@ -308,9 +308,42 @@ def test_connector_resource_is_project_scoped_and_secret_free():
     assert resource["sync_runs"][0]["has_error"] is True
     assert "provider-secret-value" not in encoded
     assert "provider-key" not in encoded
+    assert (
+        resource["execution_source"]
+        == _call("inspect_connectors", {"connector": str(connector.id)}, context).structuredContent[
+            "connector"
+        ]["execution_source"]
+    )
     assert "overmind://connectors/{connector}{?project_id}" in {
         template.uriTemplate for template in resource_templates()
     }
+
+
+def test_connector_inspection_retains_a_secret_free_source_pin_until_configuration_changes():
+    context = mcp_context()
+    connector = _connector(context)
+
+    def source():
+        result = _call("inspect_connectors", {"connector": str(connector.id)}, context)
+        assert result.isError is False
+        return result.structuredContent["connector"]["execution_source"]
+
+    original = source()
+    assert original["kind"] == "connector"
+    assert original["id"] == str(connector.pk)
+    assert len(original["fingerprint"]) == 64
+    assert original["descendants"] is True
+    assert source() == original
+    ConnectorSyncConfig.objects.create(
+        credential=connector,
+        version=2,
+        source_project_id="different-project",
+        lookback_days=7,
+        effective_from=timezone.now(),
+    )
+    assert source()["fingerprint"] != original["fingerprint"]
+    connector = _connector(context, configured=False)
+    assert source() is None
 
 
 def test_list_shows_keyed_drafts_and_hides_keyless_wizard_rows():

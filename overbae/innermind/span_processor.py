@@ -92,7 +92,11 @@ class SpanProcessor:
         done: dict[str, dict] = dict(attrs.get("partial") or {})
         # Rows with the same expectation are judged once per span.
         distinct = (
-            {(row.type, row.source): row for row in rows if row.name not in done}.values()
+            {
+                (row.type, row.source, str(row.judge_options)): row
+                for row in rows
+                if row.name not in done
+            }.values()
             if judge
             else []
         )
@@ -116,10 +120,12 @@ class SpanProcessor:
             elif isinstance(outcome, BaseException):
                 raise outcome
             else:
-                by_source[(row.type, row.source)] = outcome
+                by_source[(row.type, row.source, str(row.judge_options))] = outcome
         for row in rows:
-            if row.name not in done and (row.type, row.source) in by_source:
-                done[row.name] = by_source[(row.type, row.source)].as_dict(row.type)
+            if row.name not in done and (row.type, row.source, str(row.judge_options)) in by_source:
+                done[row.name] = by_source[(row.type, row.source, str(row.judge_options))].as_dict(
+                    row.type
+                )
 
         if failed and not last_attempt:
             span.eval_attributes = {

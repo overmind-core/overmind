@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 
 import { CreateProjectDialog } from "@/components/create-project";
@@ -18,9 +18,11 @@ import { useOnboardingStatus } from "@/hooks/use-query";
 import { parseDrfOrdering } from "@/lib/drf-ordering";
 import type { ProjectsSearch } from "@/lib/schemas";
 import { projectsSearchSchema } from "@/lib/schemas";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/projects/")({
   component: ProjectsPage,
+  search: { middlewares: [retainWorkspaceTab("/projects")] },
   validateSearch: projectsSearchSchema,
 });
 
@@ -80,32 +82,6 @@ const columns: ColumnDef<ProjectRow, unknown>[] = [
     id: "createdAt",
     meta: { label: "Created", orderingField: "createdAt" },
     size: 160,
-  },
-  {
-    cell: ({ row }) => (
-      <Button
-        aria-label={`Add member to ${row.original.name ?? "project"}`}
-        asChild
-        onClick={(e) => e.stopPropagation()}
-        size="xs"
-        variant="secondary"
-      >
-        <Link
-          onClick={() => selectProject(row.original.projectId)}
-          params={{ projectId: row.original.projectId }}
-          search={{ projectId: row.original.projectId, section: "members" }}
-          to="/projects/$projectId"
-        >
-          <Icon.addUser />
-          Add member
-        </Link>
-      </Button>
-    ),
-    enableResizing: false,
-    header: "Actions",
-    id: "actions",
-    meta: { label: "Actions" },
-    size: 140,
   },
 ];
 
@@ -207,6 +183,20 @@ function ProjectsPage() {
         ordering={ordering}
         page={1}
         pageSize={8}
+        rowActions={(project) => [
+          {
+            icon: <Icon.addUser aria-hidden />,
+            label: "Add member",
+            onSelect: () => {
+              selectProject(project.projectId);
+              void navigate({
+                params: { projectId: project.projectId },
+                search: { projectId: project.projectId, section: "members" },
+                to: "/projects/$projectId",
+              });
+            },
+          },
+        ]}
         storageKey="projects:table-cols"
       />
     </PageShell>

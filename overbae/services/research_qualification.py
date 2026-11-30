@@ -6,18 +6,28 @@ from decimal import Decimal
 import modal
 import numpy as np
 from django.db import transaction
+from django.db.models import Q
+from django.db.models.fields.json import KT
 from django.utils import timezone
 from sklearn.metrics import average_precision_score, brier_score_loss, log_loss, roc_auc_score
 
 from overbae.core.errors import InputValidationError
 from overbae.models import Cell, ResearchAction, ResearchAssignment
-from overbae.services import context_graph, provider_pricing, research, research_workspace
+from overbae.services import (
+    context_graph,
+    execution_mandates,
+    provider_pricing,
+    research,
+    research_science,
+    research_workspace,
+)
 from overbae.services.datasets import rows
 from overbae.services.research_contract import Artifact
 
 
 @transaction.atomic
 def request(assignment, *, artifact, cell, request_key, positive="1", negative="0"):
+    research_science.experiment_for(assignment, lock=True)
     assignment = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
     if assignment.state not in {"completed", "unmet"} or not research.authorized(assignment):
         raise InputValidationError("Lock the research outcome before independent qualification")
@@ -54,6 +64,15 @@ def request(assignment, *, artifact, cell, request_key, positive="1", negative="
         if prior.fingerprint != identity:
             raise InputValidationError("The qualification key has different inputs")
         return prior
+    if not permitted(assignment, seconds=240):
+        raise InputValidationError("Qualification is outside the current execution authority")
+    research_science.freeze(
+        assignment,
+        candidates=[{"artifact": str(selected.pk), "fingerprint": selected.sha256}],
+        sealed=[{"cell": str(source.pk), "fingerprint": source.fingerprint}],
+        protocol={"positive": positive, "negative": negative},
+    )
+    assignment.refresh_from_db(fields=["result"])
     locked = assignment.result.get("qualification_artifact")
     if locked and locked != str(selected.pk):
         raise InputValidationError("Final qualification has already locked another model artifact")
@@ -88,32 +107,188 @@ def request(assignment, *, artifact, cell, request_key, positive="1", negative="
     )
 
 
-def execute(action_id):
-    with transaction.atomic():
-        action = (
-            ResearchAction.objects.select_for_update()
-            .select_related("agent__assignment")
-            .get(pk=action_id, tool="qualification")
+def pending_actions(assignments=None):
+    actions = ResearchAction.objects.filter(tool="qualification")
+    if assignments is not None:
+        actions = actions.filter(agent__assignment_id__in=assignments)
+    return actions.alias(
+        cleanup_exit=KT("result__sandbox_cleanup_exit_code"),
+        creation_started=KT("result__creation_started"),
+    ).filter(
+        Q(state__in=["pending", "running"])
+        | (
+            Q(started_at__isnull=False, cleanup_exit__isnull=True)
+            & (Q(creation_started__isnull=True) | ~Q(creation_started="false"))
         )
-        if action.state in research.FINISHED_ACTIONS:
+    )
+
+
+def permitted(assignment, *, seconds=0):
+    visited = set()
+    while assignment is not None:
+        assignment.refresh_from_db()
+        if (
+            assignment.pk in visited
+            or assignment.state not in {"completed", "unmet"}
+            and (not visited or not research.continues_admitted_work(assignment))
+            or not research.authorized(assignment)
+            or research.allowance(assignment)["remaining_seconds"] <= seconds
+        ):
+            return False
+        mandate = execution_mandates.normalize(assignment.execution_mandate)
+        if mandate["authority"] != "act" or "qualify" not in mandate["families"]:
+            return False
+        visited.add(assignment.pk)
+        try:
+            assignment = execution_mandates.parent_assignment(assignment)
+        except InputValidationError:
+            return False
+    return True
+
+
+@transaction.atomic
+def record_provider(action, **result):
+    ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
+    current = (
+        ResearchAction.objects.select_for_update(of=("self",))
+        .select_related("agent__assignment")
+        .get(pk=action.pk)
+    )
+    current.result = {**current.result, **result}
+    current.save(update_fields=["result"])
+    return current
+
+
+@transaction.atomic
+def progress(action, *, submitting=False):
+    assignment = ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
+    current = (
+        ResearchAction.objects.select_for_update(of=("self",))
+        .select_related("agent__assignment")
+        .get(pk=action.pk)
+    )
+    if (
+        current.state != "running"
+        or current.result.get("stop_requested_at")
+        or not permitted(assignment, seconds=180 if submitting else 0)
+    ):
+        raise InputValidationError("Qualification no longer has execution authority")
+    if submitting:
+        current.result = {**current.result, "creation_started": True}
+        current.save(update_fields=["result"])
+    return current
+
+
+def cleanup(action):
+    action.refresh_from_db()
+    if action.result.get("sandbox_cleanup_exit_code") is not None:
+        return True
+    if action.result.get("creation_started") is False:
+        return True
+    try:
+        if action.result.get("sandbox"):
+            sandbox = modal.Sandbox.from_id(action.result["sandbox"])
+        elif action.result.get("sandbox_name") and "environment" in action.result:
+            sandbox = modal.Sandbox.from_name(
+                research_workspace.APP,
+                action.result["sandbox_name"],
+                environment_name=action.result["environment"],
+            )
+        else:
+            record_provider(
+                action, cleanup_error="The original sandbox environment is not retained"
+            )
+            return False
+        action = record_provider(action, sandbox=sandbox.object_id)
+        code = sandbox.poll()
+        if code is None:
+            sandbox.terminate(wait=False)
+            code = sandbox.poll()
+        if code is None:
+            return False
+        action = record_provider(action, sandbox_cleanup_exit_code=code)
+        with transaction.atomic():
+            ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
+            current = (
+                ResearchAction.objects.select_for_update(of=("self",))
+                .select_related("agent__assignment")
+                .get(pk=action.pk)
+            )
+            if current.result.get("stop_requested_at") and current.state != "completed":
+                research.complete(current, current.result, state="denied")
+        return True
+    except Exception as exc:
+        record_provider(action, cleanup_error=type(exc).__name__)
+        return False
+
+
+def cancel_action(action, *, reason="Qualification owner stopped"):
+    with transaction.atomic():
+        ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
+        current = (
+            ResearchAction.objects.select_for_update(of=("self",))
+            .select_related("agent__assignment")
+            .get(pk=action.pk)
+        )
+        current.result = {
+            **current.result,
+            "stop_requested_at": current.result.get("stop_requested_at")
+            or timezone.now().isoformat(),
+        }
+        if current.state != "completed":
+            current.result["error"] = reason
+        if current.state == "pending" or current.result.get("creation_started") is False:
+            current.result["creation_started"] = False
+            research.complete(current, current.result, state="denied", cost=0)
+            return
+        research.complete(
+            current,
+            current.result,
+            state="unknown" if current.state != "completed" else "completed",
+        )
+    cleanup(current)
+
+
+def cancel(assignment):
+    for action in pending_actions([assignment.pk]).select_related("agent__assignment"):
+        cancel_action(action)
+
+
+def execute(action_id):
+    owner = ResearchAction.objects.select_related("agent").get(pk=action_id, tool="qualification")
+    with transaction.atomic():
+        assignment = ResearchAssignment.objects.select_for_update().get(
+            pk=owner.agent.assignment_id
+        )
+        action = (
+            ResearchAction.objects.select_for_update(of=("self",))
+            .select_related("agent__assignment")
+            .get(pk=action_id)
+        )
+        if action.state != "pending":
             return action
-        if action.state == "running":
-            raise InputValidationError(
-                "Reconcile the retained qualification attempt; do not resubmit it"
+        if not permitted(assignment, seconds=180):
+            return research.complete(
+                action,
+                {
+                    "creation_started": False,
+                    "error": "Qualification authority or time allowance expired",
+                },
+                state="denied",
+                cost=0,
             )
         action.state = "running"
         action.started_at = timezone.now()
-        action.save(update_fields=["state", "started_at"])
-    assignment = action.agent.assignment
-    selected = assignment.artifacts.get(pk=action.arguments["artifact"])
-    source = Cell.objects.select_related("dataset").get(pk=action.arguments["cell"])
+        action.result = {
+            "creation_started": False,
+            "sandbox_name": f"research-qualification-{action.pk}",
+            "environment": research_workspace.environment(),
+        }
+        action.save(update_fields=["state", "started_at", "result"])
     sandbox = None
     try:
-        if (
-            not research.authorized(assignment)
-            or research.allowance(assignment)["remaining_seconds"] < 180
-        ):
-            raise InputValidationError("Qualification authority or time allowance expired")
+        selected = assignment.artifacts.get(pk=action.arguments["artifact"])
+        source = Cell.objects.select_related("dataset").get(pk=action.arguments["cell"])
         rows.verify(source)
         if source.fingerprint != action.arguments["fingerprint"]:
             raise InputValidationError("Sealed input identity changed")
@@ -135,17 +310,20 @@ def execute(action_id):
             bundle = file.read(research_workspace.MAX_FILE + 1)
         if hashlib.sha256(bundle).hexdigest() != action.arguments["artifact_sha256"]:
             raise InputValidationError("Retained predictor identity changed")
+        progress(action)
         app = modal.App.lookup(
             research_workspace.APP,
             create_if_missing=True,
-            environment_name=research_workspace.environment(),
+            environment_name=action.result["environment"],
         )
+        image = research_workspace.image()
+        action = progress(action, submitting=True)
         sandbox = modal.Sandbox.create(
             "sleep",
             "180",
             app=app,
-            name=f"research-qualification-{action.pk}",
-            image=research_workspace.image(),
+            name=action.result["sandbox_name"],
+            image=image,
             cpu=(2, 2),
             memory=(4096, 4096),
             timeout=180,
@@ -153,14 +331,17 @@ def execute(action_id):
             secrets=[],
             include_oidc_identity_token=False,
         )
-        action.result = {
-            "sandbox": sandbox.object_id,
-            "model_sha256": selected.sha256,
-            "cell_fingerprint": source.fingerprint,
-        }
-        action.save(update_fields=["result"])
+        action = record_provider(
+            action,
+            sandbox=sandbox.object_id,
+            model_sha256=selected.sha256,
+            cell_fingerprint=source.fingerprint,
+        )
+        progress(action)
         sandbox.filesystem.write_bytes(bundle, "/evaluation/bundle.zip")
-        sandbox.filesystem.write_text(json.dumps(inputs), "/evaluation/inputs.json")
+        progress(action)
+        sandbox.filesystem.write_bytes(json.dumps(inputs).encode(), "/evaluation/inputs.json")
+        progress(action)
         process = sandbox.exec(
             "python", "-m", "agent_runtime.predict", "/evaluation", timeout=120, text=False
         )
@@ -216,60 +397,83 @@ def execute(action_id):
             "verification": "Independent input-only predictor execution; sealed labels scored outside its sandbox",
             "scope": "Held out from this research assignment; historical source exposure is separate",
         }
-        retained = research.retain(
-            action,
-            Artifact(
-                path="sealed-predictions.jsonl",
-                title="Independent sealed predictions",
-                kind="evaluation",
-                metadata={
-                    "cell": str(source.pk),
-                    "model": str(selected.pk),
-                    "access": "final_data",
-                },
-            ),
-            b"".join(
-                (
-                    json.dumps({"row": row, "target": target, "probability": float(probability)})
-                    + "\n"
-                ).encode()
-                for row, target, probability in zip(identities, targets, predictions, strict=True)
-            ),
-        )
-        result["predictions_artifact"] = str(retained.pk)
-        research.complete(action, result)
+        with transaction.atomic():
+            action = progress(action)
+            retained = research.retain(
+                action,
+                Artifact(
+                    path="sealed-predictions.jsonl",
+                    title="Independent sealed predictions",
+                    kind="evaluation",
+                    metadata={
+                        "cell": str(source.pk),
+                        "model": str(selected.pk),
+                        "access": "final_data",
+                    },
+                ),
+                b"".join(
+                    (
+                        json.dumps(
+                            {"row": row, "target": target, "probability": float(probability)}
+                        )
+                        + "\n"
+                    ).encode()
+                    for row, target, probability in zip(
+                        identities, targets, predictions, strict=True
+                    )
+                ),
+            )
+            result["predictions_artifact"] = str(retained.pk)
+            research.complete(action, result)
     except Exception as exc:
-        research.complete(action, {**action.result, "error": str(exc)[:3000]}, state="failed")
+        with transaction.atomic():
+            ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
+            current = (
+                ResearchAction.objects.select_for_update(of=("self",))
+                .select_related("agent__assignment")
+                .get(pk=action.pk)
+            )
+            if current.state != "denied":
+                research.complete(
+                    current,
+                    {
+                        **current.result,
+                        "error": "Qualification owner stopped"
+                        if current.result.get("stop_requested_at")
+                        else str(exc)[:3000],
+                    },
+                    state="unknown"
+                    if current.result.get("creation_started") and sandbox is None
+                    else "failed",
+                )
     finally:
-        if sandbox is not None:
-            sandbox.terminate(wait=True)
-            action.result = {**action.result, "sandbox_cleanup_exit_code": sandbox.poll()}
-            action.save(update_fields=["result"])
+        cleanup(action)
+    action.refresh_from_db()
     return action
 
 
 def reconcile(action):
-    if action.state != "running" or (timezone.now() - action.started_at).total_seconds() < 240:
+    action.refresh_from_db()
+    if not pending_actions().filter(pk=action.pk).exists():
         return
-    try:
-        sandbox = (
-            modal.Sandbox.from_id(action.result["sandbox"])
-            if action.result.get("sandbox")
-            else modal.Sandbox.from_name(
-                research_workspace.APP,
-                f"research-qualification-{action.pk}",
-                environment_name=research_workspace.environment(),
-            )
-        )
-        sandbox.terminate(wait=True)
-        outcome = {
-            **action.result,
-            "sandbox_cleanup_exit_code": sandbox.poll(),
-            "error": "Qualification worker did not retain a completed observation before its deadline",
-        }
-    except modal.exception.NotFoundError:
-        outcome = {
-            **action.result,
-            "error": "Qualification acknowledgement is unknown; reservation retained and submission not repeated",
-        }
-    research.complete(action, outcome, state="unknown")
+    allowed = permitted(action.agent.assignment)
+    fresh = action.started_at and (timezone.now() - action.started_at).total_seconds() < 240
+    if (
+        allowed
+        and not action.result.get("stop_requested_at")
+        and action.state in research.FINISHED_ACTIONS
+    ):
+        cleanup(action)
+        return
+    if (
+        allowed
+        and not action.result.get("stop_requested_at")
+        and (action.state == "pending" or action.state == "running" and fresh)
+    ):
+        return
+    cancel_action(
+        action,
+        reason="Qualification authority expired"
+        if not allowed
+        else "Qualification worker did not retain a completed observation before its deadline",
+    )

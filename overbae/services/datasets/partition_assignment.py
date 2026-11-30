@@ -184,6 +184,25 @@ def assign(records, total_rows, recipe, destination, *, progress=None):
             counts[role] += component["count"]
             group_counts[role] += 1
             strata[role].update(component["strata"])
+        for role in fractions:
+            # Rows held out in an earlier partition can fill a role past its share, and the
+            # greedy pass then gives every free cluster to the largest role. A role left
+            # empty takes the smallest free cluster of a role that keeps another.
+            movable = [
+                key
+                for key in ordered
+                if not components[key]["forced"] and group_counts[assignments[key]] > 1
+            ]
+            if counts[role] or not movable:
+                continue
+            key = min(movable, key=lambda key: components[key]["count"])
+            component, donor = components[key], assignments[key]
+            assignments[key] = role
+            for name, sign in ((donor, -1), (role, 1)):
+                counts[name] += sign * component["count"]
+                group_counts[name] += sign
+                for label, size in component["strata"].items():
+                    strata[name][label] += sign * size
         if any(not counts[role] for role in fractions):
             raise InputValidationError(
                 "Grouping and holdout rules leave an empty role; revise the fractions or rules"

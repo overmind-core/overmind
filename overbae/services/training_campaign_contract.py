@@ -58,7 +58,13 @@ class RecipeGeneration(BaseModel):
 class RecipeMonitoring(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     mode: Literal["adaptive", "steps", "epoch", "off"] | None = None
-    initial: bool | None = None
+    initial: bool | None = Field(
+        default=None,
+        description=(
+            "For chat training, enables the initial monitoring check. For native decision "
+            "training, derived from pre_training_baseline; set that field instead."
+        ),
+    )
     final: bool | None = None
     loss_sample: int | None = Field(default=None, ge=1, le=1000000)
     train_sample: int | None = Field(default=None, ge=0, le=1000000)
@@ -86,7 +92,11 @@ class TrainingRecipe(BaseModel):
     weight_decay: float | None = Field(default=None, ge=0, le=1)
     packing: bool | None = None
     pre_training_baseline: bool | None = Field(
-        default=None, description="Native decision training only; must be null for chat SFT."
+        default=None,
+        description=(
+            "Native decision training only; defaults to true and determines monitoring.initial. "
+            "Must be null for chat SFT."
+        ),
     )
     head_width: int | None = Field(default=None, ge=64, le=4096, multiple_of=16)
     head_learning_rate: float | None = Field(default=None, ge=1e-7, le=0.01)
@@ -99,6 +109,10 @@ class TrainingRecipe(BaseModel):
         for field in ("monitoring", "training_type"):
             if field in overrides and overrides[field] is not None:
                 values[field] = {**(defaults.get(field) or {}), **overrides[field]}
+        adapter = overrides.get("training_type") or {}
+        if "lora_r" in adapter and "lora_alpha" not in adapter:
+            # Alpha follows a stated rank: the default alpha belongs to the default rank.
+            values["training_type"]["lora_alpha"] = 2 * adapter["lora_r"]
         return cls.model_validate(values).model_dump(exclude_none=True, by_alias=True)
 
     @field_validator("batch_size")
@@ -136,6 +150,39 @@ class RecipeConstraints(BaseModel):
     hyperparameters: TrainingRecipe = Field(default_factory=TrainingRecipe)
 
 
+class CampaignSupervision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["trial", "search"] = "search"
+    authority: Literal["observe", "act"] = "act"
+    controls: list[
+        Literal[
+            "checkpoint",
+            "evaluate",
+            "finish",
+            "cancel",
+            "set_learning_rate",
+            "set_clip_norm",
+            "rollback",
+        ]
+    ] = Field(
+        default_factory=lambda: [
+            "checkpoint",
+            "evaluate",
+            "finish",
+            "cancel",
+            "set_learning_rate",
+            "set_clip_norm",
+            "rollback",
+        ]
+    )
+
+    @model_validator(mode="after")
+    def unique_controls(self):
+        if len(self.controls) != len(set(self.controls)):
+            raise ValueError("Supervision controls must be distinct")
+        return self
+
+
 class CampaignRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_key: str = Field(min_length=1, max_length=100)
@@ -159,7 +206,11 @@ class CampaignRequest(BaseModel):
         description="Exact key or JSON Pointer in retained development check metrics. Native decision and chat loss is /eval_loss. decision_cross_entropy is an objective and development_loss is a checkpoint selection policy; neither is a measured metric key.",
     )
     direction: Literal["minimize", "maximize"]
-    qualification: GenerationQualification | None = None
+    qualification: GenerationQualification | None = Field(
+        default=None,
+        description="Chat training only, and required there once final data is reserved: how "
+        "the final model is qualified. Decision training takes none.",
+    )
 
     @field_validator("metric")
     @classmethod

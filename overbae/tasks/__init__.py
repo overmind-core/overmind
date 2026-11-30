@@ -22,6 +22,7 @@ from . import (  # noqa: E402
     optimizer_reconciler,
     queue_metrics,
     research,
+    slack,
     training_agent,
     training_experiments,
     training_preparation,
@@ -29,6 +30,7 @@ from . import (  # noqa: E402
 from .dataset_context import refresh_dataset_context
 
 __all__ = [
+    "slack",
     "assistant",
     "baseten_billing_sync",
     "capability_rebind",

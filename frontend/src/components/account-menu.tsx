@@ -1,90 +1,153 @@
 import { useState } from "react";
 
 import { useClerk } from "@clerk/clerk-react";
+import { Link } from "@tanstack/react-router";
 
+import { HeaderCredits } from "@/components/header-credits";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icons";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
 import { config } from "@/config";
 import { useAuthContext } from "@/contexts/auth-context";
+import { useGuestGate } from "@/hooks/use-guest-gate";
+import { useOnboardingStatus } from "@/hooks/use-query";
+import { PUBLIC_PRICING_URL } from "@/lib/marketing";
 
-function ClerkManageAccountButton({ onDone }: { onDone: () => void }) {
+function ClerkManageAccountItem() {
   const clerk = useClerk();
   return (
-    <button
-      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-      onClick={() => {
-        onDone();
-        void clerk.openUserProfile();
-      }}
-      type="button"
-    >
-      <Icon.user className="size-4 shrink-0 text-muted-foreground" />
-      Manage account
-    </button>
+    <DropdownMenuItem onSelect={() => void clerk.openUserProfile()}>
+      <Icon.user /> Manage account
+    </DropdownMenuItem>
   );
 }
 
-export function AccountMenu() {
-  const { user, signOut } = useAuthContext();
+export function AccountMenu({ onFeedback }: { onFeedback: () => void }) {
+  const { user, signOut, isSignedIn } = useAuthContext();
+  const { state, isMobile, setOpenMobile } = useSidebar();
+  const { data: me } = useOnboardingStatus(isSignedIn);
+  const guard = useGuestGate();
   const [open, setOpen] = useState(false);
-
-  if (!user) return null;
-
-  const email = user.email;
-  const name = user.name || email || "Account";
+  const name = user?.name || user?.email || "Help & settings";
+  const label = user ? "Account and settings" : "Help and settings";
+  const closeMobile = () => {
+    if (isMobile) setOpenMobile(false);
+  };
 
   return (
-    <Popover onOpenChange={setOpen} open={open}>
-      <PopoverTrigger asChild>
-        <button
-          aria-label="Account"
-          className="flex h-10 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-sm text-sidebar-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:px-0"
-          type="button"
-        >
-          {user.picture ? (
-            // The collapsed rail can pinch the row below the avatar's width:
-            // aspect-square + object-cover clips instead of distorting.
+    <DropdownMenu onOpenChange={setOpen} open={open}>
+      <DropdownMenuTrigger asChild>
+        <SidebarMenuButton aria-label={label} className="text-muted-foreground" tooltip={label}>
+          {user?.picture ? (
             <img
               alt=""
-              className="aspect-square size-6 shrink-0 rounded-md object-cover"
-              height={24}
+              className="aspect-square size-5 shrink-0 rounded-sm object-cover"
+              height={20}
               referrerPolicy="no-referrer"
               src={user.picture}
-              width={24}
+              width={20}
             />
+          ) : user ? (
+            <Icon.user className="!size-[17px]" />
           ) : (
-            <Icon.user className="size-6 shrink-0" />
+            <Icon.settings className="!size-[17px]" />
           )}
-          <span className="min-w-0 flex-1 truncate leading-none group-data-[collapsible=icon]:hidden">
+          <span className="min-w-0 flex-1 truncate text-xs group-data-[collapsible=icon]:hidden">
             {name}
           </span>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-64 overflow-hidden p-0" side="top" sideOffset={6}>
-        <div className="border-b border-border/70 px-3 py-2">
-          <p className="truncate text-sm font-medium text-foreground">{name}</p>
-          {email && name !== email ? (
-            <p className="truncate text-xs text-muted-foreground">{email}</p>
-          ) : null}
-        </div>
-        <div className="p-1">
-          {config.clerkReady ? <ClerkManageAccountButton onDone={() => setOpen(false)} /> : null}
-          <button
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-            onClick={() => {
-              setOpen(false);
-              void signOut().then(() => {
-                // Hard replace: drops the signed-in query cache and keeps Back off protected pages.
-                window.location.replace("/login");
-              });
-            }}
-            type="button"
+          <Icon.menu className="!size-3.5 group-data-[collapsible=icon]:hidden" />
+        </SidebarMenuButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="w-64 max-w-[calc(100vw-1rem)] motion-reduce:animate-none"
+        side={state === "collapsed" && !isMobile ? "right" : "top"}
+        sideOffset={8}
+      >
+        <DropdownMenuLabel className="px-2 pt-2 pb-1 font-normal">
+          <p className="truncate text-sm font-medium">{name}</p>
+          {user?.email && user.email !== name && (
+            <p className="truncate text-xs text-muted-foreground">{user.email}</p>
+          )}
+          {isSignedIn && <HeaderCredits />}
+        </DropdownMenuLabel>
+        {isSignedIn && config.clerkReady && <ClerkManageAccountItem />}
+        <DropdownMenuItem asChild>
+          <Link
+            onClick={guard(closeMobile)}
+            search={(prev) => ({ projectId: prev.projectId })}
+            to="/settings"
           >
-            <Icon.logout className="size-4 shrink-0 text-muted-foreground" />
-            Sign out
-          </button>
+            <Icon.settings />
+            Settings & billing
+          </Link>
+        </DropdownMenuItem>
+        {me?.billingEnabled && (
+          <DropdownMenuItem asChild>
+            <a href={PUBLIC_PRICING_URL} rel="noreferrer" target="_blank">
+              <Icon.credits />
+              View plans
+              <span className="ml-auto text-xs text-muted-foreground">
+                {me.plan === "pro" ? "Pro" : "Free"}
+              </span>
+            </a>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem asChild>
+          <Link
+            onClick={guard(closeMobile)}
+            search={(prev) => ({ projectId: prev.projectId })}
+            to="/observability/integrations"
+          >
+            <Icon.integrations />
+            Integrations
+          </Link>
+        </DropdownMenuItem>
+        <div className="pt-2">
+          <DropdownMenuItem asChild>
+            <a href="https://docs.overmindlab.ai" rel="noreferrer" target="_blank">
+              <Icon.docs />
+              Documentation
+            </a>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <a href="https://discord.gg/TPF722ZKuj" rel="noreferrer" target="_blank">
+              <Icon.discord />
+              Community
+            </a>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              closeMobile();
+              onFeedback();
+            }}
+          >
+            <Icon.megaphone />
+            Send feedback
+          </DropdownMenuItem>
         </div>
-      </PopoverContent>
-    </Popover>
+        {isSignedIn && (
+          <div className="pt-2">
+            <DropdownMenuItem
+              onSelect={() => {
+                void signOut().then(() => {
+                  // Drop account-scoped caches and keep Back off protected pages.
+                  window.location.replace("/login");
+                });
+              }}
+            >
+              <Icon.logout />
+              Sign out
+            </DropdownMenuItem>
+          </div>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

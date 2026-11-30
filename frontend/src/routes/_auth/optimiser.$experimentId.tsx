@@ -46,6 +46,7 @@ import { notify } from "@/lib/notify";
 import { projectIdSearchSchema } from "@/lib/schemas";
 import { PROSE, TITLE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import type {
   ModeCd6Enum,
   OptimizerCandidate,
@@ -68,6 +69,7 @@ export const Route = createFileRoute("/_auth/optimiser/$experimentId")({
     if (!featureFlags.evaluations) throw redirect({ replace: true, to: "/" });
   },
   component: OptimiserRunPage,
+  search: { middlewares: [retainWorkspaceTab("/optimiser")] },
   validateSearch: projectIdSearchSchema,
 });
 

@@ -43,12 +43,15 @@ export function SourcePicker({
     queryKey: ["experiment-sources", projectId],
   });
   const rows = (sources.data ?? []).filter((s) =>
-    `${s.name} ${s.title}`.toLowerCase().includes(search.toLowerCase())
+    `${s.name} ${s.title} ${s.id} version ${s.version}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase())
   );
   return (
     <Dialog
       onOpenChange={(value) => {
         if (value) setChoice(selected);
+        setSearch("");
         setOpen(value);
       }}
       open={open}
@@ -76,7 +79,7 @@ export function SourcePicker({
           size="sm"
           value={search}
         />
-        <div className="max-h-96 overflow-auto">
+        <div className="max-h-96 overflow-auto scroll-fade-y">
           {sources.isLoading ? (
             <LoadingState label="Loading datasets" />
           ) : sources.error ? (

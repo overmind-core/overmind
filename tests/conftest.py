@@ -19,6 +19,8 @@ from fakes.llm import FakeLLM, Network
 from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
 
+from sandbox.packages import runtime_id
+
 
 def pytest_ignore_collect(collection_path, config):
     if collection_path.name != "journeys" or collection_path.parent != Path(__file__).parent:
@@ -398,16 +400,23 @@ def sandbox_server():
     command = [sys.executable, "-m", "sandbox", "--host", "127.0.0.1", "--port", str(port)]
     container = None
     proxy = None
+    load_label = (
+        ["--label", f"overmind.load_run={os.environ['OVERMIND_LOAD_RUN_ID']}"]
+        if os.environ.get("OVERMIND_LOAD_RUN_ID")
+        else []
+    )
     if sys.platform == "darwin" or os.environ.get("SANDBOX_CONTAINER_TESTS") == "1":
         container = "overmind-parser-test-" + secrets.token_hex(6)
-        subprocess.run(
-            ["docker", "network", "create", "--internal", container],
-            check=True,
+        network = subprocess.run(
+            ["docker", "network", "create", *load_label, "--internal", container],
             capture_output=True,
         )
+        if network.returncode:
+            raise RuntimeError(f"Test network creation failed: {network.stderr.decode().strip()}")
         command = [
             "docker",
             "run",
+            *load_label,
             "--rm",
             "--name",
             container,
@@ -470,6 +479,7 @@ socketserver.ThreadingTCPServer(('0.0.0.0',8080),Relay).serve_forever()
                 [
                     "docker",
                     "run",
+                    *load_label,
                     "--rm",
                     "-d",
                     "--name",
@@ -494,7 +504,13 @@ socketserver.ThreadingTCPServer(('0.0.0.0',8080),Relay).serve_forever()
         deadline = time.monotonic() + 30
         while True:
             try:
-                if httpx.get(f"{url}/health", timeout=1).status_code == 200:
+                health = httpx.get(f"{url}/health", timeout=1)
+                if health.status_code == 200:
+                    if health.json().get("runtime") != runtime_id():
+                        raise RuntimeError(
+                            "Test sandbox runtime differs from package authoring. "
+                            "Rebuild SANDBOX_TEST_IMAGE from this checkout before testing."
+                        )
                     break
             except httpx.TransportError:
                 pass

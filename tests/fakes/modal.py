@@ -21,6 +21,7 @@ import httpx
 import modal
 from asgiref.sync import sync_to_async
 from modal.exception import ConflictError, NotFoundError
+from modal_proto import api_pb2
 
 from modal_shared.decisions import DECISION_OBJECTIVES
 
@@ -59,6 +60,8 @@ class FakeCall:
     children: list[FakeCall] = field(default_factory=list)
     on_get: Callable[[], Any] | None = None
     unreachable: BaseException | None = None
+    cancel_deferred: bool = False
+    graph_truncated: bool = False
 
     def run(self) -> None:
         try:
@@ -83,7 +86,7 @@ class FakeCall:
 
     def _cancel(self, *args, **kwargs) -> None:
         self.cloud.cancelled.append((self.object_id, kwargs))
-        if self.state == "pending":
+        if self.state == "pending" and not self.cancel_deferred:
             self.state = "cancelled"
 
     def _node(self):
@@ -99,6 +102,40 @@ class FakeCall:
         children = [child._node() for child in self.children]
         return SimpleNamespace(function_call_id=self.object_id, status=status, children=children)
 
+    async def hydrate(self):
+        return self
+
+    @property
+    def client(self):
+        async def graph(request, *, retry=None, timeout=None):
+            if self.unreachable is not None:
+                raise self.unreachable
+            inputs, calls = [], []
+
+            def visit(node, parent=""):
+                identifier = f"in-{node.function_call_id}"
+                inputs.append(
+                    api_pb2.InputCallGraphInfo(
+                        input_id=identifier,
+                        function_call_id=node.function_call_id,
+                        status=int(node.status),
+                    )
+                )
+                calls.append(
+                    api_pb2.FunctionCallCallGraphInfo(
+                        function_call_id=node.function_call_id, parent_input_id=parent
+                    )
+                )
+                for child in node.children:
+                    visit(child, identifier)
+
+            visit(self._node())
+            return api_pb2.FunctionGetCallGraphResponse(
+                inputs=inputs, function_calls=calls, truncated=self.graph_truncated
+            )
+
+        return SimpleNamespace(stub=SimpleNamespace(FunctionGetCallGraph=graph))
+
     @property
     def get(self) -> _Method:
         return _Method(self._get)
@@ -109,7 +146,12 @@ class FakeCall:
 
     @property
     def get_call_graph(self) -> _Method:
-        return _Method(lambda: [self._node()])
+        def graph():
+            if self.unreachable is not None:
+                raise self.unreachable
+            return [self._node()]
+
+        return _Method(graph)
 
 
 class FakeFunction:
@@ -139,6 +181,8 @@ class FakeFunction:
         self.cloud.calls[call.object_id] = call
         if not held:
             call.run()
+        if self.cloud.function_spawn_acknowledger:
+            self.cloud.function_spawn_acknowledger(call)
         return call
 
     @property
@@ -173,6 +217,8 @@ class FakeFunction:
 
     def with_options(self, **options) -> FakeFunction:
         self.options.update(options)
+        if self.cloud.function_options_handler:
+            self.cloud.function_options_handler(self)
         return self
 
 
@@ -208,9 +254,13 @@ class FakeModal:
     log: list[tuple[str, str, tuple, dict]] = field(default_factory=list)
     cancelled: list[tuple[str, dict]] = field(default_factory=list)
     files: dict[str, bytes] = field(default_factory=dict)
+    volume_read_handler: Callable[[str], None] | None = None
     dictionaries: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     sandboxes: dict[str, Any] = field(default_factory=dict)
     sandbox_create_error: Exception | None = None
+    function_spawn_acknowledger: Callable[[FakeCall], None] | None = None
+    function_options_handler: Callable[[FakeFunction], None] | None = None
+    sandbox_lookup_error: Exception | None = None
     sandbox_exit_on_exec: int | None = None
     sandbox_exec_error: Exception | None = None
     sandbox_exec_handler: Callable[..., Any] | None = None
@@ -321,6 +371,12 @@ class FakeModal:
                 self.object_id = f"sb-fixture-{next(_ids)}"
                 self.args, self.options = args, options
                 self.exit_code = None
+                # Bytes written through the file API, by path, until an exec moves them.
+                self.files = {}
+                self.filesystem = SimpleNamespace(write_bytes=self.write_bytes)
+
+            def write_bytes(self, data, path):
+                self.files[path] = data
 
             @staticmethod
             def create(*args, **kwargs):
@@ -340,6 +396,8 @@ class FakeModal:
 
             @staticmethod
             def from_name(app, name, **kwargs):
+                if cloud.sandbox_lookup_error:
+                    raise cloud.sandbox_lookup_error
                 for sandbox in cloud.sandboxes.values():
                     if sandbox.options["name"] == name and sandbox.exit_code is None:
                         return sandbox
@@ -365,9 +423,9 @@ class FakeModal:
             def exec(self, *args, **kwargs):
                 cloud.log.append(("sandbox_exec", self.object_id, args, kwargs))
                 if self.exit_code is not None:
-                    raise RuntimeError("Sandbox has terminated")
+                    raise NotFoundError("Task has already finished")
                 if cloud.sandbox_exec_handler is not None:
-                    return cloud.sandbox_exec_handler(*args, **kwargs)
+                    return cloud.sandbox_exec_handler(*args, sandbox=self, **kwargs)
                 if cloud.sandbox_exec_error is not None:
                     error, cloud.sandbox_exec_error = cloud.sandbox_exec_error, None
                     raise error
@@ -414,6 +472,8 @@ class FakeModal:
 
             def _read_file(self, path):
                 path = self.prefix + path.lstrip("/") if self.prefix else path
+                if cloud.volume_read_handler is not None:
+                    cloud.volume_read_handler(path)
                 if path not in cloud.files:
                     raise FileNotFoundError(path)
                 yield cloud.files[path]

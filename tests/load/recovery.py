@@ -76,8 +76,12 @@ def test_prefork_loss_fences_script_and_other_project_recovers(settings, tmp_pat
         started = time.monotonic()
         probe = submit(quiet_dataset, quiet_recipe, "quiet-after-loss")
         wait_until(
-            lambda: DatasetPipelineRun.objects.filter(pk=probe.pk, state="completed").exists()
+            lambda: DatasetPipelineRun.objects.filter(
+                pk=probe.pk, state__in=("completed", "failed", "cancelled")
+            ).exists()
         )
+        probe.refresh_from_db()
+        assert probe.state == "completed", probe.error
         elapsed = time.monotonic() - started
         assert elapsed < 10
         # Advance only the persisted deadline; no task or service is replaced.

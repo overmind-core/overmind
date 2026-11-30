@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import pytest
+from conftest import TRAIN_ROWS, frozen_dataset
 
 from overbae.models import Dataset, FinetuningJob, Project
 from overbae.services import training_submission
@@ -10,8 +11,10 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
 def test_submission_intent_survives_worker_loss_and_never_resubmits():
     project = Project.objects.create(name="Submission", slug="submission")
-    dataset = Dataset.objects.create(project=project)
-    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    dataset = frozen_dataset(project, TRAIN_ROWS)
+    job = FinetuningJob.objects.create(
+        project=project, dataset=dataset, cell=dataset.active_cell, base_model="fixture"
+    )
     first = training_submission.claim(job)
     assert first["state"] == "submitting"
     with pytest.raises(training_submission.SubmissionUnresolvedError):
@@ -35,10 +38,11 @@ def test_reconcile_discovers_call_from_own_provider_metadata_without_resubmissio
     from overbae.services import training_release
 
     project = Project.objects.create(name="Reconcile", slug="reconcile")
-    dataset = Dataset.objects.create(project=project)
+    dataset = frozen_dataset(project, TRAIN_ROWS)
     job = FinetuningJob.objects.create(
         project=project,
         dataset=dataset,
+        cell=dataset.active_cell,
         base_model="fixture",
         provider="modal",
         requested_configuration={"runtime": training_release.current()},
@@ -65,8 +69,10 @@ def test_reconcile_discovers_call_from_own_provider_metadata_without_resubmissio
 
 def test_replaced_staging_owner_cannot_dispatch_gpu_work():
     project = Project.objects.create(name="Fenced staging", slug="fenced-staging")
-    dataset = Dataset.objects.create(project=project)
-    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    dataset = frozen_dataset(project, TRAIN_ROWS)
+    job = FinetuningJob.objects.create(
+        project=project, dataset=dataset, cell=dataset.active_cell, base_model="fixture"
+    )
     training_submission.claim(job)
     FinetuningJob.objects.filter(pk=job.pk).update(provider_submission={})
     replacement = FinetuningJob.objects.get(pk=job.pk)
@@ -81,8 +87,10 @@ def test_replaced_staging_owner_cannot_dispatch_gpu_work():
 
 def test_pre_dispatch_validation_error_releases_intent_without_remote_call():
     project = Project.objects.create(name="Invalid plan", slug="invalid-plan")
-    dataset = Dataset.objects.create(project=project)
-    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    dataset = frozen_dataset(project, TRAIN_ROWS)
+    job = FinetuningJob.objects.create(
+        project=project, dataset=dataset, cell=dataset.active_cell, base_model="fixture"
+    )
     training_submission.claim(job)
 
     assert training_submission.release_before_dispatch(job)
@@ -93,8 +101,10 @@ def test_pre_dispatch_validation_error_releases_intent_without_remote_call():
 
 def test_dispatched_submission_cannot_be_released_as_local_failure():
     project = Project.objects.create(name="Dispatched plan", slug="dispatched-plan")
-    dataset = Dataset.objects.create(project=project)
-    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    dataset = frozen_dataset(project, TRAIN_ROWS)
+    job = FinetuningJob.objects.create(
+        project=project, dataset=dataset, cell=dataset.active_cell, base_model="fixture"
+    )
     training_submission.claim(job)
     training_submission.dispatching(job, f"ft-{job.id}-sent")
 

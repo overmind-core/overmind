@@ -44,6 +44,7 @@ from overbae.models import (
     ModelActivation,
     OptimizerCandidate,
     OptimizerExperiment,
+    ResearchExperiment,
     SignalEvent,
     SignalSubscription,
     Span,
@@ -55,9 +56,12 @@ from overbae.services import (
     context_graph,
     dedicated,
     dedicated_progress,
+    execution_mandates,
     inference_requests,
     model_workflows,
     operational_progress,
+    research_triggers,
+    slack,
     training_monitoring,
 )
 from overbae.services.codebase.flow import build_capability_flow
@@ -524,6 +528,10 @@ def connector_resource_payload(project, connector, uri: str) -> dict:
     mapping, assignment_details = _connector_mapping(project, connector)
     runs = list(connector.runs.order_by("-started_at")[:51])
     progress = sync_progress(connector)
+    try:
+        execution_source = execution_mandates.connector_source(project, connector.pk)
+    except InputValidationError:
+        execution_source = None
     return {
         "uri": uri,
         "kind": "connector",
@@ -533,6 +541,7 @@ def connector_resource_payload(project, connector, uri: str) -> dict:
         "status": "active" if connector.is_active else "inactive",
         "verified": connector.verified_at is not None,
         "verified_at": connector.verified_at,
+        "execution_source": execution_source,
         "provider_capabilities": _connector_capabilities(connector.connector_type),
         "active_config": (
             {
@@ -889,9 +898,12 @@ def _eval_set_resource(project, value: str, uri: str) -> dict:
     except ValueError:
         raise MCPError("invalid_input", "Use a nonnegative offset and limit 1–100") from None
     query = eval_set.rows.select_related("capability").order_by("name", "id")
-    total = query.count()
+    total = len(eval_set.criteria) if eval_set.criteria is not None else query.count()
     rows = list(query[offset : offset + limit])
+    criteria = eval_set.criteria[offset : offset + limit] if eval_set.criteria is not None else None
+    returned = len(criteria) if criteria is not None else len(rows)
     return {
+        "criteria": criteria,
         "uri": uri,
         "kind": "eval_set",
         "id": str(eval_set.id),
@@ -913,10 +925,10 @@ def _eval_set_resource(project, value: str, uri: str) -> dict:
             }
             for row in rows
         ],
-        "rows_truncated": offset + len(rows) < total,
+        "rows_truncated": offset + returned < total,
         "total": total,
         "offset": offset,
-        "next_offset": offset + len(rows) if offset + len(rows) < total else None,
+        "next_offset": offset + returned if offset + returned < total else None,
     }
 
 
@@ -1499,7 +1511,7 @@ def interface_resource():
             "inspection": "Cell transformation metadata distinguishes recorded script/operation execution, external imports and unrecorded history. It links the exact run, revision, package checksum and entrypoint. Read all retained package files via dataset-pipeline-packages resources using file/offset/limit character pagination; source reads never execute code.",
             "prompt": "author-dataset-transformation",
             "lookup": "inspect_dataset_workbench(pipeline=exact revision ID) returns the recipe and paginated family history; runs and bindings are scoped to that revision",
-            "retained_code": "Every new transformation revision requires an uploaded Python package. Author meaningful staged entrypoints, pipeline-upload, save_dataset_pipeline(dataset=DATASET, package=UUID), validate, preview, publish and verify the exact run/cells. Historical package-free revisions remain readable but cannot execute or bind. External imports are attributed results, not retained transformations.",
+            "retained_code": "Decision-training tables use prepare_dataset with a checked transform spec and platform-retained code. Custom script revisions require an uploaded Python package. Author meaningful staged entrypoints, pipeline-upload, save_dataset_pipeline(dataset=DATASET, package=UUID), validate, preview, publish and verify the exact run/cells. Historical package-free revisions remain readable but cannot execute or bind. External imports are attributed results, not retained transformations.",
             "branches": "Acyclic forks and fan-in: input selects one parent; inputs concatenates distinct parents in declared order. Nonempty branch schemas must match; overlapping source_row identities or incompatible schemas fail without coercion. Retained scripts implement routing and consume concatenated branch inputs.",
             "conditions": "Agent-declared expression and retained entrypoint line; never evaluated as code or inferred by the platform",
             "empty_branches": "All steps execute; zero rows are valid unless row checks reject them",
@@ -1520,7 +1532,7 @@ def interface_resource():
         "guidance": {
             "entry": "list_projects; data-only work does not require code scanning or a capability",
             "source": "Pass exact cell UUIDs and fingerprints. Workshop pipelines publish new versions, including from frozen historical parents.",
-            "workshop": "The native agent authors and explains. Discover reusable project revisions with inspect_dataset_workbench. Register script packages via CLI and save_dataset_pipeline, validate, preview, then run on pinned source cells. Each step publishes a cell atomically. Adapt with derived_from; original revisions remain unchanged. Explicitly enabled bindings rebuild full source snapshots using the pinned revision. Scripts run only in approved isolated containers, never API/Celery Python. Imports remain externally attributed.",
+            "workshop": "The native agent authors and explains in a task-scoped isolated sandbox. Prefer prepare_dataset with a checked transform spec for decision-training tables; use retained packages for custom scripts. Discover reusable project revisions with inspect_dataset_workbench. Register script packages via CLI and save_dataset_pipeline, validate, preview, then run on pinned source cells. Each step publishes a cell atomically. Adapt with derived_from; original revisions remain unchanged. Explicitly enabled bindings rebuild full source snapshots using the pinned revision. Scripts run only in approved isolated containers, never API/Celery Python. Imports remain externally attributed.",
             "lifecycle": "create saves a draft; prepare verifies inputs; launch is explicit paid authorization",
             "resume": "Use get_job and next_actions. Saved request keys and provider receipts survive reconnects; unresolved submissions are not replayed.",
             "recipes": "Use get_model_catalog for supported model-specific context, batch and training-method constraints. Hyperparameters remain a model-dependent extension; stable partition, sampling, inference and workload settings are typed.",
@@ -1549,6 +1561,26 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
         raise _not_found("resource", raw_uri)
     segments = [unquote(part) for part in parsed.path.split("/") if part]
     host = parsed.netloc
+    if host == "experiments" and len(segments) == 2 and segments[1] == "automation":
+        experiment = ResearchExperiment.objects.filter(
+            pk=uuid_reference(segments[0]), project=project, deleted_at__isnull=True
+        ).first()
+        if experiment is None:
+            raise _not_found("experiment", segments[0])
+        params = parse_qs(parsed.query)
+        try:
+            return {
+                "uri": raw_uri,
+                **research_triggers.inspect(
+                    experiment,
+                    cursor=uuid_reference(params["cursor"][0]) if params.get("cursor") else None,
+                    limit=int(params.get("limit", [100])[0]),
+                    evidence_fire=uuid_reference(params["fire"][0]) if params.get("fire") else None,
+                    evidence_cursor=int(params.get("evidence_cursor", [0])[0]),
+                ),
+            }
+        except (ValueError, InputValidationError) as error:
+            raise MCPError("invalid_input", str(error)) from error
     if host == "context" and len(segments) == 2 and segments[0] == "snapshots":
         snapshot = ContextSnapshot.objects.filter(
             project=project, pk=uuid_reference(segments[1])
@@ -1627,6 +1659,12 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
             ],
             "revision_total": total,
             "next_offset": offset + limit if offset + limit < total else None,
+        }
+    if host == "slack" and not segments:
+        return {
+            **slack.connection_status(project),
+            "setup_url": f"{settings.FRONTEND_URL.rstrip('/')}/observability/integrations?projectId={project.pk}",
+            "setup_action": "Connect Slack in the Console and approve the destination channel.",
         }
     if host == "activity" and not segments:
         params = parse_qs(parsed.query, keep_blank_values=True)
@@ -1863,6 +1901,13 @@ def resource_list() -> list[types.Resource]:
             mimeType=JSON_MIME,
         ),
         types.Resource(
+            name="slack",
+            title="Slack notification connection",
+            uri="overmind://slack",
+            description="Project Slack connection, channel and delivery health. Account connections add ?project_id=ID. OAuth consent is completed by the user in the Console.",
+            mimeType=JSON_MIME,
+        ),
+        types.Resource(
             name="activity",
             title="Activity and onboarding",
             uri="overmind://activity",
@@ -1874,6 +1919,11 @@ def resource_list() -> list[types.Resource]:
 
 def resource_templates() -> list[types.ResourceTemplate]:
     templates = [
+        (
+            "experiment-automation",
+            "overmind://experiments/{id}/automation",
+            "Trigger configuration and firings; cursor and limit page retained receipts",
+        ),
         ("context-snapshot", "overmind://context/snapshots/{id}", "Retained context identity"),
         ("capability", "overmind://capabilities/{capability}", "Capability details"),
         ("trace", "overmind://traces/{trace_id}", "Trace and bounded spans"),

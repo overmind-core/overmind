@@ -39,7 +39,6 @@ function Tabs() {
           if (id === active) setActive(nextSessionTab(tabs, id) ?? "home");
           setTabs(tabs.filter((t) => t.id !== id));
         }}
-        onNew={() => setTabs([...tabs, { id: "new", title: "New chat" }])}
         onReorder={(ids) => setTabs(orderSessionTabs(tabs, ids))}
         onSelect={setActive}
         sessions={tabs}
@@ -61,6 +60,28 @@ describe("Workspace navigation", () => {
     );
     fireEvent.keyDown(screen.getByRole("tab", { name: "Evaluation" }), { key: "Home" });
     expect(home.getAttribute("aria-selected")).toBe("true");
+  });
+  it("marks a job tab that has not been opened", () => {
+    render(
+      <TooltipProvider>
+        <SessionTabs
+          activeId="home"
+          onClose={() => {}}
+          onReorder={() => {}}
+          onSelect={() => {}}
+          sessions={[
+            { id: "home", pinned: true, title: "Home" },
+            { id: "run", title: "Training run", unseen: true },
+          ]}
+        />
+      </TooltipProvider>
+    );
+    expect(
+      screen
+        .getByRole("tab", { name: "Training run" })
+        .closest("[data-unseen]")
+        ?.getAttribute("data-unseen")
+    ).toBe("true");
   });
   it("does not rename tabs on double-click or F2 and keeps Home first", () => {
     render(<Tabs />);

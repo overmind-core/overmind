@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from django.db import transaction
 from django.utils import timezone
@@ -15,13 +15,26 @@ from overbae.services import (
     provider_pricing,
     research,
     research_evidence,
+    research_science,
+    research_team,
     serving_lease,
 )
 from overbae.services.serving_context import job_serving_plan
 
 
 def deployments(assignment):
+    """Deployments whose serving lease this assignment holds and so advances and stops."""
     return DeployedModel.objects.filter(serving_runtime__lease__assignment=str(assignment.pk))
+
+
+def observed(assignment):
+    """Deployments leased anywhere in the assignment's investigation. The lead reads what its
+    flow runs deployed, and a later run uses what an earlier one left serving."""
+    return DeployedModel.objects.filter(
+        serving_runtime__lease__assignment__in=[
+            str(identifier) for identifier in research_evidence.investigation(assignment)
+        ]
+    )
 
 
 def requests(model):
@@ -30,15 +43,21 @@ def requests(model):
     )
 
 
+def state(item):
+    # A ready deployment whose lease has closed serves nothing more.
+    return "closed" if serving_lease.closed(item) and item.status == "ready" else item.status
+
+
 def describe(assignment):
     result = []
-    for item in deployments(assignment):
+    for item in observed(assignment):
+        closed = serving_lease.closed(item)
         result.append(
             {
                 "deployment": str(item.pk),
                 "generation": str(item.deployment_generation),
                 "job": str(item.finetuning_job_id),
-                "state": item.status,
+                "state": state(item),
                 "model_id": item.model_id,
                 "error": item.error_message,
                 "progress": deployment.deployment_progress(item),
@@ -47,9 +66,14 @@ def describe(assignment):
                     for key, value in item.serving_runtime["lease"].items()
                     if key not in {"rate_card", "staged_base"}
                 },
-                "inference_admission": "Reuse this ready open deployment for every example; extra infer calls reserve their own allowance automatically. Stop only after all planned requests finish.",
+                "inference_admission": "Closed: it takes no further request. deploy starts it again under a new lease."
+                if closed
+                else "Reuse this ready open deployment for every example; extra infer calls reserve their own allowance automatically. Stop only after all planned requests finish.",
                 "archive_dispatching": item.serving_runtime.get("archive_dispatching", False),
-                "requests": [inference_requests.describe(r) for r in requests(item)],
+                "requests": [
+                    research_evidence.project_report(assignment, inference_requests.describe(r))
+                    for r in requests(item)
+                ],
             }
         )
     return result
@@ -61,7 +85,7 @@ def inference_ceiling(gpu, card):
     if gpu_second is None or gpu not in WORKER_MEMORY_MIB:
         raise InputValidationError("Serving hardware pricing is unavailable")
     return (
-        (2400 + 600 + 30)
+        (serving_lease.STARTUP_SECONDS + 600 + 30)
         * (
             gpu_second
             + (
@@ -110,7 +134,7 @@ def invoke(action, request):
         return describe(assignment)
     if assignment.specification["constraints"].get("no_serving") and request.operation != "stop":
         raise InputValidationError("This assignment forbids serving work")
-    if request.operation in {"deploy", "retry"}:
+    if request.operation == "deploy":
         campaign = (
             research_evidence.campaigns(assignment)
             .select_related("selected_trial__job")
@@ -125,18 +149,27 @@ def invoke(action, request):
         current = DeployedModel.objects.filter(finetuning_job=job).first()
         if current:
             if current.serving_runtime.get("lease", {}).get("assignment") != str(assignment.pk):
-                raise InputValidationError(
-                    "This checkpoint already has a deployment with separate authority"
-                )
-            if request.operation == "deploy":
+                if not observed(assignment).filter(pk=current.pk).exists():
+                    raise InputValidationError(
+                        "This checkpoint already has a deployment with separate authority"
+                    )
+                # A later run of the same investigation takes over the deployment and its
+                # lease: a flow run again publishes what an earlier run already deployed.
+                with transaction.atomic():
+                    research_team.admit_mutation(agent)
+                    current = DeployedModel.objects.select_for_update().get(pk=current.pk)
+                    if not observed(assignment).filter(pk=current.pk).exists():
+                        raise InputValidationError("The deployment authority changed")
+                    current.serving_runtime["lease"]["assignment"] = str(assignment.pk)
+                    current.save(update_fields=["serving_runtime"])
+            if serving(current):
+                # Serving or still starting: this is the deployment that was asked for.
                 return describe(assignment)
-            renewable = current.status == "ready" and serving_lease.closed(current)
-            if (current.status != "failed" and not renewable) or model_pending(current):
+            if model_pending(current):
                 raise InputValidationError(
-                    "Retry requires a failed or closed deployment with settled provider work"
+                    "This checkpoint's earlier deployment is still stopping. Deploy it again "
+                    "once that has stopped."
                 )
-        elif request.operation == "retry":
-            raise InputValidationError("There is no failed deployment to retry")
         cost = quote(job)
         base = (
             None
@@ -158,14 +191,13 @@ def invoke(action, request):
             )
             if allocation.state == "denied":
                 raise InputValidationError(allocation.result["error"])
+            research_team.admit_mutation(agent)
             lease = {
                 "assignment": str(assignment.pk),
                 "allocation": str(allocation.pk),
                 "environment": deployment.modal_environment(),
                 "execution_seconds": min(request.execution_seconds, remaining),
-                "deadline": min(
-                    assignment.deadline, timezone.now() + timedelta(seconds=request.ttl_seconds)
-                ).isoformat(),
+                **serving_lease.admitted(request.ttl_seconds, timezone.now(), assignment.deadline),
                 "max_requests": request.max_requests,
                 "staged_base": base,
                 **cost,
@@ -189,7 +221,7 @@ def invoke(action, request):
                 raise InputValidationError("The selected checkpoint is unavailable for deployment")
             research.complete(allocation, {"deployment": str(model.pk)})
         return describe(assignment)
-    model = deployments(assignment).filter(pk=request.deployment).first()
+    model = observed(assignment).filter(pk=request.deployment).first()
     if model is None:
         raise InputValidationError("Select a deployment owned by this assignment")
     if request.operation == "infer":
@@ -226,10 +258,13 @@ def invoke(action, request):
             }
         )
         with transaction.atomic():
+            research_science.experiment_for(assignment, lock=True)
+            research_team.current_turn(agent)
             model = DeployedModel.objects.select_for_update().get(pk=model.pk)
             prior = inference_requests.recover_existing(model, key, payload)
             if prior:
                 return inference_requests.describe(prior)
+            research_team.admit_mutation(agent)
             serving_lease.require_open(model)
             allocation = None
             if (
@@ -255,23 +290,30 @@ def invoke(action, request):
                 research.complete(allocation, {"inference": str(inference.pk)})
             return inference_requests.describe(inference)
     if request.operation == "stop":
-        stop(model)
+        stop(model, actor=agent)
     return describe(assignment)
 
 
-def stop(model):
+def stop(model, *, actor=None):
     now = timezone.now()
     with transaction.atomic():
+        if actor is not None:
+            research_team.current_turn(actor)
         fresh = DeployedModel.objects.select_for_update().get(pk=model.pk)
-        if fresh.deployment_generation != model.deployment_generation:
+        if fresh.deployment_generation != model.deployment_generation or any(
+            (serving_lease.policy(fresh) or {}).get(key)
+            != (serving_lease.policy(model) or {}).get(key)
+            for key in ("assignment", "allocation")
+        ):
             return
         model = fresh
-        model.serving_runtime["lease"]["closed_at"] = now.isoformat()
+        # A lease is closed once: stopping it again keeps when that was.
+        model.serving_runtime["lease"].setdefault("closed_at", now.isoformat())
         model.save(update_fields=["serving_runtime"])
     if model.status in deployment.ACTIVE_STATUSES:
-        DeployedModel.objects.filter(pk=model.pk).update(
-            deployment_deadline=now, deployment_next_poll_at=now
-        )
+        DeployedModel.objects.filter(
+            pk=model.pk, deployment_generation=model.deployment_generation
+        ).update(deployment_deadline=now, deployment_next_poll_at=now)
     for request in requests(model).filter(state__in=inference_requests.ACTIVE):
         if (
             request.remote_id
@@ -303,6 +345,10 @@ def reconcile(assignment, *, cancelling=False):
         expired = (
             datetime.fromisoformat(model.serving_runtime["lease"]["deadline"]) <= timezone.now()
         )
+        try:
+            serving_lease.require_open(model)
+        except InputValidationError:
+            expired = True
         if cancelling or expired:
             stop(model)
         deployment.advance_deployment(model.pk)
@@ -314,6 +360,25 @@ def reconcile(assignment, *, cancelling=False):
             state, _ = deployment.poll_operation(archive)
             if state in {"complete", "failed"}:
                 mark_archive_terminal(model)
+
+
+def serving(model):
+    """Starting, or ready, under a lease that is still open."""
+    return model.status in {*deployment.ACTIVE_STATUSES, "ready"} and not serving_lease.closed(
+        model
+    )
+
+
+def settle(model):
+    """End what a closed lease left running and report whether any of it remains. A
+    deployment starts again only once its provider work has stopped."""
+    if serving(model):
+        return False
+    if model_pending(model):
+        stop(model)
+        deployment.advance_deployment(model.pk)
+        model.refresh_from_db()
+    return model_pending(model)
 
 
 def model_pending(m):

@@ -1,21 +1,23 @@
 import json
 import math
 from contextlib import closing
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
 from django.urls import reverse
+from factories import make_user
 from rest_framework.test import APIClient
 
-from overbae.models import Dataset, FinetuningJob, Project
+from overbae.core.errors import InputValidationError
+from overbae.models import Dataset, FinetuningJob, Project, ProjectMembership
 from overbae.services import native_evaluation, native_evaluation_monitor
 from overbae.services.datasets import land
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
-def setup_plan(*, prepare=True, question_count=None, targets=None):
+def setup_plan(*, prepare=True, question_count=None, targets=None, pinned_runtime=None):
     project = Project.objects.create(name="Research", slug="research")
     train = Dataset.objects.create(project=project, name="Training", intent="train")
     job = FinetuningJob.objects.create(
@@ -49,15 +51,26 @@ def setup_plan(*, prepare=True, question_count=None, targets=None):
         )
         dataset.refresh_from_db()
         cells.append(dataset.active_cell)
-    with patch(
-        "overbae.services.native_evaluation.runtime",
-        return_value={"app": "eval-release", "environment": "test"},
-    ):
-        plan = native_evaluation.schedule(job, calibration_cell=cells[0], final_cell=cells[1])
-        assert (
-            native_evaluation.schedule(job, calibration_cell=cells[0], final_cell=cells[1]).id
-            == plan.id
-        )
+    native_evaluation.create_plan(
+        project,
+        name=job.name or "Decision comparison",
+        request_key=f"training:{job.pk}",
+        job=job,
+        triggered_by=job.triggered_by,
+        calibration_cell=cells[0],
+        final_cell=cells[1],
+        participants=[
+            {"key": "base", "name": "Unchanged base", "kind": "foundation", "job": str(job.pk)},
+            {"key": "candidate", "name": "Trained model", "kind": "trained", "job": str(job.pk)},
+        ],
+        baseline="base",
+        pinned_runtime=pinned_runtime or {"app": "eval-release", "environment": "test"},
+    )
+    plan = native_evaluation.schedule(job, calibration_cell=cells[0], final_cell=cells[1])
+    assert (
+        native_evaluation.schedule(job, calibration_cell=cells[0], final_cell=cells[1]).id
+        == plan.id
+    )
     if prepare:
         native_evaluation.advance(plan.pk, stage="verify_inputs")
     plan.refresh_from_db()
@@ -241,7 +254,7 @@ def test_unknown_submission_is_not_repeated(tmp_path, settings):
     assert plan.calls["calibration_prepare"]["state"] == "submission_unknown"
 
 
-def test_recovery_requires_existing_call_identity_and_does_not_submit_again(settings):
+def test_recovery_requires_existing_call_identity_and_does_not_submit_again(settings, fake_modal):
     plan = setup_plan()
     plan.job.status = "succeeded"
     plan.job.remote_job_id = "run:call"
@@ -254,14 +267,31 @@ def test_recovery_requires_existing_call_identity_and_does_not_submit_again(sett
     plan.save()
     with pytest.raises(ValueError, match="call"):
         native_evaluation.resume(plan)
-    native_evaluation.resume(plan, stage="calibration_prepare", call_id="fc-existing")
-    with (
-        patch.object(native_evaluation, "submit", side_effect=AssertionError("no new call")),
-        patch.object(native_evaluation.modal.FunctionCall, "from_id") as lookup,
-    ):
-        lookup.return_value.get.side_effect = TimeoutError
-        native_evaluation.advance(plan.pk)
-    lookup.assert_called_once_with("fc-existing")
+    with pytest.raises(InputValidationError):
+        native_evaluation.resume(plan, stage="calibration_prepare", call_id="fc-existing")
+    operator = make_user()
+    ProjectMembership.objects.create(project=plan.project, user=operator)
+    fake_modal.adopt("fc-existing")
+    native_evaluation.resolve_intent(
+        plan,
+        stage="calibration_prepare",
+        provider_id="fc-existing",
+        receipt={
+            "evaluation": str(plan.pk),
+            "stage": "calibration_prepare",
+            "provider_id": "fc-existing",
+            "request_key": plan.request_key,
+            "runtime": plan.config["runtime"],
+            "intent_at": None,
+            "source": "audited provider creation record",
+        },
+        operator=operator,
+    )
+    native_evaluation.advance(plan.pk, stage="calibration_prepare")
+    plan.refresh_from_db()
+    assert plan.calls["calibration_prepare"]["id"] == "fc-existing"
+    assert plan.calls["calibration_prepare"]["state"] == "running"
+    assert fake_modal.spawns() == []
 
 
 def test_retry_keeps_pinned_evaluation_release(tmp_path, settings):
@@ -308,55 +338,39 @@ def test_paused_provider_collection_recovers_only_its_recorded_call(tmp_path, se
     assert "lease" not in plan.calls["calibration_prepare"]
 
 
-def test_complete_plan_uses_six_provider_calls_and_retains_paired_coverage(tmp_path, settings):
+def test_complete_plan_uses_six_provider_calls_and_retains_paired_coverage(
+    tmp_path, settings, fake_modal, decisions
+):
     settings.MEDIA_ROOT = tmp_path
-    plan = setup_plan()
+    plan = setup_plan(pinned_runtime=decisions.release)
     plan.config["bootstrap_samples"] = 10
     plan.save()
     plan.job.status = "succeeded"
-    plan.job.remote_job_id = "run:call"
+    plan.job.remote_job_id = "training:execution-id"
+    plan.job.result = {"model": "modal/published-run/final"}
     plan.job.save()
-    submitted = []
+    decisions.answer = lambda request, trained: [0.8, 0.2] if trained else [0.6, 0.4]
 
-    def submit(plan, stage):
-        role, arm = stage.split("_", 1)
-        if role == "final":
+    def submitted(call):
+        if call.args[0].endswith("-final"):
+            plan.refresh_from_db()
             assert plan.calibration and plan.calibration["fitted_on"] == "calibration"
-        source = native_evaluation.seal_suite(plan, role)
-        if arm != "prepare":
-            probability = 0.8 if arm == "candidate" else 0.6
-            with (source.parent / f"{arm}.jsonl").open("w") as output:
-                for line in source.read_text().splitlines():
-                    row = json.loads(line)
-                    output.write(
-                        json.dumps(
-                            {
-                                "key": row["key"],
-                                "input_sha256": row["input_sha256"],
-                                "kind": "choice",
-                                "model_identity": arm,
-                                "probabilities": [probability, 1 - probability],
-                                "log_probabilities": [
-                                    math.log(probability),
-                                    math.log(1 - probability),
-                                ],
-                            }
-                        )
-                        + "\n"
-                    )
-        submitted.append(stage)
-        return "call-" + stage
 
-    with (
-        patch.object(native_evaluation, "submit", side_effect=submit),
-        patch.object(native_evaluation, "collect"),
-        patch("modal.FunctionCall.from_id", return_value=Mock(get=Mock(return_value={}))),
-    ):
-        for _ in range(18):
-            native_evaluation.advance(plan.id)
+    fake_modal.function_spawn_acknowledger = submitted
+    for _ in range(18):
+        native_evaluation.advance(plan.id)
     plan.refresh_from_db()
     assert plan.state == "completed", plan.error
-    assert len(submitted) == len(set(submitted)) == 6
+    assert len(fake_modal.calls) == 6
+    assert (
+        len(
+            {
+                (call.name, call.args[0], call.kwargs.get("base_only"))
+                for call in fake_modal.calls.values()
+            }
+        )
+        == 6
+    )
     result = plan.results["raw"]["benchmarks"]["fixture"]
     assert result["expected"] == result["paired_decisions"] == 3
     assert result["metrics"]["cross_entropy"]["candidate_minus_baseline"] < 0
@@ -400,6 +414,63 @@ def test_embedded_probability_target_is_never_uploaded(tmp_path, settings):
     assert len((source.parent / "failures.jsonl").read_text().splitlines()) == 1
 
 
+def test_a_development_measurement_reads_decision_training_rows(tmp_path, settings):
+    settings.MEDIA_ROOT = tmp_path
+    project = Project.objects.create(name="Research", slug="training-rows")
+    dataset = Dataset.objects.create(project=project, name="Dev", intent="train")
+    land.land_rows(
+        dataset,
+        [
+            {
+                "decision": {
+                    "state": f"evidence {i}",
+                    "question": "Choose",
+                    "kind": "choice",
+                    "options": ["yes", "no"],
+                    "target_probabilities": [1, 0] if i % 2 else [0, 1],
+                }
+            }
+            for i in range(4)
+        ],
+    )
+    dataset.refresh_from_db()
+    cell = dataset.active_cell
+    assert cell.fits("eval")[0] is False
+    participants = [
+        {"key": "base", "name": "Base", "kind": "foundation", "model": "Qwen/Qwen2.5-0.5B-Instruct"}
+    ]
+    with pytest.raises(InputValidationError, match="requires an evaluation dataset"):
+        native_evaluation.create_plan(
+            dataset.project,
+            name="Final",
+            request_key="final",
+            final_cell=cell,
+            participants=participants,
+            baseline="base",
+        )
+    plan = native_evaluation.create_plan(
+        dataset.project,
+        name="Development",
+        request_key="development",
+        final_cell=cell,
+        participants=participants,
+        baseline="base",
+        purpose="development",
+    )
+    source = native_evaluation.seal_suite(plan, "final")
+    requests = [json.loads(line) for line in source.read_text().splitlines()]
+    references = [
+        json.loads(line) for line in (source.parent / "references.jsonl").read_text().splitlines()
+    ]
+    assert len(requests) == 4 and (source.parent / "failures.jsonl").read_text() == ""
+    # The target stays with the references: no request carries it.
+    assert all("target_probabilities" not in item["decision"] for item in requests)
+    assert [item["reference"] for item in references][:2] == [
+        {"probabilities": [0, 1]},
+        {"probabilities": [1, 0]},
+    ]
+
+
 def test_native_plan_rejects_chat_suite_before_any_use():
     plan = setup_plan()
     chat = frozen_dataset(plan.job.project, EVAL_ROWS, contract="eval")
@@ -438,51 +509,68 @@ def test_native_plan_api_is_idempotent_and_project_scoped(settings):
     assert client.post(url, body, format="json").status_code == 404
 
 
-def test_overlapping_reconciliation_observes_provider_call_once(tmp_path, settings):
+def test_overlapping_reconciliation_observes_provider_call_once(
+    tmp_path, settings, fake_modal, decisions
+):
     settings.MEDIA_ROOT = tmp_path
-    plan = setup_plan()
+    plan = setup_plan(pinned_runtime=decisions.release)
     plan.job.status = "succeeded"
-    plan.job.remote_job_id = "run:call"
+    plan.job.remote_job_id = "training:execution-id"
+    plan.job.result = {"model": "modal/published-run/final"}
     plan.job.save()
-    with patch.object(native_evaluation, "submit", return_value="call-existing"):
-        native_evaluation.advance(plan.id)
+    native_evaluation.advance(plan.id, stage="calibration_prepare")
+    plan.refresh_from_db()
+    provider = fake_modal.calls[plan.calls["calibration_prepare"]["id"]]
+    observed, downloaded = [], []
 
-    def get_result(timeout):
-        native_evaluation.advance(plan.id)
-        return {"ready": True}
+    def get_result():
+        observed.append(provider.object_id)
+        native_evaluation.advance(plan.id, stage="calibration_prepare")
 
-    provider = Mock(get=Mock(side_effect=get_result))
-    with (
-        patch("modal.FunctionCall.from_id", return_value=provider),
-        patch.object(native_evaluation, "collect") as collect,
-    ):
-        native_evaluation.advance(plan.id)
-    provider.get.assert_called_once_with(timeout=0)
-    collect.assert_called_once()
+    provider.on_get = get_result
+    fake_modal.volume_read_handler = downloaded.append
+    native_evaluation.advance(plan.id, stage="calibration_prepare")
+    assert observed == [provider.object_id]
+    assert downloaded.count(f"/decision-evaluations/{plan.pk}-calibration/failures.jsonl") == 1
+    assert fake_modal.spawns() == ["prepare"]
     plan.refresh_from_db()
     assert plan.calls["calibration_prepare"]["state"] == "completed"
+    assert plan.calls["calibration_prepare"]["exit_confirmed_at"]
+    assert (native_evaluation.directory(plan, "calibration") / "base.failures.jsonl").is_file()
 
 
-def test_pending_provider_observation_can_be_polled_again(tmp_path, settings):
+def test_pending_provider_observation_can_be_polled_again(
+    tmp_path, settings, fake_modal, decisions
+):
     settings.MEDIA_ROOT = tmp_path
-    plan = setup_plan()
+    plan = setup_plan(pinned_runtime=decisions.release)
     plan.job.status = "succeeded"
-    plan.job.remote_job_id = "run:call"
+    plan.job.remote_job_id = "training:execution-id"
+    plan.job.result = {"model": "modal/published-run/final"}
     plan.job.save()
-    with patch.object(native_evaluation, "submit", return_value="call-existing") as submit:
-        native_evaluation.advance(plan.id)
-        provider = Mock(get=Mock(side_effect=[TimeoutError(), {"ready": True}]))
-        with (
-            patch("modal.FunctionCall.from_id", return_value=provider),
-            patch.object(native_evaluation, "collect") as collect,
-        ):
-            native_evaluation.advance(plan.id)
-            native_evaluation.advance(plan.id)
-    assert submit.call_count == 1
-    assert provider.get.call_count == 2
-    collect.assert_called_once()
+    handler, _ = fake_modal.handlers[(decisions.release["app"], "prepare")]
+    fake_modal.deploy(decisions.release["app"], "prepare", handler, held=True)
+    native_evaluation.advance(plan.id, stage="calibration_prepare")
     plan.refresh_from_db()
+    provider = fake_modal.calls[plan.calls["calibration_prepare"]["id"]]
+    observed, downloaded = [], []
+    provider.on_get = lambda: observed.append(provider.object_id)
+    fake_modal.volume_read_handler = downloaded.append
+    native_evaluation.advance(plan.id, stage="calibration_prepare")
+    plan.refresh_from_db()
+    assert plan.calls["calibration_prepare"]["state"] == "running"
+    assert not plan.calls["calibration_prepare"].get("exit_confirmed_at")
+    assert downloaded == []
+    assert fake_modal.release("prepare") == 1
+    native_evaluation.advance(plan.id, stage="calibration_prepare")
+    assert observed == [provider.object_id, provider.object_id]
+    assert downloaded.count(f"/decision-evaluations/{plan.pk}-calibration/failures.jsonl") == 1
+    assert fake_modal.spawns() == ["prepare"]
+    plan.refresh_from_db()
+    assert plan.calls["calibration_prepare"]["id"] == provider.object_id
     assert plan.calls["calibration_prepare"]["state"] == "completed"
+    assert plan.calls["calibration_prepare"]["exit_confirmed_at"]
+    assert (native_evaluation.directory(plan, "calibration") / "base.failures.jsonl").is_file()
 
 
 def test_failed_training_dependency_does_not_wait_forever():

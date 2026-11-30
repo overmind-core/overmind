@@ -1,50 +1,59 @@
-from django.conf import settings
 from django.core import signing
 from django.core.exceptions import ValidationError
-from django.db.models import Max, Q
+from django.db.models import DateTimeField, Max, Q
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast
 
-from modal_shared.decisions import DECISION_OBJECTIVES, TEXT_OBJECTIVE
 from overbae.core.errors import InputValidationError
-from overbae.models import ContextEdge, ContextNode
-from overbae.services import context_graph, training_monitoring
+from overbae.models import ContextEdge, ContextNode, EvalSet
+from overbae.services import context_graph, research_evidence
 from overbae.services.datasets.context import CONSUMERS
-from overbae.services.experiment_compiler import authoring_contract
+from overbae.services.experiment_catalog import COMPONENTS
 from overbae.services.experiment_interfaces import BINDINGS
+from overbae.services.research_contract import Explore
 
 
 def identity(node):
-    return context_graph.node_metadata(node)
+    return context_graph.node_metadata(node, purpose="inspection")
 
 
 def content_page(value, request, *, fingerprint=None):
+    """One page of a record. A read that cannot continue as asked still answers: a record
+    that changed restarts from its beginning, and a path that selects nothing returns the
+    fields that exist where it stopped."""
     fingerprint = fingerprint or context_graph.fingerprint(value)
-    if request.fingerprint and request.fingerprint != fingerprint:
-        raise InputValidationError(
-            "This record changed; restart the read with its current fingerprint"
-        )
-    if request.path:
-        if not request.path.startswith("/"):
-            raise InputValidationError("Use a JSON Pointer beginning with /")
+    offset = request.offset
+    restarted = bool(request.fingerprint) and request.fingerprint != fingerprint
+    if restarted:
+        offset = 0
+    path, missing = "", None
+    for part in request.path.strip("/").split("/") if request.path.strip("/") else []:
+        key = part.replace("~1", "/").replace("~0", "~")
         try:
-            for part in request.path[1:].split("/"):
-                key = part.replace("~1", "/").replace("~0", "~")
-                value = value[int(key)] if isinstance(value, list) else value[key]
+            value = value[int(key)] if isinstance(value, list) else value[key]
         except (KeyError, IndexError, TypeError, ValueError):
-            raise InputValidationError("This field is unavailable in the visible record") from None
+            missing = key
+            break
+        path += "/" + part
     content = context_graph.canonical(value)
-    end = request.offset + request.length
+    end = offset + request.length
     return {
         "fingerprint": fingerprint,
         "format": "json",
-        "path": request.path,
+        "path": path,
         "fields": list(value) if isinstance(value, dict) else None,
-        "content": content[request.offset : end],
-        "offset": request.offset,
+        **({"missing": missing} if missing is not None else {}),
+        **({"restarted": True} if restarted else {}),
+        "content": content[offset:end],
+        "offset": offset,
         "next_offset": end if end < len(content) else None,
         "total_chars": len(content),
         "continuation": {
-            **request.model_dump(mode="json", exclude_defaults=True, exclude={"cursor"}),
+            **request.model_dump(
+                mode="json", exclude_defaults=True, exclude={"cursor", "offset", "fingerprint"}
+            ),
             "operation": request.operation,
+            "path": path,
             "offset": end,
             "fingerprint": fingerprint,
         }
@@ -53,12 +62,58 @@ def content_page(value, request, *, fingerprint=None):
     }
 
 
+def page_discloses(facts, page, field):
+    target = (field,) if isinstance(field, str) else tuple(field)
+    path = tuple(part.replace("~1", "/").replace("~0", "~") for part in page["path"].split("/")[1:])
+    if not page["content"]:
+        return False
+    if path[: len(target)] == target:
+        return True
+    if target[: len(path)] != path:
+        return False
+    value = facts
+    try:
+        for part in path:
+            value = value[int(part)] if isinstance(value, list) else value[part]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+    start = 0
+    for part in target[len(path) :]:
+        if isinstance(value, dict) and part in value:
+            start += 1
+            for key, child in sorted(value.items()):
+                start += len(context_graph.canonical(key)) + 1
+                if key == part:
+                    value = child
+                    break
+                start += len(context_graph.canonical(child)) + 1
+        elif isinstance(value, list) and str(part).isdecimal() and int(part) < len(value):
+            start += 1 + sum(
+                len(context_graph.canonical(child)) + 1 for child in value[: int(part)]
+            )
+            value = value[int(part)]
+        else:
+            return False
+    if value in (None, "", {}, []):
+        return False
+    end = start + len(context_graph.canonical(value))
+    return page["offset"] < end and page["offset"] + len(page["content"]) > start
+
+
 def cursor_key(project, request):
     return context_graph.fingerprint(
         {
             "project": str(project.pk),
             **request.model_dump(
-                include={"operation", "kind", "query", "reference", "direction", "relationship"}
+                include={
+                    "operation",
+                    "kind",
+                    "query",
+                    "reference",
+                    "direction",
+                    "relationship",
+                    "order",
+                }
             ),
         }
     )
@@ -84,66 +139,42 @@ def encode_cursor(project, request, position):
     )
 
 
+def search_page_identity(project, request, result):
+    return {
+        "query": cursor_key(project, request),
+        "page": context_graph.fingerprint(
+            {"nodes": result.get("nodes"), "next_cursor": result.get("next_cursor")}
+        ),
+    }
+
+
+def verified_search_page(project, arguments, result):
+    try:
+        retained = signing.loads(result.get("search_receipt", ""), salt="context-search-page")
+        request = Explore.model_validate(arguments)
+        return retained == search_page_identity(project, request, result)
+    except (signing.BadSignature, TypeError, ValueError):
+        return False
+
+
 def contracts(request, *, additional=None):
+    """A binding format or data consumer by name, or the index of what has a contract."""
     if request.kind in BINDINGS:
         value = BINDINGS[request.kind]
     elif request.kind in CONSUMERS:
         value = CONSUMERS[request.kind]
-    elif request.kind:
-        value = next((item for item in authoring_contract() if item["kind"] == request.kind), None)
-        if value is None:
-            raise InputValidationError(
-                "Unknown component, binding format or data consumer; list contracts first"
-            )
-        if request.kind == "train":
-            value = {
-                **value,
-                "monitoring": {
-                    objective: training_monitoring.capabilities(
-                        settings.FINETUNING_BACKEND, objective
-                    )
-                    for objective in sorted({*DECISION_OBJECTIVES, TEXT_OBJECTIVE})
-                },
-            }
     else:
         value = {
-            "components": [
-                {"kind": item["kind"], "description": item["description"]}
-                for item in authoring_contract()
+            "stage_kinds": [
+                {"kind": kind, "description": component.description}
+                for kind, component in COMPONENTS.items()
+                if kind != "model"
             ],
             "binding_formats": list(BINDINGS),
             "data_consumers": list(CONSUMERS),
             **(additional or {}),
         }
-    fingerprint = context_graph.fingerprint(value)
-    if (
-        request.kind
-        and "operations" in value
-        and not request.path
-        and len(context_graph.canonical(value)) > request.length
-    ):
-
-        def read(path):
-            return {
-                "operation": "contracts",
-                "kind": request.kind,
-                "path": path,
-                "fingerprint": fingerprint,
-            }
-
-        value = {
-            **value,
-            "operations": [
-                {
-                    **operation,
-                    "arguments_schema": {"read": read(f"/operations/{index}/arguments_schema")},
-                }
-                for index, operation in enumerate(value["operations"])
-            ],
-            "config_schema": {"read": read("/config_schema")},
-            **({"monitoring": {"read": read("/monitoring")}} if "monitoring" in value else {}),
-        }
-    return content_page(value, request, fingerprint=fingerprint)
+    return content_page(value, request)
 
 
 def refresh_neighborhood(project, request):
@@ -192,37 +223,34 @@ def refresh_neighborhood(project, request):
                         ),
                     )
                 )
-    # Runtime bindings live in JSON, not foreign keys.
-    if kind == "node_execution":
-        for binding in context_graph.binding_references([root.get("inputs"), root.get("outputs")]):
-            target, target_id = binding["reference"].split(":", 1)
-            selected.setdefault(target, set()).add(target_id)
-    elif request.direction != "outgoing" and request.kind in {None, "node_execution"}:
-        _, _, executions = context_graph.source_rows(
-            context_graph.BY_KIND["node_execution"], project
-        )
-        for identifier, inputs, outputs in executions.values_list(
-            "pk", "inputs", "outputs"
-        ).iterator():
-            if any(
-                binding["reference"] == request.reference
-                for binding in context_graph.binding_references([inputs, outputs])
-            ):
-                selected.setdefault("node_execution", set()).add(str(identifier))
+    for related_kind, identities in context_graph.json_neighbors(
+        project,
+        [(kind, object_id)],
+        incoming=request.direction != "outgoing",
+        outgoing=request.direction != "incoming",
+        kind=request.kind,
+    ).items():
+        selected.setdefault(related_kind, set()).update(identities)
     context_graph.refresh(project, kinds=list(selected), object_ids=selected)
 
 
-def execute(project, request, *, denied=(), sealed=()):
+def execute(project, request, *, denied=(), sealed=(), assignment=None):
     if request.operation == "contracts":
         return contracts(request)
-    if request.kind and request.kind not in context_graph.BY_KIND:
-        raise InputValidationError("Unknown context kind; inspect the catalogue")
+    if request.operation == "catalog":
+        request = request.model_copy(update={"kind": None})
+    elif request.kind and request.kind not in context_graph.BY_KIND:
+        # Nothing of a kind the graph does not hold: an empty answer that names the kinds.
+        return {"nodes": [], "next_cursor": None, "kinds": sorted(context_graph.BY_KIND)}
     position = decode_cursor(project, request)
     if not request.cursor:
         if request.operation == "read":
-            kind = request.reference.partition(":")[0]
+            kind = (request.reference or "").partition(":")[0]
             if kind not in context_graph.BY_KIND:
-                raise InputValidationError("Unknown context kind")
+                raise InputValidationError(
+                    "Read a typed reference such as cell:<id>. Kinds: "
+                    + ", ".join(sorted(context_graph.BY_KIND))
+                )
             try:
                 context_graph.refresh(
                     project, kinds=[kind], object_ids={kind: [request.reference.partition(":")[2]]}
@@ -239,13 +267,35 @@ def execute(project, request, *, denied=(), sealed=()):
             context_graph.refresh_operational(project)
     graph = context_graph.describe(project)
     if request.operation == "catalog":
+        relationships = set(
+            ContextEdge.objects.filter(project=project).values_list(
+                "source__kind", "relationship", "target__kind"
+            )
+        )
+        for source in context_graph.SOURCES:
+            _, relations, _ = context_graph.source_rows(source, project)
+            relationships.update(
+                (
+                    source.kind,
+                    field.name,
+                    context_graph.BY_MODEL[field.related_model._meta.model_name].kind,
+                )
+                for field in relations
+            )
         return {
             "graph": graph,
+            "relationships": [
+                {"source_kind": source, "relationship": relationship, "target_kind": target}
+                for source, relationship, target in sorted(relationships)
+            ],
             "kinds": [
                 {
                     "kind": source.kind,
                     "count": graph["coverage"].get(source.kind, 0),
-                    "fields": source.fields.split(),
+                    "fields": source.field_names,
+                    "search_orders": ["identity", "newest"]
+                    if "created_at" in source.field_names
+                    else ["identity"],
                 }
                 for source in context_graph.SOURCES
             ],
@@ -253,35 +303,148 @@ def execute(project, request, *, denied=(), sealed=()):
     if request.operation == "read":
         ids = context_graph.resolve(project, [request.reference])
         node = ContextNode.objects.get(project=project, pk__in=ids)
-        payload = context_graph.node_payload(node, "training")
+        payload = context_graph.node_payload(node, "inspection")
+        if node.kind == "evaluation_set":
+            suite = EvalSet.objects.get(project=project, pk=node.object_id)
+            payload["facts"] = {
+                **payload["facts"],
+                "matrix": suite.matrix_snapshot(),
+                "publish": {
+                    "tool": "asset",
+                    "operation": "publish",
+                    "kind": "suite",
+                    "name": suite.name,
+                    "definition": {"eval_set": str(suite.pk)},
+                },
+            }
         if node.kind == "cell" and node.object_id in denied:
             payload["facts"] = {"access": "sealed" if node.object_id in sealed else "metadata_only"}
-        return {
-            "node": identity(node),
-            **content_page(payload["facts"], request, fingerprint=node.fingerprint),
+        identity_fingerprint = node.fingerprint
+        if node.kind == "evaluation_set":
+            identity_fingerprint = context_graph.fingerprint(payload["facts"])
+        if assignment is not None and (
+            node.kind in research_evidence.CONTEXT_EXECUTION_FIELDS
+            or node.kind in {"research_artifact", "research_agent"}
+        ):
+            payload = research_evidence.visible(assignment, payload)
+            identity_fingerprint = context_graph.fingerprint(payload["facts"])
+        note = delegation = None
+        if node.kind == "research_agent":
+            note = payload["facts"].pop("notes_provenance", None)
+            delegation = payload["facts"].pop("context_delegation", None)
+            identity_fingerprint = context_graph.fingerprint(payload["facts"])
+        result = {
+            "node": {key: value for key, value in payload.items() if key != "facts"},
+            **content_page(payload["facts"], request, fingerprint=identity_fingerprint),
         }
+        page_fingerprint = context_graph.fingerprint(result)
+        if node.kind in research_evidence.CONTEXT_EXECUTION_FIELDS:
+            result["execution_read"] = {
+                "reference": context_graph.reference(node),
+                "disclosed": payload["facts"].get("access") != "sealed_data"
+                and any(
+                    page_discloses(payload["facts"], result, field)
+                    for field in (
+                        research_evidence.context_authored_paths(
+                            context_graph.reference(node), payload["facts"]
+                        )
+                        if node.kind in research_evidence.CONTEXT_AUTHORED_FIELDS
+                        else research_evidence.CONTEXT_EXECUTION_FIELDS[node.kind]
+                    )
+                ),
+                "page_fingerprint": page_fingerprint,
+            }
+        if (
+            node.kind in research_evidence.CONTEXT_AUTHORED_FIELDS
+            and result["execution_read"]["disclosed"]
+        ):
+            result["execution_read"]["source_receipt"] = research_evidence.context_page_receipt(
+                project, context_graph.reference(node), payload["facts"], page_fingerprint
+            )
+        if node.kind == "research_agent" and result["path"] in {"", "/notes"}:
+            note = note or {}
+            result["note_read"] = {
+                "agent": node.object_id,
+                "identity": note.get("identity"),
+                "note_receipt": note.get("note_receipt"),
+                "disclosed": page_discloses(payload["facts"], result, "notes"),
+                "page_fingerprint": page_fingerprint,
+            }
+        if node.kind == "research_agent":
+            fields = {
+                field: context_graph.fingerprint(payload["facts"][field])
+                for field in ("task", "work_order")
+                if page_discloses(payload["facts"], result, field)
+            }
+            if result["node"]["label"] not in {node.kind, f"{node.kind} {node.object_id}"}:
+                fields["task"] = context_graph.fingerprint(payload["facts"].get("task"))
+            result["delegation_read"] = {
+                **(delegation or {"agent": node.object_id}),
+                "fields": fields,
+                "page_fingerprint": page_fingerprint,
+            }
+        return result
     if request.operation == "search":
         nodes = (
             ContextNode.objects.filter(project=project).defer("facts").order_by("kind", "object_id")
         )
         if request.kind:
             nodes = nodes.filter(kind=request.kind)
+        if request.order == "newest":
+            source = context_graph.BY_KIND.get(request.kind)
+            if source is None or "created_at" not in source.field_names:
+                raise InputValidationError(
+                    "Newest search requires a kind with a recorded created_at field"
+                )
+            nodes = nodes.annotate(
+                created_at_value=Cast(KeyTextTransform("created_at", "facts"), DateTimeField())
+            ).order_by("-created_at_value", "object_id")
         if request.query:
-            nodes = nodes.filter(Q(label__icontains=request.query) | Q(object_id=request.query))
+            exact = nodes.filter(object_id=request.query)
+            if exact.exists():
+                nodes = exact
         if position:
-            nodes = nodes.filter(
-                Q(kind__gt=position[0]) | Q(kind=position[0], object_id__gt=position[1])
-            )
-        page = list(nodes[: request.limit + 1])
+            if request.order == "newest":
+                nodes = nodes.filter(
+                    Q(created_at_value__lt=position[0])
+                    | Q(created_at_value=position[0], object_id__gt=position[1])
+                )
+            else:
+                nodes = nodes.filter(
+                    Q(kind__gt=position[0]) | Q(kind=position[0], object_id__gt=position[1])
+                )
+        page = []
+        for batch in context_graph.chunks(nodes):
+            candidates = {"nodes": [identity(node) for node in batch]}
+            if assignment is not None:
+                candidates = research_evidence.visible(assignment, candidates)
+            records = {context_graph.reference(node): node for node in batch}
+            for candidate in candidates["nodes"]:
+                node = records[candidate["reference"]]
+                if research_evidence.matches_context_search(candidate, request.query):
+                    key = (
+                        node.created_at_value.isoformat()
+                        if request.order == "newest"
+                        else node.kind
+                    )
+                    if request.order == "newest":
+                        candidate["created_at"] = node.created_at_value
+                    page.append((candidate, [key, node.object_id]))
+                    if len(page) > request.limit:
+                        break
+            if len(page) > request.limit:
+                break
         more = len(page) > request.limit
         page = page[: request.limit]
-        return {
+        result = {
             "graph": graph,
-            "nodes": [identity(node) for node in page],
-            "next_cursor": encode_cursor(project, request, [page[-1].kind, page[-1].object_id])
-            if more
-            else None,
+            "nodes": [node for node, _ in page],
+            "next_cursor": encode_cursor(project, request, page[-1][1]) if more else None,
         }
+        result["search_receipt"] = signing.dumps(
+            search_page_identity(project, request, result), salt="context-search-page"
+        )
+        return result
     if request.operation != "traverse":
         raise InputValidationError("Unsupported context graph operation")
     roots = context_graph.resolve(project, [request.reference])
@@ -322,7 +485,7 @@ def execute(project, request, *, denied=(), sealed=()):
         for link in page
         for node in (link.source, link.target)
     }
-    return {
+    result = {
         "graph": graph,
         "nodes": list(nodes.values()),
         "edges": [
@@ -337,3 +500,4 @@ def execute(project, request, *, denied=(), sealed=()):
         ],
         "next_cursor": encode_cursor(project, request, [page[-1].pk, upper]) if more else None,
     }
+    return research_evidence.visible(assignment, result) if assignment is not None else result

@@ -56,6 +56,10 @@
   color: var(--foreground);
   background: var(--control-hover);
 }
+.tab[data-unseen="true"] {
+  outline: 1px solid var(--foreground);
+  outline-offset: -1px;
+}
 .tab[data-active="true"] {
   z-index: 1;
   height: 42px;
@@ -70,29 +74,29 @@
 .tab[data-active="true"]::after {
   position: absolute;
   bottom: -1px;
-  width: 2px;
-  height: 2px;
+  width: var(--radius);
+  height: var(--radius);
   pointer-events: none;
   content: "";
 }
 .tab[data-active="true"]::before {
-  left: -2px;
+  left: calc(-1 * var(--radius));
   background: radial-gradient(
     circle at 0 0,
-    transparent 1px,
-    var(--border) 1px,
-    var(--border) 2px,
-    var(--card) 2px
+    transparent calc(var(--radius) - 1px),
+    var(--border) calc(var(--radius) - 1px),
+    var(--border) var(--radius),
+    var(--card) var(--radius)
   );
 }
 .tab[data-active="true"]::after {
-  right: -2px;
+  right: calc(-1 * var(--radius));
   background: radial-gradient(
     circle at 100% 0,
-    transparent 1px,
-    var(--border) 1px,
-    var(--border) 2px,
-    var(--card) 2px
+    transparent calc(var(--radius) - 1px),
+    var(--border) calc(var(--radius) - 1px),
+    var(--border) var(--radius),
+    var(--card) var(--radius)
   );
 }
 .tab:first-child[data-active="true"]::before {

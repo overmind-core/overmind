@@ -78,7 +78,6 @@ export function WorkshopAgent({
     onSuccess: (created) => {
       submission.current = null;
       qc.setQueryData(queryKey, {
-        enabled: true,
         tasks: [created, ...(query.data?.tasks ?? []).filter((item) => item.id !== created.id)],
       });
       void qc.invalidateQueries({ queryKey });
@@ -92,7 +91,6 @@ export function WorkshopAgent({
       }),
     onSuccess: (updatedTask) => {
       qc.setQueryData(queryKey, {
-        enabled: query.data?.enabled,
         tasks: (query.data?.tasks ?? []).map((item) =>
           item.id === updatedTask.id ? updatedTask : item
         ),
@@ -111,7 +109,7 @@ export function WorkshopAgent({
       (message.status === "pending" || message.status === "delivering")
   );
   const send = async (text: string, interaction?: WorkshopInteraction) => {
-    if (!query.data?.enabled || !text || start.isPending || stopping)
+    if (!query.data || !text || start.isPending || stopping)
       throw new Error("Workshop is not accepting messages.");
     chat.current?.open();
     await start.mutateAsync({ interaction, text });
@@ -125,38 +123,47 @@ export function WorkshopAgent({
         (message.status === "running" || message.status === "preparing")
     );
   const current = typeof task?.result?.activity === "string" ? task.result.activity : null;
+  const paused = active && task.desiredState === "paused";
   const status = stopping
     ? "Stopping"
-    : task?.desiredState === "paused"
-      ? "Paused"
-      : task?.state === "completed"
-        ? "Complete"
-        : task?.state === "blocked"
-          ? "Needs your attention"
-          : task?.state === "failed"
-            ? "Task failed"
-            : task?.state === "cancelled"
-              ? "Cancelled"
+    : task?.state === "completed"
+      ? "Request complete"
+      : task?.state === "blocked"
+        ? "Needs your attention"
+        : task?.state === "failed"
+          ? "Task failed"
+          : task?.state === "cancelled"
+            ? "Cancelled"
+            : paused
+              ? "Paused"
               : active
-                ? latestActivity?.text ||
-                  current ||
+                ? (!latestActivity && current) ||
                   (task.state === "queued"
                     ? "Waiting for the workspace"
                     : "Working on your request")
                 : "Ask about this data";
   const failure = query.error || control.error || start.error;
+  const requestState = !task
+    ? undefined
+    : stopping
+      ? "working"
+      : task.state === "blocked" || task.state === "failed"
+        ? "attention"
+        : paused || task.state === "cancelled"
+          ? "stopped"
+          : active
+            ? "working"
+            : "complete";
   const selected = cells.find((cell) => cell.id === selectedCell);
   const sendHint = !query.data
     ? query.isError
-      ? "Could not check the project workspace. Retrying…"
-      : "Checking the project workspace…"
-    : !query.data.enabled
-      ? "No enabled agent workspace is configured for this project."
-      : stopping
-        ? "Wait for the run to stop."
-        : queueing
-          ? "Queue a follow-up"
-          : "Send message";
+      ? "Could not load this conversation. Retrying…"
+      : "Loading this conversation…"
+    : stopping
+      ? "Wait for the run to stop."
+      : queueing
+        ? "Queue a follow-up"
+        : "Send message";
   const queueChange = useWorkshopQueue(task?.id);
   const orderedQueue = [...queued].sort(
     (a, b) => (a.queuePosition ?? Infinity) - (b.queuePosition ?? Infinity)
@@ -202,7 +209,7 @@ export function WorkshopAgent({
   };
   const runtime = useWorkshopRuntime(conversation.messages, {
     isRunning: active,
-    isSendDisabled: !query.data?.enabled || start.isPending || stopping,
+    isSendDisabled: !query.data || start.isPending || stopping,
     onCancel: async () => {
       await control.mutateAsync("cancel");
     },
@@ -236,11 +243,21 @@ export function WorkshopAgent({
   return (
     <WorkspaceChat
       active={active}
+      collapsedActivity={
+        active && !paused && !stopping ? (latestActivity?.text ?? current ?? status) : status
+      }
+      completions={[
+        suggestion?.suggestion ||
+          (active
+            ? "Summarize progress and flag anything that needs my input."
+            : selected
+              ? "Check the selected dataset version for missing values and duplicates."
+              : "Summarize this dataset and suggest the next preparation step."),
+      ]}
       controlling={control.isPending}
       conversation={
         <WorkshopConversation
           activeTaskId={active ? task?.id : undefined}
-          activity={active && !latestActivity ? status : undefined}
           cells={cells}
           messages={conversation.messages}
           onCell={(cell) => {
@@ -268,11 +285,7 @@ export function WorkshopAgent({
       }
       queueing={queueing}
       ref={chat}
-      references={cells.map((cell) => ({
-        id: cell.id,
-        kind: "cell",
-        title: cell.title || "Dataset cell",
-      }))}
+      requestState={requestState}
       runtime={runtime}
       selection={
         selected && (
@@ -288,7 +301,7 @@ export function WorkshopAgent({
           </Button>
         )
       }
-      sendDisabled={!query.data?.enabled || start.isPending || stopping}
+      sendDisabled={!query.data || start.isPending || stopping}
       sendHint={sendHint}
       sending={start.isPending}
       status={status}

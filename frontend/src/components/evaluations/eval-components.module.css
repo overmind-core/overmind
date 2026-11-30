@@ -1,0 +1,192 @@
+.popup {
+  border-radius: var(--radius);
+}
+.surface {
+  border-radius: var(--radius);
+  transition: border-color 150ms ease-out;
+}
+.surface:hover {
+  border-color: var(--muted-foreground);
+}
+.pill.pill {
+  position: relative;
+  font-size: 12px;
+  text-decoration: none;
+  border-radius: var(--radius);
+  transition:
+    background-color 150ms ease-out,
+    color 150ms ease-out,
+    transform 150ms ease-out;
+}
+.pill::after {
+  position: absolute;
+  inset: -6px 0;
+  content: "";
+}
+.pill:active {
+  transform: scale(0.96);
+}
+.quiet.quiet {
+  color: var(--muted-foreground);
+  background: transparent;
+}
+.quiet.quiet:hover {
+  color: var(--foreground);
+  background: var(--wash-subtle);
+}
+.field.field {
+  padding-inline: 8px;
+  border-color: var(--input);
+  border-radius: var(--radius);
+  transition:
+    background-color 150ms ease-out,
+    border-color 150ms ease-out;
+}
+.field:hover {
+  background: var(--wash-subtle);
+}
+.field:focus-visible {
+  background: var(--card);
+  border-color: var(--ring);
+}
+.typeTrack {
+  position: relative;
+  display: inline-flex;
+  width: fit-content;
+  padding: 2px;
+  background: var(--muted);
+  border-radius: var(--radius);
+}
+.typeButton {
+  position: relative;
+  z-index: 0;
+  height: 20px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius);
+}
+.typeButton[aria-checked="true"],
+.typeButton:hover {
+  color: var(--foreground);
+}
+.typeButton:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.thumb {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--control);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.option .remove {
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+.option:hover .remove,
+.option:focus-within .remove {
+  opacity: 1;
+}
+.dot {
+  border-radius: 50%;
+}
+.enter {
+  animation: enter 300ms cubic-bezier(0.25, 1, 0.5, 1) both;
+}
+.enter:nth-child(2) {
+  animation-delay: 75ms;
+}
+.enter:nth-child(3) {
+  animation-delay: 100ms;
+}
+.enter:nth-child(4) {
+  animation-delay: 150ms;
+}
+.enter:last-child {
+  animation-delay: 200ms;
+}
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (hover: none) {
+  .option .remove {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .surface,
+  .pill.pill,
+  .field.field,
+  .option .remove {
+    transition: none;
+  }
+  .enter {
+    animation: none;
+  }
+}
+
+.codeViewport {
+  max-height: 20rem;
+  overflow: auto;
+  background: var(--background);
+}
+.codeGrid {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr);
+  width: max-content;
+  min-width: 100%;
+}
+.codeGutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  padding: 12px 8px;
+  margin: 0;
+  font: 12px / 20px var(--font-mono);
+  color: var(--muted-foreground);
+  text-align: right;
+  user-select: none;
+  background: var(--background);
+}
+.codeContent {
+  position: relative;
+  min-width: 0;
+}
+.codeText {
+  box-sizing: border-box;
+  min-height: 14rem;
+  padding: 12px;
+  margin: 0;
+  font: 12px / 20px var(--font-mono);
+  tab-size: 4;
+  white-space: pre;
+  border: 0;
+}
+.codeText code {
+  font: inherit;
+}
+.codeInput {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: transparent;
+  caret-color: var(--foreground);
+  resize: none;
+  outline: none;
+  background: transparent;
+}

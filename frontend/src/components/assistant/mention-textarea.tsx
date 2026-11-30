@@ -10,6 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { ChatCitationDraft } from "@/components/ai-components/chat-inline-citation";
 import { Icon } from "@/components/ui/icons";
 import { useMentionEntities } from "@/hooks/use-mention-entities";
 import { editMentionRanges, type MentionEntity, type MentionRange } from "@/lib/entity-mentions";
@@ -109,43 +110,20 @@ export function MentionTextarea({
     setDismissed(start);
     onMention?.(entity);
   };
-  const drawn: React.ReactNode[] = [];
-  let cursor = 0;
-  for (const range of references) {
-    const EntityIcon = entityIcons[range.entity.group as keyof typeof entityIcons] ?? Icon.link;
-    drawn.push(
-      value.slice(cursor, range.start),
-      <mark className="rounded-sm bg-info/15 text-info" key={range.start}>
-        <span className="relative inline-block">
-          <span className="invisible">@</span>
-          <EntityIcon className="absolute top-1/2 left-0 size-3 -translate-y-1/2" />
-        </span>
-        {value.slice(range.start + 1, range.end)}
-      </mark>
-    );
-    cursor = range.end;
-  }
-  drawn.push(value.slice(cursor), <br key="end" />);
+  const inputClass = cn(className, references.length > 0 && "leading-6");
   return (
     <div className="relative min-w-0">
-      <div
-        aria-hidden
-        className={cn(
-          className,
-          "pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words",
-          !value && "invisible"
-        )}
-        ref={mirror}
-      >
-        {drawn}
-      </div>
+      <ChatCitationDraft className={inputClass} ranges={references} ref={mirror} text={value} />
       <textarea
         {...props}
         aria-activedescendant={open && rows.length ? `${id}-${selected}` : undefined}
         aria-autocomplete="list"
         aria-controls={open ? id : undefined}
         aria-expanded={open}
-        className={cn(className, "relative text-transparent caret-foreground selection:bg-info/20")}
+        className={cn(
+          inputClass,
+          "relative text-transparent caret-foreground selection:bg-info/20"
+        )}
         onBlur={(event) => {
           setCaret(null);
           props.onBlur?.(event);

@@ -9,28 +9,13 @@ from pathlib import Path
 from packaging.requirements import Requirement
 
 ROOT = Path("/opt/overmind-runtime")
+# What a retained package's script can import besides the libraries: a change to any of them
+# is a different runtime.
 FILES = (
     "workshop_runtime/environment.py",
-    "workshop_runtime/data.py",
-    "agent_runtime/observations.py",
-    "workshop_runtime/skills.py",
-    "workshop_runtime/skills/decision-data/SKILL.md",
-    "workshop_runtime/skills/conversation-data/SKILL.md",
-    "agent_runtime/session.py",
-    "workshop_runtime/agent.py",
-    "agent_runtime/mailbox.py",
-    "workshop_runtime/presentation.py",
-    "workshop_runtime/presentation-catalog.json",
-    "workshop_runtime/replay.py",
-    "workshop_runtime/isolate.py",
     "overbae/core/errors.py",
-    "overbae/services/datasets/partition_assignment.py",
-    "overbae/services/datasets/partition.py",
-    "overbae/services/datasets/row_values.py",
-    "overbae/services/datasets/examples.py",
     "overbae/services/datasets/package_contract.py",
     "overbae/services/datasets/pipeline_graph.py",
-    "workshop_runtime/GUIDE.md",
     "modal_shared/decisions.py",
 )
 
@@ -86,8 +71,6 @@ def doctor(requirements=None):
         "tiktoken",
         "ipykernel",
         "jupyter_client",
-        "pydantic_ai",
-        "openai",
     ):
         try:
             importlib.import_module(module)

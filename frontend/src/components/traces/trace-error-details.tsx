@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { TraceErrorDetails } from "@/openapi";
+import { StackTraceContent } from "./inspector-section";
 
 export function TraceErrorDetailsView({ details }: { details: TraceErrorDetails }) {
   const types = [...new Set(details.records.map((record) => record.type).filter(Boolean))];
@@ -79,12 +80,12 @@ export function TraceErrorDetailsView({ details }: { details: TraceErrorDetails 
               </details>
             )}
             {stacks.map((stack, index) => (
-              <details className="text-xs text-foreground open:w-full" key={stack}>
-                <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-                  Stack trace{stacks.length > 1 ? ` ${index + 1}` : ""}
-                </summary>
-                <pre className="mt-2 whitespace-pre-wrap break-words font-mono">{stack}</pre>
-              </details>
+              <div className="w-full" key={stack}>
+                <StackTraceContent
+                  label={`Stack trace${stacks.length > 1 ? ` ${index + 1}` : ""}`}
+                  text={stack}
+                />
+              </div>
             ))}
           </div>
         </div>

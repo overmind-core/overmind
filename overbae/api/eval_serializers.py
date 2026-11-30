@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import uuid
 
 from django.db import transaction
@@ -110,7 +111,55 @@ class EvalMatrixSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class JudgeOptionSerializer(serializers.Serializer):
+    label = serializers.CharField(max_length=100)
+    score = serializers.FloatField(min_value=0, max_value=1)
+
+    def validate_score(self, value):
+        if not math.isfinite(value):
+            raise serializers.ValidationError("Score must be finite.")
+        return value
+
+
+class EvalCriterionSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=255)
+    type = serializers.ChoiceField(choices=EvalMatrix.Type.choices)
+    source = serializers.CharField(max_length=20000)
+    output = serializers.ChoiceField(choices=["yes_no", "multiple_choice"], required=False)
+    options = JudgeOptionSerializer(many=True, required=False)
+
+    def validate(self, attrs):
+        if attrs["type"] == "deterministic":
+            problem = deterministic.audit(attrs["source"])
+            if problem:
+                raise serializers.ValidationError({"source": problem})
+            attrs.pop("options", None)
+            attrs.pop("output", None)
+        else:
+            if len(attrs["source"]) > EXPECTATION_MAX_CHARS:
+                raise serializers.ValidationError({"source": "Question exceeds 1000 characters."})
+            if "output" not in attrs:
+                raise serializers.ValidationError({"output": "Choose yes/no or multiple choice."})
+            options = attrs.get("options", [])
+            labels = [option["label"] for option in options]
+            if not 2 <= len(options) <= 20 or len(set(labels)) != len(labels):
+                raise serializers.ValidationError({"options": "Provide 2–20 distinct answers."})
+            if attrs.get("output") == "yes_no" and labels != ["Yes", "No"]:
+                raise serializers.ValidationError({"options": "Yes/no answers must be Yes and No."})
+        return attrs
+
+
+class PythonValidationSerializer(serializers.Serializer):
+    source = serializers.CharField(max_length=20000)
+
+
+class PythonValidationResultSerializer(serializers.Serializer):
+    valid = serializers.BooleanField()
+    error = serializers.CharField(allow_blank=True)
+
+
 class EvalSetSerializer(serializers.ModelSerializer):
+    criteria = EvalCriterionSerializer(many=True, required=False, allow_null=True, max_length=200)
     rows = serializers.PrimaryKeyRelatedField(
         many=True, queryset=EvalMatrix.objects.all(), required=False
     )
@@ -124,6 +173,7 @@ class EvalSetSerializer(serializers.ModelSerializer):
             "capability",
             "name",
             "description",
+            "criteria",
             "rows",
             "is_active",
             "created_at",
@@ -141,6 +191,9 @@ class EvalSetSerializer(serializers.ModelSerializer):
         project = attrs.get("project") or self.instance.project
         capability = attrs.get("capability", self.instance.capability if self.instance else None)
         require_same_project(project, capability=capability)
+        criteria = attrs.get("criteria")
+        if criteria is not None and len({item["name"] for item in criteria}) != len(criteria):
+            raise serializers.ValidationError({"criteria": "Criterion names must be unique."})
         for row in attrs.get("rows", []):
             if row.project_id != project.pk or row.capability_id not in (
                 None,

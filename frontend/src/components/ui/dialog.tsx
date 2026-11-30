@@ -49,6 +49,7 @@ const dialogContentVariants = cva(
     variants: {
       size: {
         full: "h-[75vh] w-[75vw]",
+        inspector: "sm:w-80",
         lg: "sm:w-[56rem]",
         md: "sm:w-[40rem]",
         sm: "sm:w-[26rem]",
@@ -63,6 +64,7 @@ const dialogContentVariants = cva(
 function DialogContent({
   className,
   overlayClassName,
+  container,
   children,
   size,
   showCloseButton = true,
@@ -71,9 +73,10 @@ function DialogContent({
   VariantProps<typeof dialogContentVariants> & {
     showCloseButton?: boolean;
     overlayClassName?: string;
+    container?: HTMLElement | null;
   }) {
   return (
-    <DialogPortal>
+    <DialogPortal container={container}>
       <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
         className={cn(dialogContentVariants({ className, size }))}
@@ -138,7 +141,7 @@ function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
     <div
       // `min-h-0` lets this shrink inside the flex column; without it the body grows to
       // its content and the modal overflows the canvas.
-      className={cn("min-h-0 flex-1 overflow-y-auto px-5 py-4", className)}
+      className={cn("min-h-0 flex-1 overflow-y-auto scroll-fade-y px-5 py-4", className)}
       data-slot="dialog-body"
       {...props}
     />

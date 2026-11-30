@@ -266,7 +266,7 @@ export function SetupPanel({
                               <span className="text-xs text-muted-foreground">Active</span>
                             )}
                             <span className="text-xs text-muted-foreground">
-                              {count(set.rows?.length ?? 0, "row")}
+                              {count(set.criteria?.length ?? set.rows?.length ?? 0, "criterion")}
                             </span>
                           </SelectItem>
                         ))}

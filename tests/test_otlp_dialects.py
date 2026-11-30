@@ -159,6 +159,59 @@ def test_an_otlp_json_export_lands_like_protobuf():
     assert child.attributes["gen_ai.usage.input_tokens"] == 12
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_research_payloads_land_only_in_the_source_project(matches):
+    owner = make_user()
+    destination = make_project(member=owner)
+    source = destination if matches else make_project(member=owner)
+    span_id = uuid.uuid4().hex[:16]
+    export = {
+        "resourceSpans": [
+            {
+                "resource": {
+                    "attributes": [
+                        {"key": "service.name", "value": {"stringValue": "overmind-research"}},
+                        {
+                            "key": "overmind.project.id",
+                            "value": {"stringValue": str(source.pk)},
+                        },
+                    ]
+                },
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": uuid.uuid4().hex,
+                                "spanId": span_id,
+                                "name": "research.action",
+                                "startTimeUnixNano": "1000",
+                                "endTimeUnixNano": "9000",
+                                "attributes": [
+                                    {
+                                        "key": "research.project.id",
+                                        "value": {"stringValue": str(source.pk)},
+                                    },
+                                    {"key": "inputs", "value": {"stringValue": '{"query":"test"}'}},
+                                ],
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    response = api_key_client(owner, destination).post(
+        "/api/v1/traces", data=json.dumps(export), content_type="application/json"
+    )
+    if matches:
+        assert response.status_code == 200
+        span = Span.objects.get(span_id=span_id, project=source)
+        assert span.attributes["inputs"] == '{"query":"test"}'
+    else:
+        assert response.status_code == 403
+        assert not Span.objects.filter(span_id=span_id).exists()
+
+
 @pytest.mark.parametrize(
     ("attributes", "input_attribute", "output_attribute"),
     [

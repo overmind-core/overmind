@@ -15,10 +15,12 @@ from overbae.models import (
 )
 from overbae.services import (
     context_graph,
+    execution_mandates,
     experiment_assets,
     experiment_components,
     model_catalog,
     research,
+    research_context_authorship,
     research_continuity,
 )
 from overbae.services.datasets import rows, use
@@ -27,12 +29,15 @@ from overbae.services.transcripts import chatml
 ACTIVE = {"pending", "running"}
 
 
-def authorized(assignment):
-    return (
-        assignment.state == "running"
-        and assignment.deadline > timezone.now()
-        and research.authorized(assignment)
-    )
+def authorized(assignment, *, continuation=False):
+    try:
+        authorize = (
+            execution_mandates.require_continuation if continuation else execution_mandates.require
+        )
+        authorize(assignment, "evaluate")
+    except InputValidationError:
+        return False
+    return True
 
 
 def describe(predictions):
@@ -72,6 +77,10 @@ def create(assignment, candidate_id, cell_id, request_key):
         raise InputValidationError("This assignment no longer has prediction authority")
     candidate = experiment_assets.get(assignment.project, candidate_id, "candidate")
     cell = source_cell(assignment, cell_id)
+    if candidate.definition["kind"] == "native_predictions":
+        raise InputValidationError(
+            "This asset retains native prediction evidence; it cannot start inference"
+        )
     if candidate.definition["kind"] == "checkpoint":
         raise InputValidationError(
             "Selected checkpoints execute through native benchmark.run; Predict supports catalogue, agent and component candidates"
@@ -87,6 +96,7 @@ def create(assignment, candidate_id, cell_id, request_key):
             raise InputValidationError("This request key identifies different prediction inputs")
         transaction.on_commit(lambda: dispatch(existing.pk))
         return existing
+    research_context_authorship.require_asset(assignment, candidate)
     rows.verify(cell)
     prepared = []
     for row in rows.iter_rows(cell):
@@ -138,7 +148,7 @@ def dispatch(identifier):
     )
     if predictions.state not in ACTIVE:
         return
-    if predictions.assignment_id and not authorized(predictions.assignment):
+    if predictions.assignment_id and not authorized(predictions.assignment, continuation=True):
         cancel(predictions)
         return
     now = timezone.now()
@@ -206,11 +216,10 @@ def active(attempt):
         row__prediction_set__state="running",
     ).exists() and (
         not attempt.row.prediction_set.assignment_id
-        or ResearchAssignment.objects.filter(
-            pk=attempt.row.prediction_set.assignment_id,
-            state="running",
-            deadline__gt=timezone.now(),
-        ).exists()
+        or authorized(
+            ResearchAssignment.objects.get(pk=attempt.row.prediction_set.assignment_id),
+            continuation=True,
+        )
     )
 
 
@@ -241,6 +250,9 @@ def execute(attempt_id):
 
     def before_call(step, messages, tools):
         ensure_active(attempt)
+        research_context_authorship.require_asset(
+            predictions.assignment, attempt.row.prediction_set.candidate
+        )
         quote = model_catalog.estimate_cost(
             definition["model"],
             int(research_continuity.token_count(messages, tools) * 1.25) + 1024,
@@ -260,12 +272,17 @@ def execute(attempt_id):
                 "max_tokens": definition["max_tokens"],
             },
             reservation=quote * 1.1,
+            effect=attempt,
         )
         if entry.state == "denied":
             raise InputValidationError(entry.result["error"])
         ledger[step] = entry
         receipt["model_actions"] = [str(item.pk) for item in ledger.values()]
-        progress()
+        if not progress():
+            research.complete(
+                entry, {"error": "Prediction cancelled before submission"}, state="failed", cost=0
+            )
+            raise generation.GenerationStoppedError("Prediction cancelled before submission")
 
     def after_call(step, stats):
         research.complete(
@@ -281,6 +298,9 @@ def execute(attempt_id):
 
     try:
         ensure_active(attempt)
+        research_context_authorship.require_asset(
+            predictions.assignment, attempt.row.prediction_set.candidate
+        )
         if definition["kind"] == "component":
             component = experiment_assets.get(
                 predictions.project, definition["component"], "component"
@@ -293,6 +313,8 @@ def execute(attempt_id):
                 definition["parameters"],
                 receipt=receipt,
                 progress=progress,
+                assignment=predictions.assignment,
+                source_asset=attempt.row.prediction_set.candidate,
             )["output"]
             trace = {"runtime": receipt}
         else:
@@ -356,7 +378,8 @@ def execute(attempt_id):
     except InputValidationError as exc:
         state, error = "failed", str(exc)
     except Exception as exc:
-        state, error = "unknown", f"Unconfirmed execution: {type(exc).__name__}: {exc}"
+        state = "failed" if receipt.get("submission_rejected") else "unknown"
+        error = f"Unconfirmed execution: {type(exc).__name__}: {exc}"
     for entry in ledger.values():
         if entry.state == "pending":
             research.complete(
@@ -368,6 +391,10 @@ def execute(attempt_id):
             receipt=receipt, output=output, trace=trace, usage=usage
         )
         if not active(attempt):
+            if predictions.assignment_id and not authorized(
+                predictions.assignment, continuation=True
+            ):
+                cancel(predictions)
             return
         PredictionAttempt.objects.filter(pk=attempt.pk).update(
             state=state, receipt=receipt, error=error, completed_at=timezone.now()

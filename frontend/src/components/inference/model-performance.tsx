@@ -58,7 +58,7 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
   const activityQuery = useModelActivityQuery(modelId, selected.granularity, period, source);
   const metrics = metricsQuery.data;
   const points = activityQuery.data?.points ?? [];
-  const loading = metricsQuery.isPending;
+  const loading = metricsQuery.isPending || activityQuery.isPending;
   const error = metricsQuery.error ?? activityQuery.error;
   const refresh = () => {
     void metricsQuery.refetch();
@@ -189,8 +189,6 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
                 {period === "all" ? "recorded" : `in the ${selected.label.toLowerCase()}`}
               </p>
             </div>
-          ) : activityQuery.isPending ? (
-            <ActivitySkeleton />
           ) : activityQuery.error && !activityQuery.data ? (
             <DetailErrorState
               action={
@@ -256,7 +254,7 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
           ) : null}
         </>
       )}
-      {metrics ? <ModelUsage metrics={metrics} /> : null}
+      {metrics && !loading ? <ModelUsage metrics={metrics} /> : null}
     </section>
   );
 }

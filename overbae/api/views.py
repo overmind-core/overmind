@@ -91,9 +91,7 @@ from overbae.api.serializers import (
     SessionSerializer,
     SpanSerializer,
     TraceDetailSerializer,
-    conversation_usage_totals,
     trace_status,
-    trace_usage_totals,
 )
 from overbae.api.span_ordering import (
     annotate_sessions_for_ordering,
@@ -138,6 +136,11 @@ from overbae.services.inference_metrics import (
     model_activity,
     model_metrics,
     recent_traffic_annotations,
+)
+from overbae.services.trace_usage import (
+    conversation_usage_totals,
+    trace_receipt,
+    trace_usage_totals,
 )
 from overbae.services.training_cancellation import cancel as cancel_training
 from overbae.services.training_preparation import (
@@ -523,6 +526,7 @@ class SpanViewSet(
                 last_received_at=max((s.received_at for s in spans if s.received_at), default=None),
             ),
             "usage": usage,
+            "receipt": trace_receipt(spans),
             "spans": SpanSerializer(spans, many=True).data,
         }
         return Response(payload)

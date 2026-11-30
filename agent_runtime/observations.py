@@ -61,7 +61,6 @@ def observation(result, receipt, *, tool):
                     "failures",
                     "exit_code",
                     "timed_out",
-                    "verified_against_replay",
                 )
                 if key in value
             },

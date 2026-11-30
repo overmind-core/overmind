@@ -201,7 +201,7 @@ export const Chart = memo(function Chart({
                       key={s.key}
                       maxBarSize={32}
                       name={s.label}
-                      radius={2}
+                      radius={6}
                       stackId={stacked ? "stack" : undefined}
                     />
                   )

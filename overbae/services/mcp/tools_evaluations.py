@@ -147,7 +147,8 @@ def _set_contract(eval_set: EvalSet) -> EvalSetContract:
         active=bool(
             eval_set.capability_id and eval_set.capability.active_eval_set_id == eval_set.id
         ),
-        row_count=eval_set.rows.count(),
+        row_count=len(eval_set.matrix_snapshot()),
+        criteria=eval_set.criteria,
     )
 
 
@@ -243,6 +244,7 @@ def _create_eval_set_sync(payload: CreateEvalSetInput, context: MCPContext) -> C
             "project": str(context.project.id),
             "capability": str(capability.id) if capability else None,
             "rows": [str(row.id) for row in rows],
+            "criteria": payload.criteria,
         },
         context=_request(context),
     )
@@ -258,7 +260,7 @@ def _create_eval_set_sync(payload: CreateEvalSetInput, context: MCPContext) -> C
         capability.save(update_fields=["active_eval_set"])
     eval_set.refresh_from_db()
     return CreateEvalSetOutput(
-        summary=f"Eval set {eval_set.name} created with {len(rows)} rows.",
+        summary=f"Eval set {eval_set.name} created with {len(eval_set.matrix_snapshot())} criteria.",
         eval_set=_set_contract(eval_set),
         resource_links=[resource_link("eval-sets", str(eval_set.id), eval_set.name)],
     )
@@ -462,7 +464,7 @@ def register_evaluation_tools(catalog) -> None:
         (
             "create_eval_set",
             "Create eval set",
-            "Group eval matrix rows into a named set, optionally the capability's active set. "
+            "Create an offline benchmark with judge or deterministic criteria, or group existing rows. "
             "Does not start a run.",
             CreateEvalSetInput,
             CreateEvalSetOutput,

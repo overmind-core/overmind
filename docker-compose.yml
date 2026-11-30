@@ -19,8 +19,6 @@ x-env-common: &env-common
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-  WORKSPACE_PROVIDER: ${WORKSPACE_PROVIDER:-native}
-  DAYTONA_API_KEY: ${DAYTONA_API_KEY:-}
   JEV_REQUESTS_PER_MINUTE: ${JEV_REQUESTS_PER_MINUTE:-1200}
   JEV_TOKENS_PER_SECOND: ${JEV_TOKENS_PER_SECOND:-250000}
   TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
@@ -31,6 +29,9 @@ x-env-common: &env-common
   MODAL_TOKEN_ID: ${MODAL_TOKEN_ID:-}
   MODAL_TOKEN_SECRET: ${MODAL_TOKEN_SECRET:-}
   MODAL_ENVIRONMENT: ${MODAL_ENVIRONMENT:-overmind-dev}
+  # Research agents run as Temporal workflows; the API and workers signal them.
+  TEMPORAL_ADDRESS: temporal:7233
+  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
   # Fine-tuning checkpoint S3 archive — AWS_BUCKET_NAME / AWS_ACCESS_KEY_ID /
   # AWS_SECRET_ACCESS_KEY / AWS_REGION come from env_file (.env).
   # FileField storage is local unless AWS_STORAGE_BUCKET_NAME is set.
@@ -60,7 +61,6 @@ services:
     user: "0:0"
     restart: unless-stopped
     image: temporalio/temporal@sha256:003508da05989e7cf0d583cfce521c4bb2732e733574e3040db8f1284783baa2
-    profiles: [workshop-agent]
     command: server start-dev --ip 0.0.0.0 --db-filename /var/lib/temporal/development.db
     ports:
       - "127.0.0.1:7233:7233"
@@ -74,14 +74,23 @@ services:
       retries: 10
       start_period: 10s
 
+  research-agent:
+    <<: *build-common
+    command: python manage.py research_agent_worker
+    environment: *env-common
+    depends_on:
+      temporal:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   workshop-agent:
     <<: *build-common
     profiles: [workshop-agent]
     command: python manage.py workshop_agent_worker
-    env_file:
-      - ./.env
-      - path: ${WORKSHOP_AGENT_ENV_FILE:-${HOME}/.config/overmind/workshop.env}
-        required: false
     environment:
       <<: *env-common
       TEMPORAL_ADDRESS: temporal:7233

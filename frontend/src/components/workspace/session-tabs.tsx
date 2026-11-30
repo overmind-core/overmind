@@ -15,6 +15,8 @@ export interface SessionTab {
   title: string;
   pinned?: boolean;
   icon?: ReactNode;
+  /** A job tab opened in the background and not yet selected. */
+  unseen?: boolean;
 }
 export function nextSessionTab(sessions: readonly SessionTab[], id: string) {
   const at = sessions.findIndex((session) => session.id === id);
@@ -33,14 +35,12 @@ export function SessionTabs({
   activeId,
   onSelect,
   onClose,
-  onNew,
   onReorder,
 }: {
   sessions: readonly SessionTab[];
   activeId: string;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
-  onNew: () => void;
   onReorder: (ids: string[]) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -129,6 +129,7 @@ export function SessionTabs({
               as="div"
               className={styles.tab}
               data-active={session.id === activeId}
+              data-unseen={session.unseen ? "true" : undefined}
               dragListener={!session.pinned}
               exit={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
               initial={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
@@ -208,15 +209,6 @@ export function SessionTabs({
           ))}
         </AnimatePresence>
       </Reorder.Group>
-      <Button
-        aria-label="New workspace tab"
-        className="mb-1 shrink-0"
-        onClick={onNew}
-        size="icon-sm"
-        variant="ghost"
-      >
-        <Icon.add />
-      </Button>
     </div>
   );
 }

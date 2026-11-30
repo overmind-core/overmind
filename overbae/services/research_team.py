@@ -1,4 +1,8 @@
-from django.db import transaction
+from contextlib import contextmanager
+from contextvars import ContextVar
+from uuid import UUID
+
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 from jsonschema import Draft202012Validator
@@ -10,8 +14,78 @@ from overbae.models import (
     ResearchAssignment,
     ResearchEvent,
 )
-from overbae.services import context_graph, research_evidence, research_requests, research_services
-from overbae.services.research_contract import TOOLS
+from overbae.services import (
+    context_graph,
+    research_evidence,
+    research_notes,
+    research_requests,
+    research_services,
+)
+from overbae.services.research_contract import TOOLS, EvidenceReference
+
+_TURN = ContextVar("research_turn", default=None)
+_NO_FENCE = object()
+
+
+class SupersededTurnError(RuntimeError):
+    pass
+
+
+@contextmanager
+def turn(agent):
+    # Reloading domain records must not grant a lost activity its successor's token.
+    token = _TURN.set((agent.pk, agent.lease))
+    try:
+        yield
+    finally:
+        _TURN.reset(token)
+
+
+def turn_fence(agent, fallback=_NO_FENCE):
+    captured = _TURN.get()
+    return (
+        captured[1]
+        if captured and captured[0] == agent.pk
+        else (agent.lease if fallback is _NO_FENCE else fallback)
+    )
+
+
+def lease_matches(agent, fence):
+    return agent.lease == fence and (
+        fence is None
+        or agent.lease_expires_at is not None
+        and agent.lease_expires_at > timezone.now()
+    )
+
+
+def require_turn(agent):
+    captured = _TURN.get()
+    if captured and captured[0] == agent.pk and not accepts_response(agent, captured[1]):
+        raise SupersededTurnError("This research activity no longer owns its turn")
+
+
+@transaction.atomic
+def current_turn(agent):
+    assignment = ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
+    current = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
+    current.assignment = assignment
+    require_turn(current)
+    return current
+
+
+def admit_mutation(agent):
+    if not connection.in_atomic_block:
+        raise RuntimeError("Mutation admission must share the owning transaction")
+    current = current_turn(agent)
+    if (
+        current.sdk_conversation_id
+        and current.assignment.user_messages.filter(sdk_event_id__isnull=True)
+        .exclude(state="cancelled")
+        .exists()
+    ):
+        raise InputValidationError("Read the pending user message before admitting new work")
+    return current
+
 
 ROLES = {
     "lead": "Own the research objective, experiment selection, shared execution limits and integration. Delegate only distinct questions that benefit from specialist work or independent scrutiny. Accept exact handoffs after checking their evidence. Admit all shared mutations and paid runs. Replan from observations; no fixed specialist sequence is required.",
@@ -22,6 +96,7 @@ ROLES = {
     "research": "Investigate the assigned cross-domain scientific question. Separate observations, alternative explanations and falsifiable hypotheses. Return reproducible evidence and limitations to the lead; do not take over its orchestration or shared mutations.",
 }
 LEAD_TOOLS = {
+    "experiment_decision",
     "ask_user",
     "delegate",
     "manage_agent",
@@ -67,14 +142,13 @@ def permits(agent, tool, arguments=None):
 
 
 def references(assignment, items):
+    """Bind cited evidence to its retained record. The identifier decides whether it is an
+    action or an artifact, whatever kind was written beside it."""
     result = []
+    scope = research_evidence.owners(assignment)
     for item in items:
-        if item.kind == "action":
-            receipt = ResearchAction.objects.filter(
-                pk=item.id, agent__assignment=assignment
-            ).first()
-            if receipt is None:
-                raise InputValidationError("Evidence actions must belong to this assignment")
+        receipt = ResearchAction.objects.filter(pk=item.id, agent__assignment_id__in=scope).first()
+        if receipt is not None:
             if receipt.state not in {"completed", "failed", "denied", "unknown"} or (
                 receipt.tool == "workspace"
                 and receipt.result.get("state") in {"accepted", "running"}
@@ -90,11 +164,13 @@ def references(assignment, items):
                     "fingerprint": context_graph.fingerprint(receipt.result),
                 }
             )
-        else:
-            artifact = research_evidence.artifacts(assignment).filter(pk=item.id).first()
-            if artifact is None:
-                raise InputValidationError("Evidence artifacts must be visible in this assignment")
-            result.append({"kind": "artifact", "id": str(artifact.pk), "sha256": artifact.sha256})
+            continue
+        artifact = research_evidence.artifacts(assignment).filter(pk=item.id).first()
+        if artifact is None:
+            raise InputValidationError(
+                "Evidence must cite a retained action or artifact of this assignment"
+            )
+        result.append({"kind": "artifact", "id": str(artifact.pk), "sha256": artifact.sha256})
     return result
 
 
@@ -146,8 +222,7 @@ def bind_dependencies(agent):
 
 
 def ready(agent):
-    scope = research_requests.for_assignment(agent.assignment) if agent.parent_id else None
-    if scope and scope["mode"] in {"pending", "edit"}:
+    if agent.parent_id and research_requests.flow_bound(agent.assignment):
         return False
     if not all(item["state"] == "accepted" for item in dependencies(agent)):
         return False
@@ -182,6 +257,12 @@ def resume_blocker(agent):
         return "Review the current handoff before resuming its author"
     if agent.actions.filter(state="running", tool__in=TOOLS).exists():
         return "Settle the helper's in-flight actions before resuming"
+    if (
+        agent.state == "cancelled"
+        and not agent.workspace.get("stopped_at")
+        and (agent.workspace.get("sandbox") or agent.workspace.get("creation_started"))
+    ):
+        return "Confirm the helper's workspace exit before resuming"
     if agent.role != "evaluation" and status in {"accepted", "rejected"}:
         return "Reviewed handoffs are immutable; delegate a new task for follow-up"
     if agent.state not in {"blocked", "unmet", "cancelled", "exhausted"} and not (
@@ -220,20 +301,29 @@ def coordination(agent):
 
 
 def record(agent):
-    return {
-        "id": str(agent.pk),
-        "parent": str(agent.parent_id) if agent.parent_id else None,
-        "role": role(agent),
-        "task": agent.task,
-        "state": agent.state,
-        "work_order": agent.work_order,
-        "handoff": handoff_status(agent),
-        "dependencies": dependencies(agent),
-        "coordination": coordination(agent),
-    }
+    return research_notes.project_delegation(
+        agent.assignment,
+        {
+            "delegation_provenance": research_notes.delegation(agent),
+            "id": str(agent.pk),
+            "parent": str(agent.parent_id) if agent.parent_id else None,
+            "role": role(agent),
+            "task": agent.task,
+            "state": agent.state,
+            "work_order": agent.work_order,
+            "handoff": handoff_status(agent),
+            "dependencies": dependencies(agent),
+            "coordination": coordination(agent),
+        },
+    )
 
 
 def inbox(agent, *, after=0, limit=20):
+    # Native source admission imports team coordination.
+    from overbae.services.research_tools import source_boundary
+
+    boundary = source_boundary(agent.assignment)
+    message_records = {}
     rows = list(
         agent.assignment.events.filter(
             kind="agent_message",
@@ -243,7 +333,15 @@ def inbox(agent, *, after=0, limit=20):
     )
     page = rows[:limit]
     return {
-        "messages": [{"event": entry.pk, **entry.payload} for entry in page],
+        "messages": [
+            research_notes.project_message(
+                agent.assignment,
+                {"event": entry.pk, **entry.payload},
+                boundary=boundary,
+                cache=message_records,
+            )
+            for entry in page
+        ],
         "next_after": page[-1].pk if len(rows) > limit else None,
         "acknowledged_through": agent.inbox_after,
     }
@@ -251,29 +349,38 @@ def inbox(agent, *, after=0, limit=20):
 
 @transaction.atomic
 def acknowledge(agent, events):
-    locked = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
-    identifiers = sorted(set(events))
-    if not identifiers:
-        raise InputValidationError("Supply the message IDs you read")
+    locked = current_turn(agent)
     messages = locked.assignment.events.filter(
         kind="agent_message", payload__recipient=str(locked.pk)
     )
-    if messages.filter(pk__in=identifiers).count() != len(identifiers):
-        raise InputValidationError("Acknowledge only your own inbox messages")
-    new = [identifier for identifier in identifiers if identifier > locked.inbox_after]
-    if new:
-        pending = list(
-            messages.filter(pk__gt=locked.inbox_after, pk__lte=new[-1])
-            .order_by("pk")
-            .values_list("pk", flat=True)
-        )
-        if pending != new:
-            raise InputValidationError(
-                "Read and acknowledge earlier messages before advancing the inbox"
-            )
-        locked.inbox_after = new[-1]
+    pending = list(
+        messages.filter(pk__gt=locked.inbox_after).order_by("pk").values_list("pk", flat=True)
+    )
+    # The inbox advances in order and stops before the first message that was not listed, so
+    # an identifier from another inbox, or one beyond an unread message, changes nothing.
+    through = locked.inbox_after
+    for identifier in pending:
+        if identifier not in events:
+            break
+        through = identifier
+    if through != locked.inbox_after:
+        locked.inbox_after = through
         locked.save(update_fields=["inbox_after"])
-    return {"acknowledged_through": locked.inbox_after}
+    return {
+        "acknowledged_through": through,
+        "unread": [identifier for identifier in pending if identifier > through],
+    }
+
+
+# What a specialist's finish hands to its lead. A lead's finish carries none of it.
+HANDOFF = ("deliverables", "reviewed_artifacts", "reviewed_campaigns", "verification_verdict")
+
+
+def own_arguments(agent, tool, arguments):
+    """A tool call's arguments without the fields that belong to another role's call."""
+    if tool == "finish" and agent.parent_id is None and isinstance(arguments, dict):
+        return {key: value for key, value in arguments.items() if key not in HANDOFF}
+    return arguments
 
 
 def prepare_handoff(action, request):
@@ -324,16 +431,29 @@ def prepare_handoff(action, request):
         raise InputValidationError(
             "Only evaluation specialists submit independent verification bindings"
         )
+    # An evaluator's own report is evidence of its review, not a candidate it reviewed.
+    own = set(
+        agent.assignment.artifacts.filter(
+            pk__in=request.reviewed_artifacts, agent=agent
+        ).values_list("pk", flat=True)
+    )
+    candidates = set(request.reviewed_artifacts) - own
     reviewed = list(
         research_evidence.artifacts(agent.assignment)
-        .filter(pk__in=request.reviewed_artifacts)
-        .exclude(agent=agent)
+        .filter(pk__in=candidates)
         .select_related("action")
     )
-    if len(reviewed) != len(set(request.reviewed_artifacts)) or any(
+    if len(reviewed) != len(candidates) or any(
         item.metadata.get("access") == "final_data" for item in reviewed
     ):
-        raise InputValidationError("Verify visible candidate artifacts authored by another agent")
+        found = {str(item.pk) for item in reviewed if item.metadata.get("access") != "final_data"}
+        raise InputValidationError(
+            "reviewed_artifacts lists artifacts another agent retained and you inspected. "
+            "These are not: "
+            + ", ".join(sorted(str(value) for value in candidates if str(value) not in found))
+            + ". A receipt of a call or of a flow run is cited as evidence in a finding, not "
+            "listed there."
+        )
     reviewable_states = {"completed"}
     if request.verification_verdict in {"failed", "insufficient"}:
         reviewable_states |= {"failed", "stopped", "exhausted"}
@@ -370,10 +490,18 @@ def prepare_handoff(action, request):
             for reference in finding["evidence"]
             if reference["kind"] == "artifact"
         }
-        if any(str(item.pk) not in cited_artifacts for item in reviewed):
-            raise InputValidationError(
-                "Cite each exact reviewed candidate in the verification evidence"
-            )
+        # Naming a candidate as reviewed cites it: the binding is recorded with the first
+        # observation that carries evidence.
+        grounded = next(
+            finding
+            for finding in findings
+            if finding["kind"] == "observation" and finding["evidence"]
+        )
+        grounded["evidence"] += [
+            {"kind": "artifact", "id": str(item.pk), "sha256": item.sha256}
+            for item in reviewed
+            if str(item.pk) not in cited_artifacts
+        ]
     native_checks = []
     if request.verification_verdict == "passed":
         # Acceptance reads team handoffs, so import after the team module is initialized.
@@ -449,15 +577,7 @@ def accepted_verifications(assignment):
     ]
 
 
-def require_verification(assignment, artifacts, *, delivery="outputs"):
-    # Experiment completion uses the same independent handoff gate as research.
-    from overbae.services import experiment_dispatch, research_experiments
-
-    if delivery == "definition":
-        research_experiments.require_definition(assignment, artifacts)
-        execution = None
-    else:
-        execution = research_experiments.require_outputs(assignment)
+def require_verification(assignment, artifacts):
     expected_campaigns = {
         str(item.pk): campaign_binding(item)
         for item in research_evidence.campaigns(assignment, observe=True)
@@ -486,16 +606,9 @@ def require_verification(assignment, artifacts, *, delivery="outputs"):
     ]
     # Narrative reports have an exact-byte fidelity gate in check_completion.
     substantive = [item for item in candidates if item.kind != "report"]
-    if not substantive and not expected_campaigns and execution is None:
+    if not substantive and not expected_campaigns:
         substantive = candidates
     expected = {str(item.pk): item.sha256 for item in substantive}
-    if execution is not None:
-        subjects = experiment_dispatch.verification_subjects(assignment, execution)
-        if not any(item["role"] == "execution_receipt" for item in subjects):
-            raise InputValidationError(
-                "Retain the current flow execution receipt before completing"
-            )
-        expected.update({item["id"]: item["sha256"] for item in subjects})
     missing_artifacts = [key for key, value in expected.items() if verified.get(key) != value]
     missing_campaigns = [
         key for key, value in expected_campaigns.items() if campaigns.get(key) != value
@@ -509,11 +622,49 @@ def require_verification(assignment, artifacts, *, delivery="outputs"):
         )
 
 
+def addressed(agent, identifier):
+    """The teammate a call names, or the only one it can mean: a specialist's lead, or the
+    lead's single specialist."""
+    members = agent.assignment.agents.exclude(pk=agent.pk)
+    if identifier is not None:
+        return members.filter(pk=identifier).first()
+    if agent.parent_id:
+        return members.filter(parent__isnull=True).first()
+    candidates = list(members[:2])
+    return candidates[0] if len(candidates) == 1 else None
+
+
 @transaction.atomic
 def review_handoff(action, request):
-    assignment = ResearchAssignment.objects.select_for_update().get(pk=action.agent.assignment_id)
+    actor = current_turn(action.agent)
+    assignment = actor.assignment
     if action.agent.parent_id:
         raise InputValidationError("Only the research lead accepts handoffs")
+    if request.agent is None or request.handoff is None:
+        waiting = unsettled_handoffs(assignment)
+        if request.agent is not None:
+            waiting = [identifier for identifier in waiting if identifier == str(request.agent)]
+        if len(waiting) != 1:
+            # Nothing was reviewed: the answer says which handoffs wait, if any do.
+            return {
+                "executed": False,
+                "reason": "No handoff awaits review. A teammate's handoff arrives when it finishes."
+                if not waiting
+                else "Several handoffs await review. Name the agent and handoff to review.",
+                "awaiting": [
+                    {"agent": identifier, "handoff": author.result["handoff"]}
+                    for identifier in waiting
+                    for author in [assignment.agents.get(pk=identifier)]
+                ],
+            }
+        author = assignment.agents.get(pk=waiting[0])
+        request = request.model_copy(
+            update={"agent": author.pk, "handoff": UUID(author.result["handoff"])}
+        )
+    if not request.evidence:
+        request = request.model_copy(
+            update={"evidence": [EvidenceReference(kind="action", id=request.handoff)]}
+        )
     previous = assignment.events.filter(
         kind="handoff_review", payload__handoff=str(request.handoff)
     ).first()
@@ -569,7 +720,8 @@ def unsettled_handoffs(assignment):
 def transition(agent, *, fence, **changes):
     ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
     locked = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
-    if not accepts_response(locked, fence):
+    require_turn(locked)
+    if not accepts_response(locked, turn_fence(agent, fence)):
         raise InputValidationError(
             "Execution authority changed before this state could be committed"
         )
@@ -590,8 +742,22 @@ def discard_pending_tools(agent):
     )
 
 
+def abandon_tools(agent):
+    """Settle every call a stopped agent left open, so none stays shown as in progress. A
+    delegation waiting on its work is open for as long as that work runs."""
+    discard_pending_tools(agent)
+    agent.actions.filter(state="running", tool__in=TOOLS).update(
+        state="denied",
+        result={"error": "Agent stopped before this action settled"},
+        cost_usd=0,
+        completed_at=timezone.now(),
+    )
+
+
 @transaction.atomic
-def fence_stop(agent):
+def fence_stop(agent, *, actor=None):
+    if actor is not None:
+        current_turn(actor)
     ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
     locked = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
     locked.state = "cancelled"
@@ -613,7 +779,7 @@ def pending_tools(agent):
 def next_tools(agent, *, limit=4):
     ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
     locked = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
-    if not accepts_response(locked, agent.lease):
+    if not accepts_response(locked, turn_fence(agent)):
         return []
     pending = list(pending_tools(locked)[:limit])
     selected = []
@@ -632,7 +798,7 @@ def next_tools(agent, *, limit=4):
 
 def accepts_response(agent, fence):
     return (
-        agent.lease == fence
+        lease_matches(agent, fence)
         and agent.state not in {"completed", "unmet", "blocked", "cancelled", "exhausted"}
         and agent.assignment.state == "running"
         and ready(agent)

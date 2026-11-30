@@ -1,4 +1,5 @@
 import {
+  type ComponentProps,
   type CSSProperties,
   type ReactNode,
   type Ref,
@@ -17,7 +18,11 @@ import {
   ThreadPrimitive,
 } from "@assistant-ui/react";
 
-import { CHAT_COMPLETIONS, useGhostCompletion } from "@/components/ai-components/ghost-completion";
+import {
+  ChatCitationDraft,
+  readCitationDraft,
+} from "@/components/ai-components/chat-inline-citation";
+import { useGhostCompletion } from "@/components/ai-components/ghost-completion";
 import { PromptInput } from "@/components/ai-components/prompt-input";
 import {
   WORKSHOP_PANEL_WIDTH,
@@ -30,9 +35,17 @@ import { Icon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useGuestGate } from "@/hooks/use-guest-gate";
+import { editMentionRanges, serializeMentions } from "@/lib/entity-mentions";
 import { errorMessage, notify } from "@/lib/notify";
+import { cn } from "@/lib/utils";
 import { appendChatDraft, WorkspaceChatDraft } from "./workspace-chat-draft";
-import { type ChatReference, WorkspaceChatReferences } from "./workspace-chat-references";
+
+interface ChatReference {
+  icon?: ReactNode;
+  id: string;
+  title: string;
+  kind: "cell" | "node";
+}
 
 export interface WorkspaceChatHandle {
   open: () => void;
@@ -43,11 +56,14 @@ export function WorkspaceChat({
   fullScreen = false,
   conversation,
   collapsedActivity,
-  completions = CHAT_COMPLETIONS,
+  completions = [],
   queue,
   selection,
+  attachment,
+  attachments,
   references = [],
   status,
+  requestState,
   active,
   queueing,
   stopping,
@@ -71,8 +87,11 @@ export function WorkspaceChat({
   completions?: string[];
   queue?: ReactNode;
   selection?: ReactNode;
+  attachment?: ReactNode;
+  attachments?: ReactNode;
   references?: ChatReference[];
   status: string;
+  requestState?: "working" | "complete" | "attention" | "stopped";
   active: boolean;
   queueing: boolean;
   stopping: boolean;
@@ -97,18 +116,112 @@ export function WorkspaceChat({
   const ghost = useGhostCompletion(
     text,
     (value) => runtime.thread.composer.setText(value),
-    completions
+    completions,
+    true
   );
   const [expanded, setExpanded] = useState(initiallyOpen);
   const [panel, setPanel] = useState(initiallyOpen);
   const [panelWidth, setPanelWidth] = useState(WORKSHOP_PANEL_WIDTH);
   const [resizing, setResizing] = useState(false);
-  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
+  const draft = readCitationDraft(text);
+  const mention = references.length ? draft.text.match(/(?:^|\s)@([^\s@]*)$/) : null;
+  const mentionStart = mention ? draft.text.length - mention[1].length - 1 : -1;
+  const mentionItems =
+    mention && !draft.ranges.some(({ start, end }) => start <= mentionStart && mentionStart < end)
+      ? references
+          .filter((item) => item.title.toLowerCase().includes(mention[1].toLowerCase()))
+          .slice(0, 8)
+      : [];
+  const mentionOpen = mentionItems.length > 0;
+  const pickMention = (item: ChatReference) => {
+    const label = `@${item.title}`;
+    const next = serializeMentions(`${draft.text.slice(0, mentionStart)}${label} `, [
+      ...draft.ranges,
+      {
+        end: mentionStart + label.length,
+        entity: { href: `#${item.kind}=${encodeURIComponent(item.id)}` },
+        start: mentionStart,
+      },
+    ]);
+    if (next.length > maxLength) {
+      notify.info("Draft is too long to add this selection");
+      return;
+    }
+    runtime.thread.composer.setText(next);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      textarea.current?.focus();
+      const end = textarea.current?.value.length ?? 0;
+      textarea.current?.setSelectionRange(end, end);
+    });
+  };
+  const hasCitations = draft.ranges.length > 0;
+  const updateDraftText = (value: string) =>
+    runtime.thread.composer.setText(
+      serializeMentions(value, editMentionRanges(draft.text, value, draft.ranges))
+    );
+  const draftInput: ComponentProps<typeof ComposerPrimitive.Input> = {
+    ...ghost.inputProps,
+    maxLength: maxLength - (text.length - draft.text.length),
+    onChange: (event) => {
+      if (!hasCitations) return;
+      event.preventDefault();
+      updateDraftText(event.currentTarget.value);
+    },
+    onCompositionEnd: (event) => {
+      ghost.inputProps.onCompositionEnd(event);
+      if (hasCitations) event.preventDefault();
+    },
+    onScroll: (event) => {
+      ghost.inputProps.onScroll(event);
+      if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop;
+    },
+    value: draft.text,
+  };
+  const draftLayer = (className: string) =>
+    hasCitations && (
+      <ChatCitationDraft
+        className={className}
+        ranges={draft.ranges}
+        ref={mirror}
+        text={draft.text}
+      />
+    );
+  const inputClass = cn(
+    "col-start-1 row-start-1 block min-h-7 max-h-52 w-full resize-none border-0 bg-transparent px-1 py-1.5 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-0",
+    hasCitations ? "leading-6" : "leading-4"
+  );
+  const inputColor = hasCitations ? "text-transparent caret-foreground" : "text-foreground";
+  const removeMention = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const { selectionStart, selectionEnd } = event.currentTarget;
+    if (selectionStart !== selectionEnd || !["Backspace", "Delete"].includes(event.key)) return;
+    const range = draft.ranges.find(({ start, end }) =>
+      event.key === "Backspace" ? end === selectionStart : start === selectionStart
+    );
+    if (!range) return;
+    event.preventDefault();
+    updateDraftText(draft.text.slice(0, range.start) + draft.text.slice(range.end));
+    requestAnimationFrame(() => textarea.current?.setSelectionRange(range.start, range.start));
+  };
   const bodyId = useId();
   const panelId = useId();
   const focusOnExpansion = useRef(false);
   const compact = !panel && collapsedActivity !== undefined;
+  const requestLabel = sending ? "Sending message" : compact ? collapsedActivity : status;
+  const state = sending ? "working" : requestState;
+  const requestIcon =
+    state === "working" ? (
+      <Spinner size="sm" />
+    ) : state === "complete" ? (
+      <Icon.success className="size-3.5 text-success" />
+    ) : state === "attention" ? (
+      <Icon.warning className="size-3.5 text-warning" />
+    ) : state === "stopped" ? (
+      <Icon.stop className="size-3.5 text-muted-foreground" />
+    ) : null;
   useEffect(() => {
     if (expanded && focusOnExpansion.current) {
       focusOnExpansion.current = false;
@@ -117,7 +230,6 @@ export function WorkspaceChat({
   }, [expanded]);
   const collapse = () => {
     if (fullScreen) return;
-    setReferenceOpen(false);
     setPanel(false);
     setResizing(false);
     setExpanded(false);
@@ -150,7 +262,7 @@ export function WorkspaceChat({
         <ThreadPrimitive.Root asChild>
           <Card
             aria-label={label}
-            className="workshop-chat-surface workshop-dock absolute bottom-3 z-20 flex min-h-0 flex-col gap-2 overflow-hidden bg-muted p-1.5"
+            className="workshop-chat-surface workshop-dock absolute bottom-3 z-20 flex min-h-0 flex-col gap-2 overflow-hidden bg-muted p-1.5 data-[compact=true]:p-0"
             data-compact={compact}
             data-expanded={expanded}
             data-fullscreen={fullScreen}
@@ -160,7 +272,7 @@ export function WorkspaceChat({
             onBlurCapture={(event) => {
               if (
                 !panel &&
-                !referenceOpen &&
+                !mentionOpen &&
                 !focusOnExpansion.current &&
                 !event.currentTarget.contains(event.relatedTarget) &&
                 !(
@@ -189,7 +301,7 @@ export function WorkspaceChat({
             onMouseLeave={(event) => {
               if (
                 !panel &&
-                !referenceOpen &&
+                !mentionOpen &&
                 !event.currentTarget.contains(document.activeElement) &&
                 !document.activeElement?.closest("[data-chat-composer-popover]")
               )
@@ -211,36 +323,34 @@ export function WorkspaceChat({
               >
                 <ComposerPrimitive.Root
                   aria-label={`${inputLabel} composer`}
-                  className="px-2 py-1"
+                  className="p-2"
                   onSubmit={guard()}
                 >
-                  <span
-                    aria-hidden="true"
-                    className="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
-                  >
-                    {active || sending ? (
-                      <Spinner size="sm" />
-                    ) : (
-                      <Icon.success className="size-4" />
-                    )}
-                  </span>
-                  <span className="sr-only" role="status">
-                    {collapsedActivity}
-                  </span>
-                  <div className="relative min-w-0 flex-1 overflow-hidden">
+                  {state && (
+                    <div className="flex max-w-[45%] shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                      <span aria-hidden="true" className="flex shrink-0">
+                        {requestIcon}
+                      </span>
+                      <span className={text || ghost.suffix ? "truncate" : "sr-only"} role="status">
+                        {requestLabel}
+                      </span>
+                    </div>
+                  )}
+                  <div className="relative grid min-w-0 flex-1 overflow-hidden">
                     {ghost.layer}
                     {ghost.hint}
+                    {draftLayer(inputClass)}
                     <ComposerPrimitive.Input
-                      {...ghost.inputProps}
+                      {...draftInput}
                       aria-label={inputLabel}
                       cancelOnEscape={false}
-                      className="block min-h-7 max-h-40 w-full resize-none border-0 bg-transparent px-1 py-1.5 text-xs leading-4 text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 md:text-xs"
+                      className={cn(inputClass, inputColor)}
                       disabled={sending}
-                      maxLength={maxLength}
                       onKeyDown={(event) => {
+                        removeMention(event);
                         if (event.key === "Enter") guard()(event);
                       }}
-                      placeholder={collapsedActivity}
+                      placeholder={ghost.suffix ? "" : requestLabel}
                       ref={textarea}
                       rows={1}
                     />
@@ -267,21 +377,72 @@ export function WorkspaceChat({
               </PromptInput>
             ) : (
               <div className="workshop-composer-stack flex min-w-0 shrink-0 flex-col gap-1">
+                {panel && sending && state && (
+                  <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground">
+                    <span aria-hidden="true" className="flex shrink-0">
+                      {requestIcon}
+                    </span>
+                    <span className="truncate" role="status">
+                      {requestLabel}
+                    </span>
+                  </div>
+                )}
                 {expanded && queue}
+                {expanded && attachments}
                 <PromptInput asChild className="workshop-chat-inner shrink-0">
                   <ComposerPrimitive.Root aria-label={`${inputLabel} composer`} onSubmit={guard()}>
                     <div className="workshop-dock-body" id={bodyId} inert={!expanded}>
-                      <div className="relative min-h-0 overflow-hidden workspace-ghost">
+                      {mentionOpen && (
+                        <div
+                          aria-label="Canvas mentions"
+                          className="max-h-52 overflow-auto border-b border-border/70 bg-card p-1"
+                          role="listbox"
+                        >
+                          {mentionItems.map((item, index) => (
+                            <button
+                              aria-selected={index === mentionIndex % mentionItems.length}
+                              className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent aria-selected:bg-accent"
+                              key={`${item.kind}:${item.id}`}
+                              onClick={() => pickMention(item)}
+                              role="option"
+                              type="button"
+                            >
+                              {item.icon}
+                              <span className="truncate">{item.title}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="relative grid min-h-0 overflow-hidden workspace-ghost">
                         {ghost.layer}
                         {ghost.hint}
+                        {draftLayer(inputClass)}
                         <ComposerPrimitive.Input
-                          {...ghost.inputProps}
+                          {...draftInput}
                           aria-label={inputLabel}
                           cancelOnEscape={false}
-                          className="workshop-chat-input block w-full outline-none min-h-0 max-h-40 resize-none border-0 bg-transparent px-2 py-1 text-xs leading-4 focus-visible:ring-0 md:text-xs"
+                          className={cn("workshop-chat-input", inputClass, inputColor)}
                           disabled={sending}
-                          maxLength={maxLength}
                           onKeyDown={(event) => {
+                            if (event.nativeEvent.isComposing) return;
+                            removeMention(event);
+                            if (
+                              mentionOpen &&
+                              ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)
+                            ) {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              if (event.key === "ArrowDown")
+                                setMentionIndex((index) => (index + 1) % mentionItems.length);
+                              else if (event.key === "ArrowUp")
+                                setMentionIndex(
+                                  (index) => (index + mentionItems.length - 1) % mentionItems.length
+                                );
+                              else if (event.key === "Enter" || event.key === "Tab")
+                                pickMention(mentionItems[mentionIndex % mentionItems.length]);
+                              else updateDraftText(draft.text.slice(0, -1));
+                              return;
+                            }
                             if (
                               event.key === "Tab" &&
                               !event.shiftKey &&
@@ -298,7 +459,9 @@ export function WorkspaceChat({
                             if (event.key === "Enter") guard()(event);
                           }}
                           placeholder={
-                            suggestion || (queueing ? "Queue a follow-up…" : placeholder)
+                            ghost.suffix
+                              ? ""
+                              : suggestion || (queueing ? "Queue a follow-up…" : placeholder)
                           }
                           ref={textarea}
                           rows={1}
@@ -308,10 +471,7 @@ export function WorkspaceChat({
                     <div className="workshop-dock-footer flex min-w-0 items-center gap-2">
                       {expanded ? (
                         <>
-                          <WorkspaceChatReferences
-                            items={references}
-                            onOpenChange={setReferenceOpen}
-                          />
+                          {attachment}
                           {!panel && <div className="min-w-0 flex-1">{selection}</div>}
                           {active && (
                             <Tooltip>
@@ -338,12 +498,11 @@ export function WorkspaceChat({
                                 <ComposerPrimitive.Send asChild>
                                   <Button
                                     aria-label={queueing ? "Queue" : "Send"}
-                                    className="px-2"
                                     disabled={sendDisabled}
                                     onClick={guard()}
-                                    size="xs"
+                                    size={!panel && !queueing ? "sm" : "icon-sm"}
                                     type="button"
-                                    variant="ghost"
+                                    variant="send"
                                   >
                                     {sending ? <Spinner size="sm" /> : <Icon.send />}
                                     {!panel && !queueing && "Send"}

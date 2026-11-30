@@ -1,18 +1,26 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
+from threading import Event
 
 import modal
 import pytest
+from conftest import frozen_dataset
+from django.db import close_old_connections, connections
 from django.utils import timezone
 from pydantic import ValidationError
 from rest_framework.test import APIClient
 
+from modal_shared.training_monitoring import freeze_plan, row_identity
 from modal_shared.training_release import identity
 from overbae.core.errors import InputValidationError
 from overbae.models import (
+    Cell,
     ContextNode,
     Dataset,
+    FinetuningJob,
     NativeEvaluationPlan,
     Project,
     ProjectMembership,
@@ -20,6 +28,7 @@ from overbae.models import (
     TrainingCampaign,
     TrainingCampaignDecision,
     TrainingExecution,
+    TrainingTrial,
     User,
 )
 from overbae.services import (
@@ -32,18 +41,41 @@ from overbae.services import (
     training_agent,
     training_campaign_agent,
     training_campaigns,
+    training_monitoring,
     training_preparation,
 )
-from overbae.services.datasets import land
+from overbae.services.datasets import land, partition_plans
 from overbae.services.training_campaign_contract import (
     CampaignDecision,
     RecipeGeneration,
     TrainingInspection,
+    TrainingRecipe,
     TrialProposal,
 )
+from overbae.tasks import training_campaigns as campaign_tasks
 from overbae.tasks.training_campaigns import advance
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
+
+
+def decision(role, index):
+    """A row a decision trainer and a decision evaluator can both read."""
+    request = {
+        "state": f"{role} {index}",
+        "question": "Choose",
+        "kind": "choice",
+        "options": ["yes", "no"],
+    }
+    return {
+        "input": {"decision": request},
+        "expected_output": {"probabilities": [1, 0]},
+        "decision": {
+            **request,
+            "target_probabilities": [1, 0],
+            "target_semantics": "categorical_gold",
+            "target_provenance": {"source": "fixture"},
+        },
+    }
 
 
 def campaign_setup(settings, tmp_path, *, with_final=False):
@@ -56,33 +88,7 @@ def campaign_setup(settings, tmp_path, *, with_final=False):
         dataset = Dataset.objects.create(
             project=project, name=role, intent="eval" if role == "final" else "train"
         )
-        land.land_rows(
-            dataset,
-            [
-                {
-                    "input": {
-                        "decision": {
-                            "state": f"{role} {i}",
-                            "question": "Choose",
-                            "kind": "choice",
-                            "options": ["yes", "no"],
-                        }
-                    },
-                    "expected_output": {"probabilities": [1, 0]},
-                    "decision": {
-                        "state": f"{role} {i}",
-                        "question": "Choose",
-                        "kind": "choice",
-                        "options": ["yes", "no"],
-                        "target_probabilities": [1, 0],
-                        "target_semantics": "categorical_gold",
-                        "target_provenance": {"source": "fixture"},
-                    },
-                }
-                for i in range(4)
-            ],
-            user=user,
-        )
+        land.land_rows(dataset, [decision(role, i) for i in range(4)], user=user)
         dataset.refresh_from_db()
         cells.append(dataset.active_cell)
     values = {
@@ -106,6 +112,20 @@ def campaign_setup(settings, tmp_path, *, with_final=False):
     if with_final:
         values["final_cell"] = str(cells[2].pk)
     return training_campaigns.create(project, user=user, **values), values
+
+
+def test_a_campaign_does_not_train_on_rows_held_out_for_its_final_evaluation(settings, tmp_path):
+    campaign, values = campaign_setup(settings, tmp_path, with_final=True)
+    mixed = Dataset.objects.create(project=campaign.project, name="mixed", intent="train")
+    land.land_rows(
+        mixed,
+        [*(decision("train", i) for i in range(4)), decision("final", 0)],
+        user=campaign.created_by,
+    )
+    mixed.refresh_from_db()
+    request = {**values, "request_key": "mixed", "train_cell": str(mixed.active_cell.pk)}
+    with pytest.raises(ValueError, match="1 of 5 rows of mixed are also in final"):
+        training_campaigns.create(campaign.project, user=campaign.created_by, **request)
 
 
 def test_campaign_refresh_does_not_reindex_raw_observability(settings, tmp_path):
@@ -150,22 +170,28 @@ def proposal(**changes):
 def test_stopping_unstarted_research_campaign_releases_only_unused_allocation(
     settings, tmp_path, started, native
 ):
-    campaign, _ = campaign_setup(settings, tmp_path, with_final=True)
+    campaign, values = campaign_setup(settings, tmp_path, with_final=True)
     work = research.create(
         campaign.project,
         user=campaign.created_by,
         request_key="research-campaign",
         objective="Train and qualify a decision model",
         task={"deliverable": "A qualified decision model"},
+        context_roots=[f"cell:{values[key]}" for key in ("train_cell", "development_cell")],
+        sealed_cells=[values["final_cell"]],
         budget={},
     )
     lead = work.agents.get(parent__isnull=True)
-    campaign.research_assignment = work
-    campaign.save(update_fields=["research_assignment"])
+    campaign = training_campaigns.create(
+        campaign.project,
+        user=campaign.created_by,
+        research_assignment=work,
+        **{**values, "request_key": "owned-allocation"},
+    )
     allocation = research.claim(lead, "campaign", "campaign_allocation", {}, 10)
     research.complete(allocation, {"campaign": str(campaign.pk)})
     if started:
-        training_campaign_agent.claim(campaign)
+        assert training_campaign_agent.claim(campaign) is not None
     action = research.claim(
         lead, "stop", "training", {"operation": "stop", "campaign": str(campaign.pk)}
     )
@@ -181,17 +207,22 @@ def test_stopping_unstarted_research_campaign_releases_only_unused_allocation(
 
 @pytest.mark.parametrize("fault", ["retryable", "invalid_data", "acknowledged"])
 def test_research_retries_only_confirmed_safe_preparation_failures(settings, tmp_path, fault):
-    campaign, _ = campaign_setup(settings, tmp_path)
+    campaign, values = campaign_setup(settings, tmp_path)
     work = research.create(
         campaign.project,
         user=campaign.created_by,
         request_key="preparation-repair",
         objective="Recover failed preparation",
         task={"deliverable": "A verified training run"},
+        context_roots=[f"cell:{values[key]}" for key in ("train_cell", "development_cell")],
         budget={},
     )
-    campaign.research_assignment = work
-    campaign.save(update_fields=["research_assignment"])
+    campaign = training_campaigns.create(
+        campaign.project,
+        user=campaign.created_by,
+        research_assignment=work,
+        **{**values, "request_key": "owned-preparation"},
+    )
     trial = training_campaigns.propose(campaign, proposal=proposal(), request_key="failed-trial")
     prep = training_preparation.for_job(trial.job)
     prep.state = "failed"
@@ -217,14 +248,20 @@ def test_research_retries_only_confirmed_safe_preparation_failures(settings, tmp
         result = research_tools.invoke(action)
         assert result["state"] == "queued"
         assert result["previous"]["error"] == prep.error
-        waiting = research_agent.training_evidence(campaign)
+        waiting = research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
         prep.refresh_from_db()
         prep.state = "running"
         prep.save(update_fields=["state"])
-        assert research_agent.training_evidence(campaign) == waiting
+        assert (
+            research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
+            == waiting
+        )
         prep.state = "ready"
         prep.save(update_fields=["state"])
-        assert research_agent.training_evidence(campaign) != waiting
+        assert (
+            research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
+            != waiting
+        )
     else:
         with pytest.raises(InputValidationError):
             research_tools.invoke(action)
@@ -401,21 +438,25 @@ def test_controlled_comparison_cites_only_same_assignment_development(settings, 
         request_key="controlled-comparison",
         objective="Compare recovery against a healthy control",
         task={"deliverable": "Measured recovery"},
+        context_roots=[f"cell:{values[key]}" for key in ("train_cell", "development_cell")],
         budget={},
     )
-    campaign.research_assignment = assignment
-    campaign.save(update_fields=["research_assignment"])
+    campaign = training_campaigns.create(
+        campaign.project,
+        user=campaign.created_by,
+        research_assignment=assignment,
+        **{**values, "request_key": "owned-comparison"},
+    )
     siblings = []
     for key in ("control", "unrelated"):
         sibling = training_campaigns.create(
             campaign.project,
             user=campaign.created_by,
+            research_assignment=assignment if key == "control" else None,
             **{**values, "request_key": key},
         )
-        if key == "control":
-            sibling.research_assignment = assignment
         sibling.result = {"final_quality": "sealed-score-must-not-be-shared"}
-        sibling.save(update_fields=["research_assignment", "result"])
+        sibling.save(update_fields=["result"])
         trial = training_campaigns.propose(sibling, proposal=proposal(), request_key=key)
         check = trial.job.validation_runs.create(
             key="1:10",
@@ -589,8 +630,9 @@ def test_selection_matches_the_published_checkpoint_and_freezes_candidate(
         assert replay.selected_trial_id == trial.pk
         with pytest.raises(InputValidationError, match="Selection requires"):
             training_campaigns.select(campaign, trial_id=str(campaign.pk))
-    with pytest.raises(InputValidationError, match="no longer admitting"):
+    with pytest.raises(InputValidationError):
         training_campaigns.propose(campaign, proposal=proposal(), request_key="after-selection")
+    assert not campaign.trials.filter(request_key="after-selection").exists()
 
 
 @pytest.mark.parametrize(
@@ -633,6 +675,36 @@ def test_campaign_stop_cancels_qualification_without_starting_more_work(
     assert native_evaluation.ready_stages(plan) == []
     with pytest.raises(InputValidationError, match="cancelled"):
         native_evaluation.resume(plan)
+
+
+@pytest.mark.covers("recovery")
+@pytest.mark.parametrize(("deadline", "settled"), [(-60, True), (600, False)])
+def test_a_stopping_campaign_settles_once_a_lost_collectors_call_is_past_its_deadline(
+    settings, tmp_path, fake_modal, deadline, settled
+):
+    campaign, _ = campaign_setup(settings, tmp_path)
+    # The call was cancelled, and the worker that observed it never returned its lease.
+    plan = NativeEvaluationPlan.objects.create(
+        project=campaign.project,
+        final_cell_id=campaign.specification["development_cell"],
+        state="paused",
+        calls={
+            "final_base": {
+                "state": "cancelled",
+                "id": "fc-lost",
+                "lease": "held-by-a-lost-worker",
+                "provider_deadline_at": (timezone.now() + timedelta(seconds=deadline)).isoformat(),
+            }
+        },
+    )
+    campaign.evaluation = plan
+    campaign.state = "stopping"
+    campaign.save()
+    advance(str(campaign.pk))
+    campaign.refresh_from_db()
+    plan.refresh_from_db()
+    assert (plan.state == "cancelled") is settled
+    assert (campaign.state == "stopped") is settled
 
 
 @pytest.mark.parametrize(
@@ -1154,3 +1226,423 @@ def test_generation_recipe_uses_closed_provider_schema_and_decodes_user_json_sch
     assert recipe.model_dump(by_alias=True)["schema"]["properties"]["answer"] == {"type": "integer"}
 
     assert RecipeGeneration.model_validate(recipe.model_dump(by_alias=True)) == recipe
+
+
+@pytest.mark.parametrize(
+    ("stated", "resolved"),
+    [
+        ({"lora_r": 8}, {"lora_r": 8, "lora_alpha": 16}),
+        ({"lora_r": 64, "lora_alpha": 128}, {"lora_r": 64, "lora_alpha": 128}),
+        ({"lora_dropout": 0.1}, {"lora_r": 16, "lora_alpha": 32}),
+    ],
+)
+def test_a_stated_rank_brings_its_alpha_and_a_stated_alpha_is_kept(stated, resolved):
+    defaults = {"training_type": {"type": "Lora", "lora_r": 16, "lora_alpha": 32}}
+    recipe = TrainingRecipe.resolve(defaults, {"training_type": stated})
+    assert {key: recipe["training_type"][key] for key in resolved} == resolved
+
+
+def test_a_stated_alpha_that_is_not_twice_its_rank_is_still_refused():
+    with pytest.raises(ValueError, match="twice rank"):
+        TrainingRecipe.resolve({}, {"training_type": {"lora_r": 8, "lora_alpha": 32}})
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("recovery")
+def test_expired_campaign_dispatch_does_not_spend_a_decision_or_steal_its_replacement(
+    settings, tmp_path, fake_llm, monkeypatch
+):
+    campaign, _ = campaign_setup(settings, tmp_path)
+    published, advanced = [], []
+    monkeypatch.setattr(
+        campaign_tasks.decide,
+        "apply_async",
+        lambda args, **options: published.append((args, options)),
+    )
+    monkeypatch.setattr(campaign_tasks.advance, "delay", lambda *args: advanced.append(args))
+    entered, release = Event(), Event()
+    received = []
+    decision = CampaignDecision(
+        action="inspect",
+        proposal=None,
+        inspection=TrainingInspection(kind="data", role="development", offset=0, limit=2),
+        rationale="Inspect two retained development examples",
+        evidence=[f"campaign:{campaign.pk}"],
+    )
+
+    def held_reply(request):
+        received.append(request)
+        entered.set()
+        assert release.wait(20), "The test did not release the model response"
+        return decision.model_dump_json(exclude_unset=True)
+
+    fake_llm.on(lambda request: request.schema_name == "CampaignDecision", held_reply)
+
+    def planner_requests():
+        return [
+            request for request in fake_llm.requests if request.schema_name == "CampaignDecision"
+        ]
+
+    campaign_tasks.schedule_decision(campaign.pk)
+    campaign_tasks.schedule_decision(campaign.pk)
+    assert len(published) == 1
+    (identifier, expired_token), options = published[0]
+    assert identifier == str(campaign.pk)
+    assert options["expires"] == 300
+    assert not campaign.decisions.exists()
+    assert not planner_requests()
+
+    campaign.refresh_from_db()
+    TrainingCampaign.objects.filter(pk=campaign.pk).update(
+        planner_dispatch={
+            **campaign.planner_dispatch,
+            "expires_at": (timezone.now() - timedelta(seconds=1)).isoformat(),
+        }
+    )
+    campaign_tasks.decide(identifier, expired_token)
+    assert not campaign.decisions.exists()
+    assert not planner_requests()
+
+    campaign_tasks.schedule_decision(campaign.pk)
+    campaign_tasks.schedule_decision(campaign.pk)
+    assert len(published) == 2
+    (replacement_identifier, replacement_token), _ = published[1]
+    assert replacement_identifier == identifier
+    assert replacement_token != expired_token
+    campaign_tasks.decide(identifier, expired_token)
+    campaign.refresh_from_db()
+    assert campaign.planner_dispatch["token"] == replacement_token
+    assert not campaign.decisions.exists()
+
+    def deliver_replacement():
+        close_old_connections()
+        try:
+            campaign_tasks.decide(identifier, replacement_token)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(deliver_replacement)
+        try:
+            assert entered.wait(20)
+            current = campaign.decisions.get()
+            assert current.state == "running"
+            assert current.revision == 1
+            campaign_tasks.decide(identifier, expired_token)
+            campaign_tasks.decide(identifier, replacement_token)
+            campaign_tasks.schedule_decision(campaign.pk)
+            assert len(published) == 2
+            assert campaign.decisions.count() == 1
+            assert len(received) == 1
+        finally:
+            release.set()
+        pending.result(timeout=20)
+
+    current.refresh_from_db()
+    assert current.state == "completed"
+    assert current.result["action"] == "inspect"
+    assert len(current.result["inspection"]["result"]["rows"]) == 2
+    assert TrainingCampaignDecision.objects.filter(campaign=campaign).count() == 1
+    assert len(planner_requests()) == 1
+    assert advanced == [(identifier,)]
+    assert not campaign.trials.exists()
+
+
+@pytest.mark.parametrize("prior_state", ["failed", "cancelled"])
+def test_shared_preparation_retry_belongs_to_its_current_consumers(settings, tmp_path, prior_state):
+    first, values = campaign_setup(settings, tmp_path)
+    second = training_campaigns.create(
+        first.project, user=first.created_by, **{**values, "request_key": "second"}
+    )
+    cell = Cell.objects.get(pk=values["train_cell"])
+    prep = training_preparation.request_preparation(cell, "Cloudflare/clef-flash", 4096)
+    jobs = []
+    for campaign in (first, second):
+        job = FinetuningJob.objects.create(
+            project=first.project,
+            dataset=cell.dataset,
+            cell=cell,
+            triggered_by=first.created_by,
+            base_model="Cloudflare/clef-flash",
+            status="cancelled",
+            preparation=prep,
+        )
+        TrainingTrial.objects.create(
+            campaign=campaign,
+            job=job,
+            request_key="trial",
+            fingerprint="a" * 64,
+            proposal={},
+            reservation_usd=0,
+        )
+        jobs.append(job)
+    jobs[0].status = prior_state
+    jobs[0].save(update_fields=["status"])
+    first.state = "stopped"
+    first.save(update_fields=["state"])
+    prep.state, prep.report = "failed", {"retryable": True}
+    prep.submission = {
+        "attempt": "first",
+        "intent_at": timezone.now().isoformat(),
+        "consumers": [str(jobs[0].pk)],
+    }
+    prep.save()
+    assert training_campaigns.unsettled(first)
+    assert not training_campaigns.unsettled(second)
+    with pytest.raises(ValueError, match="Settle"):
+        training_campaigns.require_settled(first)
+    prep.submission["exit_confirmed_at"] = timezone.now().isoformat()
+    prep.save(update_fields=["submission"])
+    training_preparation.retry_preparation(prep)
+    jobs[1].status = "queued"
+    jobs[1].save(update_fields=["status"])
+    assert not training_campaigns.unsettled(first)
+    assert training_campaigns.unsettled(second)
+    prep.state = "running"
+    prep.submission.update(
+        attempt="second", intent_at=timezone.now().isoformat(), consumers=[str(jobs[1].pk)]
+    )
+    prep.save(update_fields=["state", "submission"])
+    jobs[1].status = "cancelled"
+    jobs[1].save(update_fields=["status"])
+    assert not training_campaigns.unsettled(first)
+    assert training_campaigns.unsettled(second)
+
+
+@pytest.mark.covers("measured-facts")
+@pytest.mark.parametrize(
+    ("difference", "manual"),
+    [
+        ("loss_sample", False),
+        ("generation_sample", False),
+        ("generation_protocol", False),
+        ("missing_identity", False),
+        ("training_recipe", False),
+        ("generation_model", False),
+        ("loss_model", False),
+        ("missing_manifest", False),
+        ("generation_protocol", True),
+    ],
+)
+def test_automatic_election_requires_the_metric_sample_and_evaluator(
+    settings, tmp_path, difference, manual
+):
+    original, values = campaign_setup(settings, tmp_path)
+    cells = []
+    for role in ("train", "development"):
+        dataset = frozen_dataset(
+            original.project,
+            [
+                {
+                    "messages": [
+                        {"role": "user", "content": f"{role} {index}"},
+                        {"role": "assistant", "content": f"reply {index}"},
+                    ]
+                }
+                for index in range(4)
+            ],
+            contract="train",
+            name=f"{role}-generation",
+        )
+        cells.append(dataset.active_cell)
+    generation = difference not in {"loss_sample", "loss_model"}
+    models = ["Qwen/Qwen3-0.6B", "meta-llama/Llama-3.2-1B-Instruct"]
+    campaign = training_campaigns.create(
+        original.project,
+        user=original.created_by,
+        **{
+            **values,
+            "request_key": "comparable-election",
+            "train_cell": str(cells[0].pk),
+            "development_cell": str(cells[1].pk),
+            "allowed_models": models,
+            "metric": "generation/pass_rate" if generation else "eval_loss",
+            "direction": "maximize" if generation else "minimize",
+        },
+    )
+    trials, probes = [], []
+    for index in range(2):
+        policy = {
+            "loss_sample": 2 if index and difference == "loss_sample" else 4,
+            "target_seconds": 120 if index else 60,
+            "generation": {
+                "kind": "exact_match",
+                "sample": 2 if index and difference == "generation_sample" else 4,
+                "normalization": "none"
+                if index and difference == "generation_protocol"
+                else "strip",
+            }
+            if generation
+            else None,
+        }
+        trial = training_campaigns.propose(
+            campaign,
+            proposal=proposal(
+                base_model=models[index]
+                if difference in {"generation_model", "loss_model"}
+                else models[0],
+                hyperparameters={
+                    "learning_rate": 0.0002 if index else 0.0001,
+                    "monitoring": policy,
+                },
+            ),
+            request_key=f"candidate-{index}",
+        )
+        saved_policy = trial.job.hyperparameters["monitoring"]
+        token_offset = 100 * index if difference in {"generation_model", "loss_model"} else 0
+        plan = freeze_plan(
+            saved_policy,
+            [],
+            [
+                row_identity(
+                    {
+                        "key": str(row),
+                        "input_ids": [row + token_offset],
+                        "labels": [row + token_offset],
+                    }
+                )
+                for row in range(4)
+            ],
+        )
+        if not (index and difference == "missing_manifest"):
+            training_monitoring.save_plan(trial.job, plan)
+        frozen = plan["probes"]
+        probes.append(frozen)
+        trial.job.status = "succeeded"
+        trial.job.result = {"checkpoint_selection": "1:20"}
+        trial.job.save(update_fields=["status", "result"])
+        trial.job.retained_checkpoints.create(
+            key="1:20",
+            attempt=1,
+            step=20,
+            state="available",
+            identity=str(index) * 64,
+            verification={"reload_verified": True},
+        )
+        expected = frozen["development"]["actual_rows"]
+        generated = frozen.get("generation", {}).get("actual_rows")
+        trial.job.validation_runs.create(
+            key="1:20",
+            attempt=1,
+            step=20,
+            stream="development",
+            state="completed",
+            metrics={"eval_loss": 0.2 if index else 0.4}
+            | (
+                {
+                    "generation": {
+                        "coverage": 1,
+                        "expected": generated,
+                        "scored": generated,
+                        "pass_rate": 0.9 if index else 0.7,
+                    }
+                }
+                if generation
+                else {}
+            ),
+            coverage={"expected": expected, "scored": expected},
+            receipt_fingerprint=str(index + 1) * 64,
+            sample_fingerprint=frozen["development"]["fingerprint"],
+            policy_fingerprint=context_graph.fingerprint(saved_policy),
+            facts={"measurement": "teacher_forced"}
+            | (
+                {
+                    "generation_sample_fingerprint": ""
+                    if index and difference == "missing_identity"
+                    else frozen["generation"]["fingerprint"]
+                }
+                if generation
+                else {}
+            ),
+        )
+        trials.append(trial)
+    if difference in {"generation_model", "loss_model"}:
+        assert probes[0]["development"]["indices"] == probes[1]["development"]["indices"]
+        assert probes[0]["development"]["fingerprint"] != probes[1]["development"]["fingerprint"]
+    elif generation:
+        assert probes[0]["development"]["fingerprint"] == probes[1]["development"]["fingerprint"]
+    if difference == "generation_protocol":
+        assert probes[0]["generation"]["fingerprint"] == probes[1]["generation"]["fingerprint"]
+    if manual:
+        settled = training_campaigns.select(campaign, trial_id=trials[1].pk)
+        assert settled.selected_trial_id == trials[1].pk
+        assert settled.result.get("selection") != "best_verified_development_checkpoint"
+        return
+    settled = training_campaigns.finish(campaign)
+    if difference in {"training_recipe", "generation_model"}:
+        assert settled.state == "selected"
+        assert settled.selected_trial_id == trials[1].pk
+        assert settled.result["selection"] == "best_verified_development_checkpoint"
+    else:
+        assert settled.state == "exhausted"
+        assert settled.selected_trial_id is None
+        assert settled.result["limitation"] == "incomparable_development_measurements"
+        retained = settled.result["selection_comparisons"]
+        assert {item["trial"] for item in retained} == {str(trial.pk) for trial in trials}
+        if difference == "missing_identity":
+            assert "sample" in retained[1]["missing"]
+        if difference == "missing_manifest":
+            assert "sample_membership" in retained[1]["missing"]
+
+
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("role", ["train", "development"])
+def test_new_partition_preserves_campaign_reads_and_previously_admitted_work(
+    settings, tmp_path, fake_llm, role
+):
+    campaign, values = campaign_setup(settings, tmp_path)
+    inspection = TrainingInspection(kind="data", role=role, offset=0, limit=2)
+    reply = CampaignDecision(
+        action="inspect",
+        proposal=None,
+        inspection=inspection,
+        rationale="Inspect the retained source examples",
+        evidence=[f"campaign:{campaign.pk}"],
+    )
+    fake_llm.on(
+        lambda request: request.schema_name == "CampaignDecision",
+        reply.model_dump_json(exclude_unset=True),
+    )
+    first = training_campaign_agent.run(campaign)
+    assert first.state == "completed"
+    hidden = f"{role} 0"
+    assert hidden in context_graph.canonical(first.result["inspection"]["result"])
+    first_result = deepcopy(first.result)
+    trial = training_campaigns.propose(
+        campaign, proposal=proposal(), request_key="admitted-before-source-sealing"
+    )
+    queued = training_campaign_agent.claim(campaign)
+    assert queued is not None
+    assert hidden in context_graph.canonical(
+        queued.input["training_data" if role == "train" else "development_data"]
+    )
+    assert hidden in context_graph.canonical(queued.input["previous_decisions"])
+    retained = deepcopy(queued.input)
+    snapshot = deepcopy(campaign.context.manifest)
+    source = Cell.objects.select_related("dataset").get(pk=values[f"{role}_cell"])
+    plan = partition_plans.request_plan(
+        campaign.project,
+        name="Reserve later final rows",
+        request_key="seal-original-campaign-input",
+        source_cell=source,
+        recipe={"seed": 7, "fractions": {"train": 0.5, "final": 0.5}},
+    )
+    partition_plans.build(plan.pk)
+    plan.refresh_from_db()
+    assert plan.state == "completed", plan.error
+    calls = len(fake_llm.requests)
+    assert training_campaign_agent.run(campaign, episode=queued).state == "completed"
+    assert len(fake_llm.requests) == calls + 1
+    queued.refresh_from_db()
+    assert {key: queued.input[key] for key in retained} == retained
+    assert queued.input["disclosure_sources"]["packet"]
+    first.refresh_from_db()
+    campaign.context.refresh_from_db()
+    assert first.result == first_result and campaign.context.manifest == snapshot
+    assert hidden in context_graph.canonical(
+        training_campaign_agent.inspect_evidence(campaign, inspection)
+    )
+    assert hidden in context_graph.canonical(training_campaign_agent.data_evidence(campaign, role))
+    trial.job.refresh_from_db()
+    assert trial.job.status != "cancelled"
+    assert campaign.trials.count() == 1

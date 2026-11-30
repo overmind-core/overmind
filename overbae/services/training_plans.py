@@ -337,6 +337,22 @@ def bind_experiment(project, identifier, stage, variants):
     }
 
 
+def public_bindings(bindings):
+    if partition := bindings.get("partition"):
+        bindings = {
+            **bindings,
+            "partition": {
+                **partition,
+                "report": {
+                    key: value
+                    for key, value in partition.get("report", {}).items()
+                    if key != "strata"
+                },
+            },
+        }
+    return bindings
+
+
 def describe(plan):
     return {
         "id": str(plan.pk),
@@ -344,7 +360,7 @@ def describe(plan):
         "state": plan.state,
         "supersedes": str(plan.supersedes_id) if plan.supersedes_id else None,
         "design_identity": plan.design_identity,
-        "bindings": plan.bindings,
+        "bindings": public_bindings(plan.bindings),
         **plan.specification,
         "missing_evidence": missing_evidence(plan.specification),
         "semantic_quality": "Not certified; evidence and selection remain attributable",

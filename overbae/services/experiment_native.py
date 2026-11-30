@@ -1,6 +1,10 @@
 import json
+from uuid import UUID
 
 from django.db import transaction
+from django.db.models import CharField, Subquery, Value
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast, Concat
 from jsonschema import Draft202012Validator, FormatChecker
 
 from overbae.core.errors import InputValidationError
@@ -10,6 +14,7 @@ from overbae.models import (
     ConnectorSyncRun,
     DatasetImport,
     DecisionPerformanceRun,
+    ExperimentNodeExecution,
     InferenceRequest,
     NativeEvaluationPlan,
     ResearchAction,
@@ -18,9 +23,11 @@ from overbae.models import (
 from overbae.services import (
     context_graph,
     decision_performance,
+    execution_mandates,
     research,
     research_evidence,
     research_serving,
+    research_team,
     serving_lease,
 )
 from overbae.services.connectors import imports as connector_imports
@@ -66,25 +73,35 @@ def invoke(action, name, request, *, source=None):
     assignment = action.agent.assignment
     project = assignment.project
     if name == "list_connectors":
-        return [
-            {
-                "id": str(item.pk),
-                "name": item.name,
-                "provider": item.connector_type,
-                "status": item.sync_status,
-            }
-            for item in ConnectorCredential.objects.filter(
-                project=project, is_active=True
-            ).order_by("name")
-        ]
+        connectors = []
+        for item in ConnectorCredential.objects.filter(project=project, is_active=True).order_by(
+            "name"
+        ):
+            try:
+                grant = execution_mandates.connector_source(project, item.pk)
+            except InputValidationError:
+                grant = None
+            connectors.append(
+                {
+                    "id": str(item.pk),
+                    "name": item.name,
+                    "provider": item.connector_type,
+                    "status": item.sync_status,
+                    "source": grant,
+                }
+            )
+        return connectors
     if name == "import_traces":
-        run = connector_imports.request(
-            project,
-            connector_id=request.connector,
-            request_key=request.request_key,
-            max_pages=request.max_pages,
-        )
-        return {"native": "connector_sync", "id": str(run.pk)}
+        with transaction.atomic():
+            research_team.current_turn(action.agent)
+            run = connector_imports.request(
+                project,
+                connector_id=request.connector,
+                request_key=request.request_key,
+                max_pages=request.max_pages,
+                source_fingerprint=execution_mandates.require_import(assignment, request.connector),
+            )
+            return {"native": "connector_sync", "id": str(run.pk)}
     if name == "create_trace_dataset":
         return create_dataset(action, request)
     if name in {"check_data", "export_data"}:
@@ -151,20 +168,23 @@ def invoke(action, name, request, *, source=None):
             raise InputValidationError(
                 "Connect a completed native decision evaluation; artifact and prediction-score reports are not serving workloads"
             )
-        run = decision_performance.create(
-            evaluation,
-            name=request.name,
-            request_key=request.request_key,
-            workload=request.workload.model_dump(),
-        )
-        return {"native": "performance", "id": str(run.pk)}
+        with transaction.atomic():
+            research_team.current_turn(action.agent)
+            run = decision_performance.create(
+                evaluation,
+                name=request.name,
+                request_key=request.request_key,
+                workload=request.workload.model_dump(),
+            )
+            return {"native": "performance", "id": str(run.pk)}
     raise InputValidationError("Unknown native node operation")
 
 
 @transaction.atomic
 def create_dataset(action, request):
+    research_team.current_turn(action.agent)
     action = (
-        ResearchAction.objects.select_for_update()
+        ResearchAction.objects.select_for_update(of=("self",))
         .select_related("agent__assignment")
         .get(pk=action.pk)
     )
@@ -204,7 +224,7 @@ def create_dataset(action, request):
 
 def validate_deployment(action, identifier):
     binding = action.experiment_inputs.get("deployment", {})
-    model = research_serving.deployments(action.agent.assignment).filter(pk=identifier).first()
+    model = research_serving.observed(action.agent.assignment).filter(pk=identifier).first()
     if (
         not model
         or binding.get("deployment") != identifier
@@ -315,8 +335,138 @@ def observe(action):
     return None
 
 
+def imported_cell_proof(assignment, cell):
+    if cell.dataset.project_id != assignment.project_id or cell.state != "ok":
+        return None
+    landing = DatasetImport.objects.filter(dataset_id=cell.dataset_id, state="complete").first()
+    if landing is None or landing.result.get("cells", {}).get(str(cell.dataset_id)) != str(cell.pk):
+        return None
+    try:
+        action_id = UUID(str(landing.inputs.get("research_action")))
+    except ValueError:
+        return None
+    receipt = (
+        ExperimentNodeExecution.objects.select_related(
+            "action__agent__assignment", "execution__revision", "scope"
+        )
+        .filter(action_id=action_id, state="completed")
+        .first()
+    )
+    if receipt is None:
+        return None
+    action, producer = receipt.action, receipt.action.agent.assignment
+    output = receipt.outputs.get("data", {})
+    node = next(
+        (item for item in receipt.scope.document["nodes"] if item["id"] == receipt.node), {}
+    )
+    operation = node.get("operation") or {}
+    configured = operation.get("arguments") or {}
+    if (
+        producer.project_id != assignment.project_id
+        or receipt.execution_id != producer.pk
+        or receipt.scope.execution_id != receipt.execution_id
+        or action.experiment_revision_id != receipt.execution.revision_id
+        or action.experiment_node != receipt.node
+        or action.request_key != f"flow:{receipt.pk}"
+        or operation.get("tool") != "platform"
+        or configured.get("name") != "create_trace_dataset"
+        or action.state != "completed"
+        or action.tool != "platform"
+        or action.arguments.get("name") != "create_trace_dataset"
+        or action.arguments.get("arguments", {}).get("sync")
+        != receipt.inputs.get("traces", {}).get("sync")
+        or action.result.get("native") != "trace_dataset"
+        or action.result.get("id") != str(landing.pk)
+        or output.get("cell") != str(cell.pk)
+        or output.get("fingerprint") != cell.fingerprint
+        or action.experiment_inputs != receipt.inputs
+    ):
+        return None
+
+    def chain(owner):
+        found = set()
+        while owner is not None:
+            if owner.pk in found:
+                raise InputValidationError("The import authority lineage forms a cycle")
+            found.add(owner.pk)
+            owner = execution_mandates.parent_assignment(owner)
+        return found
+
+    if producer.pk not in chain(assignment) and assignment.pk not in chain(producer):
+        return None
+    binding = receipt.inputs.get("traces", {})
+    try:
+        sync_id = UUID(str(binding.get("sync")))
+    except ValueError:
+        return None
+    sync = ConnectorSyncRun.objects.filter(
+        pk=sync_id, credential__project_id=assignment.project_id, status="completed"
+    ).first()
+    if sync is None or not str(sync.request_key).startswith("research:"):
+        return None
+    try:
+        ingest_id = UUID(sync.request_key.removeprefix("research:"))
+    except ValueError:
+        return None
+    ingest = (
+        ExperimentNodeExecution.objects.select_related("action__agent", "scope")
+        .filter(action_id=ingest_id, execution_id=producer.pk, state="completed")
+        .first()
+    )
+    if ingest is None:
+        return None
+    ingest_node = next(
+        (item for item in ingest.scope.document["nodes"] if item["id"] == ingest.node), {}
+    )
+    ingest_operation = ingest_node.get("operation") or {}
+    ingest_arguments = ingest_operation.get("arguments") or {}
+    settings = ingest_arguments.get("arguments") or {}
+    source = landing.inputs.get("source", {})
+    identity = connector_imports.retained_fingerprint(sync)
+    if (
+        ingest.action.agent.assignment_id != producer.pk
+        or ingest.scope.execution_id != ingest.execution_id
+        or ingest.action.experiment_revision_id != receipt.execution.revision_id
+        or ingest.action.experiment_node != ingest.node
+        or ingest.action.request_key != f"flow:{ingest.pk}"
+        or ingest_operation.get("tool") != "platform"
+        or ingest_arguments.get("name") != "import_traces"
+        or str(settings.get("connector")) != str(sync.credential_id)
+        or settings.get("max_pages", 100) != sync.request.get("max_pages")
+        or ingest.action.state != "completed"
+        or ingest.action.tool != "platform"
+        or ingest.action.arguments.get("name") != "import_traces"
+        or str(ingest.action.arguments.get("arguments", {}).get("connector"))
+        != str(sync.credential_id)
+        or ingest.action.arguments.get("arguments", {}).get("max_pages", 100)
+        != sync.request.get("max_pages")
+        or ingest.action.result != {"native": "connector_sync", "id": str(sync.pk)}
+        or ingest.outputs.get("traces") != binding
+        or binding.get("connector") != str(sync.credential_id)
+        or binding.get("fingerprint") != context_graph.fingerprint(sync.result.get("trace_ids"))
+        or source != {"traces": {"trace_ids": sync.result.get("trace_ids")}}
+        or not any(
+            grant["kind"] == "connector"
+            and grant["id"] == str(sync.credential_id)
+            and grant["fingerprint"] == identity
+            and grant["descendants"]
+            for grant in producer.execution_mandate.get("sources", [])
+        )
+    ):
+        return None
+    return {
+        "connector": str(sync.credential_id),
+        "source_fingerprint": identity,
+        "sync": str(sync.pk),
+        "import": str(landing.pk),
+        "node": str(receipt.pk),
+        "cell": str(cell.pk),
+        "fingerprint": cell.fingerprint,
+    }
+
+
 def published_cells(assignment):
-    owners = [assignment.pk, *research_evidence.flows(assignment).values_list("pk", flat=True)]
+    owners = research_evidence.owners(assignment)
     imports = ResearchAction.objects.filter(
         agent__assignment_id__in=owners,
         tool="platform",
@@ -385,11 +535,32 @@ def owned_work(assignment):
 
 
 def pending(assignment):
-    syncs, landings, measurements = owned_work(assignment)
+    return pending_work([assignment.pk])
+
+
+def pending_work(assignments):
+    actions = ResearchAction.objects.filter(agent__assignment_id__in=assignments)
+    projects = actions.values("agent__assignment__project_id")
+    keys = actions.annotate(key=Concat(Value("research:"), Cast("pk", CharField()))).values("key")
+    identifiers = actions.annotate(identifier=Cast("pk", CharField())).values("identifier")
     return (
-        syncs.filter(status__in=["queued", "running"]).exists()
-        or landings.filter(state__in=["queued", "running"]).exists()
-        or measurements.filter(state__in=["queued", "running", "stopping"]).exists()
+        ConnectorSyncRun.objects.filter(
+            credential__project_id__in=Subquery(projects),
+            request_key__in=Subquery(keys),
+            status__in=["queued", "running"],
+        ).exists()
+        or DatasetImport.objects.alias(action_key=KeyTextTransform("research_action", "inputs"))
+        .filter(
+            dataset__project_id__in=Subquery(projects),
+            action_key__in=Subquery(identifiers),
+            state__in=["queued", "running"],
+        )
+        .exists()
+        or DecisionPerformanceRun.objects.filter(
+            project_id__in=Subquery(projects),
+            request_key__in=Subquery(keys),
+            state__in=["queued", "running", "stopping"],
+        ).exists()
     )
 
 

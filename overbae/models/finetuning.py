@@ -21,6 +21,7 @@ class TrainingPreparation(models.Model):
     state = models.CharField(max_length=16, default="queued")
     remote_id = models.CharField(max_length=255, blank=True, default="")
     report = models.JSONField(default=dict)
+    submission = models.JSONField(default=dict)
     error = models.TextField(blank=True, default="")
     deadline = models.DateTimeField()
     touched_at = models.DateTimeField(auto_now=True)

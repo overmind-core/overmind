@@ -11,7 +11,12 @@ def run_episode(episode_id):
     if episode is None:
         return
     result = training_agent.run(episode)
-    if result and result.reason == "setup" and result.job.status in {"queued", "preparing"}:
+    if (
+        result
+        and result.state == "completed"
+        and result.reason == "setup"
+        and result.job.status in {"queued", "preparing"}
+    ):
         # The finetuning task imports this agent through the submission service.
         from overbae.tasks.finetuning import run_finetuning
 

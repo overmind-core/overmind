@@ -1,8 +1,7 @@
 import { type ReactNode, useId, useState } from "react";
 
-import { BlockActions } from "@/components/ui/block-actions";
+import { FileCode } from "@/components/ai-components/file-code";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -88,48 +87,12 @@ export function CodeTokens({ text }: { text: string }) {
 }
 
 export function StackTraceContent({ label, text }: { label: string; text: string }) {
-  const lines = text.split("\n");
-  const isPython = text.includes("Traceback (most recent call last):");
-  const LanguageIcon = isPython ? Icon.python : Icon.code;
   return (
-    <ExpandableContent
-      label={label}
-      render={(content, toggle) => (
-        <Card className="min-w-0 overflow-hidden bg-wash-subtle">
-          <div className="flex items-center justify-between gap-2 border-b border-border bg-background px-4 py-2">
-            <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
-              <LanguageIcon className="size-4" />
-              {isPython ? "python" : "Stack trace"}
-            </span>
-            <div className="flex items-center gap-1">
-              {toggle}
-              <BlockActions
-                mode="raw"
-                onToggleMode={() => undefined}
-                showToggle={false}
-                text={text}
-              />
-            </div>
-          </div>
-          <div className="p-3">{content}</div>
-        </Card>
-      )}
-      text={text}
-    >
-      <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5 [counter-reset:line]">
-        <code>
-          {lines.map((line, index) => (
-            <span
-              className="relative block pl-9 [counter-increment:line] before:absolute before:left-0 before:w-6 before:select-none before:text-right before:text-muted-foreground before:content-[counter(line)]"
-              key={index}
-            >
-              <CodeTokens text={line} />
-              {index < lines.length - 1 ? "\n" : ""}
-            </span>
-          ))}
-        </code>
-      </pre>
-    </ExpandableContent>
+    <FileCode
+      language={text.includes("Traceback (most recent call last):") ? "python" : "text"}
+      source={text}
+      title={label}
+    />
   );
 }
 

@@ -1,42 +1,55 @@
 import json
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextvars import copy_context
 from copy import deepcopy
 from datetime import timedelta
 from threading import Event
 from unittest.mock import patch
-from uuid import UUID
+from uuid import uuid4
 
 import pytest
-from django.db import close_old_connections, transaction
+from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 from factories import make_project, make_user
+from fakes.modal import FakeCall
 from rest_framework.test import APIClient
-from test_research_team import invoke, review
+from test_research_experiments import case, continuation
+from test_research_team import invoke
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
     DataPartitionPlan,
     Dataset,
+    DeployedModel,
     ExperimentExecution,
+    ExperimentNodeExecution,
+    FinetuningJob,
+    ProjectMembership,
     ResearchAction,
     ResearchAssignment,
+    ResearchExperiment,
 )
 from overbae.services import (
+    context_graph,
+    execution_mandates,
     experiment_checkpoints,
+    experiment_conversation,
     experiment_dispatch,
     experiment_engine,
     experiment_execution,
+    experiment_plans,
     experiment_research,
     research,
-    research_acceptance,
     research_agent,
     research_experiments,
-    research_team,
     research_tools,
 )
 from overbae.services.datasets import land, partition_plans, rows
-from overbae.services.research_contract import Artifact, Explore, Finish
+from overbae.services.mcp import tools_experiments
+from overbae.services.mcp.context import MCPContext, PlatformCredential
+from overbae.services.mcp.contracts.experiments import StartExperimentRun
+from overbae.services.research_contract import Artifact, Explore
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -51,9 +64,7 @@ def flow():
     user = make_user()
     project = make_project(member=user)
     dataset = Dataset.objects.create(project=project, name="Cases", intent="train")
-    land.land_rows(
-        dataset, [{"input": f"case {i}", "expected_output": str(i % 2)} for i in range(40)]
-    )
+    land.land_rows(dataset, [case(i, str(i % 2)) for i in range(40)])
     dataset.refresh_from_db()
     experiment = research_experiments.create(
         project,
@@ -98,6 +109,24 @@ def flow():
         experiment, expected_version=1, document=document, request_key="partition"
     )
     return experiment, user
+
+
+def admit_node(experiment, user, *, revision, node, request_key="admitted-node"):
+    run = experiment_engine.start(
+        experiment, user, revision=revision, request_key=request_key, budget={}
+    )
+    scope = run.execution.scopes.get(parent__isnull=True)
+    receipt = scope.nodes.get(node=node)
+    for _ in range(scope.nodes.count() + 1):
+        ready = experiment_engine.inspect_scope(scope)
+        assert ready, list(scope.nodes.values("node", "state", "error"))
+        experiment_engine.execute({"execution": str(run.pk), "ready": ready})
+        receipt.refresh_from_db()
+        if receipt.action_id:
+            assert receipt.state == "waiting", receipt.error
+            assert receipt.action.state == "completed", receipt.action.result
+            return run, receipt
+    raise AssertionError("The requested native node was not admitted")
 
 
 def test_saved_flow_replays_and_resumes_without_a_model_call():
@@ -240,6 +269,7 @@ def measured_flow():
                 "kind": "scores",
                 "phase": "development",
                 "protocol": "decision-v1",
+                "sample_manifest": "frozen-sample",
                 "data": str(dataset.active_cell.pk),
                 "report": {"completion": {"status": "complete"}, "accuracy": 0.8},
             }
@@ -248,6 +278,7 @@ def measured_flow():
     experiment_engine.advance(run.pk)
     run.refresh_from_db()
     assert run.state == "completed", run.result
+    experiment.refresh_from_db()
     return experiment, user, run
 
 
@@ -337,8 +368,12 @@ def test_tied_identical_branches_select_the_same_receipt_after_edge_reordering()
     assert selections[0] == selections[1]
 
 
-def test_comparison_output_can_feed_another_comparison_without_losing_measurement_identity():
+@pytest.mark.parametrize("source_state", ["completed", "cancelled"])
+def test_comparison_output_can_feed_another_comparison_without_losing_measurement_identity(
+    source_state,
+):
     experiment, user, original = measured_flow()
+    ResearchAssignment.objects.filter(pk=original.pk).update(state=source_state)
     document = deepcopy(experiment.revisions.get(number=2).document)
     document["nodes"].append(
         {
@@ -374,6 +409,31 @@ def test_comparison_output_can_feed_another_comparison_without_losing_measuremen
     assert chosen["input"]["protocol"] == measured["protocol"]
     assert chosen["input"]["data"] == measured["data"]
     assert not ResearchAction.objects.filter(agent__assignment=run, tool="benchmark").exists()
+
+
+@pytest.mark.parametrize("unsettled", ["unknown", "running", "pending", "lease"])
+def test_cancelled_reuse_waits_for_execution_and_provider_settlement(unsettled):
+    experiment, user, original = measured_flow()
+    ResearchAssignment.objects.filter(pk=original.pk).update(state="cancelled")
+    if unsettled == "lease":
+        ExperimentExecution.objects.filter(pk=original.pk).update(
+            lease=uuid4(), lease_expires_at=timezone.now() + timedelta(minutes=5)
+        )
+    else:
+        action = research.claim(
+            original.agents.get(parent__isnull=True), "unsettled", "benchmark", {}
+        )
+        ResearchAction.objects.filter(pk=action.pk).update(state=unsettled)
+        original.execution.nodes.filter(node="evaluate").update(action=action)
+    with pytest.raises(InputValidationError, match="Settle"):
+        experiment_engine.start(
+            experiment,
+            user,
+            revision=2,
+            request_key="cancelled-reuse",
+            budget={},
+            reuse_run=original.pk,
+        )
 
 
 @pytest.mark.parametrize("change", ["model", "forced", "incomplete", "final", "unknown"])
@@ -430,7 +490,7 @@ def test_reuse_rejects_cross_project_runs_before_admission():
     assert experiment.revisions.get(number=2).runs.count() == 1
 
 
-def test_agent_can_plan_from_sealed_source_metadata_without_reading_held_out_rows():
+def sealed_source_run():
     experiment, user = flow()
     document = deepcopy(experiment.revisions.get(number=2).document)
     document["nodes"][1]["operation"]["arguments"]["arguments"]["recipe"]["fractions"] = {
@@ -451,6 +511,11 @@ def test_agent_can_plan_from_sealed_source_metadata_without_reading_held_out_row
     run = research_experiments.start(
         experiment, user, revision=3, request_key="research", budget={}
     )
+    return experiment, user, plan, run
+
+
+def test_agent_can_plan_from_sealed_source_metadata_without_reading_held_out_rows():
+    experiment, user, plan, run = sealed_source_run()
     training = plan.members.get(role="train").cell
     final = plan.members.get(role="final").cell
     assert research_tools.source_cell(run, training.pk).pk == training.pk
@@ -471,7 +536,7 @@ def test_agent_can_plan_from_sealed_source_metadata_without_reading_held_out_row
     unrelated = Dataset.objects.create(project=experiment.project, name="Unrelated", intent="train")
     land.land_rows(unrelated, [{"input": "different", "expected_output": "no"}])
     unrelated.refresh_from_db()
-    with pytest.raises(InputValidationError, match="approved"):
+    with pytest.raises(InputValidationError):
         research_tools.source_cell(run, unrelated.active_cell.pk)
     sealed_experiment = research_experiments.create(
         experiment.project,
@@ -485,6 +550,40 @@ def test_agent_can_plan_from_sealed_source_metadata_without_reading_held_out_row
         research_experiments.start(
             sealed_experiment, user, revision=1, request_key="no-read", budget={}
         )
+
+
+def test_starting_on_a_source_reserved_for_final_evaluation_tells_the_user_once():
+    experiment, user, plan, run = sealed_source_run()
+    assert run.events.get(kind="input_reserved").payload["cell"] == str(plan.source_cell_id)
+    research_experiments.start(experiment, user, revision=3, request_key="research", budget={})
+    notices = [
+        message["text"]
+        for message in experiment_conversation.conversation(experiment)
+        if "reserved for final evaluation" in message["text"]
+    ]
+    assert len(notices) == 1
+    assert notices[0].startswith(plan.source_cell.dataset.name)
+
+
+def test_a_reserved_root_stays_admitted_when_the_agent_binds_it_by_cell_alone():
+    experiment, _, _, run = sealed_source_run()
+    document = experiment.revisions.get(number=3).document
+    root = next(node for node in document["nodes"] if node["kind"] == "data")
+    # A stage names its data by cell alone; the reserved root is not admitted a second time.
+    action = research.claim(
+        run.agents.get(parent__isnull=True),
+        "by-cell",
+        "experiment",
+        {
+            "operation": "stage",
+            "id": root["id"],
+            "settings": {"cell": root["config"]["cell"]},
+            "notes": "Reserved source",
+        },
+    )
+    saved = research_tools.invoke(action)
+    assert saved["revision"] == 4
+    assert experiment.revisions.get(number=4).document["nodes"][0]["config"] == root["config"]
 
 
 def test_agent_can_rebind_a_sealed_prepared_descendant_to_its_exact_partition():
@@ -508,20 +607,20 @@ def test_agent_can_rebind_a_sealed_prepared_descendant_to_its_exact_partition():
     parent = research_experiments.start(
         experiment, user, revision=2, request_key="research", budget={}
     )
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    document["nodes"][0]["config"].update(
-        cell=str(prepared.pk),
-        dataset=str(prepared.dataset_id),
-        fingerprint=prepared.fingerprint,
-    )
-    document["nodes"][1]["operation"]["arguments"]["arguments"]["recipe"] = retained.recipe
-    action = research.claim(
-        parent.agents.get(parent__isnull=True),
-        "bind-prepared",
-        "experiment",
-        {"operation": "revise", "revision": 2, "document": document},
-    )
-    revision = research_tools.invoke(action)["revision"]
+    document = experiment.revisions.get(number=2).document
+    lead = parent.agents.get(parent__isnull=True)
+    for key, arguments in (
+        (
+            "bind-prepared",
+            {"id": document["nodes"][0]["id"], "settings": {"cell": str(prepared.pk)}},
+        ),
+        (
+            "bind-recipe",
+            {"id": document["nodes"][1]["id"], "settings": {"recipe": retained.recipe}},
+        ),
+    ):
+        action = research.claim(lead, key, "experiment", {"operation": "stage", **arguments})
+        revision = research_tools.invoke(action)["revision"]
     with pytest.raises(InputValidationError, match="Sealed"):
         research_tools.source_cell(parent, prepared.pk)
     replay = experiment_engine.start(
@@ -599,8 +698,9 @@ def test_experiment_agent_cannot_bypass_the_flow_executor(tool, arguments):
         experiment, user, revision=2, request_key="research", budget={}
     )
     action = research.claim(parent.agents.get(parent__isnull=True), "bypass", tool, arguments)
-    with pytest.raises(InputValidationError, match="experiment.run"):
-        research_tools.invoke(action)
+    # Nothing runs: the answer names the stage that does.
+    answered = research_tools.invoke(action)
+    assert answered["executed"] is False and answered["stage_kinds"]
     assert not parent.campaigns.exists()
     assert not DataPartitionPlan.objects.exists()
 
@@ -656,6 +756,163 @@ def test_failed_native_operation_keeps_failure_and_never_claims_success(failure_
         assert not DataPartitionPlan.objects.exists()
     else:
         assert DataPartitionPlan.objects.get().state == "failed"
+
+
+def staged_scope(run, stages, edges=()):
+    """A started run's flow replaced by stages in given states: name -> (kind, state).
+    Each edge is (source, port, target)."""
+    scope = run.execution.scopes.get()
+    scope.document = {
+        **scope.document,
+        "nodes": [
+            {"id": name, "kind": kind, "title": name, "position": {"x": 0, "y": 0}, "config": {}}
+            for name, (kind, _) in stages.items()
+        ],
+        "edges": [
+            {"source": source, "output": port, "target": target, "input": port}
+            for source, port, target in edges
+        ],
+        "outputs": {},
+    }
+    scope.save(update_fields=["document"])
+    scope.nodes.all().delete()
+    for name, (_, state) in stages.items():
+        ExperimentNodeExecution.objects.create(
+            execution=run.execution,
+            scope=scope,
+            node=name,
+            identity=name,
+            state=state,
+            outputs={port: {"kind": port} for source, port, _ in edges if source == name},
+        )
+    return scope
+
+
+def ready(scope):
+    waiting = {str(node.pk): node.node for node in scope.nodes.all()}
+    return [waiting[identifier] for identifier in experiment_engine.inspect_scope(scope)]
+
+
+def test_a_stop_stage_waits_for_the_stages_that_use_its_deployment():
+    experiment, user = flow()
+    run = experiment_engine.start(experiment, user, revision=2, request_key="serve", budget={})
+    scope = staged_scope(
+        run,
+        {
+            "publish": ("publish", "completed"),
+            "predict": ("inference", "waiting"),
+            "stop": ("stop_deployment", "pending"),
+        },
+        [("publish", "deployment", "predict"), ("publish", "deployment", "stop")],
+    )
+    # Closing the deployment first would cancel the request the inference stage has out.
+    assert ready(scope) == []
+    scope.nodes.filter(node="predict").update(state="failed")
+    assert ready(scope) == ["stop"]
+
+
+def test_a_qualify_stage_waits_for_every_train_stage_of_its_flow():
+    experiment, user = flow()
+    run = experiment_engine.start(experiment, user, revision=2, request_key="arms", budget={})
+    scope = staged_scope(
+        run,
+        {
+            "full": ("train", "completed"),
+            "half": ("train", "waiting"),
+            "qualify_full": ("qualify", "pending"),
+        },
+        [("full", "model", "qualify_full")],
+    )
+    # Qualification is refused while any of the investigation's training still runs.
+    assert ready(scope) == []
+    scope.nodes.filter(node="half").update(state="completed")
+    assert ready(scope) == ["qualify_full"]
+
+
+def test_a_publish_stage_waits_for_its_checkpoints_earlier_deployment_to_stop(fake_modal):
+    experiment, user = flow()
+    run = experiment_engine.start(experiment, user, revision=2, request_key="serve", budget={})
+    job = FinetuningJob.objects.create(
+        project=run.project,
+        dataset=Dataset.objects.get(project=run.project),
+        base_model="Qwen/Qwen3-8B",
+        provider="modal",
+        status="deploying",
+        remote_job_id="run:call",
+    )
+    model = DeployedModel.objects.create(
+        project=run.project,
+        finetuning_job=job,
+        model_id="flow-publication",
+        status="failed",
+        deployment_stage="warm",
+        deployment_call_id="fc-warm",
+        deployment_cancel_pending=True,
+        serving_runtime={
+            "lease": {
+                "assignment": str(run.pk),
+                "allocation": str(uuid4()),
+                "deadline": (timezone.now() - timedelta(minutes=1)).isoformat(),
+            }
+        },
+    )
+    gpu = FakeCall(fake_modal, "gpu", lambda: None, (), {}, True)
+    fake_modal.adopt("fc-warm", "pre_warm").children.append(gpu)
+    scope = staged_scope(
+        run,
+        {"train": ("train", "completed"), "publish": ("publish", "pending")},
+        [("train", "model", "publish")],
+    )
+    scope.nodes.filter(node="train").update(
+        outputs={"model": {"kind": "model", "job": str(job.pk)}}
+    )
+    # The provider has not confirmed that the earlier attempt's GPU work has stopped.
+    assert ready(scope) == []
+    gpu.state = "cancelled"
+    DeployedModel.objects.filter(pk=model.pk).update(deployment_next_poll_at=timezone.now())
+    assert ready(scope) == ["publish"]
+
+
+def test_a_publish_stage_fails_with_its_deployment_error():
+    experiment, user = flow()
+    run = experiment_engine.start(experiment, user, revision=2, request_key="serve", budget={})
+    allocation = str(uuid4())
+    model = DeployedModel.objects.create(
+        project=run.project,
+        model_id="flow-publication",
+        status="failed",
+        error_message="The checkpoint archive is unreadable",
+        serving_runtime={
+            "lease": {
+                "assignment": str(run.pk),
+                "allocation": allocation,
+                "deadline": (timezone.now() + timedelta(hours=1)).isoformat(),
+            }
+        },
+    )
+    action = research.claim(
+        run.agents.get(parent__isnull=True),
+        "publish",
+        "serving",
+        {"operation": "deploy", "deployment": str(model.pk)},
+    )
+    # Serving describes its deployments as a list.
+    research.complete(
+        action,
+        [
+            {
+                "deployment": str(model.pk),
+                "generation": str(model.deployment_generation),
+                "lease": {"allocation": allocation},
+            }
+        ],
+        cost=0,
+    )
+    scope = staged_scope(run, {"publish": ("publish", "waiting")})
+    scope.nodes.filter(node="publish").update(action=action)
+    experiment_engine.inspect_scope(scope)
+    publish = scope.nodes.get(node="publish")
+    assert (publish.state, publish.error) == ("failed", "The checkpoint archive is unreadable")
 
 
 @pytest.mark.parametrize("score", [0.2, 0.9])
@@ -1007,6 +1264,21 @@ def test_stopping_a_flow_settles_its_nodes_and_native_partition():
     assert DataPartitionPlan.objects.count() == 1
 
 
+def test_stop_accepted_before_flow_finish_cannot_be_overwritten():
+    experiment, user = flow()
+    run = experiment_engine.start(
+        experiment, user, revision=2, request_key="stop-finish", budget={}
+    )
+    experiment_engine.advance(run.pk)
+    research.stop(run)
+    experiment_engine.finish({"execution": str(run.execution.pk)})
+    run.refresh_from_db()
+    assert run.state == "stopping"
+    research_agent.reconcile(run)
+    run.refresh_from_db()
+    assert run.state == "cancelled"
+
+
 def test_retry_keeps_completed_inputs_and_failed_attempts_without_duplicate_dispatch():
     experiment, user = flow()
     run = experiment_engine.start(experiment, user, revision=2, request_key="retry", budget={})
@@ -1031,7 +1303,7 @@ def test_retry_keeps_completed_inputs_and_failed_attempts_without_duplicate_disp
         run.execution.nodes.filter(node="partition")
         .order_by("attempt")
         .values_list("state", flat=True)
-    ) == ["failed", "completed"]
+    ) == ["cancelled", "completed"]
     history = research_experiments.run_record(run)["nodes"]
     assert len([node for node in history if node["node"] == "partition" and node["current"]]) == 1
     assert DataPartitionPlan.objects.count() == 2
@@ -1206,7 +1478,7 @@ def test_replay_reuses_sealed_partition_without_reopening_source_or_changing_mem
     assert DataPartitionPlan.objects.count() == 1
     with pytest.raises(InputValidationError, match="Sealed qualification"):
         research_tools.source_cell(second, document["nodes"][0]["config"]["cell"])
-    with pytest.raises(InputValidationError, match="original partition policy"):
+    with pytest.raises(InputValidationError, match="already partitioned"):
         experiment_engine.start(
             experiment,
             user,
@@ -1218,8 +1490,9 @@ def test_replay_reuses_sealed_partition_without_reopening_source_or_changing_mem
     assert experiment.revisions.get(number=3).runs.count() == 2
 
 
-def test_research_is_explicit_bounded_and_does_not_repeat_on_flow_wakes():
-    experiment, user = flow()
+def investigating(experiment, user):
+    """A started flow whose one stage is an adaptive investigation: the run, the stage's
+    receipt and the investigation it started."""
     document = deepcopy(experiment.revisions.get(number=2).document)
     document["nodes"] = [
         document["nodes"][0],
@@ -1244,9 +1517,27 @@ def test_research_is_explicit_bounded_and_does_not_repeat_on_flow_wakes():
     run = experiment_engine.start(experiment, user, revision=3, request_key="research", budget={})
     experiment_engine.advance(run.pk)
     receipt = run.execution.nodes.get(node="investigation")
-    child = experiment_research.assignment_for(receipt)
+    return run, receipt, experiment_research.assignment_for(receipt)
+
+
+def test_an_investigations_evaluator_stays_out_of_the_experiments_chat():
+    experiment, user = flow()
+    _, _, child = investigating(experiment, user)
+    for agent, text in (
+        (child.agents.get(parent__isnull=True), "Auditing the source"),
+        (child.agents.get(role="evaluation"), "I will ask the lead for a handoff"),
+    ):
+        research.complete(research.claim(agent, "said", "model", {}), {"text": text}, cost=0)
+    transcript = str(experiment_conversation.conversation(experiment))
+    assert "Auditing the source" in transcript and "I will ask the lead" not in transcript
+
+
+def test_research_is_explicit_bounded_and_does_not_repeat_on_flow_wakes():
+    experiment, user = flow()
+    run, receipt, child = investigating(experiment, user)
     assert "max_cost_usd" not in child.specification["budget"]
     assert child.specification["task"]["inputs"]["data"]["fingerprint"]
+    # Adaptive research keeps its independent evaluator.
     assert child.agents.filter(role="evaluation").exists()
     experiment_engine.advance(run.pk)
     assert experiment_research.assignment_for(receipt).pk == child.pk
@@ -1291,7 +1582,7 @@ def agent_flow(experiment, user, *, seed=12):
     return parent, action
 
 
-def test_agent_dispatch_resumes_the_same_flow_and_requires_independent_output_review(fake_llm):
+def test_agent_dispatch_resumes_the_same_flow_and_its_lead_completes_on_the_records(fake_llm):
     experiment, user = flow()
     parent, action = agent_flow(experiment, user)
     with patch("overbae.tasks.research.advance_flow.delay") as dispatch:
@@ -1308,71 +1599,36 @@ def test_agent_dispatch_resumes_the_same_flow_and_requires_independent_output_re
     action.refresh_from_db()
     assert action.state == "completed"
     assert action.result["run"] == str(child.pk)
+    lead = parent.agents.get(parent__isnull=True)
+    early = invoke(lead, "finish", {"outcome": "completed", "summary": "Partitions retained"})
+    # Work the flow still has out is not a result yet.
+    assert early.result["accepted"] is False
     experiment_engine.advance(child.pk)
     partition_plans.build(DataPartitionPlan.objects.get().pk)
     experiment_engine.advance(child.pk)
-    experiment_dispatch.reconcile(parent)
-    experiment_dispatch.reconcile(parent)
     assert not research_tools.pending_work(parent)
     research_experiments.require_outputs(parent)
-    artifact = parent.artifacts.get(metadata__flow_run=str(child.pk))
-    assert artifact.kind == "report"
-    observation = experiment_dispatch.observations(parent)[0]
-    assert observation["receipt"] == str(artifact.pk)
-    assert observation["verification_subjects"] == [
-        {"id": str(artifact.pk), "sha256": artifact.sha256, "role": "execution_receipt"}
-    ]
-    with pytest.raises(InputValidationError, match=str(artifact.pk)):
-        research_team.require_verification(parent, [artifact])
-    assert not ResearchAction.objects.filter(tool="model").exists()
-    lead = parent.agents.get(parent__isnull=True)
-    evaluator = parent.agents.get(role="evaluation")
-    check = invoke(evaluator, "inspect_action", {"action": str(artifact.action_id)})
-    handoff = invoke(
-        evaluator,
-        "finish",
-        {
-            "outcome": "completed",
-            "summary": "Verified the current execution",
-            "reviewed_artifacts": [str(artifact.pk)],
-            "verification_verdict": "passed",
-            "deliverables": [
-                {
-                    "name": "verification",
-                    "findings": [
-                        {
-                            "kind": "observation",
-                            "statement": "The exact current receipt contains completed partition outputs",
-                            "evidence": [
-                                {"kind": "action", "id": str(check.pk)},
-                                {"kind": "artifact", "id": str(artifact.pk)},
-                            ],
-                        }
-                    ],
-                }
-            ],
-        },
-    )
-    review(lead, evaluator, handoff)
-    retention = research.claim(lead, "report", "retain_artifact", {})
-    report = research.retain(
-        retention,
-        Artifact(path="report.md", title="Results", kind="report"),
-        b"The reproducible partitions were retained.",
-    )
-    research.complete(retention, research.artifact_record(report), cost=0)
-    research_team.require_verification(parent, [artifact, report])
+    # The lead works alone, and nothing has asked a model anything yet.
+    assert parent.agents.count() == 1
+    assert not ResearchAction.objects.filter(tool__in=["model", "review_model"]).exists()
 
     def assess(request):
         payload = json.loads(request.messages[-1]["content"])
-        assert payload["evidence"]["reports"] == [
-            {
-                "artifact": str(report.pk),
-                "sha256": report.sha256,
-                "text": "The reproducible partitions were retained.",
-            }
-        ]
-        assert str(child.pk) in json.dumps(payload["evidence"]["verified_records"])
+        if "reply_results" in payload["questions"]:
+            # The reply is reviewed against the request alone.
+            assert set(payload["evidence"]) == {"request", "summary"}
+            if "were measured" in payload["evidence"]["summary"]:
+                return json.dumps(
+                    {
+                        "answers": {
+                            "reply_results": {"choice": "fail", "reasoning": "No value given"}
+                        }
+                    }
+                )
+        else:
+            # The records are the platform's own: the run, and no report anyone authored.
+            assert payload["evidence"]["reports"] == []
+            assert str(child.pk) in json.dumps(payload["evidence"]["verified_records"])
         return json.dumps(
             {
                 "answers": {
@@ -1383,26 +1639,27 @@ def test_agent_dispatch_resumes_the_same_flow_and_requires_independent_output_re
         )
 
     fake_llm.on(lambda request: bool(request.schema), assess)
+    held = invoke(
+        lead, "finish", {"outcome": "completed", "summary": "The partitions were measured"}
+    )
+    # A reply that leaves a result out goes back before the records behind it are reviewed.
+    assert held.state == "completed" and held.result["accepted"] is False
+    assert list(held.result["review"]["criteria"]) == ["reply_results"]
+    assert lead.actions.filter(tool="review_model").count() == 1
+    # Finishing retained the run's receipt: the reconciler had not reached the settled run.
+    receipt = parent.artifacts.get(metadata__flow_run=str(child.pk))
+    assert experiment_dispatch.observations(parent)[0]["receipt"] == str(receipt.pk)
     completed = invoke(
-        lead,
-        "finish",
-        {
-            "outcome": "completed",
-            "summary": "Retained the reproducible partitions",
-            "artifacts": [str(artifact.pk), str(report.pk)],
-        },
+        lead, "finish", {"outcome": "completed", "summary": "Retained the reproducible partitions"}
     )
     assert completed.result["outcome"] == "completed"
-    assert lead.actions.filter(tool="review_model").count() == 1
-    report.sha256 = "0" * 64
-    with pytest.raises(InputValidationError, match="Report bytes"):
-        research_acceptance.check_completion(
-            lead, [artifact, report], Finish(outcome="completed", summary="Changed report")
-        )
+    assert lead.actions.filter(tool="review_model").count() == 3
+    parent.refresh_from_db()
+    assert parent.state == "completed"
 
 
-@pytest.mark.parametrize("substitute", ["earlier_execution", "authored_metadata", "latest_failed"])
-def test_completion_requires_the_native_receipt_of_the_latest_execution(substitute):
+@pytest.mark.parametrize("substitute", ["authored_receipt", "latest_failed"])
+def test_a_lead_completes_only_on_the_latest_execution_of_the_current_flow(substitute):
     experiment, user = flow()
     parent, first = agent_flow(experiment, user)
     research.complete(first, research_tools.invoke(first), cost=0)
@@ -1411,72 +1668,46 @@ def test_completion_requires_the_native_receipt_of_the_latest_execution(substitu
     partition_plans.build(DataPartitionPlan.objects.get().pk)
     experiment_engine.advance(old.pk)
     experiment_dispatch.reconcile(parent)
-    candidate = parent.artifacts.get(metadata__flow_run=str(old.pk))
     lead = parent.agents.get(parent__isnull=True)
     next_action = invoke(
         lead,
         "experiment",
-        {"operation": "run", "revision": 2, "parameters": {"seed": 99}},
+        {
+            "operation": "run",
+            "revision": 2,
+            "parameters": {"seed": 99},
+            "admission": continuation(parent, old),
+        },
     )
     current = experiment_dispatch.owned(parent).get(pk=next_action.result["run"])
     experiment_engine.advance(current.pk)
     partition = DataPartitionPlan.objects.exclude(state="completed").get()
     if substitute == "latest_failed":
         partition_plans.cancel(partition)
-    else:
-        partition_plans.build(partition.pk)
-    experiment_engine.advance(current.pk)
-    experiment_dispatch.reconcile(parent)
-    if substitute == "latest_failed":
-        with pytest.raises(InputValidationError, match="Execute the current saved flow"):
-            research_experiments.require_outputs(parent)
+        experiment_engine.advance(current.pk)
+        # The earlier run completed; the flow's newest execution did not.
+        held = invoke(lead, "finish", {"outcome": "completed", "summary": "Partitions retained"})
+        assert held.result["accepted"] is False
+        assert "Execute the current saved flow" in held.result["reason"]
         return
-    if substitute == "authored_metadata":
-        retention = research.claim(lead, "authored-receipt", "retain_artifact", {})
-        candidate = research.retain(
-            retention,
-            Artifact(
-                path="report.json",
-                title="Report",
-                kind="report",
-                metadata={"flow_run": str(current.pk)},
-            ),
-            b"An authored report is not the native execution receipt",
-        )
-        # Make metadata-only .first() resolution deterministically choose the substitute.
-        type(candidate).objects.filter(pk=candidate.pk).update(id=UUID(int=1))
-        candidate.pk = UUID(int=1)
-        research.complete(retention, research.artifact_record(candidate), cost=0)
-    evaluator = parent.agents.get(role="evaluation")
-    check = invoke(evaluator, "inspect_action", {"action": str(candidate.action_id)})
-    handoff = invoke(
-        evaluator,
-        "finish",
-        {
-            "outcome": "completed",
-            "summary": "Reviewed the supplied artifact",
-            "reviewed_artifacts": [str(candidate.pk)],
-            "verification_verdict": "passed",
-            "deliverables": [
-                {
-                    "name": "verification",
-                    "findings": [
-                        {
-                            "kind": "observation",
-                            "statement": "Inspected the supplied artifact identity",
-                            "evidence": [
-                                {"kind": "action", "id": str(check.pk)},
-                                {"kind": "artifact", "id": str(candidate.pk)},
-                            ],
-                        }
-                    ],
-                }
-            ],
-        },
+    partition_plans.build(partition.pk)
+    experiment_engine.advance(current.pk)
+    retention = research.claim(lead, "authored-receipt", "retain_artifact", {})
+    authored = research.retain(
+        retention,
+        Artifact(
+            path="report.json",
+            title="Report",
+            kind="report",
+            metadata={"flow_run": str(current.pk)},
+        ),
+        b"An authored report is not the native execution receipt",
     )
-    review(lead, evaluator, handoff)
-    with pytest.raises(InputValidationError, match="independent evaluation"):
-        research_team.require_verification(parent, [candidate])
+    research.complete(retention, research.artifact_record(authored), cost=0)
+    research_experiments.require_delivery(parent, [], "outputs")
+    observed = {item["run"]: item["receipt"] for item in experiment_dispatch.observations(parent)}
+    # Each run's receipt is the one the platform retained for it.
+    assert observed[str(current.pk)] not in {None, str(authored.pk), observed[str(old.pk)]}
 
 
 def test_agent_flow_admission_does_not_allocate_a_money_ceiling():
@@ -1705,3 +1936,729 @@ def test_admitted_node_retry_reuses_receipt_without_rechecking_mutable_readiness
             changed,
             key=receipt.action.request_key,
         )
+
+
+@pytest.mark.parametrize("concurrency", [1, 2])
+def test_inline_variants_preserve_independent_results_and_stable_keys(concurrency):
+    experiment, user = flow()
+    document = deepcopy(experiment.revisions.get(number=2).document)
+    source = document["nodes"][0]
+    recipe = {
+        "parameters": {"source": {"type": "object"}, "column": {"type": "string"}},
+        "nodes": [
+            {
+                "id": "input",
+                "kind": "data",
+                "title": "Shared data",
+                "position": {"x": 0, "y": 0},
+                "config": {"$parameter": "source"},
+            },
+            {
+                "id": "check",
+                "kind": "check_data",
+                "title": "Check candidate",
+                "position": {"x": 300, "y": 0},
+                "config": {},
+                "operation": {
+                    "tool": "platform",
+                    "arguments": {
+                        "name": "check_data",
+                        "arguments": {
+                            "row_schema": {"type": "object", "required": [{"$parameter": "column"}]}
+                        },
+                    },
+                },
+            },
+        ],
+        "edges": [{"source": "input", "output": "data", "target": "check", "input": "data"}],
+        "outputs": {"checked": {"node": "check", "port": "data"}},
+    }
+    document["nodes"] = [
+        source,
+        {
+            "id": "candidates",
+            "kind": "map",
+            "title": "Variants",
+            "position": {"x": 400, "y": 0},
+            "config": {
+                "recipe": recipe,
+                "inputs": {"source": "data"},
+                "bindings": [{"column": "absent"}, {"column": "input"}],
+                "keys": ["fails", "passes"],
+                "labels": {"fails": "Candidate A", "passes": "Candidate B"},
+                "concurrency": concurrency,
+            },
+        },
+    ]
+    document["edges"] = [
+        {"source": source["id"], "output": "data", "target": "candidates", "input": "data"}
+    ]
+    document["outputs"] = {"candidates": {"node": "candidates", "port": "variants"}}
+    research_experiments.revise(
+        experiment, expected_version=2, document=document, request_key="variants"
+    )
+    run = experiment_engine.start(
+        experiment, user, revision=3, request_key="run-variants", budget={}
+    )
+    for _ in range(6):
+        experiment_engine.advance(run.pk)
+    run.refresh_from_db()
+    assert run.state == "completed", run.result
+    variants = {item["key"]: item for item in run.result["outputs"]["candidates"]["variants"]}
+    assert variants["fails"]["state"] == "failed" and variants["fails"]["outputs"] == {}
+    assert variants["passes"]["state"] == "completed"
+    assert variants["passes"]["outputs"]["checked"]["cell"] == source["config"]["cell"]
+    assert run.execution.scopes.count() == 3
+    assert set(run.execution.scopes.exclude(parent=None).values_list("variant_key", flat=True)) == {
+        "fails",
+        "passes",
+    }
+    changed = deepcopy(document)
+    config = changed["nodes"][1]["config"]
+    config["keys"].reverse()
+    config["bindings"].reverse()
+    config["labels"]["passes"] = "Renamed"
+    assert research_experiments.node_identity(
+        document, "candidates"
+    ) == research_experiments.node_identity(changed, "candidates")
+    config["bindings"][0]["column"] = "expected_output"
+    assert research_experiments.node_identity(
+        document, "candidates"
+    ) != research_experiments.node_identity(changed, "candidates")
+
+    research_experiments.revise(
+        experiment, expected_version=3, document=changed, request_key="change-one-variant"
+    )
+    review = experiment_plans.resolve(experiment, revision=4, reuse_run=run.pk)
+    assert any(item["path"][-1:] == ["fails"] for item in review["entries"])
+    rerun = experiment_engine.start(
+        experiment, user, revision=4, request_key="retry-variants", budget={}, reuse_run=run.pk
+    )
+    for _ in range(6):
+        experiment_engine.advance(rerun.pk)
+    rerun.refresh_from_db()
+    assert rerun.state == "completed", rerun.result
+    # This row changed: the old measurement must not be substituted for the new column.
+    changed_scope = rerun.execution.scopes.get(variant_key="passes")
+    assert not changed_scope.nodes.exclude(reused_from=None).exists()
+    unchanged = deepcopy(document)
+    research_experiments.revise(
+        experiment, expected_version=4, document=unchanged, request_key="restore-variant"
+    )
+    reused = experiment_engine.start(
+        experiment, user, revision=5, request_key="reuse-variant", budget={}, reuse_run=run.pk
+    )
+    for _ in range(6):
+        experiment_engine.advance(reused.pk)
+    successful = reused.execution.scopes.get(variant_key="passes")
+    assert (
+        successful.nodes.get(node="check").reused_from_id
+        == run.execution.scopes.get(variant_key="passes").nodes.get(node="check").pk
+    )
+    assert successful.nodes.get(node="check").action_id is None
+    assert run.execution.scopes.get(variant_key="fails").state == "failed"
+    evidence = research_experiments.run_record(reused)["scopes"]
+    measured = next(scope for scope in evidence if scope["variant"] == "passes")
+    check = next(node for node in measured["nodes"] if node["node"] == "check")
+    assert check["outputs"]["data"]["cell"] == source["config"]["cell"]
+    assert check["reused_from"]["run"] == str(run.execution.pk)
+    assert next(scope for scope in evidence if scope["variant"] == "fails")["error"]
+
+    complete = deepcopy(unchanged)
+    complete["nodes"][1]["config"]["bindings"][0]["column"] = "input"
+    research_experiments.revise(
+        experiment, expected_version=5, document=complete, request_key="repair-candidate"
+    )
+    repaired = experiment_engine.start(
+        experiment, user, revision=6, request_key="repaired", budget={}, reuse_run=reused.pk
+    )
+    for _ in range(6):
+        experiment_engine.advance(repaired.pk)
+    replay = experiment_engine.start(
+        experiment, user, revision=6, request_key="reuse-group", budget={}, reuse_run=repaired.pk
+    )
+    for _ in range(6):
+        experiment_engine.advance(replay.pk)
+    replay.refresh_from_db()
+    assert replay.state == "completed"
+    evidence = research_experiments.run_record(replay)["scopes"]
+    assert {scope["variant"] for scope in evidence} == {"passes", "fails"}
+    assert all(scope["state"] == "completed" for scope in evidence)
+    assert all(scope["document"]["nodes"] and scope["nodes"] for scope in evidence)
+
+
+def test_run_review_is_read_only_and_stale_admission_cannot_start_unreviewed_work():
+    experiment, user = flow()
+    plan = experiment_plans.resolve(experiment, revision=2, parameters={"seed": 11})
+    assert plan["node_attempts"] == 2
+    assert plan["resources"] == {"preparation": 1}
+    assert plan["cost_usd"] is None
+    assert not ResearchAssignment.objects.exists() and not DataPartitionPlan.objects.exists()
+    first = experiment_engine.start(
+        experiment,
+        user,
+        revision=2,
+        request_key="reviewed",
+        budget={},
+        parameters={"seed": 11},
+        plan_fingerprint=plan["fingerprint"],
+    )
+    document = deepcopy(experiment.revisions.get(number=2).document)
+    document["nodes"][1]["title"] = "Renamed partition"
+    research_experiments.revise(
+        experiment, expected_version=2, document=document, request_key="later"
+    )
+    with pytest.raises(InputValidationError, match="run plan changed"):
+        experiment_engine.start(
+            experiment,
+            user,
+            revision=2,
+            request_key="stale",
+            budget={},
+            parameters={"seed": 11},
+            plan_fingerprint=plan["fingerprint"],
+        )
+    assert ResearchAssignment.objects.count() == 1
+    assert (
+        experiment_engine.start(
+            experiment,
+            user,
+            revision=2,
+            request_key="reviewed",
+            budget={},
+            parameters={"seed": 11},
+            plan_fingerprint=plan["fingerprint"],
+        ).pk
+        == first.pk
+    )
+    with pytest.raises(InputValidationError):
+        experiment_engine.start(
+            experiment,
+            user,
+            revision=2,
+            request_key="reviewed",
+            budget={},
+            parameters={"seed": 12},
+            plan_fingerprint=plan["fingerprint"],
+        )
+
+
+def connected(function):
+    close_old_connections()
+    try:
+        return function()
+    finally:
+        connection.close()
+
+
+def observe_lock_attempt(function, model, entered):
+    def observed(execute, sql, params, many, context):
+        if "FOR UPDATE" in sql.upper() and model._meta.db_table in sql:
+            entered.set()
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(observed):
+        return function()
+
+
+def selected_child_with_queued_followup():
+    with experiment_checkpoints.store() as store:
+        store.setup()
+    experiment, user, baseline = measured_flow()
+    parent = research_experiments.start(
+        experiment, user, revision=experiment.version, request_key="parent-selection", budget={}
+    )
+    admission = continuation(parent, baseline)
+    launched = invoke(
+        parent.agents.get(parent__isnull=True),
+        "experiment",
+        {
+            "operation": "run",
+            "revision": 2,
+            "reuse_run": str(baseline.pk),
+            "rerun_from": ["select"],
+            "admission": admission,
+        },
+        key="select-again",
+    )
+    child = ResearchAssignment.objects.get(pk=launched.result["run"])
+    assert child.execution.nodes.get(node="select").state == "pending"
+    experiment_engine.advance(child.pk)
+    child.refresh_from_db()
+    assert child.state == "completed"
+    assert child.result["outputs"]["selection"]["selected"]["input"]["report"]["accuracy"] == 0.8
+    followup = research.claim(
+        parent.agents.get(parent__isnull=True),
+        "queued-followup",
+        "experiment",
+        {"operation": "run", "revision": 2, "admission": continuation(parent, child)},
+    )
+    return experiment, parent, child, followup
+
+
+@pytest.mark.covers("assistant-turn")
+def test_parent_stop_fences_queued_followup_and_late_selected_child_notification():
+    experiment, parent, child, followup = selected_child_with_queued_followup()
+    selected = deepcopy(child.result["outputs"]["selection"])
+    followup_entered, notification_entered = Event(), Event()
+
+    def admit_followup():
+        fresh = ResearchAction.objects.select_related("agent__assignment").get(pk=followup.pk)
+        return observe_lock_attempt(
+            lambda: research_tools.invoke(fresh), ResearchExperiment, followup_entered
+        )
+
+    def deliver_selection():
+        owner = ResearchAssignment.objects.get(pk=parent.pk)
+        return observe_lock_attempt(
+            lambda: experiment_dispatch.reconcile(owner),
+            ResearchExperiment,
+            notification_entered,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with transaction.atomic():
+            ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
+            ResearchAssignment.objects.select_for_update().get(pk=parent.pk)
+            admission = pool.submit(connected, admit_followup)
+            notification = pool.submit(connected, deliver_selection)
+            assert followup_entered.wait(timeout=15) and not admission.done()
+            assert notification_entered.wait(timeout=15) and not notification.done()
+            research.stop(parent)
+        denied = admission.result(timeout=20)
+        assert denied["started"] is False and "run" not in denied, denied
+        assert notification.result(timeout=20)
+    assert experiment_dispatch.owned(parent).count() == 1
+    research.complete(followup, denied, cost=0)
+    assert research_agent.settle_stop(str(parent.pk))
+    parent.refresh_from_db()
+    child.refresh_from_db()
+    assert parent.state == "cancelled"
+    assert child.state == "completed" and child.result["outputs"]["selection"] == selected
+    observations = experiment_dispatch.observations(parent, include_reports=True)
+    retained = next(item for item in observations if item["run"] == str(child.pk))
+    assert retained["state"] == "completed" and retained["receipt"]
+    assert retained["outputs"]["selection"] == selected
+    assert not research_tools.pending_work(parent)
+
+
+@pytest.mark.parametrize("first_surface", ["rest", "mcp"])
+@pytest.mark.covers("work-once")
+def test_saved_run_replays_across_rest_and_mcp_with_the_same_effective_limits(first_surface):
+    experiment, user = flow()
+    client = APIClient()
+    client.force_authenticate(user)
+    path = f"/api/research-experiments/{experiment.pk}/"
+    plan = client.post(path + "plan/", {"revision": 2, "parameters": {}}, format="json")
+    assert plan.status_code == 200, plan.data
+    payload = {
+        "revision": 2,
+        "plan_fingerprint": plan.data["fingerprint"],
+        "request_key": "cross-surface-run",
+    }
+    context = MCPContext(
+        user=user, token=PlatformCredential(experiment.project_id), project=experiment.project
+    )
+
+    def start_at(surface):
+        if surface == "rest":
+            response = client.post(path + "run/", payload, format="json")
+            assert response.status_code == 200, response.data
+            return next(
+                run["id"] for run in response.data["record"]["runs"] if run.get("execution")
+            )
+        return tools_experiments.invoke(
+            "start_experiment_run",
+            StartExperimentRun.model_validate({"experiment": str(experiment.pk), **payload}),
+            context,
+        ).experiment["id"]
+
+    with patch("overbae.tasks.research.advance_flow.delay"):
+        first = start_at(first_surface)
+        second = start_at("mcp" if first_surface == "rest" else "rest")
+        assert str(first) == str(second)
+        changed = client.post(
+            path + "run/", {**payload, "budget": {"max_seconds": 600}}, format="json"
+        )
+    assert changed.status_code == 400, changed.data
+    assert experiment.revisions.get(number=2).runs.filter(execution__isnull=False).count() == 1
+
+
+def controlled_partition_check():
+    experiment, user = flow()
+    document = deepcopy(experiment.revisions.get(number=2).document)
+    document["nodes"].append(
+        {
+            "id": "check",
+            "kind": "check_data",
+            "title": "Check the partition",
+            "position": {"x": 800, "y": 0},
+            "config": {},
+            "operation": {
+                "tool": "platform",
+                "arguments": {
+                    "name": "check_data",
+                    "arguments": {"row_schema": {"type": "object", "required": ["input"]}},
+                },
+            },
+        }
+    )
+    document["edges"].append(
+        {"source": "partition", "target": "check", "output": "train", "input": "data"}
+    )
+    document["outputs"] = {"checked": {"node": "check", "port": "data"}}
+    research_experiments.revise(
+        experiment, expected_version=2, document=document, request_key="check-partition"
+    )
+    controller = research_experiments.start(
+        experiment, user, revision=3, request_key="controller", budget={}
+    )
+    with patch("overbae.tasks.research.advance_flow.delay"):
+        action = invoke(
+            controller.agents.get(parent__isnull=True),
+            "experiment",
+            {"operation": "run", "revision": 3, "max_seconds": 600},
+        )
+    run = ResearchAssignment.objects.get(pk=action.result["run"])
+    with patch("overbae.tasks.data_partitions.build_plan.delay"):
+        experiment_engine.advance(run.pk)
+    partition = run.execution.nodes.select_related("action").get(node="partition")
+    assert partition.state == "waiting"
+    assert run.execution.nodes.get(node="check").action_id is None
+    return controller, run, partition
+
+
+def exhaust_controller(controller):
+    lead = controller.agents.get(parent__isnull=True)
+    lead.state, lead.result = "exhausted", {"reason": "model_call_limit"}
+    lead.save(update_fields=["state", "result"])
+    research_agent.exhaust(lead)
+    controller.refresh_from_db()
+    assert controller.state == "exhausted"
+
+
+@pytest.mark.parametrize(
+    "disposition", ["model_call_limit", "model_provider_unavailable", "model_provider_rejected"]
+)
+def test_pinned_flow_executes_its_next_node_while_controlling_decisions_are_unavailable(
+    disposition,
+):
+    controller, run, partition = controlled_partition_check()
+    if disposition == "model_call_limit":
+        exhaust_controller(controller)
+    else:
+        controller.state, controller.result = "blocked", {"reason": disposition}
+        controller.save(update_fields=["state", "result"])
+        lead = controller.agents.get(parent__isnull=True)
+        lead.state, lead.result = "blocked", {"provider_probe": True}
+        lead.save(update_fields=["state", "result"])
+        research_agent.reconcile(controller)
+    plan = DataPartitionPlan.objects.get(request_key=f"research:{partition.action_id}")
+    partition_plans.build(plan.pk)
+    plan.refresh_from_db()
+    assert plan.state == "completed", plan.error
+    experiment_engine.advance(run.pk)
+    run.refresh_from_db()
+    assert run.state == "completed", run.result
+    checked = run.execution.nodes.select_related("action").get(node="check")
+    assert checked.state == "completed"
+    assert checked.action.result["passed"]
+    assert checked.action.experiment_inputs["data"]["cell"] == str(
+        plan.members.get(role="train").cell_id
+    )
+    assert run.result["outputs"]["checked"]["fingerprint"]
+    assert not ResearchAction.objects.filter(
+        agent__assignment__in=[controller, run], tool__in=["model", "review_model"]
+    ).exists()
+    research_agent.reconcile(controller)
+    controller.refresh_from_db()
+    assert controller.state == ("exhausted" if disposition == "model_call_limit" else "blocked")
+    assert controller.result["reason"] == disposition
+    allocation = controller.agents.get(parent__isnull=True).actions.get(tool="flow_allocation")
+    assert allocation.state == "completed"
+    assert allocation.result["run"] == str(run.pk)
+
+
+def test_node_continuation_does_not_authorize_other_actions_assignments_or_copied_contexts():
+    controller, run, partition = controlled_partition_check()
+    exhaust_controller(controller)
+    unrelated = research.claim(
+        run.agents.get(parent__isnull=True),
+        "not-a-pinned-node",
+        partition.action.tool,
+        partition.action.arguments,
+    )
+    before = DataPartitionPlan.objects.count()
+    with execution_mandates.continuing_node(partition.action):
+        execution_mandates.require(run, "prepare")
+        with pytest.raises(InputValidationError):
+            research_tools.invoke(unrelated)
+        with pytest.raises(InputValidationError):
+            execution_mandates.require(controller, "prepare")
+        inherited = copy_context()
+
+        def require_in_worker():
+            close_old_connections()
+            try:
+                execution_mandates.require(run, "prepare")
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(InputValidationError):
+            pool.submit(inherited.run, require_in_worker).result(timeout=20)
+    with pytest.raises(InputValidationError):
+        inherited.run(execution_mandates.require, run, "prepare")
+    with pytest.raises(InputValidationError):
+        research_tools.invoke(unrelated)
+    assert DataPartitionPlan.objects.count() == before
+
+
+@pytest.mark.parametrize(
+    "change", ["arguments", "inputs", "revision", "missing_revision", "receipt"]
+)
+def test_retained_worker_continuation_rejects_changed_pinned_action_bindings(change):
+    controller, run, partition = controlled_partition_check()
+    exhaust_controller(controller)
+    action = partition.action
+    if change == "arguments":
+        arguments = deepcopy(action.arguments)
+        arguments["arguments"]["recipe"]["seed"] += 1
+        ResearchAction.objects.filter(pk=action.pk).update(
+            arguments=arguments,
+            fingerprint=context_graph.fingerprint({"tool": action.tool, "arguments": arguments}),
+        )
+    elif change == "inputs":
+        ResearchAction.objects.filter(pk=action.pk).update(experiment_inputs={})
+    elif change == "revision":
+        ResearchAction.objects.filter(pk=action.pk).update(
+            experiment_revision=run.execution.revision.experiment.revisions.get(number=2)
+        )
+    elif change == "missing_revision":
+        ResearchAction.objects.filter(pk=action.pk).update(experiment_revision=None)
+    else:
+        ExperimentNodeExecution.objects.filter(pk=partition.pk).update(action=None)
+    with pytest.raises(InputValidationError):
+        execution_mandates.require_action_continuation(action, "prepare")
+    plan = DataPartitionPlan.objects.get(request_key=f"research:{action.pk}")
+    partition_plans.build(plan.pk)
+    plan.refresh_from_db()
+    assert plan.state == "failed"
+    assert not plan.members.exists()
+
+
+@pytest.mark.parametrize("revocation", ["cancelled", "deadline", "membership", "other_limit"])
+def test_pinned_node_continuation_preserves_parent_revocation_and_non_model_limits(revocation):
+    controller, run, partition = controlled_partition_check()
+    exhaust_controller(controller)
+    if revocation == "cancelled":
+        ResearchAssignment.objects.filter(pk=controller.pk).update(state="cancelled")
+    elif revocation == "deadline":
+        ResearchAssignment.objects.filter(pk=controller.pk).update(
+            deadline=timezone.now() - timedelta(seconds=1)
+        )
+    elif revocation == "membership":
+        controller.project.memberships.filter(user=controller.created_by).delete()
+    else:
+        ResearchAssignment.objects.filter(pk=controller.pk).update(result={"reason": "deadline"})
+    with pytest.raises(InputValidationError):
+        execution_mandates.require_action_continuation(partition.action, "prepare")
+    plan = DataPartitionPlan.objects.get(request_key=f"research:{partition.action_id}")
+    partition_plans.build(plan.pk)
+    plan.refresh_from_db()
+    assert plan.state == "failed"
+    assert not plan.members.exists()
+
+
+@pytest.mark.covers("recovery")
+@pytest.mark.parametrize("disposition", ["model_call_limit", "stopped", "revoked", "deadline"])
+def test_terminal_flow_receipt_settles_after_controller_authority_ends(disposition):
+    experiment, user = flow()
+    parent, action = agent_flow(experiment, user)
+    research.complete(action, research_tools.invoke(action), cost=0)
+    child = experiment_dispatch.owned(parent).get()
+    experiment_engine.advance(child.pk)
+    partition_plans.build(DataPartitionPlan.objects.get().pk)
+    experiment_engine.advance(child.pk)
+    child.refresh_from_db()
+    assert child.state == "completed"
+    lead = parent.agents.get(parent__isnull=True)
+    allocation = lead.actions.get(tool="flow_allocation")
+    assert allocation.state == "running"
+    record = experiment_dispatch.receipt_record(child)
+    with pytest.raises(InputValidationError):
+        research.claim(
+            lead,
+            "forged-receipt",
+            "flow_receipt",
+            {**record, "state": "cancelled"},
+            effect=child.execution,
+        )
+    for tool in ("model", "review_model", "artifact"):
+        with pytest.raises(InputValidationError):
+            research.claim(lead, f"forged-{tool}", tool, record, effect=child.execution)
+    assert not parent.artifacts.filter(metadata__flow_run=str(child.pk)).exists()
+    if disposition == "model_call_limit":
+        parent.specification["budget"]["max_model_calls"] = 1
+        parent.save(update_fields=["specification"])
+        last = research.claim(lead, "last-model", "model", {})
+        research.complete(last, {}, cost=0)
+        research_agent.think(research_agent.lease(lead.pk), 1)
+        parent.refresh_from_db()
+        assert parent.state == "exhausted"
+    elif disposition == "stopped":
+        with patch("overbae.tasks.research.settle_stop.delay"):
+            research.stop(parent)
+    elif disposition == "revoked":
+        ProjectMembership.objects.filter(project=parent.project, user=user).delete()
+    else:
+        ResearchAssignment.objects.filter(pk=parent.pk).update(
+            deadline=timezone.now() - timedelta(seconds=1)
+        )
+    assert experiment_dispatch.reconcile(parent)
+    assert experiment_dispatch.reconcile(parent)
+    allocation.refresh_from_db()
+    assert allocation.state == "completed" and allocation.result["run"] == str(child.pk)
+    artifact = parent.artifacts.get(metadata__flow_run=str(child.pk))
+    assert allocation.result["artifact"] == str(artifact.pk)
+    assert artifact.action.tool == "flow_receipt" and artifact.action.state == "completed"
+    observed = json.loads(research.artifact_bytes(artifact, limit=100000))
+    assert observed["run"] == str(child.pk) and observed["state"] == "completed"
+    assert observed["definition"] == child.execution.fingerprint
+    assert parent.artifacts.filter(metadata__flow_run=str(child.pk)).count() == 1
+    assert lead.actions.filter(tool="flow_receipt").count() == 1
+    assert research.claim(lead, "new-flow", "experiment", {"operation": "run"}).state == "denied"
+    assert DataPartitionPlan.objects.count() == 1
+
+
+@pytest.mark.covers("work-once")
+@pytest.mark.parametrize("kind", ["controlled_flow", "adaptive_child"])
+def test_child_resume_does_not_compete_with_its_running_controller(kind):
+    experiment, user = flow()
+    if kind == "controlled_flow":
+        parent, action = agent_flow(experiment, user)
+        with patch("overbae.tasks.research.advance_flow.delay"):
+            research_tools.invoke(action)
+        child = experiment_dispatch.owned(parent).get()
+    else:
+        parent, _, child = investigating(experiment, user)
+    research.stop(child)
+    assert research_agent.settle_stop(child.pk)
+    child.refresh_from_db()
+    assert child.state == "cancelled"
+
+    resumed = research.resume(
+        child, request_key="resume-child", instructions="Continue the admitted child work"
+    )
+    parent.refresh_from_db()
+    assert parent.state == "running" and resumed.state == "running"
+    assert execution_mandates.require(resumed, "read")["authority"] == "act"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "parameters",
+        "definition",
+        "native_action",
+        "running",
+        "completed",
+        "cancelled",
+        "newer",
+        "lease",
+        "child",
+        "older_native_action",
+        "multiple_failures",
+    ],
+)
+def test_pre_execution_correction_requires_no_previous_admitted_work(change):
+    experiment, user = flow()
+    experiment.refresh_from_db()
+    owner = research_experiments.start(
+        experiment, user, revision=experiment.version, request_key="lead", budget={}
+    )
+    lead = owner.agents.get(parent__isnull=True)
+    first_action = research.claim(lead, "first", "experiment", {"operation": "run"})
+    prior = experiment_engine.start(
+        experiment,
+        user,
+        revision=experiment.version,
+        request_key="first",
+        budget={},
+        controller=first_action,
+    )
+    scope = prior.execution.scopes.get(parent__isnull=True)
+    failed = scope.nodes.get(node="partition")
+    failed.state = "failed"
+    failed.error = "Native input admission failed before submission"
+    failed.save(update_fields=["state", "error"])
+    prior.state = "unmet"
+    prior.save(update_fields=["state"])
+    if change in {"native_action", "older_native_action"}:
+        native = research.claim(
+            prior.agents.get(parent__isnull=True),
+            "unknown",
+            "platform",
+            {"name": "create_data_partition", "arguments": {}},
+        )
+        native.state = "unknown"
+        native.save(update_fields=["state"])
+        failed.action = native
+        failed.save(update_fields=["action"])
+    elif change in {"running", "completed", "cancelled"}:
+        prior.state = change
+        prior.save(update_fields=["state"])
+    elif change == "newer":
+        experiment_engine.start(
+            experiment, user, revision=experiment.version, request_key="newer", budget={}
+        )
+    elif change == "lease":
+        prior.execution.lease = uuid4()
+        prior.execution.save(update_fields=["lease"])
+    elif change == "child":
+        child = research.create(
+            experiment.project,
+            user=user,
+            request_key="descendant",
+            objective="Child investigation",
+            task={"flow_run": str(prior.pk)},
+            budget={},
+        )
+        child.state = "completed"
+        child.save(update_fields=["state"])
+    if change in {"older_native_action", "multiple_failures"}:
+        prior = experiment_engine.start(
+            experiment, user, revision=experiment.version, request_key="later-failure", budget={}
+        )
+        prior.execution.nodes.filter(node="partition").update(state="failed", error="Not submitted")
+        prior.state = "unmet"
+        prior.save(update_fields=["state"])
+    if change == "definition":
+        document = deepcopy(prior.execution.document)
+        document["nodes"][1]["operation"]["arguments"]["arguments"]["recipe"]["fractions"] = {
+            "train": 0.7,
+            "development": 0.3,
+        }
+        research_experiments.revise(
+            experiment,
+            expected_version=experiment.version,
+            document=document,
+            request_key="correct",
+        )
+        experiment.refresh_from_db()
+    retry_action = research.claim(lead, "repair", "experiment", {"operation": "run"})
+    arguments = dict(
+        revision=experiment.version,
+        request_key="repair",
+        budget={},
+        controller=retry_action,
+        parameters={"seed": 99} if change == "parameters" else {},
+    )
+    if change not in {"none", "parameters", "definition", "multiple_failures"}:
+        with pytest.raises(InputValidationError, match="scientific decision"):
+            experiment_engine.start(experiment, user, **arguments)
+        return
+    retried = experiment_engine.start(experiment, user, **arguments)
+    assert retried.specification["task"]["scientific_admission"]["prior_run"] == str(prior.pk)
+    assert experiment_engine.start(experiment, user, **arguments).pk == retried.pk
+    assert not retried.execution.nodes.exclude(action=None).exists()

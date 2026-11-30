@@ -1,10 +1,11 @@
 import asyncio
 import os
-from contextlib import suppress
+from datetime import timedelta
 
 from asgiref.sync import ThreadSensitiveContext, sync_to_async
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand
 from django.db import connections
+from django.db.models import Q
 from django.utils import timezone
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
@@ -12,9 +13,13 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.worker import ActivityInboundInterceptor, Interceptor, Worker
 
 from overbae.models import WorkshopTask
-from overbae.services.workshop_agent.cache import maintain_forever
-from overbae.services.workshop_agent.resident import fence_run, supervise_run
-from workshop_runtime.workflow import WorkshopWorkflow
+from overbae.services.workshop_agent.agent import fence_run, supervise_run
+from overbae.services.workshop_agent.lifecycle import TERMINAL
+from overbae.services.workshop_agent.sandbox import pending
+from workshop_runtime.workflow import TASK_QUEUE, WorkshopTaskWorkflow
+
+# Seconds between looks for a task that has no run: how long a new task waits to start.
+DISPATCH_SECONDS = 0.5
 
 
 class DatabaseActivity(ActivityInboundInterceptor):
@@ -32,10 +37,9 @@ class DatabaseInterceptor(Interceptor):
 
 
 class Command(BaseCommand):
+    help = "Run Data Workshop tasks: each run of a task's loop is an activity of its workflow."
+
     def handle(self, *args, **options):
-        for name in ("DAYTONA_API_KEY",):
-            if not os.environ.get(name):
-                raise CommandError(f"{name} must be configured.")
         asyncio.run(self.serve())
 
     async def serve(self):
@@ -45,34 +49,47 @@ class Command(BaseCommand):
         )
         async with Worker(
             client,
-            task_queue="overmind-workshop",
-            workflows=[WorkshopWorkflow],
+            task_queue=TASK_QUEUE,
+            workflows=[WorkshopTaskWorkflow],
             activities=[supervise_run, fence_run],
-            max_concurrent_activities=4,
+            max_concurrent_activities=16,
             interceptors=[DatabaseInterceptor()],
         ):
-            maintenance = asyncio.create_task(maintain_forever())
-            try:
-                while True:
-                    tasks = await sync_to_async(list, thread_sensitive=True)(
-                        WorkshopTask.objects.filter(dispatched_at=None)
-                        .exclude(state__in=["completed", "cancelled", "failed"])
-                        .values_list("pk", flat=True)[:100]
-                    )
-                    for task_id in tasks:
-                        with suppress(WorkflowAlreadyStartedError):
-                            await client.start_workflow(
-                                WorkshopWorkflow.run,
-                                {"task": str(task_id)},
-                                id=f"workshop:{task_id}",
-                                task_queue="overmind-workshop",
-                                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                            )
-                        await sync_to_async(
-                            WorkshopTask.objects.filter(pk=task_id).update, thread_sensitive=True
-                        )(dispatched_at=timezone.now())
-                    await asyncio.sleep(2)
-            finally:
-                maintenance.cancel()
-                with suppress(asyncio.CancelledError):
-                    await maintenance
+            while True:
+                await dispatch(client)
+                await asyncio.sleep(DISPATCH_SECONDS)
+
+
+async def dispatch(client):
+    repair = (
+        pending(WorkshopTask.objects.all())
+        .filter(
+            Q(state__in=[*TERMINAL, "blocked", "paused"]) | Q(result__has_key="settlement"),
+        )
+        .filter(Q(dispatched_at=None) | Q(dispatched_at__lt=timezone.now() - timedelta(minutes=5)))
+    )
+    tasks = await sync_to_async(list, thread_sensitive=True)(
+        WorkshopTask.objects.filter(
+            Q(dispatched_at=None) & ~Q(state__in=TERMINAL) | Q(pk__in=repair)
+        )
+        .order_by("dispatched_at", "created_at", "pk")
+        .values_list("pk", "dispatch_generation", "dispatched_at")[:100]
+    )
+    for task_id, generation, dispatched_at in tasks:
+        # A run still ending is asked again at the next look: it may have read the
+        # task before the change that needs a run.
+        try:
+            await client.start_workflow(
+                WorkshopTaskWorkflow.run,
+                str(task_id),
+                id=f"workshop-task:{task_id}",
+                task_queue=TASK_QUEUE,
+                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+            )
+        except WorkflowAlreadyStartedError:
+            if dispatched_at is None:
+                continue
+        await sync_to_async(
+            WorkshopTask.objects.filter(pk=task_id, dispatch_generation=generation).update,
+            thread_sensitive=True,
+        )(dispatched_at=timezone.now())

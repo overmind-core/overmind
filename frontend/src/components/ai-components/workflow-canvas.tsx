@@ -42,7 +42,6 @@ import { ComponentIcon } from "./component-icon";
 
 import "@xyflow/react/dist/base.css";
 
-import { FolderOutline } from "@/components/ui/folder-outline";
 import { cn } from "@/lib/utils";
 import type {
   WorkflowStepKind,
@@ -68,7 +67,9 @@ export {
 } from "./workflow-step";
 
 export interface WorkflowCanvasStep {
+  asset?: boolean;
   group?: boolean;
+  portLabels?: boolean;
   width?: number;
   id: string;
   kind: WorkflowStepKind;
@@ -455,6 +456,8 @@ export interface WorkflowCanvasProps {
   followRun?: boolean;
   renderIcon?: (step: WorkflowCanvasStep) => ReactNode;
   renderBody?: (step: WorkflowCanvasStep) => ReactNode;
+  renderBelow?: (step: WorkflowCanvasStep) => ReactNode;
+  onStepOpen?: (id: string) => void;
   picker?: (props: WorkflowPickerSlot) => ReactNode;
   inspector?: (props: WorkflowInspectorSlot) => ReactNode;
   createStep?: (item: WorkflowPickedStep) => Partial<Omit<WorkflowCanvasStep, "id" | "position">>;
@@ -488,7 +491,7 @@ const FLOW_CSS = `
 [data-slot="workflow-canvas"][data-connecting] .react-flow__handle.source:not(.connectingfrom) { opacity: 0.35; }
 [data-slot="workflow-canvas"] .react-flow__selection,
 [data-slot="workflow-canvas"] .react-flow__nodesselection-rect {
-  border-radius: 8px; border: 1px solid var(--workflow-canvas-accent);
+  border-radius: var(--radius); border: 1px solid var(--workflow-canvas-accent);
   background: color-mix(in oklab, var(--workflow-canvas-accent) 8%, transparent);
 }
 [data-slot="workflow-canvas"] .react-flow__attribution { background: transparent; font-size: 10px; opacity: 0.55; }
@@ -586,6 +589,8 @@ interface CanvasBridge {
   canAdd: boolean;
   renderIcon?: (step: WorkflowCanvasStep) => ReactNode;
   renderBody?: (step: WorkflowCanvasStep) => ReactNode;
+  renderBelow?: (step: WorkflowCanvasStep) => ReactNode;
+  onStepOpen?: (id: string) => void;
   retry?: (stepId: string) => void;
   stepClassName?: string;
   connected: ReadonlySet<string>;
@@ -692,71 +697,79 @@ const StepCard = memo(
 
     if (step.group) {
       return (
-        <div
-          aria-label={name}
-          className={cn("folder-group relative p-4", !placed && "opacity-0")}
-          data-slot="workflow-group"
-          role="group"
-          style={{ width: step.width ?? STEP_WIDTH }}
-        >
-          <FolderOutline />
-          {bridge.renderBody?.(step)}
-          {step.inputs?.map((port, index) => (
-            <span
-              className="absolute left-0 top-5 size-0"
-              key={port.id}
-              style={{ marginTop: index * 14 }}
-            >
-              {renderPort({ ...port, side: "in", taken: false })}
-            </span>
-          ))}
-          {step.outputs?.map((port, index) => (
-            <span
-              className="absolute right-0 top-10 size-0"
-              key={port.id}
-              style={{ marginTop: index * 14 }}
-            >
-              {renderPort({ ...port, side: "out", taken: false })}
-            </span>
-          ))}
+        <div style={{ width: step.width ?? STEP_WIDTH }}>
+          <div
+            aria-label={name}
+            className={cn("relative rounded-md border border-border p-3", !placed && "opacity-0")}
+            data-slot="workflow-group"
+            role="group"
+            style={{ width: step.width ?? STEP_WIDTH }}
+          >
+            {bridge.renderBody?.(step)}
+            {step.inputs?.map((port, index) => (
+              <span
+                className="absolute left-0 top-5 size-0"
+                key={port.id}
+                style={{ marginTop: index * 14 }}
+              >
+                {renderPort({ ...port, side: "in", taken: false })}
+              </span>
+            ))}
+            {step.outputs?.map((port, index) => (
+              <span
+                className="absolute right-0 top-10 size-0"
+                key={port.id}
+                style={{ marginTop: index * 14 }}
+              >
+                {renderPort({ ...port, side: "out", taken: false })}
+              </span>
+            ))}
+          </div>
+          {bridge.renderBelow?.(step)}
         </div>
       );
     }
 
     return (
-      <WorkflowStep
-        className={cn(
-          "transition-[box-shadow,opacity,outline-color,scale]",
-          !placed && "opacity-0",
-          entering &&
-            cn(
-              "origin-left animate-in duration-200 fade-in-0 zoom-in-[0.96] motion-reduce:animate-none",
-              EASE_CLASS
-            ),
-          leaving && "scale-[0.98] opacity-0 duration-[120ms]",
-          bridge.stepClassName
-        )}
-        detail={step.detail}
-        icon={bridge.renderIcon?.(step)}
-        inputs={step.inputs}
-        kind={step.kind}
-        now={now}
-        onRetry={
-          bridge.retry && !bridge.readOnly
-            ? () => {
-                bridge.retry?.(step.id);
-              }
-            : undefined
-        }
-        outputs={step.outputs}
-        renderPort={renderPort}
-        run={run}
-        selected={selected}
-        style={step.width ? { width: step.width } : undefined}
-        title={step.title}
-      >
-        {bridge.renderBody?.(step)}
-      </WorkflowStep>
+      <div style={{ width: step.width ?? STEP_WIDTH }}>
+        <WorkflowStep
+          className={cn(
+            "transition-[box-shadow,opacity,outline-color,scale]",
+            !placed && "opacity-0",
+            entering &&
+              cn(
+                "origin-left animate-in duration-200 fade-in-0 zoom-in-[0.96] motion-reduce:animate-none",
+                EASE_CLASS
+              ),
+            leaving && "scale-[0.98] opacity-0 duration-[120ms]",
+            bridge.stepClassName
+          )}
+          classNames={step.asset ? { root: "bg-muted" } : undefined}
+          detail={step.detail}
+          icon={bridge.renderIcon?.(step)}
+          inputs={step.inputs}
+          kind={step.kind}
+          now={now}
+          onRetry={
+            bridge.retry && !bridge.readOnly
+              ? () => {
+                  bridge.retry?.(step.id);
+                }
+              : undefined
+          }
+          onSelect={bridge.onStepOpen ? () => bridge.onStepOpen?.(step.id) : undefined}
+          outputs={step.outputs}
+          portLabels={step.portLabels}
+          renderPort={renderPort}
+          run={run}
+          selected={selected}
+          style={step.width ? { width: step.width } : undefined}
+          title={step.title}
+        >
+          {bridge.renderBody?.(step)}
+        </WorkflowStep>
+        {bridge.renderBelow?.(step)}
+      </div>
     );
   },
   (a, b) =>
@@ -772,6 +785,8 @@ const StepCard = memo(
     a.bridge.canAdd === b.bridge.canAdd &&
     a.bridge.renderIcon === b.bridge.renderIcon &&
     a.bridge.renderBody === b.bridge.renderBody &&
+    a.bridge.renderBelow === b.bridge.renderBelow &&
+    a.bridge.onStepOpen === b.bridge.onStepOpen &&
     a.bridge.retry === b.bridge.retry &&
     a.bridge.stepClassName === b.bridge.stepClassName &&
     sameRun(a.run, b.run)
@@ -1113,6 +1128,8 @@ const CanvasInner = ({
   onReady,
   initialViewport,
   renderBody,
+  renderBelow,
+  onStepOpen,
   defaultGraph,
   onGraphChange,
   runs,
@@ -2111,8 +2128,10 @@ const CanvasInner = ({
       hoveredEdge,
       insertOnEdge,
       leaving,
+      onStepOpen,
       readOnly,
       removeEdge,
+      renderBelow,
       renderBody,
       renderIcon,
       retry,
@@ -2133,6 +2152,8 @@ const CanvasInner = ({
       removeEdge,
       renderIcon,
       renderBody,
+      renderBelow,
+      onStepOpen,
       retry,
     ]
   );

@@ -40,8 +40,10 @@ def set_intent(dataset: Dataset, intent: str, train_format: str = "") -> Dataset
     _refuse_while_busy(dataset)
     if intent not in (Dataset.Intent.TRAIN, Dataset.Intent.EVAL, Dataset.Intent.EXPLORE):
         raise DatasetError("Choose Training, Eval, or Data exploration.", code="intent")
-    # A derivation freezes source bytes before the first consumer intent is chosen.
-    if dataset.intent and intent != dataset.intent and dataset.frozen_before >= 0:
+    # No consumer reads a pending dataset: a version pinned as a source freezes its bytes
+    # before the first intent is chosen.
+    undeclared = dataset.intent in ("", Dataset.Intent.PENDING)
+    if not undeclared and intent != dataset.intent and dataset.frozen_before >= 0:
         raise DatasetError("A version was used; the intent is fixed.", code="frozen")
     if (intent, train_format) != (dataset.intent, dataset.train_format):
         changed = intent != dataset.intent

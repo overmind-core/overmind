@@ -46,6 +46,7 @@ LANGFUSE_SECRET_KEY = ""
 RESEARCH_TELEMETRY_API_KEY = ""
 RESEARCH_TELEMETRY_API_URL = ""
 RESEARCH_TELEMETRY_PROJECT_ID = ""
+RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = False
 
 # Never inherit live analytics/Slack destinations from a developer's local .env.
 # The focused tests explicitly enable their fake destinations when required.

@@ -1,5 +1,6 @@
 import pytest
 
+from overbae.core import openai_costs
 from overbae.core.model_registry import (
     CATALOG,
     LLM_PROVIDER_BY_MODEL,
@@ -59,6 +60,12 @@ def test_every_chain_is_routable_and_ordered_gpt_then_claude_then_gemini():
         ranks = [rank[model.split("-")[0]] for model in chain]
         assert ranks == sorted(ranks), f"{role} is out of vendor order: {chain}"
         assert len(set(ranks)) == len(ranks), f"{role} repeats a vendor: {chain}"
+
+
+def test_research_and_training_resolve_a_model_with_a_direct_price(no_keys, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-direct")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    assert openai_costs.estimate(resolve_model(TaskType.TRAINING_AGENT), 1000, 100) is not None
 
 
 def test_judge_chain_spans_three_families():

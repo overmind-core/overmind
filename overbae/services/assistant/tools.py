@@ -301,7 +301,7 @@ def _package(turn: Turn, files):
         for path, text in sorted(files.items()):
             archive.writestr(path, text)
     bundle.seek(0)
-    return pipeline_packages.save(turn.thread.project, turn.user, bundle)
+    return pipeline_packages.save(turn.thread.project, turn.user, bundle, author=turn)
 
 
 def _run_pipeline(turn: Turn, arguments) -> Outcome:

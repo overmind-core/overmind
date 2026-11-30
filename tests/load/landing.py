@@ -132,7 +132,8 @@ def test_noisy_import_burst_leaves_a_landing_worker_for_another_project(
     finally:
         stopped.set()
         observer.join(timeout=15)
-        Path("/tmp/overmind-landing-page-reads.json").write_text(
+        report_path = tmp_path / "landing-page-reads.json"
+        report_path.write_text(
             json.dumps(
                 {
                     "source_bytes": Path(source).stat().st_size if source else size,
@@ -143,6 +144,7 @@ def test_noisy_import_burst_leaves_a_landing_worker_for_another_project(
                 indent=2,
             )
         )
+        print(f"LANDING_READS_REPORT={report_path}")
     latencies = sorted(x["seconds"] for x in reads)
     report = {
         "source_bytes": size if not source else Path(source).stat().st_size,
@@ -164,7 +166,7 @@ def test_noisy_import_burst_leaves_a_landing_worker_for_another_project(
         records.append({"id": key, "quiet": quiet, **dataset.operation})
     noisy = sorted((x for x in records if not x["quiet"]), key=lambda x: x["started_at"])
     quiet = next(x for x in records if x["quiet"])
-    Path("/tmp/overmind-landing-isolation.json").write_text(json.dumps(records, indent=2))
+    (tmp_path / "landing-isolation.json").write_text(json.dumps(records, indent=2))
     assert quiet["started_at"] < noisy[1]["started_at"], records
     assert all(
         a["finished_at"] <= b["started_at"] for a, b in zip(noisy, noisy[1:], strict=False)

@@ -14,9 +14,10 @@ from overbae.services import (
     training_monitoring,
     training_plans,
 )
-from overbae.services.datasets import partition_plans, workbench
+from overbae.services.datasets import partition_plans, prepare, workbench
 from overbae.services.datasets.workbench_requests import (
     InspectInput,
+    PrepareInput,
     RunInput,
     SaveInput,
     ValidateInput,
@@ -100,7 +101,10 @@ READS = {
         DatasetInspect,
         "Inspect an approved dataset's pipelines, preparation and retained runs.",
     ),
-    "get_job": (Job, "Read this assignment's retained job state and execution evidence."),
+    "get_job": (
+        Job,
+        "Read an existing job's state and execution evidence in this project; job ownership does not restrict inspection.",
+    ),
     "inspect_training_progress": (
         Progress,
         "Read live recorded training metrics or page exact check/probe evidence.",
@@ -121,9 +125,13 @@ WRITES = {
         RunInput,
         "Run the validated pipeline through the native isolated execution service.",
     ),
+    "prepare_dataset": (
+        PrepareInput,
+        "Prepare decision-training data from a transform spec. The platform writes, runs and verifies the transformation.",
+    ),
     "create_data_partition": (
         Partition,
-        "Create seeded, group-preserving partitions with explicit holdouts.",
+        "Create seeded, group-preserving partitions with explicit holdouts. Held-out ancestors require an identical previously verified partition recipe; strata and row-derived errors remain private.",
     ),
     "save_training_plan": (
         TrainingPlanRequest,
@@ -131,6 +139,8 @@ WRITES = {
     ),
 }
 OPERATIONS = {**READS, **WRITES}
+# Operations whose receipt is a dataset pipeline run.
+PIPELINE_RUNS = {"run_dataset_pipeline", "prepare_dataset"}
 
 
 def input_schema(name):
@@ -203,6 +213,9 @@ def invoke(
     source=None,
     action=None,
 ):
+    # Team contracts import this native dispatcher.
+    from overbae.services import research_team
+
     if name in experiment_native_contract.READS or name in experiment_native_contract.WRITES:
         # Native flow adapters share the research dispatcher.
         from overbae.services import experiment_native
@@ -216,36 +229,70 @@ def invoke(
     if name == "update_dataset":
         if not args or any(value is None for value in args.values()):
             raise InputValidationError("Supply a non-null dataset name or intent")
-        updated = workbench.update_dataset(dataset, **args)
+        with transaction.atomic():
+            if action is not None:
+                research_team.current_turn(action.agent)
+            updated = workbench.update_dataset(dataset, **args)
         return {"dataset": str(updated.pk), "name": updated.name, "intent": updated.intent}
     if name == "save_dataset_pipeline":
-        return {
-            "pipeline": workbench.pipeline_record(
-                workbench.save_pipeline(
-                    assignment.project, assignment.created_by, dataset=dataset, **args
+        with transaction.atomic():
+            if action is not None:
+                research_team.current_turn(action.agent)
+            return {
+                "pipeline": workbench.pipeline_record(
+                    workbench.save_pipeline(
+                        assignment.project, assignment.created_by, dataset=dataset, **args
+                    )
                 )
-            )
-        }
+            }
     if name == "validate_dataset_pipeline":
         return {"validation": workbench.validate_pipeline(assignment.project, **args)}
     if name == "run_dataset_pipeline":
+        with transaction.atomic():
+            if action is not None:
+                research_team.current_turn(action.agent)
+            return {
+                "run": workbench.run_record(
+                    workbench.submit(dataset, assignment.created_by, **args)
+                )
+            }
+    if name == "prepare_dataset":
         return {
-            "run": workbench.run_record(workbench.submit(dataset, assignment.created_by, **args))
+            "run": workbench.run_record(
+                prepare.prepare(
+                    dataset,
+                    assignment.created_by,
+                    source_cell=request.source_cell,
+                    source_fingerprint=request.source_fingerprint,
+                    spec=request.spec,
+                    request_key=request.request_key,
+                    actor=action.agent if action is not None else None,
+                    author=action,
+                )
+            )
         }
     if name == "create_data_partition":
-        plan = partition_plans.request_plan(
-            assignment.project, source_cell=source, **request.model_dump(exclude={"source_cell"})
-        )
-        if plan.state == "queued":
-            transaction.on_commit(lambda: build_plan.delay(str(plan.pk)), robust=True)
+        with transaction.atomic():
+            if action is not None:
+                research_team.current_turn(action.agent)
+            plan = partition_plans.request_plan(
+                assignment.project,
+                source_cell=source,
+                **request.model_dump(exclude={"source_cell"}),
+            )
+            if plan.state == "queued":
+                transaction.on_commit(lambda: build_plan.delay(str(plan.pk)), robust=True)
         return {
             "workflow": {"id": str(plan.pk), "kind": "data_partition", "state": plan.state},
             "progress": partition_plans.describe(plan),
         }
     if name == "save_training_plan":
-        plan = training_plans.save(
-            assignment.project, user=assignment.created_by, **request.model_dump(mode="json")
-        )
+        with transaction.atomic():
+            if action is not None:
+                research_team.current_turn(action.agent)
+            plan = training_plans.save(
+                assignment.project, user=assignment.created_by, **request.model_dump(mode="json")
+            )
         return {
             "workflow": {"id": str(plan.pk), "kind": "training_plan", "state": plan.state},
             "progress": training_plans.describe(plan),
@@ -256,9 +303,13 @@ def invoke(
         elif request.kind == "data_partition":
             progress = partition_plans.describe(partitions.get(pk=request.id))
         elif request.kind == "native_evaluation":
+            evaluation = NativeEvaluationPlan.objects.get(pk=request.id, project=assignment.project)
             progress = model_workflows.describe(
                 "native_evaluation",
-                NativeEvaluationPlan.objects.get(pk=request.id, project=assignment.project),
+                evaluation,
+            )
+            progress["phase"] = (
+                "development" if evaluation.config.get("purpose") == "development" else "final"
             )
         else:
             progress = {

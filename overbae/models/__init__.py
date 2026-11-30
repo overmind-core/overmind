@@ -97,8 +97,15 @@ from .research import (
     ResearchExperiment,
     ResearchExperimentMessage,
     ResearchExperimentRevision,
+    ResearchExperimentTrigger,
+    ResearchTriggerEvent,
+    ResearchTriggerFire,
+    ResearchTriggerMutation,
+    ResearchTriggerScan,
+    ResearchTriggerScanPage,
     ResearchWake,
 )
+from .slack import SlackAuthorization, SlackConnection, SlackDelivery
 from .traces import Conversation, Span
 from .training_agent import (
     TrainingAgentRun,
@@ -115,9 +122,12 @@ from .training_campaign import (
 )
 from .training_monitoring import TrainingCheckpoint, TrainingValidationRun
 from .training_plan import TrainingPlan
-from .workshop_agent import WorkshopAction, WorkshopChatEvent, WorkshopTask, WorkshopWorkspace
+from .workshop_agent import WorkshopAction, WorkshopChatEvent, WorkshopTask
 
 __all__ = [
+    "SlackAuthorization",
+    "SlackConnection",
+    "SlackDelivery",
     "DatasetPreparation",
     "AssistantEvent",
     "AssistantInput",
@@ -140,6 +150,12 @@ __all__ = [
     "ResearchExperiment",
     "ResearchExperimentMessage",
     "ResearchExperimentRevision",
+    "ResearchExperimentTrigger",
+    "ResearchTriggerEvent",
+    "ResearchTriggerFire",
+    "ResearchTriggerMutation",
+    "ResearchTriggerScan",
+    "ResearchTriggerScanPage",
     "TrainingCampaign",
     "TrainingCampaignDecision",
     "TrainingInvestigation",
@@ -156,7 +172,6 @@ __all__ = [
     "WorkshopAction",
     "WorkshopChatEvent",
     "WorkshopTask",
-    "WorkshopWorkspace",
     "MCPMutation",
     "EvalMatrixRevision",
     "Activity",

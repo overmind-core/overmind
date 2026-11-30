@@ -65,6 +65,8 @@ class TrainingCallback(TrainerCallback):
 
     def on_log(self, args, state, control, logs=None, **kwargs):
         values = {key: value for key, value in (logs or {}).items() if type(value) in {float, int}}
+        if values and state.max_steps > 0:
+            values["total_steps"] = state.max_steps
         if values and not self.session.metrics(state.global_step, **values):
             control.should_training_stop = True
         return control

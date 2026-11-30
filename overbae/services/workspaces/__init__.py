@@ -1,16 +1,14 @@
 """Where the assistant runs Python: one workspace for each project, one kernel for each
-conversation in it. A provider is one module in this package and one entry in
-``PROVIDERS``; nothing outside this package names a provider.
+conversation in it, on the sandbox service.
 
-Every provider gives a kernel the same layout: its working directory is its own and
-outlives it, and ``data/<name>`` holds the project's versions, read-only. A kernel is
-disposable: a provider may end it at any time, and the next cell starts a new one.
+A kernel's working directory is its own and outlives it, and ``data/<name>`` holds the
+project's versions, read-only. A kernel is disposable: the provider may end it at any time,
+and the next cell starts a new one.
 """
 
 from dataclasses import dataclass
 from typing import BinaryIO, Protocol
 
-from django.conf import settings
 from django.utils.module_loading import import_string
 
 DEFAULT_SECONDS = 120
@@ -60,11 +58,6 @@ class Provider(Protocol):
         """Delete the whole workspace: its project was deleted. Idempotent."""
 
 
-PROVIDERS = {
-    "native": "overbae.services.workspaces.native.NativeProvider",
-    "daytona": "overbae.services.workspaces.daytona.DaytonaProvider",
-}
-
-
 def provider() -> Provider:
-    return import_string(PROVIDERS[settings.WORKSPACE_PROVIDER])()
+    # The provider imports this module's contract.
+    return import_string("overbae.services.workspaces.native.NativeProvider")()

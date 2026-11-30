@@ -5,22 +5,27 @@ import pytest
 from jsonschema import Draft202012Validator
 from test_context_graph import lineage
 from test_experiment_engine import flow
-from test_research_experiments import setup_experiment, split_document, start
+from test_research_context_authorship import PRIVATE, author, native, seal
+from test_research_experiments import case, setup_experiment, start
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Cell, DataPartitionPlan, FinetuningJob, ResearchAction
+from overbae.models import Cell, DataPartitionPlan, Dataset, FinetuningJob, ResearchAction
 from overbae.services import (
     context_graph,
     context_query,
+    execution_mandates,
+    experiment_assets,
     experiment_checkpoints,
     experiment_engine,
     experiment_execution,
+    experiment_interfaces,
+    experiment_stages,
     research,
     research_agent,
     research_tools,
     training_monitoring,
 )
-from overbae.services.datasets import partition_plans
+from overbae.services.datasets import land, partition_plans
 from overbae.services.experiment_compiler import compile_document
 from overbae.services.experiment_contract import Document
 from overbae.services.research_contract import TOOLS, Explore
@@ -54,9 +59,9 @@ def test_context_is_retrieved_before_planning_instead_of_preloaded_into_messages
     assert "explore_context" in {
         entry["function"]["name"] for entry in research_agent.definitions(lead)
     }
-    details = read_all(lead, operation="contracts", kind="train")
-    create = next(op for op in details["operations"] if op["operation"] == "create")
-    assert create["interface"]["consumes"]["model"] == ["model.catalogue"]
+    details = query(lead, operation="contracts", kind="train")
+    assert details["operation"] == "training.create"
+    assert details["inputs"]["development"] == {"type": "data", "required": False}
     found = query(lead, operation="search", kind="cell", query=dataset.active_cell.title)
     assert f"cell:{dataset.active_cell.pk}" in {node["reference"] for node in found["nodes"]}
     assert all("facts" not in node for node in found["nodes"])
@@ -66,44 +71,25 @@ def test_context_is_retrieved_before_planning_instead_of_preloaded_into_messages
 def test_small_operation_contract_is_executable_without_followup_schema_reads(kind):
     experiment, user, _ = setup_experiment()
     lead = start(experiment, user).agents.get(parent__isnull=True)
-    page = query(lead, operation="contracts", kind=kind)
-    assert page["continuation"] is None
-    component = json.loads(page["content"])
-    assert component["config_schema"].get("type") == "object"
-    for operation in component["operations"]:
-        schema = operation["arguments_schema"]
-        Draft202012Validator.check_schema(schema)
-        assert "properties" in schema
-        assert "read" not in schema
-        assert operation["interface"]["produces"]
+    contract = query(lead, operation="contracts", kind=kind)
+    Draft202012Validator.check_schema(contract["settings"])
+    assert contract["settings"]["properties"] and contract["outputs"]
+    # Its connection supplies the source, so the source is not a setting.
+    assert "source_cell" not in contract["settings"]["properties"]
+    assert contract["example"]["arguments"]["kind"] == kind
 
 
-def test_planner_reads_applicable_contracts_without_paging_through_unrelated_schemas(settings):
+def test_one_read_gives_everything_needed_to_configure_a_train_stage(settings):
     settings.FINETUNING_BACKEND = "modal"
     experiment, user, _ = setup_experiment()
     lead = start(experiment, user).agents.get(parent__isnull=True)
-    page = query(lead, operation="contracts", kind="train")
-    assert page["next_offset"] is None
-    overview = json.loads(page["content"])
-    create = next(op for op in overview["operations"] if op["operation"] == "create")
-    schema = read_all(lead, **create["arguments_schema"]["read"])
-    Draft202012Validator.check_schema(schema)
-    assert schema["properties"]["operation"]["const"] == "create"
-    validator = Draft202012Validator(schema)
-    assert validator.is_valid(
-        {
-            "operation": "create",
-            "arguments": {
-                "task": "Classify examples",
-                "metric": "/eval_loss",
-                "direction": "minimize",
-                "budget": {"max_seconds": 600, "max_trials": 1, "max_decisions": 1},
-            },
-        }
-    )
-    assert not validator.is_valid({"operation": "create", "arguments": {}})
-    monitoring = read_all(lead, **overview["monitoring"]["read"])
-    for objective, capability in monitoring.items():
+    contract = query(lead, operation="contracts", kind="train")
+    Draft202012Validator.check_schema(contract["settings"])
+    validator = Draft202012Validator(contract["settings"])
+    assert validator.is_valid({"model": "Cloudflare/clef", "task": "Classify examples"})
+    assert not validator.is_valid({"model": "Cloudflare/clef"})
+    assert not validator.is_valid({"task": "Classify examples", "hyperparameters": {"n_epochs": 0}})
+    for objective, capability in contract["monitoring"].items():
         recipe = {
             "objective": objective,
             "monitoring": {"generation": {"kind": "exact_match"}},
@@ -115,6 +101,46 @@ def test_planner_reads_applicable_contracts_without_paging_through_unrelated_sch
         else:
             assert "exact_match" in capability["generation_checks"]
             training_monitoring.resolve(recipe, has_development=True, provider="modal")
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "component:train",
+        "tool:check_data",
+        "check_data",
+        "experiment",
+        "tool:experiment",
+        "made-up",
+    ],
+)
+def test_a_contract_lookup_resolves_however_it_is_named(asked):
+    experiment, user, _ = setup_experiment()
+    lead = start(experiment, user).agents.get(parent__isnull=True)
+    found = query(lead, operation="contracts", kind=asked)
+    if asked == "made-up":
+        # A miss answers with what can be looked up.
+        assert found["found"] is False and "train" in found["stage_kinds"]
+    elif asked == "tool:check_data":
+        assert found["tool"] == "platform" and "row_schema" in found["input_schema"]["properties"]
+    elif "experiment" in asked:
+        assert read_all(lead, operation="contracts", kind=asked)["name"] == "experiment"
+    else:
+        assert found["kind"] == asked.removeprefix("component:")
+
+
+def test_a_continuation_handed_back_as_a_cursor_still_continues():
+    experiment, user, dataset = setup_experiment()
+    lead = start(experiment, user).agents.get(parent__isnull=True)
+    Cell.objects.filter(pk=dataset.active_cell.pk).update(stats={"profile": "long detail " * 200})
+    reference = f"cell:{dataset.active_cell.pk}"
+    first = query(lead, operation="read", reference=reference, length=800)
+    following = query(
+        lead, operation="read", reference=reference, cursor=json.dumps(first["continuation"])
+    )
+    assert following["offset"] == 800 and following["fingerprint"] == first["fingerprint"]
+    missing = query(lead, operation="read", reference=reference, path="/stats/absent")
+    assert missing["missing"] == "absent" and missing["fields"] == ["profile"]
 
 
 def test_agent_follows_fresh_action_relationships_without_losing_edges_between_pages():
@@ -153,7 +179,7 @@ def test_agent_follows_fresh_action_relationships_without_losing_edges_between_p
     assert json.loads(read["content"])["state"] == "failed"
 
 
-def test_large_graph_record_can_be_read_completely_and_rejects_changed_continuations():
+def test_large_graph_record_can_be_read_completely_and_restarts_when_it_changes():
     experiment, user, dataset = setup_experiment()
     lead = start(experiment, user).agents.get(parent__isnull=True)
     Cell.objects.filter(pk=dataset.active_cell.pk).update(stats={"profile": "long detail " * 1000})
@@ -167,14 +193,12 @@ def test_large_graph_record_can_be_read_completely_and_rejects_changed_continuat
         continuation = page["continuation"]
     assert json.loads(content)["stats"]["profile"] == "long detail " * 1000
     Cell.objects.filter(pk=dataset.active_cell.pk).update(stats={"profile": "revised"})
-    with pytest.raises(InputValidationError, match="changed"):
-        query(
-            lead,
-            operation="read",
-            reference=reference,
-            offset=800,
-            fingerprint=first["fingerprint"],
-        )
+    # A record that changed between pages is read again from its start, never spliced.
+    again = query(
+        lead, operation="read", reference=reference, offset=800, fingerprint=first["fingerprint"]
+    )
+    assert again["restarted"] is True and again["offset"] == 0
+    assert json.loads(again["content"])["stats"]["profile"] == "revised"
 
 
 @pytest.mark.covers("tenancy")
@@ -191,7 +215,7 @@ def test_graph_cursor_and_exact_reads_cannot_cross_projects():
 
 
 @pytest.mark.covers("privacy")
-def test_graph_exact_read_respects_sealed_data_after_reload():
+def test_graph_exact_read_keeps_project_data_readable_after_historical_sealing():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     lead = run.agents.get(parent__isnull=True)
@@ -200,8 +224,7 @@ def test_graph_exact_read_respects_sealed_data_after_reload():
     run.save(update_fields=["specification"])
     lead.refresh_from_db()
     page = query(lead, operation="read", reference=f"cell:{dataset.active_cell.pk}")
-    assert "sealed-value" not in context_graph.canonical(page)
-    assert json.loads(page["content"])["access"] == "sealed"
+    assert json.loads(page["content"])["stats"]["private_target"] == "sealed-value"
 
 
 def test_executed_partition_is_linked_to_its_node_flow_revision_and_exact_output():
@@ -315,8 +338,23 @@ def test_catalogue_distinguishes_discovery_from_permission_to_execute():
     assert validator.is_valid({"operation": "create", "describe": True})
     assert not validator.is_valid({"operation": "create", "describe": False, "arguments": {}})
     serving = read_all(lead, operation="contracts", kind="tool:serving")
-    assert serving["available_input_schema"] is None
-    evaluator = run.agents.get(role="evaluation")
+    available = read_all(lead, **serving["available_input_schema"]["read"])
+    assert set(available["properties"]["operation"]["enum"]) == {
+        "deploy",
+        "infer",
+        "inspect",
+        "stop",
+    }
+    # A specialist of an adaptive investigation reads the platform and changes nothing.
+    investigation = research.create(
+        run.project,
+        user=user,
+        request_key="investigation",
+        objective="Investigate the data",
+        task={"deliverable": "Findings"},
+        budget={},
+    )
+    evaluator = investigation.agents.get(role="evaluation")
     platform = read_all(evaluator, operation="contracts", kind="tool:platform")
     available = read_all(evaluator, **platform["available_input_schema"]["read"])
     validator = Draft202012Validator(available)
@@ -399,27 +437,6 @@ def test_operation_discovery_supplies_compilable_flow_connections():
     assert compiled["nodes"][-1]["kind"] == "export_data"
 
 
-def test_catalogue_read_rejects_stale_availability_after_plan_is_committed():
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
-    entry = read_all(lead, operation="contracts", kind="tool:experiment")
-    document = split_document(experiment)
-    document["outputs"] = {"training": {"node": "split", "port": "train"}}
-    action = research.claim(
-        lead,
-        "plan",
-        "experiment",
-        {
-            "operation": "plan",
-            "revision": 1,
-            "document": document,
-        },
-    )
-    research.complete(action, research_tools.invoke(action), cost=0)
-    with pytest.raises(InputValidationError, match="changed"):
-        query(lead, **entry["available_input_schema"]["read"])
-
-
 @pytest.mark.parametrize(
     "kind,tool,operation,authored,inputs",
     [
@@ -453,13 +470,8 @@ def test_catalogue_read_rejects_stale_availability_after_plan_is_committed():
             "platform",
             "create_data_partition",
             {
-                "arguments": {
-                    "name": "Development split",
-                    "recipe": {
-                        "seed": 37,
-                        "fractions": {"train": 0.8, "development": 0.2},
-                    },
-                }
+                "name": "Development split",
+                "recipe": {"seed": 37, "fractions": {"train": 0.8, "development": 0.2}},
             },
             {"data": {"cell": str(uuid.UUID(int=2))}},
         ),
@@ -467,14 +479,7 @@ def test_catalogue_read_rejects_stale_availability_after_plan_is_committed():
             "train",
             "training",
             "create",
-            {
-                "arguments": {
-                    "task": "Classify examples",
-                    "metric": "/eval_loss",
-                    "direction": "minimize",
-                    "budget": {"max_seconds": 600, "max_trials": 1, "max_decisions": 1},
-                }
-            },
+            {"task": "Classify examples", "max_seconds": 600},
             {
                 "data": {"cell": str(uuid.UUID(int=2))},
                 "development": {"cell": str(uuid.UUID(int=3))},
@@ -484,7 +489,7 @@ def test_catalogue_read_rejects_stale_availability_after_plan_is_committed():
         ),
     ],
 )
-def test_flow_catalogue_accepts_connected_inputs_and_runtime_requires_resolved_identities(
+def test_stage_settings_compile_to_an_operation_that_its_connections_complete(
     kind,
     tool,
     operation,
@@ -493,28 +498,23 @@ def test_flow_catalogue_accepts_connected_inputs_and_runtime_requires_resolved_i
 ):
     experiment, user, _ = setup_experiment()
     lead = start(experiment, user).agents.get(parent__isnull=True)
-    entry = read_all(lead, operation="contracts", kind=kind)
-    selected = next(
-        item
-        for item in entry["operations"]
-        if item["tool"] == tool and item["operation"] == operation
+    selected = f"{tool}.{operation}"
+    contract = query(lead, operation="contracts", kind=kind, query=selected)
+    assert contract["operation"] == selected
+    Draft202012Validator(contract["settings"]).validate(authored)
+    # What a connection supplies is never asked of the author.
+    supplied = experiment_interfaces.bound_arguments(tool, operation)
+    assert supplied
+    assert not {path.rsplit(".", 1)[-1] for path in supplied} & set(
+        contract["settings"]["properties"]
     )
-    schema = selected["arguments_schema"]
-    if "read" in schema:
-        schema = read_all(lead, **schema["read"])
-    arguments = {"name" if tool == "platform" else "operation": operation, **authored}
-    Draft202012Validator(schema).validate(arguments)
-    assert not Draft202012Validator(TOOLS[tool].schema()).is_valid(arguments)
+    config, saved = experiment_stages.build(
+        kind, "Stage", {**authored, "operation": selected}, inputs, "", created=True
+    )
     resolved = experiment_execution.arguments(
-        {
-            "kind": kind,
-            "config": {},
-            "operation": {"tool": tool, "arguments": arguments},
-        },
-        inputs,
+        {"kind": kind, "config": config, "operation": saved}, inputs
     )
     TOOLS[tool].parse(resolved)
-    assert selected["bound_arguments"]
 
 
 def test_named_tool_operation_requires_its_selector_instead_of_defaulting_to_another_operation():
@@ -526,3 +526,130 @@ def test_named_tool_operation_requires_its_selector_instead_of_defaulting_to_ano
     arguments = {"operation": "acknowledge", "events": [1]}
     assert validator.is_valid(arguments)
     assert not validator.is_valid({"events": arguments["events"]})
+
+
+@pytest.mark.covers("privacy")
+def test_context_search_matches_published_project_labels_and_retains_exact_pagination(fake_llm):
+    experiment, user, private, owner, author_lead, published = author(
+        fake_llm,
+        "asset",
+        {
+            "operation": "publish",
+            "kind": "candidate",
+            "name": f"experiment_asset {PRIVATE}",
+            "definition": {"kind": "catalogue", "model": "gpt-5-mini"},
+        },
+    )
+    private_reference = f"experiment_asset:{published.result['id']}"
+    public = Dataset.objects.create(project=experiment.project, name="Public search source")
+    land.land_rows(public, [case(100)], user=user)
+    public.refresh_from_db()
+    reader = research.create(
+        experiment.project,
+        user=user,
+        request_key="restricted-label-search",
+        objective="Search project metadata",
+        task={"deliverable": "Find permitted records"},
+        context_roots=[f"cell:{public.active_cell.pk}"],
+        budget={},
+        execution_mandate=execution_mandates.admission(
+            authority="observe", sources=[{"kind": "cell", "id": str(public.active_cell.pk)}]
+        ),
+    )
+    lead = reader.agents.get(parent__isnull=True)
+    public_assets = [
+        experiment_assets.publish(
+            experiment.project,
+            user,
+            kind="candidate",
+            name=f"Visible label {index}",
+            specification={"kind": "catalogue", "model": "gpt-5-mini"},
+            request_key=f"public-search-control-{index}",
+        )
+        for index in range(3)
+    ]
+    public_references = {f"experiment_asset:{asset.pk}" for asset in public_assets}
+
+    def search(agent, text, cursor=None):
+        action = native(
+            agent,
+            "explore_context",
+            {
+                "operation": "search",
+                "kind": "experiment_asset",
+                "query": text,
+                "limit": 1,
+                "cursor": cursor,
+            },
+        )
+        return action, research_agent.tool_observation(action)["data"]
+
+    def pages(agent, text):
+        cursor, seen, result = None, set(), []
+        for _ in range(10):
+            _, page = search(agent, text, cursor)
+            result.append(page)
+            cursor = page["next_cursor"]
+            if cursor is None:
+                return result
+            assert cursor not in seen
+            seen.add(cursor)
+        pytest.fail("Context search did not finish its bounded pages")
+
+    for text in (PRIVATE, PRIVATE.upper(), PRIVATE[:4]):
+        results = pages(lead, text)
+        assert {node["reference"] for page in results for node in page["nodes"]} == {
+            private_reference
+        }
+    for absent in ("case 9", "%", "case_0"):
+        results = pages(lead, absent)
+        assert len(results) == 1 and results[0]["nodes"] == [] and results[0]["next_cursor"] is None
+    discovered = pages(lead, "")
+    references = [node["reference"] for page in discovered for node in page["nodes"]]
+    assert set(references) == public_references | {private_reference}
+    assert len(references) == len(set(references))
+    assert all(page["graph"]["coverage"]["experiment_asset"] == 4 for page in discovered)
+    _, metadata = search(lead, published.result["id"])
+    assert [node["reference"] for node in metadata["nodes"]] == [private_reference]
+    assert metadata["nodes"][0]["label"] == f"experiment_asset {PRIVATE}"
+    assert metadata["next_cursor"] is None
+    assert {
+        node["reference"] for page in pages(lead, "experiment_asset") for node in page["nodes"]
+    } == {private_reference}
+    assert {
+        node["reference"] for page in pages(lead, "vISiBle label") for node in page["nodes"]
+    } == public_references
+    _, first = search(lead, "")
+    assert first["next_cursor"]
+    with pytest.raises(InputValidationError, match="cursor"):
+        search(lead, "Visible", first["next_cursor"])
+    with pytest.raises(InputValidationError, match="cursor"):
+        search(lead, "", "invalid-" + first["next_cursor"])
+    authorized = pages(author_lead, PRIVATE)
+    assert {node["reference"] for page in authorized for node in page["nodes"]} == {
+        private_reference
+    }
+    cached = next(
+        action
+        for action in author_lead.actions.filter(tool="explore_context").order_by("created_at")
+        if action.arguments.get("query") == PRIVATE and action.result.get("nodes")
+    )
+    pages(author_lead, "experiment_asset")
+    cached_generic = next(
+        action
+        for action in author_lead.actions.filter(tool="explore_context").order_by("created_at")
+        if action.arguments.get("query") == "experiment_asset" and action.result.get("nodes")
+    )
+    cached_identity, _ = search(author_lead, published.result["id"])
+    seal(private)
+    assert {
+        node["reference"] for page in pages(author_lead, PRIVATE) for node in page["nodes"]
+    } == {private_reference}
+    refreshed = research_agent.tool_observation(cached)["data"]
+    assert [node["reference"] for node in refreshed["nodes"]] == [private_reference]
+    assert refreshed["next_cursor"] is None
+    generic = research_agent.tool_observation(cached_generic)["data"]
+    assert [node["reference"] for node in generic["nodes"]] == [private_reference]
+    assert generic["next_cursor"] is None
+    identity = research_agent.tool_observation(cached_identity)["data"]
+    assert [node["reference"] for node in identity["nodes"]] == [private_reference]

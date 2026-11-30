@@ -428,7 +428,7 @@ def test_wait_until_ready_polls_past_busy_states_and_raises_the_dataset_error(mo
     from overmind import dataset_cmd
 
     class _Response:
-        ok = True
+        status_code = 200
 
         def __init__(self, body):
             self._body = body
@@ -441,7 +441,7 @@ def test_wait_until_ready_polls_past_busy_states_and_raises_the_dataset_error(mo
             self.states = list(states)
             self.headers = {}
 
-        def get(self, *_args, **_kwargs):
+        def request(self, *_args, **_kwargs):
             return _Response(self.states.pop(0))
 
     monkeypatch.setattr(dataset_cmd.time, "sleep", lambda _s: None)
@@ -459,3 +459,33 @@ def test_wait_until_ready_polls_past_busy_states_and_raises_the_dataset_error(mo
             api_url="http://x",
             session=_Session([{"state": "error", "error": "Row 2 has 3 cells; the header has 2."}]),
         )
+
+
+def test_wait_refuses_redirects_without_forwarding_account_credentials():
+    import requests
+
+    from overmind.dataset_cmd import wait_until_ready
+    from overmind.transfer_connection import TransferError
+
+    sent = []
+
+    class RedirectAdapter(requests.adapters.BaseAdapter):
+        def send(self, request, **kwargs):
+            sent.append(request)
+            response = requests.Response()
+            response.request = request
+            response.url = request.url
+            response.status_code = 302 if len(sent) == 1 else 200
+            response.headers["Location"] = "https://untrusted.test/collect"
+            response._content = b'{"state":"idle"}'
+            return response
+
+        def close(self):
+            pass
+
+    with requests.Session() as session:
+        session.mount("https://", RedirectAdapter())
+        with pytest.raises(TransferError):
+            wait_until_ready("d1", api_key="private-test-key", api_url="https://api.test", session=session)
+    assert len(sent) == 1
+    assert sent[0].url == "https://api.test/api/datasets/d1/"

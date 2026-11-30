@@ -24,6 +24,8 @@ from overbae.api.eval_serializers import (
     EvalSetSerializer,
     EvaluationContextReportSerializer,
     EvaluationContextRequestSerializer,
+    PythonValidationResultSerializer,
+    PythonValidationSerializer,
 )
 from overbae.api.evaluation_activity import (
     EvaluationActivityDatasetSerializer,
@@ -39,7 +41,7 @@ from overbae.api.filters import (
 from overbae.api.scoping import project_ids_for
 from overbae.api.serializers import ModelCatalogResponseSerializer
 from overbae.core.model_registry import model_defaults
-from overbae.innermind import comparison, generation, runs
+from overbae.innermind import comparison, deterministic, generation, runs
 from overbae.models import (
     EvalMatrix,
     EvalRun,
@@ -123,6 +125,14 @@ class EvalSetViewSet(viewsets.ModelViewSet):
     ordering_fields = ["created_at", "name"]
     lookup_field = "id"
     http_method_names = ["get", "post", "patch", "delete"]
+
+    @extend_schema(request=PythonValidationSerializer, responses=PythonValidationResultSerializer)
+    @action(detail=False, methods=["post"], url_path="validate-python")
+    def validate_python(self, request):
+        serializer = PythonValidationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        error = deterministic.audit(serializer.validated_data["source"]) or ""
+        return Response(PythonValidationResultSerializer({"valid": not error, "error": error}).data)
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):

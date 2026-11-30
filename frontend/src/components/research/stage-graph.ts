@@ -1,4 +1,5 @@
 import type { WorkflowGraph, WorkflowStepRun } from "@/components/ai-components/workflow-canvas";
+import { blockPorts } from "./canvas-document";
 import type { BlockKind, ExperimentBlock, ExperimentDocument, NodeReceipt } from "./document";
 
 export const STAGES = {
@@ -13,7 +14,7 @@ export const STAGES = {
   ingest: { detail: "Provider traces and sync receipt", kind: "tool", title: "Import traces" },
   iterate: { detail: "Bounded experiments and a stop rule", kind: "condition", title: "Iterate" },
   join: { detail: "Collect related results", kind: "tool", title: "Join" },
-  map: { detail: "Run a flow across parameter sets", kind: "tool", title: "Map" },
+  map: { detail: "Shared recipe and explicit candidates", kind: "tool", title: "Variants" },
   model: { detail: "Candidates and baselines", kind: "model", title: "Models" },
   performance: {
     detail: "Latency, throughput and cost",
@@ -45,11 +46,46 @@ export type StageKind = keyof typeof STAGES;
 export const stageOf = (kind: BlockKind): StageKind =>
   kind === "transform" || kind === "split" ? "data" : kind;
 
-export function stageMembers(document: ExperimentDocument, stage: string) {
-  return document.nodes.filter((node) => stageOf(node.kind) === stage);
+export const isBenchmark = (node: Pick<ExperimentBlock, "kind">) =>
+  node.kind === "evaluate" || node.kind === "qualify";
+
+function benchmarkGroups(document: ExperimentDocument) {
+  const groups: ExperimentBlock[][] = [];
+  const outgoing = new Map<string, string[]>();
+  for (const edge of document.edges)
+    outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge.target]);
+  const canCombine = (nodes: ExperimentBlock[]) => {
+    const members = new Set(nodes.map((node) => node.id));
+    const queue = nodes
+      .flatMap((node) => outgoing.get(node.id) ?? [])
+      .filter((id) => !members.has(id));
+    const visited = new Set<string>();
+    // Contracting a path through another step would create a false dependency cycle.
+    for (let index = 0; index < queue.length; index++) {
+      const id = queue[index];
+      if (members.has(id)) return false;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      queue.push(...(outgoing.get(id) ?? []));
+    }
+    return true;
+  };
+  for (const node of document.nodes.filter(isBenchmark)) {
+    const group = groups.find((group) => canCombine([...group, node]));
+    if (group) group.push(node);
+    else groups.push([node]);
+  }
+  return groups;
 }
 
-export function currentReceipt(node: ExperimentBlock, receipts: NodeReceipt[]) {
+export function stageMembers(document: ExperimentDocument, stage: string) {
+  return (
+    benchmarkGroups(document).find((group) => group[0].id === stage) ??
+    document.nodes.filter((node) => node.id === stage)
+  );
+}
+
+export function currentReceipt(node: Pick<ExperimentBlock, "id">, receipts: NodeReceipt[]) {
   return receipts.filter((receipt) => receipt.node === node.id && receipt.current).at(-1);
 }
 
@@ -61,14 +97,14 @@ export function stageRun(
   const running = latest.find(
     (receipt) =>
       receipt &&
-      ["accepted", "running", "waiting", "pending", "preparing", "awaiting_output"].includes(
-        receipt.state
-      )
+      ["accepted", "running", "waiting", "preparing", "awaiting_output"].includes(receipt.state)
   );
   if (running) return { status: "running" };
   if (latest.some((receipt) => receipt?.state === "failed")) return { status: "error" };
   if (latest.some((receipt) => receipt && ["cancelled", "interrupted"].includes(receipt.state)))
     return { label: "Cancelled", status: "skipped" };
+  if (latest.some((receipt) => receipt?.state === "pending"))
+    return { label: "Waiting", status: "idle" };
   if (
     latest.length &&
     latest.every((receipt) => receipt && ["completed", "succeeded"].includes(receipt.state))
@@ -77,28 +113,69 @@ export function stageRun(
   return undefined;
 }
 
-// The overview is a projection. Execution identities and internal edges stay in the document.
 export function stageGraph(document: ExperimentDocument): WorkflowGraph {
-  const groups = Object.keys(STAGES).filter(
-    (stage) => stageMembers(document, stage).length
-  ) as StageKind[];
-  const byId = new Map(document.nodes.map((node) => [node.id, stageOf(node.kind)]));
-  const edges = new Map<string, WorkflowGraph["edges"][number]>();
-  for (const edge of document.edges) {
-    const source = byId.get(edge.source),
-      target = byId.get(edge.target);
-    if (!source || !target || source === target) continue;
-    const id = `${source}:${target}`;
-    edges.set(id, { id, source, target });
-  }
+  const groups = benchmarkGroups(document);
+  const owner = new Map(groups.flatMap((group) => group.map((node) => [node.id, group[0].id])));
+  const members = new Map(groups.map((group) => [group[0].id, group]));
+  const port = (id: string, name: string) =>
+    (members.get(owner.get(id) ?? id)?.length ?? 0) > 1 ? `${id}:${name}` : name;
+  const edges = document.edges
+    .filter((edge) => !owner.has(edge.source) || owner.get(edge.source) !== owner.get(edge.target))
+    .map((edge) => ({
+      id: `${edge.source}:${edge.output}->${edge.target}:${edge.input}`,
+      source: owner.get(edge.source) ?? edge.source,
+      sourcePort: port(edge.source, edge.output),
+      target: owner.get(edge.target) ?? edge.target,
+      targetPort:
+        (members.get(owner.get(edge.target) ?? edge.target)?.length ?? 0) > 1
+          ? `${edge.input}:${edge.source}:${edge.output}`
+          : edge.input,
+    }));
+  const uniqueEdges = [
+    ...new Map(
+      edges.map((edge) => [
+        JSON.stringify([edge.source, edge.sourcePort, edge.target, edge.targetPort]),
+        edge,
+      ])
+    ).values(),
+  ];
   return {
-    edges: [...edges.values()],
-    steps: groups.map((id) => ({
-      id,
-      ...STAGES[id],
-      group: id === "data",
-      inputs: [...edges.values()].some((edge) => edge.target === id) ? [{ id: "in" }] : [],
-      outputs: [...edges.values()].some((edge) => edge.source === id) ? [{ id: "out" }] : [],
-    })),
+    edges: uniqueEdges,
+    steps: document.nodes
+      .filter((node) => !owner.has(node.id) || owner.get(node.id) === node.id)
+      .map((node) => ({
+        ...STAGES[stageOf(node.kind)],
+        asset: ["data", "model", "suite", "program"].includes(node.kind),
+        detail:
+          node.kind === "data"
+            ? "Dataset"
+            : node.kind === "split"
+              ? "Partition"
+              : STAGES[stageOf(node.kind)].title,
+        group: ["data", "transform", "map"].includes(node.kind),
+        id: node.id,
+        inputs:
+          (members.get(node.id)?.length ?? 0) > 1
+            ? [
+                ...new Map(
+                  uniqueEdges
+                    .filter((edge) => edge.target === node.id)
+                    .map((edge) => [
+                      edge.targetPort,
+                      { id: edge.targetPort, label: edge.targetPort.split(":")[0] },
+                    ])
+                ).values(),
+              ]
+            : Object.keys(blockPorts(node, "inputs")).map((id) => ({ id, label: id })),
+        outputs: (members.get(node.id) ?? [node]).flatMap((member) =>
+          Object.keys(blockPorts(member, "outputs")).map((id) => ({
+            id: port(member.id, id),
+            label: id,
+          }))
+        ),
+        portLabels: node.kind === "condition",
+        title: isBenchmark(node) ? "Benchmarks" : node.title,
+        ...(isBenchmark(node) ? { detail: undefined } : {}),
+      })),
   };
 }

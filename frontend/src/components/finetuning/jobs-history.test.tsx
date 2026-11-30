@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 // covers: live-console
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { CellContext, ColumnDef } from "@tanstack/react-table";
-import { cleanup, render as renderComponent, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render as renderComponent, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FinetuningJobList, FinetuningJobRun } from "@/openapi";
 
@@ -33,33 +32,11 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-// The table isn't under test: render only the toolbar and the peek cell.
-vi.mock("@/components/ui/data-table", () => ({
-  DataTable: ({
-    columns,
-    data,
-    toolbar,
-  }: {
-    columns: ColumnDef<FinetuningJobRun>[];
-    data?: { count: number; results: FinetuningJobRun[] };
-    toolbar: React.ReactNode;
-  }) => {
-    const peek = columns.find((c) => c.id === "peek");
-    const cell = peek?.cell as (ctx: CellContext<FinetuningJobRun, unknown>) => React.ReactNode;
-    return (
-      <div>
-        {toolbar}
-        {(data?.results ?? []).map((run) => (
-          <div key={run.runId}>
-            {cell({ row: { original: run } } as CellContext<FinetuningJobRun, unknown>)}
-          </div>
-        ))}
-      </div>
-    );
-  },
+vi.mock("@tanstack/react-router", () => ({
+  Link: () => null,
+  useNavigate: () => vi.fn(),
+  useSearch: () => ({}),
 }));
-
-vi.mock("@tanstack/react-router", () => ({ Link: () => null, useNavigate: () => vi.fn() }));
 
 // The @lobehub icon ESM subpaths behind the provider logo don't resolve under
 // vitest's node resolver.
@@ -110,8 +87,19 @@ vi.mock("@/hooks/use-finetuning", () => ({
 
 import { JobsHistory } from "./jobs-history";
 
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  );
+});
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   mocks.datasets = [{ id: "ds-1", name: "Billing traces" }];
   mocks.models = ["meta/llama-3.1-8b"];
 });
@@ -208,10 +196,12 @@ describe("JobsHistory run rows", () => {
   it("offers Peek for the one-job run only", () => {
     renderHistory();
 
-    const peeks = screen.getAllByRole("button", { name: /quick peek/i });
-    expect(peeks).toHaveLength(1);
-
-    peeks[0].click();
+    const [, single, group] = screen.getAllByRole("row");
+    fireEvent.contextMenu(group);
+    expect(screen.queryByRole("menuitem", { name: "Quick peek" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    fireEvent.contextMenu(single);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Quick peek" }));
     expect(mocks.peeked).toHaveBeenCalledWith("job-solo");
   });
 });

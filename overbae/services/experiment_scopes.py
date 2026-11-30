@@ -1,6 +1,7 @@
 from copy import deepcopy
 
 from django.db import transaction
+from django.utils.dateparse import parse_datetime
 from pydantic import ValidationError
 
 from overbae.core.errors import InputValidationError
@@ -10,7 +11,12 @@ from overbae.models import (
     ExperimentScope,
     ResearchExperimentRevision,
 )
-from overbae.services import context_graph, experiment_partitions, experiment_preflight
+from overbae.services import (
+    context_graph,
+    experiment_partitions,
+    experiment_preflight,
+    experiment_reuse,
+)
 from overbae.services.experiment_catalog import resolved
 from overbae.services.experiment_compiler import bind_parameters, compile_document
 from overbae.services.experiment_contract import Document
@@ -23,23 +29,44 @@ def pin(project, document, trail=()):
         if node["kind"] not in CONTROL_SETTINGS:
             continue
         settings = CONTROL_SETTINGS[node["kind"]].model_validate(node["config"])
-        reference = (str(settings.experiment), settings.revision)
-        if reference in trail or len(trail) >= 5:
+        inline = node["kind"] == "map" and settings.recipe is not None
+        reference = (
+            ("inline", str(node["id"])) if inline else (str(settings.experiment), settings.revision)
+        )
+        if (not inline and reference in trail) or len(trail) >= 5:
             raise InputValidationError(
                 "Subflow references must be acyclic and at most five levels deep"
             )
-        version = ResearchExperimentRevision.objects.filter(
-            experiment_id=settings.experiment, experiment__project=project, number=settings.revision
-        ).first()
-        if version is None:
-            raise InputValidationError("Select an existing flow revision in this project")
-        child = pin(project, version.document, (*trail, reference))
+        if inline:
+            source = Document.model_validate(settings.recipe).model_dump(mode="json")
+        else:
+            version = (
+                ResearchExperimentRevision.objects.filter(
+                    experiment_id=settings.experiment,
+                    experiment__project=project,
+                    number=settings.revision,
+                )
+                .select_related("experiment")
+                .first()
+            )
+            if version is None:
+                raise InputValidationError("Select an existing flow revision in this project")
+            frozen = version.experiment.scientific_lock
+            frozen_at = parse_datetime(str(frozen.get("at", ""))) if frozen else None
+            if frozen and (frozen_at is None or version.created_at >= frozen_at):
+                raise InputValidationError(
+                    "A reporting revision created after final qualification cannot be an adaptive subflow"
+                )
+            source = version.document
+        child = pin(project, source, (*trail, reference))
         unknown = (settings.inputs.keys() | settings.parameters.keys()) - child.get(
             "parameters", {}
         ).keys()
         if unknown or set(settings.inputs.values()) - resolved(node).inputs.keys():
             raise InputValidationError("Bind declared child parameters to the subflow input ports")
         connected = {edge["input"] for edge in document["edges"] if edge["target"] == node["id"]}
+        if node["config"].get("model"):
+            connected.add("model")
         if set(settings.inputs.values()) - connected:
             raise InputValidationError("Connect every mapped subflow input")
         child_nodes = {item["id"]: item for item in child["nodes"]}
@@ -52,6 +79,8 @@ def pin(project, document, trail=()):
                     "Subflow outputs must match the pinned child output types"
                 )
         node["config"] = {**node["config"], "_definition": child}
+        if node["kind"] == "map":
+            node["config"]["keys"] = settings.keys
     return document
 
 
@@ -96,8 +125,17 @@ def data_roots(document):
             yield from data_roots(node["config"]["_definition"])
 
 
+def platform_sources(document):
+    """Sources a sealed partition was cut from: the platform prepares them, no agent reads them."""
+    for node in document["nodes"]:
+        if node["kind"] == "data" and node["config"].get("_metadata_only"):
+            yield node["config"]["cell"]
+        if node["kind"] in CONTROL_SETTINGS:
+            yield from platform_sources(node["config"]["_definition"])
+
+
 @transaction.atomic
-def create(execution, document, parameters, *, parent=None, index=0):
+def create(execution, document, parameters, *, parent=None, index=0, variant_key=""):
     # Identity calculation excludes presentation-only edits, like root flow execution.
     from overbae.services.research_experiments import node_identity
 
@@ -105,7 +143,7 @@ def create(execution, document, parameters, *, parent=None, index=0):
         execution=execution,
         parent=parent,
         index=index,
-        defaults={"document": document, "parameters": parameters},
+        defaults={"document": document, "parameters": parameters, "variant_key": variant_key},
     )
     if created:
         ExperimentNodeExecution.objects.bulk_create(
@@ -126,6 +164,13 @@ def outputs(scope, nodes):
     bindings = {}
     for name, reference in scope.document.get("outputs", {}).items():
         result = nodes[reference["node"]].outputs.get(reference["port"])
+        if result is None and (
+            nodes[reference["node"]].state == "skipped"
+            or reference["port"] == "model"
+            and nodes[reference["node"]].outputs.get("scores", {}).get("outcome")
+            in {"tie", "no_qualifier", "insufficient_evidence"}
+        ):
+            continue
         if result is None:
             raise InputValidationError(f"The declared output {name} is unavailable")
         bindings[name] = result
@@ -145,11 +190,13 @@ def advance(parent, node):
             "outputs": {},
         }
     failed = next((child for child in children if child.state == "failed"), None)
-    if failed:
+    if failed and node["kind"] != "map":
         if any(child.state == "running" for child in children):
             return {"state": "waiting", "outputs": {}}
         return {"state": "failed", "error": failed.error, "outputs": {}}
-    settled = children and all(child.state == "completed" for child in children)
+    settled = children and all(
+        child.state in {"completed", "failed", "cancelled"} for child in children
+    )
     parameters = {
         **settings.parameters,
         **{parameter: parent.inputs[port] for parameter, port in settings.inputs.items()},
@@ -175,17 +222,43 @@ def advance(parent, node):
         )
     elif settled and (node["kind"] != "map" or len(children) == len(settings.bindings)):
         if node["kind"] == "map":
-            reports = [child.outputs[settings.outputs["scores"]] for child in children]
-            return {
-                "state": "completed",
-                "outputs": {
-                    "scores": {
-                        "kind": "scores",
-                        "reports": reports,
-                        "fingerprint": context_graph.fingerprint(reports),
-                    }
-                },
-            }
+            variants = [
+                {
+                    "key": child.variant_key or settings.keys[child.index],
+                    "label": settings.labels.get(
+                        settings.keys[child.index], settings.keys[child.index]
+                    ),
+                    "scope": str(child.pk),
+                    "state": child.state,
+                    "parameters": child.parameters,
+                    "outputs": child.outputs,
+                    "error": child.error,
+                }
+                for child in children
+            ]
+            result = {"kind": "variants", "variants": variants}
+            outputs = {"variants": {**result, "fingerprint": context_graph.fingerprint(result)}}
+            if "scores" in settings.outputs:
+                reports = [
+                    child.outputs[settings.outputs["scores"]]
+                    for child in children
+                    if settings.outputs["scores"] in child.outputs
+                ]
+                score_result = {
+                    "kind": "scores",
+                    "reports": reports,
+                    "coverage": {
+                        "complete": all(child.state == "completed" for child in children),
+                        "expected": len(children),
+                        "completed": len(reports),
+                    },
+                    "variants": variants,
+                }
+                outputs["scores"] = {
+                    **score_result,
+                    "fingerprint": context_graph.fingerprint(score_result),
+                }
+            return {"state": "completed", "outputs": outputs}
         return {
             "state": "completed",
             "outputs": {port: children[0].outputs[name] for port, name in settings.outputs.items()},
@@ -206,6 +279,21 @@ def advance(parent, node):
             experiment_preflight.validate(parent.execution.assignment.project, document)
             admitted.append((index, document, values))
         except (InputValidationError, ValidationError, ValueError) as exc:
+            if node["kind"] == "map":
+                rejected = create(
+                    parent.execution,
+                    settings.definition,
+                    values,
+                    parent=parent,
+                    index=index,
+                    variant_key=settings.keys[index],
+                )
+                rejected.state, rejected.error = "failed", str(exc)
+                rejected.save(update_fields=["state", "error"])
+                rejected.nodes.update(
+                    state="cancelled", error="Not admitted: candidate inputs are invalid"
+                )
+                continue
             parent.error = str(exc)
             parent.save(update_fields=["error"])
             return {
@@ -216,5 +304,13 @@ def advance(parent, node):
                 "outputs": {},
             }
     for index, document, values in admitted:
-        create(parent.execution, document, values, parent=parent, index=index)
+        child = create(
+            parent.execution,
+            document,
+            values,
+            parent=parent,
+            index=index,
+            variant_key=settings.keys[index] if node["kind"] == "map" else "",
+        )
+        experiment_reuse.apply(child, experiment_reuse.nested_candidates(child))
     return {"state": "waiting", "outputs": {}}

@@ -58,3 +58,19 @@ def test_evaluate(workshop, cli, sample_agent, worker, tmp_path, fake_llm, conso
     console.sees("Re-run")
     console.sees("Optimise")
     console.save_evidence("evaluate-weak-run")
+
+    console.goto(f"/evaluations?projectId={project}&view=sets")
+    console.press("Create benchmark")
+    console.fill('[aria-label="Benchmark name"]', "Offline contract")
+    console.choose('[aria-label="Add criterion"]', "Deterministic")
+    console.fill('[aria-label="Criterion 1 name"]', "Exact output")
+    console.fill(
+        '[aria-label="Python code"]', "def evaluate(span):\n    return span.output == span.expected"
+    )
+    console.sees("Python validated")
+    console.press("Save benchmark")
+    console.sees("Create benchmark")
+    console.sees("Offline contract")
+    console.goto(f"/evaluations?projectId={project}&view=online")
+    console.sees("Online · Read only")
+    console.save_evidence("online-evaluations")

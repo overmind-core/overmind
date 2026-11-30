@@ -115,6 +115,26 @@ export function DatasetNotebook({
   const visibleIds = useMemo(() => new Set(cells.map((cell) => cell.id)), [cells]);
   const { motions, complete } = useCellMotion(nodes ? cells : undefined, visibleIds);
   const busy = isBusy(dataset);
+  const loadingSource = dataset?.state === "landing" && cells.length === 0;
+  const loadingCell = useMemo(
+    () =>
+      loadingSource
+        ? {
+            content: (
+              <SourceLanding
+                brief=""
+                busy
+                datasetId={datasetId}
+                landing
+                landingStatus={extractionStatus(dataset?.sourceSpec)}
+              />
+            ),
+            id: `source-loading:${datasetId}`,
+            title: "Source",
+          }
+        : undefined,
+    [loadingSource, datasetId, dataset?.sourceSpec]
+  );
   const editable = !!dataset && !busy;
   const intent = intentOf(dataset);
 
@@ -255,7 +275,7 @@ export function DatasetNotebook({
   };
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col pb-16">
+    <div className="relative flex h-full min-h-0 flex-col">
       <WorkshopAgent
         cells={cells}
         datasetId={datasetId}
@@ -268,7 +288,7 @@ export function DatasetNotebook({
       />
       <div className="pointer-events-none absolute right-12 bottom-18 left-3 z-10 max-h-48 max-w-xl overflow-y-auto">
         <div className="pointer-events-auto space-y-2 rounded-sm bg-card">
-          {busy && (
+          {busy && !loadingSource && (
             <div className="flex items-center justify-between gap-3 rounded-sm border border-border px-3 py-2 text-xs">
               <span>Workshop operation running</span>
               <Button
@@ -304,11 +324,25 @@ export function DatasetNotebook({
         </div>
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <NotebookControls
-          onToggleMinimap={cells.length ? () => setShowMinimap(!showMinimap) : undefined}
-          showMinimap={showMinimap}
-        />
-        {preparationQuery.isPending ? (
+        {!loadingSource && (
+          <NotebookControls
+            onToggleMinimap={cells.length ? () => setShowMinimap(!showMinimap) : undefined}
+            showMinimap={showMinimap}
+          />
+        )}
+        {loadingSource && loadingCell ? (
+          <CellFlow
+            cells={[]}
+            edges={[]}
+            focus={null}
+            motions={motions}
+            onMotionComplete={complete}
+            placeholder={loadingCell}
+            renderCell={renderCell}
+            showMinimap={false}
+            storageKey={`workshop-flow:loading:${projectId}:${datasetId}`}
+          />
+        ) : preparationQuery.isPending ? (
           <LoadingState fullPage label="Loading preparation" />
         ) : preparationQuery.isError && !preparationQuery.data ? (
           <EmptyState
@@ -320,7 +354,7 @@ export function DatasetNotebook({
             title="Dataset contents could not be loaded"
           />
         ) : cells.length === 0 ? (
-          <div className="overflow-y-auto pr-10">
+          <div className="overflow-y-auto scroll-fade-y pr-10">
             <SourceLanding
               actions={preparationControls()}
               brief={dataset.brief ?? ""}

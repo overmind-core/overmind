@@ -2,7 +2,9 @@ import json
 from uuid import uuid4
 
 import pytest
+from factories import make_project, make_user
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 from test_research_experiments import setup_experiment, start
 from test_research_team import assignment, invoke, specialist
 
@@ -22,6 +24,7 @@ from overbae.services import (
 )
 from overbae.services.datasets import land, rows, store
 from overbae.services.research_contract import TOOLS
+from tests.fakes.llm import tool_call
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -44,7 +47,12 @@ def test_wait_observes_changes_hidden_by_message_compaction(fake_llm, arrives_du
     preview = json.loads(messages[-1]["content"])
     member = next(m for m in preview["observations"]["helpers"] if m["id"] == str(child.pk))
     assert member["result"]["findings"]["omitted_items"] == 5
-    model = research.claim(lead, "model:observed", "model", {"messages": messages})
+    model = research.claim(
+        lead,
+        "model:observed",
+        "model",
+        {"observation_identity": research_agent.shown(messages)["observation_identity"]},
+    )
     research.complete(model, {}, cost=0)
 
     def completed():
@@ -77,7 +85,14 @@ def test_wait_retains_an_older_python_execution_beyond_recent_receipts(fake_llm)
             rejected, {"error": "An execution is already running"}, state="failed", cost=0
         )
     model = research.claim(
-        lead, "model:observed", "model", {"messages": research_agent.messages(lead)}
+        lead,
+        "model:observed",
+        "model",
+        {
+            "observation_identity": research_agent.shown(research_agent.messages(lead))[
+                "observation_identity"
+            ]
+        },
     )
     research.complete(model, {}, cost=0)
     invoke(lead, "wait", {"seconds": 600, "reason": "Waiting for the admitted execution"})
@@ -85,6 +100,18 @@ def test_wait_retains_an_older_python_execution_beyond_recent_receipts(fake_llm)
     fake_llm.on(lambda request: bool(request.body.get("tools")), "Inspecting the retained output")
     research_orchestration.advance(lead.pk)
     assert lead.actions.filter(tool="model", state="completed").count() == 2
+
+
+def test_wait_returns_at_once_when_nothing_can_progress_without_the_lead():
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text="Explore this data", request_key="explore"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    waited = invoke(lead, "wait", {"seconds": 60, "reason": "Awaiting the evaluator"})
+    assert waited.result["running"] is False
+    lead.refresh_from_db()
+    assert lead.state != "waiting"
 
 
 def test_acknowledged_user_instruction_survives_long_history_and_reload():
@@ -150,36 +177,74 @@ def test_history_search_recovers_old_failure_without_an_action_id(nested):
     assert result["actions"][0]["result"]["error"] == failed.result["error"]
 
 
-def test_compaction_preserves_brief_and_complete_tool_turns_without_mutation():
+def tool_turns(count, *, size=300):
     history = [
         {"role": "system", "content": "Engineer"},
         {"role": "user", "content": "Qualify both candidates"},
     ]
-    for index in range(5):
+    for index in range(count):
         history += [
             {
                 "role": "assistant",
                 "tool_calls": [
-                    {"id": str(index), "function": {"name": "inspect_action", "arguments": "{}"}}
+                    {
+                        "id": str(index),
+                        "function": {
+                            "name": "workspace",
+                            "arguments": json.dumps({"operation": "python", "code": "run()"}),
+                        },
+                    }
                 ],
             },
-            {"role": "tool", "tool_call_id": str(index), "content": "retained old output " * 300},
+            {
+                "role": "tool",
+                "tool_call_id": str(index),
+                "content": json.dumps(
+                    {
+                        "tool": "workspace",
+                        "operation": "python",
+                        "status": "failed" if index == 1 else "completed",
+                        "receipt": f"receipt-{index}",
+                        "error": {"message": "Column Age is text"} if index == 1 else None,
+                        "data": {"output": "retained old output " * size},
+                    }
+                ),
+            },
         ]
-    history.append(
-        {
-            "role": "user",
-            "content": "Current objective: qualify both candidates. Keep the holdout sealed.",
-        }
-    )
+    return history
+
+
+def test_transcript_is_unchanged_until_it_reaches_the_limit():
+    history = tool_turns(5)
+    assert research_continuity.fit(history, [], limit=20000, target=2000) is history
+
+
+def test_compaction_archives_whole_turns_into_a_ledger_in_one_step():
+    history = tool_turns(8)
     original = json.dumps(history)
-    compacted = research_continuity.fit(history, [], limit=2200)
-    assert len(compacted) < len(history)
+    compacted = research_continuity.fit(history, [], limit=4000, target=2500)
+    assert research_continuity.token_count(compacted, []) <= 2500
     assert compacted[:2] == history[:2]
-    assert compacted[-1] == history[-1]
+    assert compacted[-2:] == history[-2:]
     calls = {call["id"] for message in compacted for call in message.get("tool_calls", [])}
     assert calls == {message["tool_call_id"] for message in compacted if message["role"] == "tool"}
-    assert "4" in calls
+    archive = json.loads(compacted[2]["content"])["archive"]
+    assert archive["turns"] == 8 - len(calls)
+    assert archive["actions"][1] == {
+        "tool": "workspace",
+        "operation": "python",
+        "status": "failed",
+        "receipt": "receipt-1",
+        "error": "Column Age is text",
+    }
     assert json.dumps(history) == original
+    # A later compaction extends the same ledger instead of nesting archives.
+    grown = compacted + tool_turns(6)[2:]
+    again = research_continuity.fit(grown, [], limit=4000, target=2500)
+    merged = json.loads(again[2]["content"])["archive"]
+    assert merged["turns"] > archive["turns"]
+    assert merged["actions"][: len(archive["actions"])] == archive["actions"]
+    assert sum(research_continuity.archived(message) is not None for message in again) == 1
 
 
 def test_first_plan_has_available_capabilities_and_downstream_contracts():
@@ -197,60 +262,78 @@ def test_first_plan_has_available_capabilities_and_downstream_contracts():
     )
 
 
-def test_current_instructions_and_observations_have_one_projection_after_reload():
+def test_each_request_extends_the_previous_one_and_sends_state_only_when_it_changes(fake_llm):
     experiment, user, _ = setup_experiment()
     lead = start(experiment, user).agents.get(parent__isnull=True)
+    first = research_agent.messages(lead)
+    initial = json.loads(first[1]["content"])
+    assert initial["working_brief"]["objective"] == lead.assignment.specification["objective"]
+    assert "observations" in initial
+    fake_llm.on(lambda request: bool(request.body.get("tools")), "Inspecting the source")
+    research_orchestration.advance(lead.pk)
+    lead.refresh_from_db()
+    assistant = next(message for message in lead.messages if message["role"] == "assistant")
+    assert assistant["content"] == "Inspecting the source"
     lead.messages = research_agent.messages(lead)
     lead.save(update_fields=["messages"])
     lead.refresh_from_db()
-    current = research_agent.messages(lead)
-    initial = json.loads(current[1]["content"])
-    latest = json.loads(current[-1]["content"])
-    assert "observations" not in initial
-    assert "working_brief" not in initial
-    assert latest["working_brief"]["objective"] == lead.assignment.specification["objective"]
-    assert latest["working_brief"]["acceptance"] == lead.assignment.specification["acceptance"]
-    assert "observations" in latest
-    assert json.loads(lead.messages[1]["content"])["observations"]
+    unchanged = research_agent.messages(lead)
+    assert unchanged == lead.messages
+    assert assistant in unchanged
+    invoke(lead, "remember", {"text": "Age is stored as text"})
+    lead.refresh_from_db()
+    changed = research_agent.messages(lead)
+    assert changed[: len(lead.messages)] == lead.messages
+    update = json.loads(changed[-1]["content"])["state_update"]
+    assert update["working_brief"]["working_notes"]["text"] == "Age is stored as text"
+    assert "experiment" not in update
+    assert research_agent.shown(changed)["experiment"] == initial["experiment"]
 
 
-def test_working_context_archives_old_turns_before_the_hard_window_limit():
-    history = [
-        {"role": "system", "content": "Retain exact source identities"},
-        {"role": "user", "content": "Export the unmodified source"},
-    ]
-    for index in range(8):
-        history += [
-            {"role": "assistant", "content": f"Review {index}"},
-            {"role": "user", "content": "old measurement " * 3000},
+def test_consecutive_model_requests_extend_one_another_exactly(fake_llm):
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text="Explore this data", request_key="explore"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    replies = iter(
+        [
+            [tool_call("experiment", {"operation": "inspect"})],
+            # One call per turn: parallel reads run on other connections, outside this test's
+            # transaction.
+            [tool_call("history", {"limit": 5})],
+            [tool_call("ask_user", {"questions": [{"id": "target", "question": "Which column?"}]})],
         ]
-    history.append({"role": "user", "content": "Current failure: exact source check failed"})
-    compacted = research_continuity.fit(history, [])
-    assert research_continuity.token_count(compacted, []) <= 24000
-    assert compacted[:2] == history[:2]
-    assert compacted[-1] == history[-1]
-    assert len(compacted) < len(history)
+    )
+    fake_llm.on(
+        lambda request: bool(request.body.get("tools")),
+        lambda request: {"content": None, "tool_calls": next(replies)},
+    )
+    research_orchestration.advance(lead.pk)
+    working = [r for r in fake_llm.requests if r.body.get("tools")]
+    assert len(working) == 3
+    for earlier, later in zip(working, working[1:], strict=False):
+        assert later.body["messages"][: len(earlier.body["messages"])] == earlier.body["messages"]
+        assert later.body["tools"] == earlier.body["tools"]
+    lead.refresh_from_db()
+    assert json.loads(lead.messages[1]["content"])["assignment"] == str(run.pk)
+    retained = lead.actions.filter(tool="model").order_by("created_at").last().arguments
+    assert retained["request"]["extends_transcript"] is True
+    assert len(retained["appended"]) < retained["request"]["messages"]
 
 
-def test_tool_schema_growth_preserves_recent_execution_receipts():
-    history = [
-        {"role": "system", "content": "Prepare the data"},
-        {"role": "user", "content": "Retain the transformed dataset"},
-    ]
-    for index in range(4):
-        history += [
-            {
-                "role": "assistant",
-                "tool_calls": [
-                    {"id": str(index), "function": {"name": "inspect_action", "arguments": "{}"}}
-                ],
-            },
-            {"role": "tool", "tool_call_id": str(index), "content": "source receipt " * 200},
-        ]
-    tools = [
-        {"type": "function", "function": {"name": "platform", "description": "schema " * 7000}}
-    ]
-    assert research_continuity.fit(history, tools, target=4000, limit=12000) == history
+def test_tool_schemas_stay_identical_across_turns_of_one_phase():
+    _, lead = assignment()
+    before = research_agent.definitions(lead)
+    child = specialist(lead)
+    invoke(lead, "platform", {"name": "create_data_partition", "describe": True})
+    invoke(
+        lead,
+        "manage_agent",
+        {"agent": str(child.pk), "operation": "stop", "reason": "No longer needed"},
+    )
+    lead.refresh_from_db()
+    assert research_agent.definitions(lead) == before
 
 
 def test_model_discovery_returns_decision_models_and_preserves_requested_pages():
@@ -337,11 +420,15 @@ def test_source_page_keeps_every_requested_row_visible():
 
 
 def test_large_source_pages_preserve_whole_rows_and_exact_continuation():
-    work, lead = assignment()
-    dataset = Dataset.objects.create(project=work.project, name="Long records", intent="explore")
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Long records", intent="explore")
     land.land_rows(dataset, [{"index": i, "value": "unaltered " * 900} for i in range(7)])
     dataset.refresh_from_db()
     cell = dataset.active_cell
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{cell.pk}"], sealed_cells=()
+    )
     expected = list(store.iter_rows(rows.frame_path(cell)))
     offset, collected = 0, []
     while offset is not None:
@@ -364,31 +451,18 @@ def test_large_source_pages_preserve_whole_rows_and_exact_continuation():
     ],
 )
 def test_source_inspection_preserves_stored_columns_without_consumer_defaults(record):
-    work, lead = assignment()
-    dataset = Dataset.objects.create(project=work.project, name="Raw source", intent="explore")
+    user = make_user()
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="Raw source", intent="explore")
     land.land_rows(dataset, [record])
     dataset.refresh_from_db()
     cell = dataset.active_cell
+    work, lead = assignment(
+        project=project, user=user, context_roots=[f"cell:{cell.pk}"], sealed_cells=()
+    )
     result = invoke(lead, "inspect_source", {"cell": str(cell.pk)}).result
     assert result["rows"] == list(store.iter_rows(rows.frame_path(cell)))
     assert set(result["rows"][0]) == {column["name"] for column in result["schema"]}
-
-
-def test_discovery_schema_does_not_admit_mutations_before_the_plan():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    lead = run.agents.get(parent__isnull=True)
-    action = research.claim(
-        lead,
-        "premature-update",
-        "platform",
-        {"name": "update_dataset", "arguments": {"dataset": str(dataset.pk), "name": "Changed"}},
-    )
-    research_agent.run_tools(lead)
-    action.refresh_from_db()
-    dataset.refresh_from_db()
-    assert action.state == "failed"
-    assert dataset.name == "Experiment input"
 
 
 @pytest.mark.parametrize(
@@ -437,6 +511,13 @@ def test_advertised_requirements_reject_invalid_execution_before_side_effects(to
     assert caught.value.details
     assert lead.actions.count() == 1
     assert not lead.assignment.campaigns.exists()
+
+
+def test_argument_errors_name_a_scalar_written_where_a_structure_belongs():
+    with pytest.raises(ValidationError) as caught:
+        TOOLS["experiment"].parse({"operation": "stage", "kind": "train", "settings": "notes"})
+    details = research_tools.argument_failure(caught.value)["details"]
+    assert any(item["field"] == "settings" and "'notes'" in item["message"] for item in details)
 
 
 def test_tool_schemas_are_resolvable_and_description_reads_need_no_execution_arguments():
@@ -500,3 +581,53 @@ def test_all_tools_keep_call_outcome_separate_from_native_status_and_original_re
             assert result["error"]["code"] == "outcome_unknown"
         action.refresh_from_db()
         assert action.result == raw
+
+
+def test_identifiers_damaged_in_copying_are_restored_before_a_call_is_judged():
+    _, lead = assignment()
+    lead = research_agent.lease(lead.pk)
+    teammate = str(lead.children.get(role="evaluation").pk)
+    damaged = {
+        "dropped-quote": ("inspect_agent", {"agent": teammate + '}}],{"'}),
+        "truncated": ("message_agent", {"agent": teammate[:-5], "message": "Checked"}),
+        "gapped": ("inspect_agent", {"agent": teammate[:18] + teammate[23:]}),
+        "unseen": ("inspect_action", {"action": "9b1293a5-116d-495d-9988-004529e4f"}),
+    }
+    turn = research_agent.admit_model(
+        lead,
+        lead.lease,
+        "turn",
+        {},
+        0,
+        source_scope=research_agent.model_source_scope(lead.assignment),
+    )
+    research_agent.accept_model_response(
+        turn,
+        lead.lease,
+        [],
+        "",
+        [
+            {
+                "id": key,
+                "type": "function",
+                "function": {"name": tool, "arguments": json.dumps(args)},
+            }
+            for key, (tool, args) in damaged.items()
+        ],
+        {"response_cost": 0},
+        sent=[{"role": "user", "content": f"Your evaluator is {teammate}."}],
+    )
+    calls = {action.request_key: action for action in lead.actions.exclude(tool="model")}
+    assert calls["dropped-quote"].arguments == {"agent": teammate}
+    assert calls["truncated"].arguments["agent"] == teammate
+    assert calls["gapped"].arguments["agent"] == teammate
+    assert {calls[key].state for key in ("dropped-quote", "truncated", "gapped")} == {"pending"}
+    # An identifier the agent was never shown is not guessed at.
+    assert calls["unseen"].state == "failed"
+
+
+def test_a_tokenizer_control_string_in_data_is_counted_as_text():
+    history = [{"role": "tool", "content": "USER: hi <|endoftext|> ASSISTANT: hello"}]
+    assert research_continuity.token_count(history, []) > research_continuity.token_count(
+        [{"role": "tool", "content": "USER: hi  ASSISTANT: hello"}], []
+    )

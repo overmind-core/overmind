@@ -347,7 +347,10 @@ def retry_deployment(deployment_id, *, lease=None) -> DeployedModel:
                 raise InputValidationError(
                     "A bounded research deployment needs a new admitted allocation to retry"
                 )
-            deployed.serving_runtime = {"lease": lease}
+            # A decision deployment is served by the release named in its runtime; the retry
+            # starts from the current one, as a first deployment does.
+            runtime = current_runtime() if deployed.inference_contract == "decision" else {}
+            deployed.serving_runtime = {**runtime, "lease": lease}
         _reset(deployed)
         FinetuningJobEval.objects.filter(
             job=job,
@@ -382,18 +385,31 @@ def _launch_archive(deployed: DeployedModel) -> None:
         else modal_environment()
     )
     try:
+        function = serving_lease.cpu(
+            modal.Function.from_name(
+                "overmind-register", "sync_modal_checkpoint_to_s3", environment_name=env
+            ),
+            deployed,
+        )
+        serving_lease.require_open(deployed)
         call_id = _bounded(
-            serving_lease.cpu(
-                modal.Function.from_name(
-                    "overmind-register", "sync_modal_checkpoint_to_s3", environment_name=env
-                ),
-                deployed,
-            ).spawn.aio,
+            function.spawn.aio,
             remote_id=published_run_reference(job),
             user_id=str(job.triggered_by_id) if job.triggered_by_id else "",
             job_id=str(job.id),
             job_result=job.result if isinstance(job.result, dict) else {},
         ).object_id
+    except InputValidationError:
+        with transaction.atomic():
+            fresh = DeployedModel.objects.select_for_update().get(pk=deployed.pk)
+            if fresh.deployment_generation == deployed.deployment_generation:
+                runtime = dict(fresh.serving_runtime or {})
+                if not runtime.get("archive_call_id"):
+                    runtime["archive_dispatching"] = False
+                    fresh.serving_runtime = runtime
+                    fresh.save(update_fields=["serving_runtime"])
+                    deployed.serving_runtime = runtime
+        raise
     except Exception:
         logger.exception("Checkpoint archive did not start for deployment %s", deployed.pk)
         return
@@ -588,8 +604,7 @@ def spawn_operation(deployed: DeployedModel) -> str:
     fn, kwargs = _remote_operation(deployed)
     if deployed.deployment_stage not in {"warm", "base", "register"}:
         fn = serving_lease.cpu(fn, deployed)
-    else:
-        serving_lease.require_open(deployed)
+    serving_lease.require_open(deployed)
     return _bounded(fn.spawn.aio, **kwargs).object_id
 
 
@@ -732,6 +747,16 @@ def _finish(deployed: DeployedModel, *, error: str = "") -> None:
             job = FinetuningJob.objects.select_for_update().get(pk=deployed.finetuning_job_id)
             if job.status in ("failed", "cancelled"):
                 error = "Deployment stopped: training job is " + job.status + "."
+        leased = {}
+        if not error and serving_lease.policy(deployed):
+            # A stop may have closed the lease since this row was read.
+            runtime = DeployedModel.objects.select_for_update().get(pk=deployed.pk).serving_runtime
+            leased = {
+                "serving_runtime": {
+                    **runtime,
+                    "lease": serving_lease.started(runtime["lease"], now),
+                }
+            }
         _save(
             deployed,
             status="failed" if error else "ready",
@@ -742,6 +767,7 @@ def _finish(deployed: DeployedModel, *, error: str = "") -> None:
             deployment_cancel_pending=bool(error and deployed.deployment_call_id),
             deployed_at=deployed.deployed_at if error else now,
             deployment_stage=deployed.deployment_stage if error else "ready",
+            **leased,
         )
 
 
@@ -1021,13 +1047,18 @@ def advance_deployment(deployment_id) -> None:
                 return
             if state != "complete" or deployed.status not in ACTIVE_STATUSES:
                 return
-        if serving_lease.policy(deployed) and deployed.deployment_stage == "weights":
-            _launch_archive(deployed)
         if deployed.deployment_dispatching:
             _finish(
                 deployed,
                 error="Remote submission acknowledgement lost. No duplicate operation was launched; confirm remote state before retrying.",
             )
+            return
+        try:
+            serving_lease.require_open(deployed)
+            if serving_lease.policy(deployed) and deployed.deployment_stage == "weights":
+                _launch_archive(deployed)
+        except InputValidationError as exc:
+            _finish(deployed, error=str(exc))
             return
         if not _save(
             deployed,
@@ -1038,6 +1069,11 @@ def advance_deployment(deployment_id) -> None:
             return
         try:
             call_id = spawn_operation(deployed)
+        except InputValidationError as exc:
+            # Authority failed before spawn; there is no uncertain provider acknowledgement.
+            _save(deployed, deployment_dispatching=False)
+            _finish(deployed, error=str(exc))
+            return
         except Exception:
             logger.exception("Deployment submission unresolved for %s", deployed.pk)
             _finish(

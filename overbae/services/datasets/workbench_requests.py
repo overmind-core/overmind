@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from overbae.services.datasets.transform_spec import TransformSpec
+
 
 class RequestModel(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -78,6 +80,10 @@ class RunInput(SourceInput):
     mode: Literal["publish", "preview"] = "publish"
     preview_rows: int = Field(default=100, ge=1, le=1000)
     parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class PrepareInput(SourceInput):
+    spec: TransformSpec
 
 
 class ValidateInput(RequestModel):

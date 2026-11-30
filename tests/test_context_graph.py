@@ -1,9 +1,14 @@
+import threading
 import tracemalloc
+import uuid
+from datetime import timedelta
 
 import pytest
+from django.db import connection, connections, transaction
 from django.utils import timezone
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
+from test_training_campaigns import campaign_setup
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
@@ -11,6 +16,7 @@ from overbae.models import (
     Capability,
     Cell,
     ContextEdge,
+    ContextGraph,
     ContextNode,
     DataPartitionMember,
     DataPartitionPlan,
@@ -25,10 +31,122 @@ from overbae.models import (
     Span,
     User,
 )
-from overbae.services import context_graph
+from overbae.services import context_graph, context_query, training_campaigns
 from overbae.services.mcp.context import MCPContext
+from overbae.services.research_contract import Explore
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
+
+
+def test_campaign_inputs_are_discoverable_before_indexing_and_after_rebinding(settings, tmp_path):
+    campaign, values = campaign_setup(settings, tmp_path)
+    reference = f"training_campaign:{campaign.pk}"
+    train = f"cell:{values['train_cell']}"
+    development = f"cell:{values['development_cell']}"
+    assert not ContextNode.objects.filter(kind="training_campaign").exists()
+    incoming = context_query.execute(
+        campaign.project,
+        Explore(
+            operation="traverse", reference=train, direction="incoming", kind="training_campaign"
+        ),
+    )
+    assert any(
+        edge["source"] == reference and edge["target"] == train and edge["relationship"] == "train"
+        for edge in incoming["edges"]
+    )
+    outgoing = context_query.execute(
+        campaign.project,
+        Explore(operation="traverse", reference=reference, direction="outgoing", kind="cell"),
+    )
+    assert {(edge["relationship"], edge["target"]) for edge in outgoing["edges"]} == {
+        ("train", train),
+        ("development", development),
+    }
+    node = ContextNode.objects.get(kind="training_campaign", object_id=str(campaign.pk))
+    assert node.label == campaign.specification["task"]
+    assert node.facts["created_at"]
+    catalogue = context_query.execute(campaign.project, Explore(operation="catalog"))
+    route = next(
+        route
+        for route in catalogue["relationships"]
+        if route["source_kind"] == "training_campaign" and route["relationship"] == "train"
+    )
+    discovered = context_query.execute(
+        campaign.project,
+        Explore(
+            operation="traverse",
+            reference=train,
+            direction="incoming",
+            kind=route["source_kind"],
+            relationship=route["relationship"],
+        ),
+    )
+    assert any(edge["source"] == reference for edge in discovered["edges"])
+    campaign.specification["inputs"]["train"] = campaign.specification["inputs"]["development"]
+    campaign.save(update_fields=["specification"])
+    old = context_query.execute(
+        campaign.project,
+        Explore(
+            operation="traverse", reference=train, direction="incoming", kind="training_campaign"
+        ),
+    )
+    assert old["edges"] == []
+    refreshed = context_query.execute(
+        campaign.project,
+        Explore(
+            operation="traverse",
+            reference=development,
+            direction="incoming",
+            kind="training_campaign",
+        ),
+    )
+    assert {edge["relationship"] for edge in refreshed["edges"]} == {"train", "development"}
+
+
+def test_search_returns_sparse_matches_and_paginates_campaign_creation_order(settings, tmp_path):
+    campaign, values = campaign_setup(settings, tmp_path)
+    Dataset.objects.bulk_create(
+        [
+            Dataset(
+                id=uuid.UUID(int=index + 1), project=campaign.project, name=f"Unrelated {index}"
+            )
+            for index in range(30)
+        ]
+    )
+    target = Dataset.objects.create(project=campaign.project, name="Distinctive Straße source")
+    result = context_query.execute(
+        campaign.project, Explore(operation="search", kind="dataset", query="Distinctive", limit=1)
+    )
+    assert [item["reference"] for item in result["nodes"]] == [f"dataset:{target.pk}"]
+    assert result["next_cursor"] is None
+    folded = context_query.execute(
+        campaign.project, Explore(operation="search", kind="dataset", query="STRASSE", limit=1)
+    )
+    assert [item["reference"] for item in folded["nodes"]] == [f"dataset:{target.pk}"]
+    newer = training_campaigns.create(
+        campaign.project,
+        user=campaign.created_by,
+        **{**values, "request_key": "newer", "task": "Newer investigation"},
+    )
+    instant = timezone.now().replace(microsecond=0)
+    campaign.created_at = instant
+    campaign.save(update_fields=["created_at"])
+    newer.created_at = instant + timedelta(microseconds=1)
+    newer.save(update_fields=["created_at"])
+    query = Explore(operation="search", kind="training_campaign", order="newest", limit=1)
+    first = context_query.execute(campaign.project, query)
+    assert [item["reference"] for item in first["nodes"]] == [f"training_campaign:{newer.pk}"]
+    assert first["nodes"][0]["created_at"]
+    second = context_query.execute(
+        campaign.project, query.model_copy(update={"cursor": first["next_cursor"]})
+    )
+    assert [item["reference"] for item in second["nodes"]] == [f"training_campaign:{campaign.pk}"]
+    assert second["next_cursor"] is None
+    with pytest.raises(InputValidationError, match="cursor"):
+        context_query.execute(
+            campaign.project,
+            query.model_copy(update={"order": "identity", "cursor": first["next_cursor"]}),
+        )
 
 
 def test_shared_context_details_are_not_duplicated_for_every_relationship():
@@ -294,3 +412,104 @@ def test_operational_refresh_preserves_trace_links_and_agent_snapshots_exclude_r
         node["facts"].get("description") == "Updated contract"
         for node in snapshot.manifest["nodes"]
     )
+
+
+def view(snapshot):
+    return (
+        sorted(
+            (node["reference"], node["fingerprint"], node["exposure"])
+            for node in snapshot.manifest["nodes"]
+        ),
+        snapshot.manifest["edges"],
+    )
+
+
+def test_a_targeted_observation_captures_what_a_full_refresh_would():
+    project, capability, prompt, cell, _, deployment = lineage()
+    context_graph.refresh(project)
+    Prompt.objects.filter(pk=prompt.pk).update(system_prompt="Use the revised tool schema")
+    version = Cell.objects.create(
+        dataset=cell.dataset, position=1, title="Prepared", state="ok", fingerprint="b" * 64
+    )
+    later = FinetuningJob.objects.create(
+        project=project,
+        capability=capability,
+        dataset=cell.dataset,
+        cell=version,
+        base_model="fixture-model",
+        status="succeeded",
+    )
+    DeployedModel.objects.filter(pk=deployment.pk).delete()
+    roots = [f"capability:{capability.pk}"]
+    context_graph.observe(project, roots=roots)
+    targeted = context_graph.capture(
+        project, roots=roots, purpose="training", request_key="targeted"
+    )
+    context_graph.refresh(project)
+    full = context_graph.capture(project, roots=roots, purpose="training", request_key="full")
+    assert view(targeted) == view(full)
+    references = {reference for reference, _, _ in view(targeted)[0]}
+    assert {f"training_run:{later.pk}", f"cell:{version.pk}"} <= references
+    assert f"deployment:{deployment.pk}" not in references
+
+
+@pytest.mark.covers("privacy")
+def test_a_targeted_observation_hides_a_cell_sealed_since_the_last_refresh():
+    project, _, prompt, cell, _, _ = lineage()
+    Cell.objects.filter(pk=cell.pk).update(stats={"secret_final_label": 4})
+    context_graph.refresh(project)
+    plan = DataPartitionPlan.objects.create(
+        project=project, source_cell=cell, request_key="partition"
+    )
+    DataPartitionMember.objects.create(plan=plan, role="final", cell=cell)
+    context_graph.observe(project, roots=[f"prompt:{prompt.pk}"], depth=0)
+    graph = context_graph.inspect(project, kind="cell", purpose="training")
+    assert "secret_final_label" not in context_graph.canonical(graph)
+
+
+def test_a_targeted_observation_leaves_unrelated_records_as_they_were():
+    project, _, prompt, _, _, _ = lineage()
+    unrelated = Dataset.objects.create(project=project, name="Unrelated")
+    context_graph.refresh(project)
+    before = ContextNode.objects.get(project=project, kind="dataset", object_id=unrelated.pk)
+    context_graph.observe(project, roots=[f"prompt:{prompt.pk}"])
+    after = ContextNode.objects.get(project=project, kind="dataset", object_id=unrelated.pk)
+    assert after.generation == before.generation
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("work-once")
+def test_a_refresh_takes_the_project_before_the_graph_as_work_starting_operations_do():
+    project = Project.objects.create(name="Lock order", slug="lock-order")
+    context_graph.refresh(project)
+    Dataset.objects.create(project=project, name="New since the refresh")
+    finished = threading.Event()
+
+    def refresher():
+        try:
+            context_graph.refresh(project)
+        finally:
+            finished.set()
+            connections.close_all()
+
+    with transaction.atomic():
+        # Home Send and every other work-starting operation: the project, then the graph.
+        Project.objects.select_for_update().get(pk=project.pk)
+        thread = threading.Thread(target=refresher)
+        thread.start()
+        with connection.cursor() as cursor:
+            for _ in range(200):
+                cursor.execute(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                    "AND datname = current_database()"
+                )
+                if cursor.fetchone()[0]:
+                    break
+                finished.wait(0.05)
+        assert not finished.is_set()
+        # The refresh waits for the project and holds nothing of the graph: taken the other
+        # way round, this lock would wait on it and it on this transaction.
+        ContextGraph.objects.select_for_update(nowait=True).get(project=project)
+    thread.join(30)
+    assert finished.is_set()
+    assert ContextNode.objects.filter(project=project, kind="dataset").count() == 1

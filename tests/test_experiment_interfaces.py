@@ -241,11 +241,7 @@ def test_missing_partition_output_is_rejected_before_launch():
     )
     with pytest.raises(InputValidationError, match="split.final.*no output"):
         experiment_compiler.compile_document(document, {})
-    document["nodes"][1]["operation"]["arguments"]["arguments"]["recipe"]["fractions"] = {
-        "train": 0.7,
-        "development": 0.2,
-        "final": 0.1,
-    }
+    document["edges"][-1]["output"] = "development"
     experiment_compiler.compile_document(document, {})
 
 

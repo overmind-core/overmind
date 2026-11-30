@@ -1,13 +1,12 @@
 import time
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from overbae.services.workspaces import conformance, provider
 
 
 class Command(BaseCommand):
-    help = "Run the workspace contract against the configured provider, as it is deployed."
+    help = "Run the workspace contract against the sandbox service, as it is deployed."
 
     def handle(self, *args, **options):
         target = provider()
@@ -23,4 +22,4 @@ class Command(BaseCommand):
                 outcome = "pass"
             self.stdout.write(f"{outcome}  {time.monotonic() - started:6.1f}s  {check.__name__}")
         if failed:
-            raise CommandError(f"{settings.WORKSPACE_PROVIDER}: {failed} checks failed.")
+            raise CommandError(f"{failed} checks failed.")

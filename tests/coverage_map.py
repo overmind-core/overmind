@@ -134,6 +134,12 @@ COVERAGE_MAP: dict[str, Entry] = {
         "A decision dataset trains a decision model; its quality is measured before and "
         "after training; it answers through /api/v1/systemone.",
     ),
+    "experiment": Entry(
+        S2,
+        PROMISE,
+        "A request on Home becomes a flow: the lead defines it in one call, the platform "
+        "prepares and partitions the data, and the chat reports the result.",
+    ),
     "boot": Entry(
         S2,
         INVARIANT,

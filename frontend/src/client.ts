@@ -61,6 +61,7 @@ import {
   SessionsApi,
   SignalEventsApi,
   SignalSubscriptionsApi,
+  SlackIntegrationsApi,
   TracesApi,
   TrainingAgentRunsApi,
   TrainingCampaignsApi,
@@ -451,6 +452,7 @@ export class API {
   auth: AuthApi;
   billing: BillingApi;
   connectorCredentials: ConnectorCredentialsApi;
+  slackIntegrations: SlackIntegrationsApi;
   datasets: DatasetsApi;
   workshopTasks: WorkshopTasksApi;
   datasetPipelines: DatasetPipelinesApi;
@@ -506,6 +508,7 @@ export class API {
     this.auth = new AuthApi(this.cfg);
     this.billing = new BillingApi(this.cfg);
     this.connectorCredentials = new ConnectorCredentialsApi(this.cfg);
+    this.slackIntegrations = new SlackIntegrationsApi(this.cfg);
     this.datasets = new DatasetsApi(this.cfg);
     this.workshopTasks = new WorkshopTasksApi(this.cfg);
     this.datasetPipelines = new DatasetPipelinesApi(this.cfg);

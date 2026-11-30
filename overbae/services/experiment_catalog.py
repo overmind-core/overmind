@@ -86,7 +86,7 @@ COMPONENTS = {
     "stop_deployment": Component(
         "Stop deployment",
         "Deployment",
-        "Close the connected deployment and retain its retirement receipt",
+        "Close the connected deployment after the stages that use it and retain its retirement receipt",
         {"deployment": "deployment"},
         {"receipt": "retirement"},
         required=("deployment",),
@@ -107,11 +107,15 @@ COMPONENTS = {
     "transform": Component(
         "Data Workshop",
         "Data",
-        "Reusable transformations and their retained cells",
+        "Prepared training data from a transform spec, or a retained transformation package",
         {"data": "data"},
         {"data": "data"},
         required=("data",),
-        operations=(("workspace", "python"), ("platform", "run_dataset_pipeline")),
+        operations=(
+            ("workspace", "python"),
+            ("platform", "prepare_dataset"),
+            ("platform", "run_dataset_pipeline"),
+        ),
     ),
     "split": Component(
         "Partition",
@@ -154,11 +158,18 @@ COMPONENTS = {
         "Evaluate",
         "Evaluation",
         "Candidates, dataset and benchmark tests",
-        {"predictions": "predictions", "data": "data", "model": "model", "suite": "suite"},
+        {
+            "predictions": "predictions",
+            "data": "data",
+            "model": "model",
+            "suite": "suite",
+            "scores": "scores",
+        },
         {"scores": "scores"},
         operations=(
             ("workspace", "python"),
             ("score", "run"),
+            ("score", "native"),
             ("benchmark", "run"),
             ("training", "inspect"),
             ("training", "qualify"),
@@ -190,7 +201,7 @@ COMPONENTS = {
         {"model": "model", "scores": "scores"},
         {"deployment": "deployment"},
         required=("model", "scores"),
-        operations=(("serving", "deploy"), ("serving", "retry")),
+        operations=(("serving", "deploy"),),
     ),
     "research": Component(
         "Research",
@@ -224,11 +235,17 @@ COMPONENTS = {
         {"data": "data", "model": "model", "scores": "scores", "program": "program"},
     ),
     "map": Component(
-        "Map",
-        "Control",
-        "Execute a pinned subflow for each declared parameter binding",
-        {"data": "data", "model": "model"},
-        {"scores": "scores"},
+        "Variants",
+        "Models",
+        "Execute explicit candidates using one shared recipe and pinned inputs",
+        {
+            "data": "data",
+            "development": "data",
+            "model": "model",
+            "program": "program",
+            "suite": "suite",
+        },
+        {"scores": "scores", "variants": "variants"},
     ),
     "iterate": Component(
         "Iterate",

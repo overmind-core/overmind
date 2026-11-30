@@ -58,7 +58,7 @@ beforeEach(() => {
     measureText: (text: string) => ({ width: text.length * 7 }),
   })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   sequence = 0;
-  calls.list.mockResolvedValue({ enabled: true, tasks: [task] });
+  calls.list.mockResolvedValue({ tasks: [task] });
   calls.send.mockResolvedValue(task);
   calls.stream.mockImplementation((_query, options) => {
     const body = new ReadableStream<Uint8Array>({
@@ -123,8 +123,8 @@ it("opens a floating conversation on follow-up and preserves the retry key and s
     "previous-task"
   );
   expect(screen.queryByText("An interrupted old action")).toBeNull();
-  const toggle = screen.getByRole("button", { name: "Expand Workshop chat" });
-  expect(toggle.querySelector("svg")).toBeNull();
+  const toggle = screen.getByRole("button", { name: "Open chat" });
+  expect(toggle.querySelector("svg")).toBeTruthy();
   fireEvent.click(toggle);
   fireEvent.change(screen.getByLabelText("Transformation request"), {
     target: { value: "Why were these rows removed?" },
@@ -147,19 +147,16 @@ it("opens a floating conversation on follow-up and preserves the retry key and s
 it("retains keyboard drafts and allows follow-ups while the task runs", async () => {
   const dock = setup();
   await screen.findByText("Checking missing values");
-  act(() => screen.getByRole("button", { name: "Expand Workshop chat" }).focus());
-  const input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
-  expect(document.activeElement).toBe(input);
+  let input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
   fireEvent.change(input, { target: { value: "Keep the held-out split" } });
   fireEvent.mouseLeave(dock);
-  expect(screen.queryByText("Checking missing values")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Expand Workshop chat" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  expect(dock.getAttribute("data-panel")).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
-  expect(screen.getByText("Checking missing values")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
-  fireEvent.keyDown(input, { key: "Escape" });
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
+  fireEvent.keyDown(screen.getByLabelText("Transformation request"), { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
+  input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
   expect(input.value).toBe("Keep the held-out split");
   expect(input.readOnly).toBe(false);
   await waitFor(() =>
@@ -177,7 +174,7 @@ it("retains keyboard drafts and allows follow-ups while the task runs", async ()
 it("shows live activity before prose and collapses settled tools during an active run", async () => {
   setup();
   await screen.findByText("Checking missing values");
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   expect(screen.getByRole("status").textContent).toContain("Checking missing values");
   publish({
     id: "task:scan",
@@ -185,7 +182,10 @@ it("shows live activity before prose and collapses settled tools during an activ
     status: "running",
     text: "Inspecting column types",
   });
-  await screen.findByRole("button", { name: /Inspecting column types.*Running/ });
+  await screen.findByText("Inspecting column types");
+  expect(screen.getByRole("button", { name: "Running tools" }).getAttribute("aria-expanded")).toBe(
+    "true"
+  );
   publish({
     id: "task:scan",
     role: "activity",
@@ -198,7 +198,7 @@ it("shows live activity before prose and collapses settled tools during an activ
     )
   );
   fireEvent.click(screen.getByRole("button", { name: /Ran 1 tool/ }));
-  expect(screen.getByRole("button", { name: /Inspecting column types.*Finished/ })).toBeTruthy();
+  expect(screen.getByText("Inspecting column types")).toBeTruthy();
 });
 
 it("collapses terminal failure history while retaining accessible diagnostics", () => {
@@ -231,7 +231,7 @@ it("collapses terminal failure history while retaining accessible diagnostics", 
   );
   expect(group.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(group);
-  expect(screen.getByRole("button", { name: /Verify checkpoint.*Failed/ })).toBeTruthy();
+  expect(screen.getByText("The retained checkpoint could not be loaded")).toBeTruthy();
   view.rerender(
     <TooltipProvider>
       <WorkshopConversation {...props} />
@@ -278,7 +278,7 @@ it.each([
 
 it("resizes within its bounds and retains the chosen width when the panel is reopened", async () => {
   const dock = setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   const handle = screen.getByRole("separator", { name: "Chat panel width" });
   const initial = Number(handle.getAttribute("aria-valuenow"));
   fireEvent.keyDown(handle, { key: "ArrowRight" });
@@ -287,7 +287,7 @@ it("resizes within its bounds and retains the chosen width when the panel is reo
   expect(dock.style.getPropertyValue("--workshop-panel-width")).toBe(`${wider}px`);
   fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
   expect(screen.queryByRole("separator")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   const reopened = screen.getByRole("separator", { name: "Chat panel width" });
   expect(Number(reopened.getAttribute("aria-valuenow"))).toBe(wider);
   fireEvent.keyDown(reopened, { key: "End" });
@@ -305,8 +305,7 @@ it("resizes within its bounds and retains the chosen width when the panel is reo
 it("updates streamed Markdown in place and focuses exact output cells", async () => {
   const select = vi.fn();
   setup(select);
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({ id: "answer", role: "assistant", status: "streaming", text: "**Checking" });
   await screen.findByText("Checking");
@@ -349,10 +348,39 @@ it("updates streamed Markdown in place and focuses exact output cells", async ()
   expect(select).toHaveBeenCalledTimes(2);
 });
 
+it("renders inline citations in replies and sent mentions", async () => {
+  const select = vi.fn();
+  setup(select);
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
+  await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
+  publish({
+    id: "linked-answer",
+    role: "assistant",
+    status: "completed",
+    text: "See [the verified cell](cell:cell) and [the docs](https://example.com).",
+  });
+  const citation = await screen.findByRole("button", { name: "the verified cell" });
+  expect(citation.getAttribute("data-slot")).toBe("chat-inline-citation");
+  expect(screen.getByRole("link", { name: "the docs" }).getAttribute("data-slot")).toBeNull();
+  fireEvent.click(citation);
+  expect(select).toHaveBeenCalledWith("cell");
+  publish({
+    id: "tagged-cell",
+    role: "user",
+    status: "delivered",
+    text: "Use [Clean dates](#cell=cell) with [@Quality](/evaluations?evalSet=quality).",
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Clean dates" }));
+  expect(select).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("link", { name: "@Quality" }).getAttribute("href")).toBe(
+    "/evaluations?evalSet=quality"
+  );
+});
+
 it("groups consecutive tool calls, keeps their details, and separates later turns", async () => {
   const select = vi.fn();
   setup(select);
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({ id: "inspect", role: "activity", status: "completed", text: "Inspect columns" });
   publish({
@@ -364,28 +392,14 @@ it("groups consecutive tool calls, keeps their details, and separates later turn
     text: "Check source identities",
     tool: "execute_python",
   });
-  const steps = await screen.findByRole("button", { name: /Running tools.*2 done/ });
+  const steps = await screen.findByRole("button", { name: "Running tools" });
   expect(steps.getAttribute("aria-expanded")).toBe("true");
-  expect(
-    (screen.getByText("Inspect columns").closest("button") as HTMLButtonElement).disabled
-  ).toBe(true);
+  expect(screen.getByText("Inspect columns").closest("li")?.textContent).toContain("Done");
   fireEvent.click(screen.getByRole("button", { name: "Show Clean dates cell" }));
   expect(select).toHaveBeenCalledWith("cell");
-  fireEvent.click(screen.getByRole("button", { name: /Check source identities.*Running/ }));
-  expect(
-    screen
-      .getByText(
-        (_, element) => element?.tagName === "CODE" && element.textContent === "assert unique_ids"
-      )
-      .closest("pre")
-  ).toBeTruthy();
-  expect(
-    screen
-      .getByText(
-        (_, element) => element?.tagName === "CODE" && element.textContent === "assert unique_ids"
-      )
-      .closest('[data-slot="tool-call-detail"]')
-  ).not.toBeNull();
+  const runningStep = screen.getByText("Check source identities").closest("li");
+  expect(runningStep?.textContent).toContain("Running");
+  expect(runningStep?.querySelector("code")?.textContent).toBe("assert unique_ids");
   publish({
     error: "Duplicate source identities",
     id: "verify",
@@ -399,14 +413,13 @@ it("groups consecutive tool calls, keeps their details, and separates later turn
   fireEvent.click(steps);
   publish({ id: "user", role: "user", status: "delivered", text: "Explain the duplicates" });
   publish({ id: "explain", role: "activity", status: "running", text: "Inspect duplicates" });
-  expect(await screen.findByRole("button", { name: /Running tools.*1 done/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Running tools" })).toBeTruthy();
   expect(steps.getAttribute("aria-expanded")).toBe("false");
 });
 
 it("reconnects from the retained cursor without duplicating the transcript", async () => {
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({ id: "answer", role: "assistant", status: "streaming", text: "First observation" });
   await screen.findByText("First observation");
@@ -429,7 +442,7 @@ it("reconnects from the retained cursor without duplicating the transcript", asy
 
 it("edits and removes queued messages with retained retry keys and revision checks", async () => {
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({
     id: "user:queued",
@@ -490,13 +503,13 @@ it("edits and removes queued messages with retained retry keys and revision chec
 
 it("stops the run without losing the draft or allowing another submission during cancellation", async () => {
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await screen.findByRole("button", { name: "Stop" });
   const input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
   fireEvent.change(input, { target: { value: "Keep this draft" } });
   const stopping = { ...task, desiredState: "cancelled" };
   calls.control.mockResolvedValue(stopping);
-  calls.list.mockResolvedValue({ enabled: true, tasks: [stopping] });
+  calls.list.mockResolvedValue({ tasks: [stopping] });
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() =>
     expect(calls.control).toHaveBeenCalledWith({
@@ -518,8 +531,7 @@ it("renders retained Tool UI results and submits a source-bound answer without c
   const select = vi.fn();
   setup(select);
   await screen.findByText("Checking missing values");
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   publish({
     cells: [
       {
@@ -560,8 +572,7 @@ it("renders retained Tool UI results and submits a source-bound answer without c
     target: { value: "Use pre-departure facts" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   expect(((await screen.findByLabelText("Context *")) as HTMLInputElement).value).toBe(
     "Use pre-departure facts"
   );
@@ -635,7 +646,7 @@ it("renders retained Tool UI results and submits a source-bound answer without c
 
 it("reorders queued messages by dragging and sends a selected message next", async () => {
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   for (const [index, text] of ["First request", "Second request"].entries()) {
     publish({ id: `user:${index}`, revision: 0, role: "user", status: "pending", text });
@@ -693,7 +704,7 @@ it("reorders queued messages by dragging and sends a selected message next", asy
 it("renders metric values from the retained column key", async () => {
   const fixture = (await import("./fixtures/workshop-presentation.json")).default;
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({
     id: "metric",
@@ -715,9 +726,37 @@ it("renders metric values from the retained column key", async () => {
   expect(within(metric).getByText("216")).toBeTruthy();
 });
 
+it("shows a reasoning summary while it streams and folds it away once the thought ends", async () => {
+  setup();
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
+  await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
+  publish({
+    id: "thinking:0",
+    role: "thinking",
+    status: "streaming",
+    text: "**Checking families**\n\nTickets link passengers.",
+  });
+  const thinking = await screen.findByRole("button", { name: /Thinking/ });
+  expect(thinking.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("Tickets link passengers.")).toBeTruthy();
+  publish({
+    id: "thinking:0",
+    role: "thinking",
+    status: "completed",
+    text: "**Checking families**\n\nTickets link passengers.\n\n**Choosing the split**\n\nGroup first.",
+  });
+  publish({ id: "model:0", role: "assistant", status: "completed", text: "I will group first." });
+  const thought = await screen.findByRole("button", { name: /Thought.*Choosing the split/ });
+  expect(thought.getAttribute("aria-expanded")).toBe("false");
+  await waitFor(() => expect(screen.queryByText("Tickets link passengers.")).toBeNull());
+  expect(screen.getByText("I will group first.")).toBeTruthy();
+  fireEvent.click(thought);
+  expect(await screen.findByText("Group first.")).toBeTruthy();
+});
+
 it("updates one visible tool row from streamed preparation through execution", async () => {
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({
     code: "print(",
@@ -729,8 +768,7 @@ it("updates one visible tool row from streamed preparation through execution", a
   });
   const group = await screen.findByRole("button", { name: /Running tools/ });
   expect(group.getAttribute("aria-expanded")).toBe("true");
-  const row = screen.getByRole("button", { name: /Inspecting missing values/ });
-  expect(row.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByText("Inspecting missing values")).toBeTruthy();
   publish({
     code: "print(df.isna().sum())",
     id: "action:0",
@@ -751,19 +789,22 @@ it("updates one visible tool row from streamed preparation through execution", a
   await screen.findByRole("button", { name: /Ran 1 tool/ });
   fireEvent.click(group);
   expect(screen.getAllByText("Inspecting missing values")).toHaveLength(1);
-  expect(screen.getByRole("button", { name: /Inspecting missing values/ })).toBeTruthy();
+  const action = screen.getByRole("button", { name: /Inspecting missing values/ });
+  if (action.getAttribute("aria-expanded") !== "true") fireEvent.click(action);
+  const code = screen.getByRole("region", { name: "python" }).querySelector("code");
+  expect(code?.textContent).toBe("print(df.isna().sum())");
 });
 
 it("stops through the shared runtime without clearing an unsent draft", async () => {
   calls.control.mockResolvedValue({ ...task, desiredState: "cancelled" });
   setup();
   await screen.findByText("Checking missing values");
-  fireEvent.click(screen.getByRole("button", { name: "Expand Workshop chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   const input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
   fireEvent.change(input, { target: { value: "Keep this question" } });
   fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
   expect(calls.send).not.toHaveBeenCalled();
-  calls.list.mockResolvedValue({ enabled: true, tasks: [{ ...task, desiredState: "cancelled" }] });
+  calls.list.mockResolvedValue({ tasks: [{ ...task, desiredState: "cancelled" }] });
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() =>
     expect(calls.control).toHaveBeenCalledWith({
@@ -777,10 +818,10 @@ it("stops through the shared runtime without clearing an unsent draft", async ()
   expect(calls.send).not.toHaveBeenCalled();
 });
 
-it("keeps narration, tool activity and the answer in one assistant turn", async () => {
-  calls.list.mockResolvedValue({ enabled: true, tasks: [{ ...task, state: "completed" }] });
+it("groups reasoning and interleaved tools in one disclosure while keeping replies visible", async () => {
+  calls.list.mockResolvedValue({ tasks: [{ ...task, state: "completed" }] });
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({
     id: "intro",
@@ -796,6 +837,25 @@ it("keeps narration, tool activity and the answer in one assistant turn", async 
     tool: "python",
   });
   publish({
+    id: "thought",
+    role: "thinking",
+    status: "completed",
+    text: "Check each numeric column next.",
+  });
+  publish({
+    id: "narration",
+    role: "assistant",
+    status: "completed",
+    text: "I found the source rows.",
+  });
+  publish({
+    id: "verify",
+    role: "activity",
+    status: "completed",
+    text: "Verify numeric columns",
+    tool: "read_rows",
+  });
+  publish({
     id: "answer",
     role: "assistant",
     status: "completed",
@@ -804,7 +864,21 @@ it("keeps narration, tool activity and the answer in one assistant turn", async 
   const answer = await screen.findByText("The source has three rows.");
   const turn = answer.closest('[aria-label="Overmind response"]') as HTMLElement;
   expect(within(turn).getByText("I will inspect the source.")).toBeTruthy();
-  expect(within(turn).getByRole("button", { name: /Ran 1 tool/ })).toBeTruthy();
+  const activity = within(turn).getByRole("region", { name: "Assistant activity" });
+  const toggle = within(activity).getByRole("button", { name: "Thought · Ran 2 tools" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(within(turn).getByText("I found the source rows.")).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(
+    within(activity)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+  ).toEqual([
+    expect.stringContaining("Read source rows"),
+    expect.stringContaining("Check each numeric column next."),
+    expect.stringContaining("Verify numeric columns"),
+  ]);
+  expect(within(activity).getAllByRole("button")).toEqual([toggle]);
   expect(within(turn).getAllByRole("button", { name: "Copy response" })).toHaveLength(1);
   publish({ id: "followup", role: "user", status: "delivered", text: "Which columns?" });
   publish({ id: "columns", role: "assistant", status: "completed", text: "Name and date." });
@@ -814,7 +888,7 @@ it("keeps narration, tool activity and the answer in one assistant turn", async 
 
 it("accepts a free-text clarification into the composer with Tab and sends the edited answer", async () => {
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   const fixture = (await import("./fixtures/workshop-presentation.json")).default;
   publish({
@@ -875,9 +949,9 @@ it("accepts a free-text clarification into the composer with Tab and sends the e
 });
 
 it("quotes a response into the existing draft without dispatching work", async () => {
-  calls.list.mockResolvedValue({ enabled: true, tasks: [{ ...task, state: "completed" }] });
+  calls.list.mockResolvedValue({ tasks: [{ ...task, state: "completed" }] });
   setup();
-  fireEvent.click(screen.getByRole("button", { name: "Open full conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   await waitFor(() => expect(calls.stream).toHaveBeenCalledOnce());
   publish({
     id: "answer",
@@ -893,17 +967,9 @@ it("quotes a response into the existing draft without dispatching work", async (
   expect(calls.queue).not.toHaveBeenCalled();
 });
 
-it("inserts an exact canvas reference without replacing or sending the draft", async () => {
-  const dock = setup();
-  fireEvent.mouseEnter(dock);
-  const input = screen.getByLabelText("Transformation request") as HTMLTextAreaElement;
-  fireEvent.change(input, { target: { value: "Inspect" } });
-  fireEvent.click(screen.getByRole("button", { name: "Reference canvas item" }));
-  await screen.findByRole("option");
-  fireEvent.mouseLeave(dock);
-  expect(screen.getByRole("combobox", { name: "Search canvas items" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("option"));
-  expect(input.value).toContain("Inspect\n\n[");
-  expect(input.value).toContain("](#cell=cell)");
-  expect(calls.send).not.toHaveBeenCalled();
+it("keeps the Workshop composer free of canvas reference controls", () => {
+  setup();
+  fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
+  expect(screen.queryByRole("button", { name: "Reference canvas item" })).toBeNull();
+  expect(screen.queryByText("Conversation history will appear here.")).toBeNull();
 });

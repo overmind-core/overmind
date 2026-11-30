@@ -28,43 +28,46 @@ class Operation(Contract):
     )
 
 
+StageKind = Literal[
+    "ingest",
+    "trace_dataset",
+    "check_data",
+    "export_data",
+    "inference",
+    "verify_deployment",
+    "performance",
+    "stop_deployment",
+    "component",
+    "suite",
+    "validate",
+    "data",
+    "transform",
+    "split",
+    "model",
+    "program",
+    "train",
+    "predict",
+    "evaluate",
+    "compare",
+    "qualify",
+    "publish",
+    "research",
+    "condition",
+    "join",
+    "subflow",
+    "map",
+    "iterate",
+]
+
+
 class Block(Contract):
     id: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
-    kind: Literal[
-        "ingest",
-        "trace_dataset",
-        "check_data",
-        "export_data",
-        "inference",
-        "verify_deployment",
-        "performance",
-        "stop_deployment",
-        "component",
-        "suite",
-        "validate",
-        "data",
-        "transform",
-        "split",
-        "model",
-        "program",
-        "train",
-        "predict",
-        "evaluate",
-        "compare",
-        "qualify",
-        "publish",
-        "research",
-        "condition",
-        "join",
-        "subflow",
-        "map",
-        "iterate",
-    ]
+    kind: StageKind
     title: str = Field(min_length=1, max_length=200)
     position: Position
     config: dict = Field(
         default_factory=dict,
-        description="Executable component settings. Model inputs select config.model. Data inputs pin config.cell and config.fingerprint. Training programs contain config.files and config.manifest. Native operations use operation.arguments; other config fields are validated by the component compiler.",
+        description="Executable component settings. Model inputs select config.model. Data inputs pin config.cell; the saved node records its dataset and fingerprint. Training programs contain config.files and config.manifest. Native operations use operation.arguments; other config fields are validated by the component compiler.",
     )
     operation: Operation | None = None
     notes: str = Field(default="", max_length=8000)
@@ -104,7 +107,7 @@ class Output(Contract):
 class Document(Contract):
     parameters: dict[str, Parameter] = Field(default_factory=dict, max_length=50)
     outputs: dict[str, Output] = Field(default_factory=dict, max_length=30)
-    nodes: list[Block] = Field(min_length=1, max_length=100)
+    nodes: list[Block] = Field(default_factory=list, max_length=100)
     edges: list[Connection] = Field(default_factory=list, max_length=250)
 
     @model_validator(mode="after")

@@ -49,7 +49,7 @@ export interface CapabilityChoice {
   score?: number;
 }
 
-function ExportDialog({
+export function ExportDialog({
   title,
   rows,
   columns,
@@ -543,7 +543,7 @@ export function NotebookCellContent({
   editable: boolean;
   selected: boolean;
   onSelect: () => void;
-  actions: Pick<CellActions, "onExport" | "onUse"> & Partial<CellActions>;
+  actions: Pick<CellActions, "onExport"> & Partial<CellActions>;
   sourceDetails?: ReactNode;
   preparationActions?: ReactNode;
 }) {
@@ -761,11 +761,11 @@ export function NotebookCellContent({
                     intent={intent}
                   />
                   <span className="flex-1" />
-                  {intent === "train" && (
+                  {intent === "train" && actions.onUse && (
                     <Button
                       className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
                       disabled={!fit.ok}
-                      onClick={() => actions.onUse("train")}
+                      onClick={() => actions.onUse?.("train")}
                       size="xs"
                       variant="outline"
                     >
@@ -773,12 +773,12 @@ export function NotebookCellContent({
                       Train a model
                     </Button>
                   )}
-                  {intent === "eval" && (
+                  {intent === "eval" && actions.onUse && (
                     <>
                       <Button
                         className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
                         disabled={!fit.ok}
-                        onClick={() => actions.onUse("optimise")}
+                        onClick={() => actions.onUse?.("optimise")}
                         size="xs"
                         variant="outline"
                       >
@@ -788,7 +788,7 @@ export function NotebookCellContent({
                       <Button
                         className="border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
                         disabled={!fit.ok}
-                        onClick={() => actions.onUse("train_eval")}
+                        onClick={() => actions.onUse?.("train_eval")}
                         size="xs"
                         variant="outline"
                       >

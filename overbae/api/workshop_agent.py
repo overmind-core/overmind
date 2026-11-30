@@ -16,7 +16,7 @@ from rest_framework.response import Response
 from overbae.api.workbench import ProjectPipelineViewSet
 from overbae.models import Dataset, Project, WorkshopTask
 from overbae.services.datasets.lifecycle import DatasetError
-from overbae.services.workshop_agent import conversation, lifecycle, provisioning
+from overbae.services.workshop_agent import conversation, lifecycle
 from overbae.services.workshop_agent.contracts import ControlMessage, SendMessage, StartTask
 
 
@@ -145,7 +145,6 @@ class WorkshopTaskSerializer(serializers.Serializer):
 
 @extend_schema_serializer(many=False)
 class WorkshopListSerializer(serializers.Serializer):
-    enabled = serializers.BooleanField()
     tasks = WorkshopTaskSerializer(many=True)
 
 
@@ -247,12 +246,7 @@ class WorkshopTaskViewSet(ProjectPipelineViewSet):
         dataset = get_object_or_404(Dataset, pk=query.validated_data["dataset"], project=project)
         tasks = WorkshopTask.objects.filter(dataset=dataset).order_by("-created_at")[:20]
         return Response(
-            WorkshopListSerializer(
-                {
-                    "enabled": provisioning.available(project),
-                    "tasks": [lifecycle.describe(task) for task in tasks],
-                }
-            ).data
+            WorkshopListSerializer({"tasks": [lifecycle.describe(task) for task in tasks]}).data
         )
 
     @extend_schema(request=WorkshopStartSerializer, responses={201: WorkshopTaskSerializer})

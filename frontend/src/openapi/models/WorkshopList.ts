@@ -29,12 +29,6 @@ import {
 export interface WorkshopList {
     /**
      *
-     * @type {boolean}
-     * @memberof WorkshopList
-     */
-    enabled: boolean;
-    /**
-     *
      * @type {Array<WorkshopTask>}
      * @memberof WorkshopList
      */
@@ -45,7 +39,6 @@ export interface WorkshopList {
  * Check if a given object implements the WorkshopList interface.
  */
 export function instanceOfWorkshopList(value: object): value is WorkshopList {
-    if (!('enabled' in value) || value['enabled'] === undefined) return false;
     if (!('tasks' in value) || value['tasks'] === undefined) return false;
     return true;
 }
@@ -60,7 +53,6 @@ export function WorkshopListFromJSONTyped(json: any, ignoreDiscriminator: boolea
     }
     return {
 
-        'enabled': json['enabled'],
         'tasks': ((json['tasks'] as Array<any>).map(WorkshopTaskFromJSON)),
     };
 }
@@ -76,7 +68,6 @@ export function WorkshopListToJSONTyped(value?: WorkshopList | null, ignoreDiscr
 
     return {
 
-        'enabled': value['enabled'],
         'tasks': ((value['tasks'] as Array<any>).map(WorkshopTaskToJSON)),
     };
 }

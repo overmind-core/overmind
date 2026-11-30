@@ -6,6 +6,10 @@ from overbae.services.experiment_catalog import resolved
 
 # These are executor bindings, not user-authored claims about artifact contents.
 BINDINGS = {
+    "variant.results": {
+        "fields": ["variants", "fingerprint"],
+        "description": "Independent candidate scopes with stable keys, typed outputs and retained errors.",
+    },
     "trace.selection": {
         "fields": ["sync", "fingerprint"],
         "description": "Exact trace identities retained by a completed native connector import.",
@@ -115,7 +119,17 @@ NATIVE = {
         "requires": ["predictions", "suite"],
         "produces": {"scores": ["evaluation.scores"]},
     },
+    ("score", "native"): {
+        "consumes": {"scores": ["evaluation.scores"], "suite": ["benchmark.suite"]},
+        "requires": ["scores", "suite"],
+        "produces": {"scores": ["evaluation.scores"]},
+    },
     ("platform", "run_dataset_pipeline"): {
+        "consumes": {"data": ["dataset.cell"]},
+        "requires": ["data"],
+        "produces": {"data": ["dataset.cell"]},
+    },
+    ("platform", "prepare_dataset"): {
         "consumes": {"data": ["dataset.cell"]},
         "requires": ["data"],
         "produces": {"data": ["dataset.cell"]},
@@ -164,13 +178,10 @@ NATIVE = {
         "produces": {"scores": ["evaluation.scores"]},
         "score_selector": "/report/metrics/{metric}/mean (one report per participant and benchmark; ROUGE metrics: rouge1, rouge2, rougeL)",
     },
-    **{
-        ("serving", operation): {
-            "consumes": {"model": ["model.checkpoint"], "scores": ["evaluation.scores"]},
-            "requires": ["model", "scores"],
-            "produces": {"deployment": ["deployment.receipt"]},
-        }
-        for operation in ("deploy", "retry")
+    ("serving", "deploy"): {
+        "consumes": {"model": ["model.checkpoint"], "scores": ["evaluation.scores"]},
+        "requires": ["model", "scores"],
+        "produces": {"deployment": ["deployment.receipt"]},
     },
 }
 
@@ -186,12 +197,16 @@ def bound_arguments(tool, operation):
         ("serving", "stop"): {"deployment": "deployment.deployment"},
         ("prediction", "run"): {"candidate": "model.asset", "cell": "data.cell"},
         ("score", "run"): {"prediction_set": "predictions.prediction_set", "suite": "suite.asset"},
+        ("score", "native"): {"evaluation": "scores.evaluation", "suite": "suite.asset"},
         ("component", "run"): {"component": "config.asset", "inputs": "inputs"},
         ("component", "validate"): {"inputs": "inputs"},
-        ("platform", "run_dataset_pipeline"): {
-            "arguments.source_cell": "data.cell",
-            "arguments.source_fingerprint": "data.fingerprint",
-            "arguments.dataset": "data.dataset",
+        **{
+            ("platform", name): {
+                "arguments.source_cell": "data.cell",
+                "arguments.source_fingerprint": "data.fingerprint",
+                "arguments.dataset": "data.dataset",
+            }
+            for name in ("run_dataset_pipeline", "prepare_dataset")
         },
         ("platform", "create_data_partition"): {"arguments.source_cell": "data.cell"},
         ("training", "create"): {
@@ -205,10 +220,7 @@ def bound_arguments(tool, operation):
             for operation in ("inspect", "qualify")
         },
         ("benchmark", "run"): {"cell": "data.cell"},
-        **{
-            ("serving", operation): {"campaign": "model.campaign"}
-            for operation in ("deploy", "retry")
-        },
+        ("serving", "deploy"): {"campaign": "model.campaign"},
     }.get((tool, operation), {})
 
 
@@ -236,6 +248,7 @@ def binding_format(binding):
         "retirement": "deployment.retirement" if binding.get("deployment") else None,
         "predictions": "prediction.set" if binding.get("prediction_set") else None,
         "scores": "evaluation.scores",
+        "variants": "variant.results",
         "suite": "benchmark.suite" if binding.get("asset") else None,
         "program": "training.program",
         "deployment": "deployment.receipt",
@@ -323,6 +336,8 @@ def output_formats(document, node_id, port):
             "program": ["training.program"],
         }[kind]
     if kind in {"subflow", "map", "iterate"}:
+        if kind == "map" and port == "variants":
+            return ["variant.results"]
         child = node["config"].get("_definition")
         if child is None:
             return None
@@ -475,6 +490,9 @@ def validate(document, *, executable=False):
                 )
         validate_availability(document)
         validate_selection_order(document)
+        validate_final_reservations(document)
+        validate_final_data(document)
+        validate_final_measurements(document)
 
 
 def validate_availability(document):
@@ -565,6 +583,117 @@ def validate_availability(document):
             raise InputValidationError(
                 f"Flow output {name} is unavailable on a conditional branch. "
                 "Join every branch before exposing a required output."
+            )
+
+
+def validate_final_reservations(document):
+    nodes = {node["id"]: node for node in document["nodes"]}
+    for edge in document["edges"]:
+        source, target = nodes[edge["source"]], nodes[edge["target"]]
+        sealed = source["kind"] == "split" and edge["output"] == "final"
+        reserving = target["kind"] == "train" and edge["input"] == "final"
+        named = f"{edge['source']}.{edge['output']}"
+        if reserving and not sealed and source["kind"] != "data":
+            raise InputValidationError(
+                f"{target['id']}: {named} is not a final partition. "
+                "Reserve a partition's final output for qualification."
+            )
+
+
+def validate_final_data(document):
+    """A qualify stage reads the sealed data its model's train stage reserved."""
+    nodes = {node["id"]: node for node in document["nodes"]}
+
+    def source(target, port):
+        return next(
+            (
+                f"{edge['source']}.{edge['output']}"
+                for edge in document["edges"]
+                if edge["target"] == target and edge["input"] == port
+            ),
+            None,
+        )
+
+    for node in document["nodes"]:
+        if operation_key(node) != ("training", "qualify"):
+            continue
+        data, model = source(node["id"], "data"), source(node["id"], "model")
+        trained = model.partition(".")[0] if model else None
+        if trained is None or nodes[trained]["kind"] != "train":
+            continue
+        reserved = source(trained, "final")
+        if reserved is None and data is None:
+            raise InputValidationError(
+                f"{node['id']}: no sealed data is reserved for qualifying {trained}. Connect "
+                f"the final partition to the final input of {trained}."
+            )
+        if data in {source(trained, "data"), source(trained, "development")}:
+            raise InputValidationError(
+                f"{node['id']}: {data} is data {trained} trains or selects on. Qualify on a "
+                "partition training never reads."
+            )
+        if reserved is None:
+            raise InputValidationError(
+                f"{node['id']}: connect {data} to the final input of {trained} as well. A "
+                "model is qualified on the sealed data reserved before it trained."
+            )
+        if data is not None and data != reserved:
+            raise InputValidationError(
+                f"{node['id']}: {trained} reserved {reserved} for qualification, not {data}. "
+                f"Connect {node['id']}.data to {reserved}."
+            )
+
+
+def validate_final_measurements(document):
+    """What can follow sealed measurements. Each qualify stage is one evaluation, so a compare
+    stage cannot rank several of them; and sealed data admits one comparison, so a shared
+    benchmark of several models cannot read data a qualify stage reads. Both were refused only
+    when the stage ran."""
+    nodes = {node["id"]: node for node in document["nodes"]}
+    readers = {}
+    for edge in document["edges"]:
+        source, target = nodes[edge["source"]], nodes[edge["target"]]
+        if target["kind"] == "compare" and source["kind"] == "qualify":
+            raise InputValidationError(
+                f"{target['id']}: {edge['source']}.{edge['output']} is a qualify stage's scores. "
+                "A qualify stage is its own evaluation of one model and its base, and a compare "
+                "stage ranks measurements of one evaluation. Remove this stage and report each "
+                "arm's qualify scores side by side: they are measured on the same sealed rows."
+            )
+        if target["kind"] == "qualify" and edge["input"] == "data":
+            readers.setdefault(f"{edge['source']}.{edge['output']}", []).append(target)
+    for target in nodes.values():
+        if operation_key(target) != ("training", "qualify") or any(
+            edge["target"] == target["id"] and edge["input"] == "data" for edge in document["edges"]
+        ):
+            continue
+        model = next(
+            (
+                edge
+                for edge in document["edges"]
+                if edge["target"] == target["id"] and edge["input"] == "model"
+            ),
+            None,
+        )
+        reserved = next(
+            (
+                edge
+                for edge in document["edges"]
+                if model and edge["target"] == model["source"] and edge["input"] == "final"
+            ),
+            None,
+        )
+        if reserved:
+            readers.setdefault(f"{reserved['source']}.{reserved['output']}", []).append(target)
+    for data, stages in readers.items():
+        shared = [stage for stage in stages if operation_key(stage) == ("benchmark", "run")]
+        others = [stage["id"] for stage in stages if stage not in shared]
+        if shared and (others or len(shared) > 1):
+            raise InputValidationError(
+                f"{shared[0]['id']}: {data} is sealed data that "
+                f"{', '.join(others or [stage['id'] for stage in shared[1:]])} also reads, and "
+                "sealed data admits one comparison. Keep each arm's own qualify stage and report "
+                "their scores side by side, or remove them and keep this shared comparison."
             )
 
 

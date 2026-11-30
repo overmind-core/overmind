@@ -17,6 +17,7 @@ from modal_shared.serving.args import require_lora_alpha, require_lora_rank
 from overbae.api.model_activation import ModelActivationSerializer
 from overbae.api.native_evaluation import NativeEvaluationSerializer
 from overbae.api.scoping import project_ids_for
+from overbae.api.trace_receipts import TraceReceiptStepSerializer
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import CATALOG, judge_picker_models
 from overbae.innermind import evidence
@@ -56,6 +57,12 @@ from overbae.services.deployment import deployment_progress
 from overbae.services.model_activation import start_activation
 from overbae.services.serving_context import evaluation_budget, serving_plan
 from overbae.services.trace_errors import captured_errors
+from overbae.services.trace_usage import (
+    span_cache_read_tokens,
+    span_model,
+    span_total_cost,
+    span_total_tokens,
+)
 from overbae.services.training_contract import (
     baseline_evaluation_enabled,
     contract,
@@ -68,217 +75,6 @@ from overbae.services.training_preparation import setup_job_for_launch
 from overbae.services.training_record import requested_configuration, run_record
 
 logger = logging.getLogger(__name__)
-
-
-def _first_float(attrs: dict, *keys: str) -> float | None:
-    for key in keys:
-        raw = attrs.get(key)
-        if raw in (None, ""):
-            continue
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            continue
-    return None
-
-
-def _total_tokens_from_span_attributes(attrs: dict | None) -> int | None:
-    """Key precedence mirrors the frontend ``transformSpan`` and ``overmind_attrs.py``
-    so a list row and the trace-detail view agree; ``gen_ai.*`` / ``llm.usage.*``
-    are connector fallbacks."""
-    if not attrs:
-        return None
-
-    reported = _first_float(
-        attrs,
-        "genai.total_tokens",
-        "genai.usage.total_tokens",
-        "llm.usage.total_tokens",
-        "gen_ai.usage.total_tokens",
-    )
-    if reported is not None:
-        return int(round(reported))
-
-    prompt = _first_float(
-        attrs, "genai.prompt_tokens", "genai.usage.prompt_tokens", "gen_ai.usage.input_tokens"
-    )
-    completion = _first_float(
-        attrs,
-        "genai.completion_tokens",
-        "genai.usage.completion_tokens",
-        "gen_ai.usage.output_tokens",
-    )
-    total = (prompt or 0.0) + (completion or 0.0)
-    return int(round(total)) if total > 0 else None
-
-
-def _model_from_span_attributes(attrs: dict | None) -> str | None:
-    """Precedence mirrors ``eval.chatml.MODEL_KEYS``; ``None``, never a fabricated
-    value, when absent."""
-    if not attrs:
-        return None
-    for key in (
-        "genai.model",
-        "gen_ai.request.model",
-        "gen_ai.response.model",
-        "genai.response.model",
-        "llm.model",
-        "model",
-    ):
-        raw = attrs.get(key)
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-    return None
-
-
-def _cache_read_tokens_from_span_attributes(attrs: dict | None) -> int | None:
-    """Never folded into ``total_tokens`` (docs/tracing-attributes.md §3);
-    ``None``, never a fabricated ``0``, when unreported."""
-    if not attrs:
-        return None
-    value = _first_float(attrs, "genai.cache_read_tokens")
-    return int(round(value)) if value is not None else None
-
-
-def _total_cost_from_span_attributes(attrs: dict | None) -> float | None:
-    """Keys mirror ``TraceFilter._numeric_expr_llm_cost`` so a row's value matches
-    what cost filters threshold against."""
-    if not attrs:
-        return None
-    for key in ("cost", "response_cost", "gen_ai.usage.cost", "genai.cost", "overmind.cost"):
-        raw = attrs.get(key)
-        if raw is None or raw == "":
-            continue
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            continue
-    return None
-
-
-def _spans_with_usage(*, project_ids, **field_in):
-    return Span.objects.filter(project_id__in=project_ids, usage__isnull=False, **field_in)
-
-
-def _usage_values(queryset, group_field: str):
-    return queryset.order_by("start_time_ns").values_list(
-        group_field,
-        "span_id",
-        "parent_span_id",
-        "trace_id",
-        "scope_name",
-        "start_time_ns",
-        "end_time_ns",
-        "usage",
-    )
-
-
-def _leaf_usage_rows(rows) -> list[tuple]:
-    """Double instrumentation (a framework instrumentor beside a provider one)
-    reports the same call twice: as parent and child, or — because each
-    instrumentor keeps its own context chain — as two spans anywhere in the
-    tree, from different scopes, with the same token total and overlapping
-    windows. Count each call once, preferring the row that carries cost and
-    model. Rows without a scope name never twin-merge: their identity is
-    unknowable."""
-    entries = list(rows)
-    child_parents = {(e[0], e[2]) for e in entries if e[2]}
-    kept = [e for e in entries if (e[0], e[1]) not in child_parents]
-
-    twins: dict[tuple, list[tuple[int, tuple]]] = {}
-    solo: list[tuple[int, tuple]] = []
-    for idx, entry in enumerate(kept):
-        group, _sid, _parent, trace, scope, _start, _end, attrs = entry
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None and scope:
-            twins.setdefault((group, trace, tokens), []).append((idx, entry))
-        else:
-            solo.append((idx, entry))
-
-    def _richness(entry) -> tuple:
-        attrs = entry[7]
-        start, end = entry[5] or 0, entry[6] or 0
-        return (
-            _total_cost_from_span_attributes(attrs) is None,
-            _model_from_span_attributes(attrs) is None,
-            end - start,
-        )
-
-    surviving = list(solo)
-    for bucket in twins.values():
-        keep: list[tuple[int, tuple]] = []
-        for idx, entry in sorted(bucket, key=lambda pair: _richness(pair[1])):
-            scope, start, end = entry[4], entry[5] or 0, entry[6] or 0
-            if any(k[4] != scope and start < (k[6] or 0) and (k[5] or 0) < end for _i, k in keep):
-                continue
-            keep.append((idx, entry))
-        surviving.extend(keep)
-
-    surviving.sort(key=lambda pair: pair[0])
-    return [(entry[0], entry[7]) for _idx, entry in surviving]
-
-
-def trace_usage_totals(project_ids, trace_ids: list[str]) -> dict[str, dict]:
-    """Summed across ALL spans in one query: usage lives on child LLM spans, not
-    the root. ``None`` (never a fabricated ``0``) when no span reported a metric;
-    ``cache_read_tokens`` is never folded into ``total_tokens``."""
-    totals: dict[str, dict] = {}
-    if not trace_ids:
-        return totals
-
-    # Ordered so the picked ``model`` is the earliest span's, not DB row order.
-    rows = _leaf_usage_rows(
-        _usage_values(
-            _spans_with_usage(project_ids=project_ids, trace_id__in=trace_ids),
-            "trace_id",
-        )
-    )
-    for trace_id, attrs in rows:
-        bucket = totals.setdefault(
-            trace_id,
-            {"total_tokens": None, "total_cost": None, "cache_read_tokens": None, "model": None},
-        )
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None:
-            bucket["total_tokens"] = (bucket["total_tokens"] or 0) + tokens
-        cost = _total_cost_from_span_attributes(attrs)
-        if cost is not None:
-            bucket["total_cost"] = round((bucket["total_cost"] or 0.0) + cost, 6)
-        cache_read = _cache_read_tokens_from_span_attributes(attrs)
-        if cache_read is not None:
-            bucket["cache_read_tokens"] = (bucket["cache_read_tokens"] or 0) + cache_read
-        if bucket["model"] is None:
-            bucket["model"] = _model_from_span_attributes(attrs)
-    return totals
-
-
-def conversation_usage_totals(project_ids, conversation_ids: list) -> dict:
-    """Same rules as :func:`trace_usage_totals`, keyed by ``conversation_id`` —
-    one query per page."""
-    totals: dict = {}
-    if not conversation_ids:
-        return totals
-
-    rows = _leaf_usage_rows(
-        _usage_values(
-            _spans_with_usage(project_ids=project_ids, conversation_id__in=conversation_ids),
-            "conversation_id",
-        )
-    )
-    for conversation_id, attrs in rows:
-        bucket = totals.setdefault(
-            conversation_id,
-            {"total_tokens": None, "total_cost": None, "model": None},
-        )
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None:
-            bucket["total_tokens"] = (bucket["total_tokens"] or 0) + tokens
-        cost = _total_cost_from_span_attributes(attrs)
-        if cost is not None:
-            bucket["total_cost"] = round((bucket["total_cost"] or 0.0) + cost, 6)
-        if bucket["model"] is None:
-            bucket["model"] = _model_from_span_attributes(attrs)
-    return totals
 
 
 def _unique_project_slug(slug: str, *, exclude_pk=None) -> str:
@@ -966,25 +762,25 @@ class RootSpanListSerializer(serializers.ModelSerializer):
         totals = self._trace_totals(obj)
         if totals is not None:
             return totals.get("total_tokens")
-        return _total_tokens_from_span_attributes(obj.attributes)
+        return span_total_tokens(obj.attributes)
 
     def get_total_cost(self, obj: Span) -> float | None:
         totals = self._trace_totals(obj)
         if totals is not None:
             return totals.get("total_cost")
-        return _total_cost_from_span_attributes(obj.attributes)
+        return span_total_cost(obj.attributes)
 
     def get_cache_read_tokens(self, obj: Span) -> int | None:
         totals = self._trace_totals(obj)
         if totals is not None:
             return totals.get("cache_read_tokens")
-        return _cache_read_tokens_from_span_attributes(obj.attributes)
+        return span_cache_read_tokens(obj.attributes)
 
     def get_model(self, obj: Span) -> str | None:
         totals = self._trace_totals(obj)
         if totals is not None:
             return totals.get("model")
-        return _model_from_span_attributes(obj.attributes)
+        return span_model(obj.attributes)
 
     # Absence means native; connector polling is the only writer of this key.
     def get_source(self, obj: Span) -> str:
@@ -1070,6 +866,7 @@ class TraceDetailSerializer(serializers.Serializer):
     span_count = serializers.IntegerField()
     trace_status = serializers.ChoiceField(choices=list(TRACE_STATUS_CHOICES))
     usage = TraceUsageSerializer()
+    receipt = TraceReceiptStepSerializer(many=True, required=False)
     spans = SpanSerializer(many=True)
 
 
@@ -1864,7 +1661,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"eval_set": "Eval set does not belong to this project."}
             )
-        if eval_set and not eval_set.rows.filter(enabled=True).exists():
+        if eval_set and not eval_set.matrix_snapshot():
             raise serializers.ValidationError({"eval_set": "This eval set has no enabled rows."})
 
         # Baseten/Modal: rows over the *selected training kind's* max fine-tuning

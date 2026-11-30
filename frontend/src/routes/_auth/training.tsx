@@ -12,15 +12,18 @@ import { Icon } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuthContext } from "@/contexts/auth-context";
 import { featureFlags } from "@/lib/feature-flags";
+import { launchJobTab } from "@/lib/launched-tabs";
 import { type TrainingSearch, trainingSearchSchema } from "@/lib/schemas";
-import { newWorkspaceTab } from "@/lib/workspace-navigation";
+import { newWorkspaceTab, retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/training")({
   beforeLoad: () => {
     if (!featureFlags.finetuning) throw redirect({ replace: true, to: "/" });
   },
   component: TrainingPage,
+  search: { middlewares: [retainWorkspaceTab("/training")] },
   validateSearch: trainingSearchSchema,
 });
 
@@ -34,6 +37,7 @@ const TRAINING_HEADER = (
 );
 
 function TrainingPage() {
+  const { user } = useAuthContext();
   const search = Route.useSearch();
   const {
     projectId,
@@ -97,13 +101,26 @@ function TrainingPage() {
         })
       }
       onLaunched={(gId) => {
+        launchJobTab(
+          {
+            groupId: gId,
+            id: gId,
+            key: `ft:${gId}`,
+            kind: "finetuning",
+            startedAt: new Date().toISOString(),
+            status: "queued",
+            title: "Training run",
+          },
+          projectId,
+          user?.id
+        );
         navigate({
           search: (prev) => ({
             ...prev,
             capabilityId: undefined,
             datasetId: undefined,
             evalDatasetId: undefined,
-            groupId: gId,
+            groupId: undefined,
             jobId: undefined,
             train: undefined,
           }),

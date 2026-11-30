@@ -1,15 +1,44 @@
 import json
+import time
+from copy import deepcopy
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
+from django.db import connection
+from django.utils import timezone
 from jsonschema import ValidationError, validate
+from test_training_campaigns import campaign_setup, proposal
 from test_training_execution import event, execution_setup, running
+from test_training_live_campaign import join_result, revoke_creator, worker_result
 
+from modal_shared.training_control import default_limits
 from modal_shared.training_release import identity
+from overbae.api.serializers import FinetuningJobSerializer
 from overbae.core.errors import InputValidationError
-from overbae.models import User
-from overbae.services import native_training, training_agent, training_execution
+from overbae.models import (
+    BillingTelemetry,
+    Cell,
+    ContextSnapshot,
+    FinetuningJob,
+    Project,
+    ProjectMembership,
+    ResearchAssignment,
+    User,
+)
+from overbae.services import (
+    execution_mandates,
+    native_training,
+    research,
+    training_agent,
+    training_campaigns,
+    training_execution,
+    training_supervisor,
+)
+from overbae.services.datasets import partition_plans
+from overbae.tasks.training_agent import run_episode
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -17,11 +46,12 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 def owner(job):
     job.triggered_by = User.objects.create_user(email="training-agent@example.test")
     job.save(update_fields=["triggered_by"])
+    ProjectMembership.objects.create(project=job.project, user=job.triggered_by)
 
 
 def test_context_keeps_task_contract_and_links_without_repeating_telemetry():
-    snapshot = SimpleNamespace(
-        pk="snapshot",
+    snapshot = ContextSnapshot(
+        project=Project.objects.create(name="Training context", slug="training-context"),
         fingerprint="immutable",
         manifest={
             "roots": ["training_run:job"],
@@ -527,3 +557,433 @@ def test_reasserting_a_frozen_recipe_is_allowed_but_changing_it_is_rejected():
     }
     with pytest.raises(InputValidationError, match="frozen user constraints"):
         training_agent.validate_parameters(configuration, {"learning_rate": 0.0002})
+
+
+def queued_research_authoring(settings, tmp_path):
+    seed, values = campaign_setup(settings, tmp_path)
+    roots = [f"cell:{values[key]}" for key in ("train_cell", "development_cell")]
+    parent = research.create(
+        seed.project,
+        user=seed.created_by,
+        request_key="training-authority-parent",
+        objective="Author the admitted training procedure",
+        task={"deliverable": "A retained training program"},
+        context_roots=roots,
+        execution_mandate=execution_mandates.admission(roots=roots),
+        budget={"max_seconds": 60},
+    )
+    campaign = training_campaigns.create(
+        seed.project,
+        user=seed.created_by,
+        research_assignment=parent,
+        **{**values, "request_key": "training-authority-campaign"},
+    )
+    trial = training_campaigns.propose(
+        campaign,
+        proposal=proposal(
+            procedure="authored",
+            implementation="Inspect trainable gradients with the retained data contract",
+        ),
+        request_key="training-authority-trial",
+    )
+    with patch("overbae.tasks.training_agent.run_episode.delay") as dispatched:
+        assert native_training.author(trial.job) is None
+    episode = trial.job.agent_runs.get(reason="setup")
+    dispatched.assert_called_once_with(str(episode.pk))
+    return parent, campaign, episode
+
+
+def authoring_response(episode):
+    return {
+        "content": json.dumps(
+            {
+                "rationale": "Use the admitted task and frozen inputs",
+                "evidence": [f"training_run:{episode.job_id}"],
+                "files": [{"path": "train.py", "source": "print('retained authored program')\n"}],
+                "entrypoint": "train.py",
+                "controls": ["stop"],
+                "checks": ["Frozen examples retain their labels"],
+                "parameters": {},
+            }
+        ),
+        "usage": {"cost": 0.02},
+    }
+
+
+def change_authoring_parent(parent, campaign, boundary, time_machine):
+    if boundary == "stop":
+        with patch("overbae.tasks.research.settle_stop.delay"):
+            research.stop(parent)
+    elif boundary == "deadline":
+        time_machine.shift(61)
+    elif boundary == "membership":
+        revoke_creator(campaign)
+
+
+@pytest.mark.covers("authentication")
+@pytest.mark.parametrize("boundary", ["current", "stop", "deadline", "membership"])
+def test_queued_training_authoring_rechecks_its_research_parent(
+    settings, tmp_path, fake_llm, time_machine, boundary
+):
+    time_machine.move_to(timezone.now(), tick=False)
+    parent, campaign, episode = queued_research_authoring(settings, tmp_path)
+    programs = set(campaign.project.trainingprogram_set.values_list("pk", flat=True))
+    fake_llm.on(
+        lambda request: request.schema_name == "ProgramProposal", authoring_response(episode)
+    )
+    change_authoring_parent(parent, campaign, boundary, time_machine)
+    episode.job.refresh_from_db()
+    assert episode.job.status != "cancelled"
+    with patch("overbae.tasks.finetuning.run_finetuning.delay") as launched:
+        run_episode(str(episode.pk))
+    episode.refresh_from_db()
+    requests = [
+        request for request in fake_llm.requests if request.schema_name == "ProgramProposal"
+    ]
+    if boundary == "current":
+        assert episode.state == "completed" and len(requests) == 1
+        assert campaign.project.trainingprogram_set.filter(pk=episode.result["program"]).exists()
+        launched.assert_called_once_with(job_id=str(episode.job_id))
+    else:
+        assert episode.state == "cancelled" and not requests
+        assert episode.result["reason"] == "execution_authority_unavailable"
+        assert set(campaign.project.trainingprogram_set.values_list("pk", flat=True)) == programs
+        launched.assert_not_called()
+    assert not episode.job.executions.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("authentication")
+@pytest.mark.parametrize("boundary", ["current", "stop", "deadline", "membership"])
+def test_late_training_authoring_retains_usage_without_reviving_its_research_parent(
+    settings, tmp_path, fake_llm, time_machine, boundary
+):
+    time_machine.move_to(timezone.now(), tick=False)
+    parent, campaign, episode = queued_research_authoring(settings, tmp_path)
+    programs = set(campaign.project.trainingprogram_set.values_list("pk", flat=True))
+    entered, release = Event(), Event()
+
+    def answer(request):
+        entered.set()
+        assert release.wait(20), "Training authoring response was not released"
+        return authoring_response(episode)
+
+    fake_llm.on(lambda request: request.schema_name == "ProgramProposal", answer)
+    with patch("overbae.tasks.finetuning.run_finetuning.delay") as launched:
+        worker, outcome = worker_result(lambda: run_episode(str(episode.pk)))
+        try:
+            assert entered.wait(15), "Training authoring did not reach its provider"
+            change_authoring_parent(parent, campaign, boundary, time_machine)
+        finally:
+            release.set()
+            succeeded, result = join_result(worker, outcome)
+        if not succeeded:
+            raise result
+    episode.refresh_from_db()
+    parent.refresh_from_db()
+    key = f"training-agent:{episode.pk}"
+    assert episode.usage["response_cost"] == pytest.approx(0.02)
+    assert BillingTelemetry.objects.filter(idempotency_key=key).count() == 1
+    if boundary == "current":
+        assert episode.state == "completed"
+        assert campaign.project.trainingprogram_set.filter(pk=episode.result["program"]).exists()
+        launched.assert_called_once_with(job_id=str(episode.job_id))
+    else:
+        assert episode.state == "cancelled"
+        assert episode.result["accepted"] is False
+        assert episode.result["reason"] == "execution_authority_unavailable"
+        assert set(campaign.project.trainingprogram_set.values_list("pk", flat=True)) == programs
+        launched.assert_not_called()
+    if boundary == "stop":
+        assert parent.state == "stopping"
+    retained = deepcopy(episode.result)
+    assert training_agent.run(episode) is None
+    episode.refresh_from_db()
+    assert episode.result == retained
+    assert BillingTelemetry.objects.filter(idempotency_key=key).count() == 1
+    assert len([r for r in fake_llm.requests if r.schema_name == "ProgramProposal"]) == 1
+    assert not episode.job.executions.exists()
+
+
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("role", ["train", "development"])
+def test_queued_training_authoring_does_not_disclose_newly_sealed_inputs(
+    settings, tmp_path, fake_llm, time_machine, role
+):
+    time_machine.move_to(timezone.now(), tick=False)
+    _, campaign, episode = queued_research_authoring(settings, tmp_path)
+    source = Cell.objects.select_related("dataset").get(
+        pk=campaign.specification["inputs"][role]["cell"]
+    )
+    original_input = deepcopy(episode.input)
+    original_snapshot = deepcopy(episode.context.manifest)
+    plan = partition_plans.request_plan(
+        campaign.project,
+        name="Retained source holdout",
+        request_key=f"authoring-holdout-{role}",
+        source_cell=source,
+        recipe={"seed": 7, "fractions": {"train": 0.5, "final": 0.5}},
+    )
+    partition_plans.build(plan.pk)
+    plan.refresh_from_db()
+    assert plan.state == "completed", plan.error
+    before = set(campaign.project.trainingprogram_set.values_list("pk", flat=True))
+    fake_llm.on(
+        lambda request: request.schema_name == "ProgramProposal", authoring_response(episode)
+    )
+    with patch("overbae.tasks.finetuning.run_finetuning.delay") as launched:
+        run_episode(str(episode.pk))
+        run_episode(str(episode.pk))
+    episode.refresh_from_db()
+    assert episode.state == "cancelled"
+    assert episode.result["reason"] == "input_access_changed"
+    assert not [
+        request for request in fake_llm.requests if request.schema_name == "ProgramProposal"
+    ]
+    assert episode.input == original_input and episode.context.manifest == original_snapshot
+    assert set(campaign.project.trainingprogram_set.values_list("pk", flat=True)) == before
+    assert not episode.job.executions.exists()
+    launched.assert_not_called()
+
+
+def queued_standalone_authoring(settings, tmp_path):
+    seed, values = campaign_setup(settings, tmp_path)
+    train = Cell.objects.select_related("dataset").get(pk=values["train_cell"])
+    development = Cell.objects.select_related("dataset").get(pk=values["development_cell"])
+    serializer = FinetuningJobSerializer(
+        data={
+            "project": str(seed.project_id),
+            "dataset": str(train.dataset_id),
+            "cell": str(train.pk),
+            "validation_dataset": str(development.dataset_id),
+            "validation_cell": str(development.pk),
+            "validation_enabled": True,
+            "base_model": values["allowed_models"][0],
+            "hyperparameters": {"execution_limits": default_limits(), "max_steps": 20},
+            "eval_model_before": False,
+            "eval_model_after": False,
+            "request_key": "standalone-authority",
+        },
+        context={
+            "request": SimpleNamespace(user=seed.created_by),
+            "training_runtime": seed.runtime,
+        },
+    )
+    serializer.is_valid(raise_exception=True)
+    job = serializer.save(triggered_by=seed.created_by)
+    assert getattr(job, "trial", None) is None
+    with patch("overbae.tasks.training_agent.run_episode.delay") as dispatched:
+        assert native_training.author(job) is None
+    episode = job.agent_runs.get(reason="setup")
+    dispatched.assert_called_once_with(str(episode.pk))
+    return seed, episode
+
+
+@pytest.mark.covers("authentication")
+@pytest.mark.parametrize("revoked", [False, True])
+def test_queued_standalone_authoring_rechecks_its_retained_owner(
+    settings, tmp_path, fake_llm, revoked
+):
+    seed, episode = queued_standalone_authoring(settings, tmp_path)
+    fake_llm.on(
+        lambda request: request.schema_name == "ProgramProposal", authoring_response(episode)
+    )
+    if revoked:
+        revoke_creator(seed)
+    with patch("overbae.tasks.finetuning.run_finetuning.delay") as launched:
+        run_episode(str(episode.pk))
+    episode.refresh_from_db()
+    if revoked:
+        assert episode.state == "cancelled"
+        assert episode.result["reason"] == "execution_authority_unavailable"
+        assert not fake_llm.requests
+        assert not seed.project.trainingprogram_set.exists()
+        assert not BillingTelemetry.objects.filter(
+            idempotency_key=f"training-agent:{episode.pk}"
+        ).exists()
+        launched.assert_not_called()
+    else:
+        assert episode.state == "completed" and len(fake_llm.requests) == 1
+        assert seed.project.trainingprogram_set.filter(pk=episode.result["program"]).exists()
+        launched.assert_called_once_with(job_id=str(episode.job_id))
+    assert not episode.job.executions.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("authentication")
+@pytest.mark.parametrize("revoked", [False, True])
+def test_late_standalone_authoring_rechecks_its_owner_and_settles_usage_once(
+    settings, tmp_path, fake_llm, revoked
+):
+    seed, episode = queued_standalone_authoring(settings, tmp_path)
+    entered, release = Event(), Event()
+
+    def answer(request):
+        entered.set()
+        assert release.wait(20), "Standalone authoring response was not released"
+        return authoring_response(episode)
+
+    fake_llm.on(lambda request: request.schema_name == "ProgramProposal", answer)
+    with patch("overbae.tasks.finetuning.run_finetuning.delay") as launched:
+        worker, outcome = worker_result(lambda: run_episode(str(episode.pk)))
+        try:
+            assert entered.wait(15), "Standalone authoring did not reach its provider"
+            if revoked:
+                revoke_creator(seed)
+        finally:
+            release.set()
+            succeeded, result = join_result(worker, outcome)
+        if not succeeded:
+            raise result
+    episode.refresh_from_db()
+    if revoked:
+        assert episode.state == "cancelled"
+        assert episode.result["accepted"] is False
+        assert episode.result["reason"] == "execution_authority_unavailable"
+        assert not seed.project.trainingprogram_set.exists()
+        launched.assert_not_called()
+    else:
+        assert episode.state == "completed"
+        assert seed.project.trainingprogram_set.filter(pk=episode.result["program"]).exists()
+        launched.assert_called_once_with(job_id=str(episode.job_id))
+    assert episode.usage["response_cost"] == pytest.approx(0.02)
+    assert (
+        BillingTelemetry.objects.filter(idempotency_key=f"training-agent:{episode.pk}").count() == 1
+    )
+    retained = deepcopy(episode.result)
+    assert training_agent.run(episode) is None
+    episode.refresh_from_db()
+    assert episode.result == retained and len(fake_llm.requests) == 1
+    assert (
+        BillingTelemetry.objects.filter(idempotency_key=f"training-agent:{episode.pk}").count() == 1
+    )
+    assert not episode.job.executions.exists()
+
+
+def serialize_authoring_with(episode, *, first_lock, concurrent):
+    held, release, other_started = Event(), Event(), Event()
+    backends = {}
+
+    def worker(name, work):
+        with connection.cursor() as cursor:
+            cursor.execute("SET statement_timeout = '10s'")
+            cursor.execute("SELECT pg_backend_pid()")
+            backends[name] = cursor.fetchone()[0]
+        if name == "other":
+            other_started.set()
+        return work()
+
+    def claim():
+        def hold(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if (
+                not held.is_set()
+                and sql.startswith("SELECT")
+                and f'FROM "{first_lock._meta.db_table}"' in sql
+                and "FOR UPDATE" in sql
+            ):
+                held.set()
+                assert release.wait(20), "Authoring row lock was not released"
+            return result
+
+        with connection.execute_wrapper(hold):
+            return training_agent.claim(episode)
+
+    native, native_result = worker_result(lambda: worker("native", claim))
+    other = None
+    try:
+        assert held.wait(10), "Authoring did not acquire its first owner lock"
+        other, other_result = worker_result(lambda: worker("other", concurrent))
+        assert other_started.wait(5)
+        deadline = time.monotonic() + 5
+        while True:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT %s = ANY(pg_blocking_pids(%s))",
+                    [backends["native"], backends["other"]],
+                )
+                if cursor.fetchone()[0]:
+                    break
+            assert time.monotonic() < deadline, "Concurrent owner did not wait on authoring"
+            time.sleep(0.01)
+    finally:
+        release.set()
+        native_succeeded, claimed = join_result(native, native_result)
+        if other is not None:
+            other_succeeded, concurrent_result = join_result(other, other_result)
+    if not native_succeeded:
+        raise claimed
+    if not other_succeeded:
+        raise concurrent_result
+    assert claimed.state == "running"
+    return concurrent_result
+
+
+@pytest.mark.django_db(transaction=True)
+def test_training_authority_and_qualification_take_the_parent_before_campaign(settings, tmp_path):
+    parent, campaign, episode = queued_research_authoring(settings, tmp_path)
+    assert parent.experiment_revision_id is None
+    assert not parent.execution_mandate.get("experiment")
+
+    def qualify():
+        with pytest.raises(InputValidationError, match="Settle all adaptive work"):
+            training_campaigns.qualify(campaign)
+
+    serialize_authoring_with(episode, first_lock=ResearchAssignment, concurrent=qualify)
+    campaign.refresh_from_db()
+    parent.refresh_from_db()
+    assert campaign.state == "running" and campaign.evaluation_id is None
+    assert not parent.result.get("selection_locked")
+    assert not episode.job.executions.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_training_authority_and_supervision_take_the_job_before_execution(
+    settings, tmp_path, fake_llm
+):
+    _, setup = queued_standalone_authoring(settings, tmp_path)
+    fake_llm.on(lambda request: request.schema_name == "ProgramProposal", authoring_response(setup))
+    result = training_agent.run(setup)
+    program = setup.job.project.trainingprogram_set.get(pk=result.result["program"])
+    execution = training_execution.begin(
+        setup.job,
+        program=program,
+        context=program.context,
+        request_key="standalone-supervision",
+        configuration=setup.job.hyperparameters,
+        limits=setup.job.hyperparameters["execution_limits"],
+    )
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(
+                1,
+                "qualification",
+                {
+                    "identity": execution.qualification["identity"],
+                    "state": "passed",
+                    "evidence": {"optimizer": {"finite": True}},
+                },
+            ),
+            event(2, "state", {"state": "running"}),
+        ],
+    )
+    episode = training_agent.enqueue(
+        setup.job,
+        execution=execution,
+        reason="review",
+        request_key="standalone-review",
+        evidence={"event:2": {"state": "running"}},
+    )
+    assert (
+        serialize_authoring_with(
+            episode,
+            first_lock=FinetuningJob,
+            concurrent=lambda: training_supervisor.inspect(execution),
+        )
+        is None
+    )
+    assert not execution.controls.exists()
+    assert setup.job.executions.count() == 1
+    assert len(fake_llm.requests) == 1

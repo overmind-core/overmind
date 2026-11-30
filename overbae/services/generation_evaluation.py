@@ -1,6 +1,26 @@
+from modal_shared.stacks import TRAIN_U2026_10_7
 from overbae.core.errors import InputValidationError
+from overbae.modal.model_registry import get_unsloth_image
 from overbae.services.datasets import rows
 from overbae.services.datasets.examples import missing
+
+# The chat evaluation functions run in this training image: a checkpoint trained on another
+# stack does not load in it.
+QUALIFICATION_STACK = TRAIN_U2026_10_7
+
+
+def qualifiable(model):
+    return get_unsloth_image(model) == QUALIFICATION_STACK
+
+
+def check_models(models):
+    held = [model for model in models if not qualifiable(model)]
+    if held:
+        raise InputValidationError(
+            f"{', '.join(held)} cannot be qualified on final chat data: generation qualification "
+            "runs only models whose benchmark catalog entry lists rouge and tool_calls. Select "
+            "one of those, or train without final data."
+        )
 
 
 def check_cell(cell, *, purpose="final"):

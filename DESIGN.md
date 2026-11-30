@@ -94,10 +94,10 @@ typography:
     lineHeight: "1.5rem"
     letterSpacing: "normal"
 rounded:
-  DEFAULT: "2px"
-  xs: "1px"
-  sm: "2px"
-  md: "3px"
+  DEFAULT: "5px"
+  xs: "5px"
+  sm: "5px"
+  md: "5px"
 spacing:
   base: "0.25rem"
   card-padding: "28px"
@@ -194,7 +194,7 @@ cold, and pixel-sharp where SaaS consoles are usually soft.
 
 The constraints are the design. Standard shadow tokens resolve to `none`;
 depth comes from tonal layering and hairline borders. Confirmation dialogs
-alone use a subtle drop shadow. Corners top out at 3px. Colour is rationed: the copper
+alone use a subtle drop shadow. Rounded corners use 5px. Colour is rationed: the copper
 brand mark is the only saturated element in the product, and orange anywhere
 else means warning. `check:design`, `check:contrast` and `check:controls` fail
 the build on a violation.
@@ -204,7 +204,7 @@ In short:
 - Warm neutral throughout: near-black canvas, near-white ink, muted warm borders.
 - Flat surfaces, with a subtle drop shadow reserved for confirmation dialogs.
 - Workspace navigation: section pages and their detail views share a tab by default. Navigable table rows expose an explicit Open in new tab action; these independent tabs retain their own URL and filters. Home stays pinned.
-- Pixel geometry: a 1px / 2px / 3px radius ramp. Workspace tabs use 2px chip corners and active shoulders; Home chat composers match the 2px button corners. The Home heading uses Redaction 50 Regular (400) at twice the page-title size, typing and deleting test, train, build and experiment after Ready to with a CLI cursor; the current text stays centred as its width changes.
+- The Console shares the Home chat's 5px corner radius, including tab chips and active shoulders. The Home heading uses Redaction 50 Regular (400) at twice the page-title size, typing and deleting test, train, build and experiment after Ready to with a CLI cursor; the current text stays centred as its width changes.
 - Mondwest for main page titles, Geist Pixel for other content, NeueBit for navigation.
 - Sentence case everywhere; uppercase and wide tracking are banned.
 - The copper eye carries the brand, so nothing else has to.
@@ -535,25 +535,26 @@ a scale transform or hover lift.
 
 ## Shapes
 
-The app shell and controls use pixel corners. A corner exists to stop an edge
-reading as a hard cut. The default ramp has three steps:
+Rounded corners use the shared 4px `--radius` token. Existing `rounded-xs`,
+`rounded-sm` and `rounded-md` classes all resolve to it. Joined surfaces use
+square edges at the seam, and circular flow handles keep their shape.
 
-- **`rounded-xs` (1px)**: anything under ~8px: status dots, progress bars,
-  switch, slider.
-- **`rounded-sm` (2px)**: everything interactive: buttons, inputs, chips,
-  badges, tabs, menu rows.
-- **`rounded-md` (3px)**: containers only: cards, dialogs, popovers, sheets,
-  menus, and the app shell itself.
+Experiment canvas nodes and icon wells use the shared radius. Their titles are
+14px, detail is 12px, and inline controls are 24px. Inputs are labelled rows, not asset-chip collections.
+Training recipe overrides edit the draft in place; executed settings remain identified
+as executed. Data Workshop cells read their pinned version and owning dataset.
+Complex settings stay in canvas popups; result cards remain separate beneath
+their nodes. Experiment notebook source editing, file diffs and preview execution
+are not exposed in the Console. Retained Workshop scripts remain readable inline.
+Data Workshop transformation groups open with their connected cells visible. Their
+outer container is a border on the canvas, without a filled card surface. Cells keep
+their individual surfaces and lineage connections. The shared `NotebookCellContent`
+expands script, paged data and metrics directly on the canvas. Tables start collapsed;
+expanding or collapsing the group preserves each cell's open sections. Existing
+cell widths and type sizes match the dataset Workshop. Cell export keeps its dialog.
 
-The ramp is by size, not importance. An 8px dot at 2px radius is a third
-round; a card at 2px is barely nicked. Small things take a smaller corner to look
-equally sharp. A status dot is a rounded square, a progress bar has squared ends,
-and the switch is a rectangle.
-
-Chat content is the exception: user bubbles use the scoped 16px
-`--chat-thread-bubble-radius`, and reply tables and code blocks use the 8px
-`--chat-thread-result-radius`. Assistant prose stays unboxed. Composers and chat
-controls retain the default ramp.
+Chat bubbles, composers, reply tables and code blocks use the shared radius.
+Assistant prose stays unboxed.
 
 The pixel logic extends past radius. The sidebar's sub-item connector is drawn as
 a stepped staircase in SVG mask data rather than a smooth elbow. Icons are
@@ -563,19 +564,14 @@ diagonal pinstripe hatch for stale blocks and a low-alpha grain overlay.
 
 ### Named rules
 
-**The No Uncapped Alias rule.** `rounded-lg`, `rounded-xl` and `rounded-full` do
-not exist and are not aliased to something smaller on purpose. An alias lets an
-uncapped name keep appearing in code while quietly meaning 3px, and the next
-person to read it believes the name. Bare `rounded` is banned for the same
-reason: it falls through to Tailwind's own `0.25rem`, a radius no token
-controls. Arbitrary radii (`rounded-[2px]`) are the token's value written where
-the token can't reach it.
+Use the shared radius classes or the `--radius` token. The design check flags
+bare `rounded`, larger utility names and arbitrary radius classes.
 
 ## Components
 
 ### Buttons
 
-- **Shape:** Barely nicked corners (2px), 150ms colour-only transition.
+- **Shape:** 5px corners, 150ms colour-only transition.
 - **Height ramp:** One shared control ramp: `xs` 24px, `sm` 28px, default 32px,
   `lg` 36px. `xs` is the notebook cell's scale: every bar in a cell is 32px.
   A row of controls stays aligned by giving them all the same `size`, never by
@@ -597,7 +593,7 @@ the token can't reach it.
 
 ### Inputs / fields
 
-- **Style:** Transparent fill with a 1px `--input` border, 2px radius, matching
+- **Style:** Transparent fill with a 1px `--input` border, 5px radius, matching
   the 28/32/36px control ramp.
 - **Focus:** Border shifts to `--ring` plus a 2px ring at 40%.
 - **Error:** `aria-invalid:border-destructive` only. No glow, no error pill by
@@ -605,11 +601,16 @@ the token can't reach it.
 
 ### Cards / containers
 
-- **Corner:** 3px. **Background:** `--card`. **Border:** `border-border/80`.
+- **Corner:** 5px. **Background:** `--card`. **Border:** `border-border/80`.
 - **Shadow:** None. See Elevation and depth.
 - **Padding:** `p-7` header, `px-7 pb-7 pt-0` content. Internal separation uses
   `divide-y divide-border/40` rather than padded blocks.
 - **Title:** Always `TITLE.card` (18px Geist Pixel).
+
+Trajectory nodes use a Workshop-style type tag across the top border: a small
+categorical icon and neutral label, with branch controls in a divided segment.
+Model identities use the shared compact provider chip. Node bodies use plain
+text and thin dividers rather than icon tiles or nested filled panels.
 
 ### Inspector sheets
 
@@ -621,9 +622,13 @@ The existing `sm`, `md`, `lg` and `full` sizes retain their dimensions and caps.
 
 ### Trace detail
 
-The trace summary keeps the root name, shortened ID, span count and recorded
-usage together, with close and full-screen controls. Tree and Timeline share
-the navigator. Tree branches cascade on 20px indents with the shared sidebar
+The trace header keeps the root name and shortened ID beside compact chips for
+duration, recorded tokens, call counts and cost. The waterfall's shared axis
+highlights the selected interval.
+The separator below the plot supports dragging and keyboard resizing. The waterfall opens above
+the selected span's payloads and selects a failed call or the slowest call on
+entry. The tree remains available for hierarchy and search. Tree branches cascade
+on 20px indents with the shared sidebar
 pixel-elbow mask and continuous ancestor rails. Rails stop at the last visible
 sibling, including during search. Tree rows use two lines: a categorical span glyph and name first,
 then quiet duration, recorded token/cost totals and any span score. Selection
@@ -641,8 +646,11 @@ The inference list has a transparent 16px scroll-edge blur below its toolbar,
 fading sharply to clear. It adds no background fill and does not intercept input.
 
 The inspector is a flat continuation of the panel, separated by thin rules.
-Its compact span heading precedes Preview, Attributes, Scores and Events tabs.
-Preview leads with input and output; evaluation results stay in Scores.
+Its compact span heading precedes Input, Output, Attributes, Scores and Events tabs. Payloads retain their copy control and expandable JSON. The run receipt shows
+trace totals and per-span token and cost details. The breakdown distinguishes
+input and output from reported cache and reasoning fields. Runs use the existing
+conversation grouping and open a summary drawer. Trace rows open the waterfall,
+and Back to run restores the summary. Evaluation results stay in Scores.
 Scores use the shared Table primitives and evaluation method badges, with Eval
 name, Type and Score columns. Use the standard header, cell spacing and full-width
 row rules, never inset floating dividers. Types reflect the recorded method
@@ -668,7 +676,7 @@ tones get away with a 1.65:1 border because their hue does the work.
   NeueBit at 1.46em with +0.05em tracking. Transparent border and accent; the
   separation comes from background tone alone.
 - **Active row:** 8% foreground tint, a genuine 700 bitmap cut, foreground-tinted
-  icon, 2px radius.
+  icon, 5px radius.
 - **Sub-items:** Connected by the stepped pixel elbow described in Shapes.
 - **Breadcrumbs:** Chevron-separated, NeueBit, active crumb bold, inactive
   `text-muted-foreground hover:text-foreground`.
@@ -741,7 +749,7 @@ lineage without fixed end stubs that can double back in narrow layer gaps.
 Connector ports are centered on visible cell-frame border strokes, not the outer
 padded box. That outer spacing stays transparent so it cannot cover edge paths.
 Only connected inputs and outputs show a port.
-Condition labels use card fill, a 1px neutral outline and 2px corners.
+Condition labels use card fill, a 1px neutral outline and 5px corners.
 Cells open at full scale; zoom and Fit view are explicit camera controls, not
 changes to cell dimensions. Reset and linked-cell focus return to scale 1, while resize
 preserves the chosen zoom. The Agent trajectory's minimap treatment is available
@@ -1103,8 +1111,7 @@ they name a symbol or quote a wire value.
   supply their semantic colours.
 - Pick one of the four title steps (`TITLE.hero` / `.page` / `.section` /
   `.card`) and let size carry the hierarchy.
-- Keep the radius ramp at `rounded-xs` (1px) for sub-8px elements,
-  `rounded-sm` (2px) for interactive, `rounded-md` (3px) for containers.
+- Use the shared 4px corner radius through the named utilities or `--radius`.
 - Give every control in a row the same `size` prop so the 28/32/36px ramp
   keeps them aligned.
 - Align mixed icon/text rows with matched line boxes and `items-start`.
@@ -1155,11 +1162,14 @@ There is no global header. Home is
 pinned first and cannot close, rename or move. Other tabs follow routes, retain
 their search URLs, and support close and drag or keyboard reordering. Tab titles follow their page or request and cannot be renamed.
 The eye in the sidebar swaps to the sidebar toggle on hover or keyboard focus.
-The sidebar keeps search and workflow navigation at the top, with Notifications
-and Settings grouped below. Docs, Discord and Feedback share a compact support row.
-Usage, project selection and profile form the footer, with the project directly
-above the profile. In the collapsed rail, these controls retain their order and
-use icons with tooltips; usage remains available in Settings.
+The sidebar aligns its eye and search with the workspace tabs. Experiments leads
+the navigation, with a plus action for a fresh request. Selecting it replaces the
+navigation with a searchable, date-grouped session list and morphs the control
+into Back using a short blur transition. Session rows and search share the Console
+radius. Reduced motion removes the transition. Notifications, project selection
+and profile form the footer, with the project directly above the profile.
+Account settings, usage, Docs, Discord and Feedback live in the profile menu.
+In the collapsed rail, these controls retain their order and use icons with tooltips.
 Home hosts the native research experiment agent and the same full-opacity comet background as Datasets. The compact composer pins attached dataset versions, waits for uploaded sources to land, and creates one request-keyed experiment. Each submitted request opens its experiment canvas and conversation in a separate workspace tab; Home remains the starting page.
 A shallow fade is confined to the selected tab's footprint;
 Agent lives at `/agent`. Closing tabs shrink and fade while neighbours slide into place.
@@ -1184,9 +1194,10 @@ is keyboard accessible, with atomic Backspace/Delete and explicit loading/error
 states. The assistant remains the Data Workshop assistant; a mention does not
 add permissions or platform operations to it.
 
-The notification tray is a compact chronological list grouped by date, without
-filter tabs or settings. It retains read markers, explicit mark-all-read, running
-jobs and paging. Completion toasts group runs from the same update, distinguish
+The notification tray groups compact one-line activity rows by date. Each row has
+an actor mark, status, title, detail, time and an unread dot. The white bell badge
+counts unread feed items. Mark all read acknowledges all visible activity through
+the loaded snapshot, including earlier pages. Running jobs retain their own section. Completion toasts group runs from the same update, distinguish
 failed/cancelled/completed outcomes and retain each run's destination. No duration
 or result metric is inferred.
 
@@ -1198,3 +1209,5 @@ with 24px file marks, retaining the 12px text floor. Completion toast marks use
 12px text and 16px line height.
 
 Canvas chat opens from a single-line prompt bar at the bottom of the canvas. The bar shows the current activity as its placeholder, with a spinner while running or a tick when idle, and an open-chat button on the right. Hovering does not expand the bar; typing replaces the activity line with an editable draft. Thinking and tool activity sit directly in the expanded thread as unboxed icon-and-text rows, with no filled status tiles. Tool details, Python source, and interrupted or cancelled replies remain available. Questions persist until answered or cancelled; answers wake the waiting lead. Inline ghost suggestions use recent user prompts and local action phrases, with Tab to accept, Alt/Control Right for one word and Escape to dismiss. All chat controls retain the shared compact type and button scale.
+
+Explicit execution mandates bound proactive Research work. Durable trigger firings retain immutable source evidence and versioned admission receipts. Each campaign has one scientific decision owner; final qualification freezes adaptive selection across an experiment.

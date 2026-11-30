@@ -73,6 +73,12 @@ export interface ExperimentList {
      * @memberof ExperimentList
      */
     readonly updatedAt: Date;
+    /**
+     *
+     * @type {Date}
+     * @memberof ExperimentList
+     */
+    readonly lastRunAt: Date | null;
 }
 
 /**
@@ -88,6 +94,7 @@ export function instanceOfExperimentList(value: object): value is ExperimentList
     if (!('runs' in value) || value['runs'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     if (!('updatedAt' in value) || value['updatedAt'] === undefined) return false;
+    if (!('lastRunAt' in value) || value['lastRunAt'] === undefined) return false;
     return true;
 }
 
@@ -110,6 +117,7 @@ export function ExperimentListFromJSONTyped(json: any, ignoreDiscriminator: bool
         'runs': json['runs'],
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
+        'lastRunAt': (json['last_run_at'] == null ? null : new Date(json['last_run_at'])),
     };
 }
 
@@ -117,7 +125,7 @@ export function ExperimentListToJSON(json: any): ExperimentList {
     return ExperimentListToJSONTyped(json, false);
 }
 
-export function ExperimentListToJSONTyped(value?: Omit<ExperimentList, 'id'|'project'|'name'|'objective'|'version'|'state'|'runs'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function ExperimentListToJSONTyped(value?: Omit<ExperimentList, 'id'|'project'|'name'|'objective'|'version'|'state'|'runs'|'created_at'|'updated_at'|'last_run_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

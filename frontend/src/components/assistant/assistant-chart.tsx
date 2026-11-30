@@ -163,7 +163,7 @@ export default function AssistantChart({ node, rows }: { node: ChartNode; rows: 
                   isAnimationActive={false}
                   key={series}
                   maxBarSize={32}
-                  radius={2}
+                  radius={6}
                   stackId={node.stacked ? "stack" : undefined}
                 />
               )

@@ -219,17 +219,24 @@ def visible(user, project_ids, project_id=None, *, include_account=True):
     )
 
 
-def mark_seen(query, user, ids, through):
+@transaction.atomic
+def mark_seen(query, user, through, *, ids):
     through = min(through, timezone.now())
-    updated = 0
-    for event in query.filter(pk__in=ids, updated_at__lte=through):
-        ActivityRead.objects.update_or_create(
-            activity=event, user=user, defaults={"seen_at": through}
-        )
-        updated += 1
-    if updated:
-        changed(user_id=user.pk)
-    return updated
+    unread = feed_events(query, through).filter(seen=False)
+    if ids is not None:
+        unread = unread.filter(pk__in=ids)
+    event_ids = list(unread.order_by("pk").values_list("pk", flat=True))
+    if not event_ids:
+        return 0
+    ActivityRead.objects.bulk_create(
+        [ActivityRead(activity_id=pk, user=user, seen_at=through) for pk in event_ids],
+        ignore_conflicts=True,
+    )
+    ActivityRead.objects.filter(user=user, activity_id__in=event_ids, seen_at__lt=through).update(
+        seen_at=through
+    )
+    changed(user_id=user.pk)
+    return len(event_ids)
 
 
 def update_task(project_id, kind, identity, status):
@@ -337,7 +344,7 @@ def mcp_succeeded(name, definition, output, context):
             action = "Started training run"
         elif name == "prepare_training_data":
             action = "Requested training data preparation for"
-        if name == "run_dataset_pipeline":
+        if name in {"run_dataset_pipeline", "prepare_dataset"}:
             action = (
                 "Requested a transformation preview for"
                 if (output.get("run") or {}).get("mode") == "preview"
@@ -509,11 +516,13 @@ def source_ready(dataset, cell_id, user=None):
     )
 
 
+def feed_events(query, through):
+    return query.filter(updated_at__lte=through).exclude(kind__startswith="onboarding_progress_")
+
+
 def feed(query, *, offset=0, limit=25):
     observed_at = timezone.now()
-    query = query.filter(updated_at__lte=observed_at).exclude(
-        kind__startswith="onboarding_progress_"
-    )
+    query = feed_events(query, observed_at)
     count = query.count()
     events = list(query[offset : offset + limit])
     runs = dict(

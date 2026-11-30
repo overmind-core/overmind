@@ -150,6 +150,7 @@ def resume_comparison(payload, context):
         workflow(context, "native_evaluation", payload.evaluation),
         stage=payload.stage,
         call_id=payload.call_id,
+        user=context.user,
     )
     advance_plan.delay(str(plan.pk))
     return output("native_evaluation", plan)
@@ -504,7 +505,7 @@ def register_model_workflow_tools(catalog):
         (
             "resume_native_evaluation",
             "Resume decision comparison",
-            "Resume stopped collection or saved-response analysis. Poll get_job while running. Missing outputs are not zero scores. Saved calls are reused and unknown requests are not replayed. A paused native stage needs its recorded call_id.",
+            "Resume stopped collection or saved-response analysis. Poll get_job while running. Missing outputs are not zero scores. Saved calls are reused and unknown requests are not replayed. A native stage needs its recorded call_id; missing identities require operator reconciliation.",
             ResumeComparisonInput,
             WorkflowOutput,
             resume_comparison,

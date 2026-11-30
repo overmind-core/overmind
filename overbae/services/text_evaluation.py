@@ -156,7 +156,13 @@ def compare(source, *, baseline, candidate, seed, samples):
     }
     return {
         **cards,
-        "benchmarks": {references[0]["benchmark"]: {"metrics": paired}},
+        "benchmarks": {
+            references[0]["benchmark"]: {
+                "metrics": paired,
+                "paired_decisions": len(delta),
+                "expected": len(references),
+            }
+        },
         "paired": {"metrics": paired, "groups": len(groups), "samples": samples, "seed": seed},
         "scorer": SCORER,
         "interpretation": "Paired lexical overlap with retained human references. ROUGE does not establish factual correctness or operational safety. Truncated outputs are scored as emitted and counted separately.",

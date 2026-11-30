@@ -22,7 +22,7 @@ Single Django app `overbae`, project-scoped tenancy.
 - **One domain service, three surfaces.** REST, MCP and the Console call the same service. Never copy business logic into a view or an MCP adapter.
 - **Request keys.** An operation that starts work takes a project-scoped `request_key`. An identical retry returns the original record; a changed payload under the same key conflicts.
 - **Durable admission.** Waiting work lives in PostgreSQL rows, and a locked dispatcher admits it with per-project fairness. Do not park waiting work in the broker.
-- **Unknown provider outcomes are reconciled, never resubmitted.** Intent is journaled before a provider call; a lost acknowledgement becomes `submission_unknown` and is resolved from the saved call ID.
+- **Unknown provider outcomes are reconciled, never resubmitted.** Intent is journaled before a provider call; a lost acknowledgement becomes `submission_unknown` and is resolved from the saved call ID. A model completion starts no work, so it is the exception: the Workshop relay sends a request the provider failed for now again, a bounded number of times, and reports the task's token usage as unknown when an attempt may have been billed unseen.
 - **Measured, not invented.** Missing usage, progress, scores or telemetry stay unknown or null. Never fill a percentage, a zero score, an ETA or a cost from elapsed time or a guess.
 - **Status writes use `.filter().update()`.** No Django signals fire; reload the row and wire side effects at the call site.
 - **Model IDs**: platform models (judges, generation, Jev) live in `core/model_registry.py`; the training and serving catalog lives in `modal/models.json`, read through `modal/model_registry.py`. Jev decisions go through `core/decisions.py`.

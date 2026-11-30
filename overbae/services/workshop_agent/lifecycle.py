@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
     DataPartitionMember,
@@ -13,11 +14,10 @@ from overbae.models import (
     Project,
     WorkshopAction,
     WorkshopTask,
-    WorkshopWorkspace,
 )
+from overbae.services import execution_mandates
 from overbae.services.datasets import preparation_workflow, use
 from overbae.services.datasets.lifecycle import DatasetError
-from overbae.services.workshop_agent import provisioning
 
 TERMINAL = frozenset({"completed", "cancelled", "failed"})
 
@@ -55,21 +55,17 @@ def digest(value):
     ).hexdigest()
 
 
-def authorise(task, *, require_workspace=True):
-    if (
-        not task.created_by.is_active
-        or not Project.objects.filter(
-            pk=task.project_id, is_active=True, memberships__user_id=task.created_by_id
-        ).exists()
-    ):
+def authorise(task, *, continuation=False):
+    task.refresh_from_db(
+        fields=["state", "desired_state", "parent_assignment", "execution_mandate", "result"]
+    )
+    if not Project.objects.filter(
+        pk=task.project_id,
+        is_active=True,
+        memberships__user_id=task.created_by_id,
+        memberships__user__is_active=True,
+    ).exists():
         raise DatasetError("Task authority has been revoked.", code="permission_denied")
-    if (
-        require_workspace
-        and not WorkshopWorkspace.objects.filter(
-            project_id=task.project_id, enabled=True, sandbox_id__isnull=False
-        ).exists()
-    ):
-        raise DatasetError("The Workshop workspace is not enabled.", code="dataset_invalid")
     if (
         task.preparation_id
         and DatasetPreparation.objects.filter(pk=task.preparation_id, state="cancelled").exists()
@@ -77,6 +73,46 @@ def authorise(task, *, require_workspace=True):
         raise DatasetError("The dataset preparation has ended.", code="dataset_busy")
     if task.desired_state != "running" or task.state in TERMINAL:
         raise DatasetError("The Workshop task is not running.", code="dataset_busy")
+    if task.result.get("settlement"):
+        raise DatasetError("The Workshop is settling its provider work.", code="dataset_busy")
+    if task.parent_assignment_id:
+        try:
+            authorize = (
+                execution_mandates.require_continuation
+                if continuation
+                else execution_mandates.require
+            )
+            authorize(task.parent_assignment, "read")
+        except InputValidationError as exc:
+            raise DatasetError(
+                "Parent execution authority has ended.", code="permission_denied"
+            ) from exc
+
+
+def mutation(task, *, continuation=False):
+    authorise(task, continuation=continuation)
+    mandate = execution_mandates.normalize(task.execution_mandate)
+    if mandate["authority"] != "act" or "prepare" not in mandate["families"]:
+        raise DatasetError("Preparation is outside the task mandate.", code="permission_denied")
+    if task.parent_assignment_id:
+        authorize = (
+            execution_mandates.require_continuation if continuation else execution_mandates.require
+        )
+        authorize(task.parent_assignment, "prepare")
+
+
+def source(task, cell, *, platform_reads=False, continuation=False):
+    authorise(task, continuation=continuation)
+    if cell.dataset.project_id != task.project_id:
+        raise DatasetError("Source not found in this project.", code="permission_denied")
+    execution_mandates.require_cell(
+        task.execution_mandate, cell, project=task.project, assignment=task.parent_assignment
+    )
+    if task.parent_assignment_id:
+        from overbae.services import research_tools  # Research delegates through this lifecycle.
+
+        research_tools.source_cell(task.parent_assignment, cell.pk, platform_reads=platform_reads)
+    return cell
 
 
 @dataclass(frozen=True)
@@ -85,14 +121,33 @@ class NativeGrant:
     user: object
     write: bool = True
     client_name: str = "Overmind Workshop"
+    execution_mandate: dict | None = None
+    parent_assignment: object | None = None
 
     def has_permission(self, permission):
+        if self.execution_mandate is not None:
+            mandate = execution_mandates.normalize(self.execution_mandate)
+            return (
+                permission == "read"
+                and "read" in mandate["families"]
+                or (
+                    permission == "write"
+                    and self.write
+                    and mandate["authority"] == "act"
+                    and "prepare" in mandate["families"]
+                )
+            )
         return permission == "read" or (permission == "write" and self.write)
 
 
 def context(task):
     authorise(task)
-    return NativeGrant(task.project, task.created_by)
+    return NativeGrant(
+        task.project,
+        task.created_by,
+        execution_mandate=task.execution_mandate,
+        parent_assignment=task.parent_assignment,
+    )
 
 
 @transaction.atomic
@@ -113,10 +168,31 @@ def start(grant, payload, *, record_objective=True):
             raise DatasetError(
                 "Request key conflicts with an existing task.", code="request_key_conflict"
             )
+        if getattr(grant, "parent_assignment", None) != existing.parent_assignment:
+            raise DatasetError("The task belongs to another parent.", code="request_key_conflict")
+        supplied = getattr(grant, "execution_mandate", None)
+        if (
+            supplied is not None
+            and execution_mandates.identity(supplied) != existing.mandate_fingerprint
+        ):
+            raise DatasetError("The task mandate differs.", code="request_key_conflict")
         return existing
     if not grant.has_permission("write"):
         raise DatasetError("Write permission is required.", code="permission_denied")
-    provisioning.reserve(grant.project)
+    parent = getattr(grant, "parent_assignment", None)
+    mandate = getattr(grant, "execution_mandate", None) or execution_mandates.admission(
+        roots=[f"dataset:{value}" for value in [payload.dataset, *payload.context_datasets]],
+        families=["read", "author", "prepare"],
+    )
+    if parent:
+        if parent.project_id != grant.project.pk or parent.created_by_id != grant.user.pk:
+            raise DatasetError(
+                "Parent authority does not match the task.", code="permission_denied"
+            )
+        execution_mandates.require(parent, "prepare")
+        mandate = execution_mandates.intersect(
+            parent.execution_mandate, mandate, parent_assignment=parent
+        )
     if (
         len(set(payload.context_datasets)) != len(payload.context_datasets)
         or payload.dataset in payload.context_datasets
@@ -137,6 +213,7 @@ def start(grant, payload, *, record_objective=True):
         if cell is None or cell.state != "ok" or not cell.fingerprint:
             raise DatasetError("Context datasets must have a readable published version.")
         use.freeze(cell)
+        execution_mandates.require_cell(mandate, cell, project=grant.project, assignment=parent)
         context_sources.append(
             {
                 "dataset": str(reference.pk),
@@ -157,10 +234,11 @@ def start(grant, payload, *, record_objective=True):
         request_key=payload.request_key,
         fingerprint=fingerprint,
         max_steps=payload.max_steps,
+        parent_assignment=parent,
+        execution_mandate=mandate,
+        mandate_fingerprint=execution_mandates.identity(mandate),
     )
-    task.preparation = preparation_workflow.start(
-        dataset, NativeGrant(grant.project, grant.user), f"native:{task.pk}"
-    )
+    task.preparation = preparation_workflow.start(dataset, context(task), f"native:{task.pk}")
     task.save(update_fields=["preparation"])
     if record_objective:
         # Imported here because conversation.send starts a task through this service.
@@ -190,18 +268,24 @@ def control(project, task_id, command):
         return task
     if task.desired_state == "cancelled" and command != "cancel":
         raise DatasetError("Wait for cancellation to finish.", code="dataset_busy")
-    # Publication reconciles its retained replay through transactional request keys.
-    if (
-        command == "resume"
-        and task.actions.filter(state__in=["unknown", "intent"])
-        .exclude(name="publish_workshop")
-        .exists()
-    ):
-        raise DatasetError("Resolve uncertain actions before resuming.", code="dataset_busy")
     task.desired_state = {"pause": "paused", "resume": "running", "cancel": "cancelled"}[command]
     if command == "resume":
+        if task.result.get("settlement"):
+            raise DatasetError("Wait for provider settlement before resuming.", code="dataset_busy")
         task.result = {}
-    task.save(update_fields=["desired_state", "result", "updated_at"])
+    # The task's loop may have ended: the worker starts a run for a task not dispatched, and a
+    # loop still running reads the command itself.
+    task.dispatched_at = None
+    task.dispatch_generation += 1
+    task.save(
+        update_fields=[
+            "desired_state",
+            "result",
+            "dispatched_at",
+            "dispatch_generation",
+            "updated_at",
+        ]
+    )
     return task
 
 
@@ -233,6 +317,15 @@ def record_action(action_id, state, result):
     WorkshopAction.objects.filter(pk=action_id).update(
         state=state, result=result, updated_at=timezone.now()
     )
+
+
+@transaction.atomic
+def count(action_id, field):
+    """Add one to a counter an action keeps on its receipt while it is in flight."""
+    action = WorkshopAction.objects.select_for_update().get(pk=action_id)
+    action.receipt = {**action.receipt, field: action.receipt.get(field, 0) + 1}
+    action.save(update_fields=["receipt", "updated_at"])
+    return action.receipt[field]
 
 
 def describe(task):

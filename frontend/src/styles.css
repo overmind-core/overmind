@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./styles/feedback.css";
 @source "../node_modules/streamdown/dist";
 
 /* Geist Pixel — SIL OFL 1.1, vendored from the `geist` npm package. The metric
@@ -299,6 +300,10 @@ code {
   }
 }
 
+.thinking-eye {
+  image-rendering: pixelated;
+}
+
 .workshop-stage {
   --workshop-inset: 1rem;
   --workshop-panel-top: 350px;
@@ -328,6 +333,7 @@ code {
 
 .workshop-datasets[data-expanded="true"] {
   top: 0;
+  border-top-width: 0;
 }
 
 .workshop-dataset-handle {
@@ -349,14 +355,6 @@ code {
 
 .workshop-cursor {
   animation: blink 1.1s step-end infinite;
-}
-
-.workshop-composer {
-  transition: border-color 150ms;
-}
-
-.workshop-composer:focus-within {
-  border-color: var(--input);
 }
 
 .workshop-chat-surface {
@@ -413,47 +411,59 @@ code {
   transition: none;
 }
 
-.workshop-resize-handle {
+.resize-handle {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 0.625rem;
+  touch-action: none;
+  cursor: row-resize;
+  user-select: none;
+  outline: none;
+  background: linear-gradient(var(--border), var(--border)) center / 100% 1px no-repeat;
+}
+
+.resize-handle[aria-orientation="vertical"] {
+  width: 0.625rem;
+  height: auto;
+  cursor: col-resize;
+  background-size: 1px 100%;
+}
+
+.resize-handle.resize-handle-edge {
   position: absolute;
   inset: 0 0 0 auto;
   z-index: 1;
-  width: 0.5rem;
-  touch-action: none;
-  cursor: col-resize;
-  outline: none;
+  justify-items: end;
+  background: none;
 }
 
-.workshop-resize-handle::after {
-  position: absolute;
-  top: calc(50% - 1rem);
-  right: 0;
-  width: 2px;
-  height: 2rem;
-  content: "";
+.resize-handle-grip {
+  width: 1.5rem;
+  height: 0.25rem;
   background: var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: 9999px;
 }
 
-.workshop-resize-handle:is(:hover, :focus-visible)::after,
-.workshop-dock[data-resizing="true"] .workshop-resize-handle::after {
-  background: var(--primary);
+.resize-handle[aria-orientation="vertical"] .resize-handle-grip {
+  width: 0.25rem;
+  height: 1.5rem;
+}
+
+.resize-handle:is(:hover, :focus-visible, [data-dragging="true"]) .resize-handle-grip {
+  background: var(--muted-foreground);
+}
+
+.resize-handle:focus-visible .resize-handle-grip {
+  outline: 1px solid var(--ring);
+  outline-offset: 1px;
 }
 
 .workshop-conversation {
   padding: 0.75rem 1rem 3.5rem;
   scroll-padding-block: 1rem 3.5rem;
   scrollbar-width: thin;
-}
-
-.workshop-history::after {
-  position: absolute;
-  inset: auto 0 0;
-  height: 3.5rem;
-  pointer-events: none;
-  content: "";
-  background: linear-gradient(to bottom, transparent, var(--muted) 90%);
-  backdrop-filter: blur(3px);
-  mask-image: linear-gradient(to bottom, transparent, black 85%);
 }
 
 .workshop-message + .workshop-message {
@@ -478,45 +488,14 @@ code {
   transition: border-color 140ms ease;
 }
 
-.workshop-prompt-mark {
-  position: absolute;
-  top: 0.625rem;
-  left: 0.625rem;
-  font-size: 0.75rem;
-  line-height: 1rem;
-  color: var(--muted-foreground);
-  pointer-events: none;
-}
-
-.workshop-dock[data-expanded="false"] .workshop-prompt-mark {
-  display: none;
-}
-
 .workshop-chat-inner .workshop-chat-input {
-  padding-inline-start: 1.75rem;
   caret-color: var(--foreground);
-}
-
-.workshop-composer .workshop-prompt-mark {
-  top: 1rem;
-  left: 0.875rem;
-  line-height: 1.25rem;
-}
-
-.workshop-composer .workshop-chat-input {
-  padding-inline-start: 2rem;
-}
-
-.workshop-dock .workshop-chat-input {
-  padding: 0.625rem 0.75rem;
+  caret-shape: auto;
+  cursor: text !important;
 }
 
 .workshop-chat-inner:focus-within {
   border-color: var(--input);
-}
-
-.workshop-chat-inner:focus-within .workshop-prompt-mark {
-  color: var(--foreground);
 }
 
 .workshop-chat-surface .aui-tool-group-trigger-label-wrapper {
@@ -553,7 +532,7 @@ code {
   content: "";
   border-block-end: 1px solid var(--border);
   border-inline-start: 1px solid var(--border);
-  border-end-start-radius: 0.625rem;
+  border-end-start-radius: var(--radius);
 }
 
 .workshop-chat-surface .aui-tool-fallback-root:last-child::before {
@@ -639,7 +618,7 @@ code {
   margin-block: 0.75rem;
   background: var(--wash-raised);
   border: 0;
-  border-radius: var(--chat-thread-result-radius);
+  border-radius: var(--radius);
 }
 
 .workshop-message-text [data-streamdown="code-block-header"] {
@@ -668,7 +647,7 @@ code {
   margin-block: 0.75rem;
   background: transparent;
   border: 0;
-  border-radius: var(--chat-thread-result-radius);
+  border-radius: var(--radius);
 }
 
 .workshop-message-text [data-streamdown="table-wrapper"] > div {
@@ -1038,14 +1017,10 @@ code {
      `text-[Npx]` is banned by check:design. `text-2xs` is deliberately absent —
      it sat 0.006rem from `text-xs`, which is the floor. */
 
-  /* Three steps, and nothing above them. `lg`, `xl` and `full` are deliberately
-     absent rather than aliased to something smaller, which would let an uncapped
-     name keep appearing in code while quietly meaning 3px. Bare `rounded` is
-     defined here so Tailwind can't fall through to its own 0.25rem default. */
-  --radius: 2px;
-  --radius-xs: 1px;
-  --radius-sm: 2px;
-  --radius-md: 3px;
+  --radius: 4px;
+  --radius-xs: var(--radius);
+  --radius-sm: var(--radius);
+  --radius-md: var(--radius);
 
   --shadow-2xs: var(--shadow-2xs);
   --shadow-xs: var(--shadow-xs);
@@ -1282,7 +1257,7 @@ body:has(
   content: "";
   border-bottom: 1px solid var(--border);
   border-left: 1px solid var(--border);
-  border-bottom-left-radius: 0.5rem;
+  border-bottom-left-radius: var(--radius);
 }
 [data-slot="tool-call-group-list"] > li:not(:last-child)::after {
   position: absolute;
@@ -1295,12 +1270,8 @@ body:has(
 [data-slot="tool-call-detail"] {
   padding: 0.5rem 0 0.75rem 1.5rem;
 }
-[data-slot="chat-thread"] {
-  --chat-thread-bubble-radius: 1rem;
-  --chat-thread-result-radius: 0.5rem;
-}
 [data-slot="chat-thread-user"] {
-  border-radius: var(--chat-thread-bubble-radius);
+  border-radius: var(--radius);
 }
 [data-slot="chat-thread-scroller"] {
   scrollbar-width: thin;
@@ -1311,66 +1282,33 @@ body:has(
   border: 1px solid var(--border);
 }
 
-/* Shared folder silhouette for experiment stages. */
-.folder-outline {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  overflow: visible;
-  pointer-events: none;
-}
-.folder-outline path {
-  fill: var(--folder-surface, var(--accent));
-  stroke: var(--border);
-  stroke-width: 1;
-}
-[data-slot="workflow-step"][data-selected] > .folder-outline path {
-  stroke: var(--ring);
-}
-.folder-card,
-.folder-group {
-  isolation: isolate;
-}
-.folder-card {
-  --folder-surface: color-mix(in srgb, var(--workflow-step-tone) 7%, var(--card));
-  padding: 10px 8px 8px;
-}
-.folder-card-heading {
-  padding: 0 4px 8px;
-}
-.folder-card [data-slot="workflow-step-title"] {
-  max-width: 210px;
-}
-.folder-card [data-slot="workflow-step-status"] {
-  position: absolute;
-  top: 31px;
-  right: 14px;
-}
-.folder-card-heading {
-  min-height: 52px;
-}
-.folder-card [data-slot="workflow-step-body"] {
+/* Experiment nodes follow the SDK card geometry at Console type and control sizes. */
+.experiment-canvas [data-slot="workflow-step"],
+.experiment-canvas [data-slot="workflow-group"] {
   padding: 12px;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
-.folder-card [data-slot="workflow-step-header"] + div {
-  padding-top: 0;
-}
-.folder-group {
-  --folder-surface: color-mix(in srgb, var(--muted) 55%, transparent);
-  padding-top: 8px;
-}
-.folder-group [data-stage="data"] > div:first-child {
-  margin-bottom: 22px;
-}
-.folder-group [data-stage="data"] > div:first-child > button:last-child {
-  transform: translateY(24px);
-}
-.folder-group [data-stage="data"] > div:first-child > button:first-child {
+.experiment-canvas [data-slot="workflow-group"] {
   background: transparent;
-  border: 0;
+}
+.experiment-canvas [data-slot="workflow-step"][data-selected] {
+  outline-color: var(--ring);
+}
+.experiment-canvas [data-slot="workflow-step-title"] {
+  font-size: 14px;
+  line-height: 20px;
+}
+.experiment-canvas [data-slot="workflow-step-icon"] {
+  width: 28px;
+  height: 28px;
+  background: var(--accent);
+  border-radius: var(--radius);
+}
+.experiment-canvas [data-slot="workflow-step-body"] {
+  padding: 4px 0 0;
+  background: transparent;
 }
 /* Native cells retain their dimensions; only their placement changes in a deck. */
 .workshop-cell-stack {
@@ -1466,32 +1404,6 @@ body:has(
 
   .assistant-dock[data-panel="true"] .assistant-composer-stack {
     margin: 0 0.375rem 0.375rem;
-  }
-
-  .assistant-resize-handle {
-    position: absolute;
-    inset: 0 0 0 auto;
-    z-index: 1;
-    width: 0.5rem;
-    touch-action: none;
-    cursor: col-resize;
-    outline: none;
-  }
-
-  .assistant-resize-handle::after {
-    position: absolute;
-    top: calc(50% - 1rem);
-    right: 0;
-    width: 2px;
-    height: 2rem;
-    content: "";
-    background: var(--border);
-    border-radius: var(--radius-sm);
-  }
-
-  .assistant-resize-handle:is(:hover, :focus-visible)::after,
-  .assistant-dock[data-resizing="true"] .assistant-resize-handle::after {
-    background: var(--primary);
   }
 
   .assistant-conversation {
@@ -1606,7 +1518,7 @@ body:has(
     content: "";
     border-block-end: 1px solid var(--border);
     border-inline-start: 1px solid var(--border);
-    border-end-start-radius: 0.625rem;
+    border-end-start-radius: var(--radius);
   }
 
   .assistant-tool-row:last-child::before {
@@ -1695,17 +1607,8 @@ body:has(
     scrollbar-width: thin;
   }
 
-  @media (hover: hover) and (pointer: fine) {
-    .assistant-attachment-remove {
-      opacity: 0;
-    }
-    .assistant-attachment:hover .assistant-attachment-remove,
-    .assistant-attachment:focus-within .assistant-attachment-remove {
-      opacity: 1;
-    }
-  }
-
   .assistant-composer {
+    border-radius: var(--radius);
     transition: border-color 150ms;
   }
 
@@ -1749,10 +1652,6 @@ body:has(
   }
 }
 
-.workspace-home .assistant-composer,
-.workspace-home .assistant-chat-inner {
-  border-radius: var(--radius-sm);
-}
 .workspace-home .assistant-surface {
   view-transition-name: none;
 }
@@ -1834,34 +1733,20 @@ body:has(
   view-transition-name: none;
 }
 
-.workspace-ghost .ghost-completion-text {
-  padding: 0.625rem 0.75rem;
-}
-.home-ghost .ghost-completion-text {
-  padding: 0.375rem 0.25rem;
-}
-
+.workspace-ghost .ghost-completion-text,
+.home-ghost .ghost-completion-text,
 .workshop-compact-input .ghost-completion-text {
   padding: 0.375rem 0.25rem;
 }
 
-.workshop-dock[data-compact="true"] {
-  border-radius: var(--radius-sm);
-}
-
-/* Chat keeps the source components’ geometry within the Console palette. */
-.workshop-chat-surface {
-  --radius-sm: 6px;
-  --radius-md: 12px;
-}
 .workshop-chat-surface[data-panel="true"] {
-  border-radius: 16px;
+  border-radius: var(--radius);
 }
 .workshop-chat-surface[data-panel="true"] .workshop-chat-inner {
-  border-radius: 16px;
+  border-radius: var(--radius);
 }
 .questions-panel {
-  border-radius: 16px;
+  border-radius: var(--radius);
 }
 .questions-panel-question {
   font-size: 14px;
@@ -1875,29 +1760,18 @@ body:has(
   font-size: 13px;
   line-height: 1.35;
   background: transparent;
-  border-radius: 9px;
+  border-radius: var(--radius);
 }
 .questions-panel .questions-panel-option:is(:hover, [aria-pressed="true"]) {
   background: var(--accent);
 }
-.questions-panel-key {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  font-size: 10px;
-  background: var(--accent);
-  border-radius: 5px;
-}
 .questions-panel textarea {
   min-height: 32px;
   font-size: 13px;
-  border-radius: 9px;
+  border-radius: var(--radius);
 }
 .questions-panel > div:last-child button {
-  border-radius: 999px;
+  border-radius: var(--radius);
 }
 
 .workshop-chat-surface .workshop-chat-input,
@@ -1906,13 +1780,14 @@ body:has(
 }
 .workshop-dock[data-compact="true"],
 .workshop-chat-inner {
-  border-radius: 16px;
+  border-radius: var(--radius);
 }
 
 .workshop-dock[data-panel="true"] .workshop-chat-inner {
   flex-direction: row;
   gap: 0;
   align-items: center;
+  padding: 0.5rem;
 }
 .workshop-dock[data-panel="true"] .workshop-dock-body {
   flex: 1;
@@ -1921,5 +1796,5 @@ body:has(
 .workshop-dock[data-panel="true"] .workshop-dock-footer {
   flex-shrink: 0;
   gap: 2px;
-  padding: 4px 6px 4px 0;
+  padding: 0;
 }

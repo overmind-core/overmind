@@ -1,4 +1,7 @@
+from graphlib import CycleError, TopologicalSorter
 from uuid import UUID
+
+from django.db.models import F, OuterRef, Q, Subquery
 
 from overbae.models import (
     Cell,
@@ -37,7 +40,6 @@ def describe(dataset, *, cell=None, include_siblings=True):
             DataPartitionMember.objects.filter(
                 cell=current,
                 plan__project_id=dataset.project_id,
-                plan__state="completed",
                 plan__source_cell__dataset__project_id=dataset.project_id,
             )
             .select_related("plan__source_cell__dataset")
@@ -142,6 +144,10 @@ def describe(dataset, *, cell=None, include_siblings=True):
                     "kind": "condition" if step.get("condition") else "step",
                     "value": step.get("condition", ""),
                 }
+            else:
+                nodes[identity]["unresolved_inputs"] = (
+                    nodes[identity].get("unresolved_inputs", 0) + 1
+                )
         if include_siblings and current.pk == run.output_id and run.pk not in visited_runs:
             visited_runs.add(run.pk)
             fingerprints = {
@@ -210,3 +216,239 @@ def input_cells(cell):
     process = describe(cell.dataset, cell=cell)
     parents = {edge["source"] for edge in process["edges"] if edge["target"] == str(cell.pk)}
     return [node["cell"] for node in process["nodes"] if str(node["cell"].pk) in parents]
+
+
+def copied_source_edges(project_id, frontier, *, both_directions=False):
+    frontier = {UUID(str(identifier)) for identifier in frontier}
+    # Split members intentionally do not propagate their source's held-out rows.
+    cells = Cell.objects.filter(dataset__project_id=project_id, state="ok")
+    previous = (
+        cells.filter(
+            dataset_id=OuterRef("dataset_id"),
+            position__lt=OuterRef("position"),
+            fingerprint=OuterRef("input_fingerprint"),
+        )
+        .order_by("-position")
+        .values("pk")[:1]
+    )
+    attachments = (
+        cells.filter(review__kind="attachment")
+        .exclude(input_fingerprint="")
+        .annotate(parent=Subquery(previous))
+        .exclude(parent__isnull=True)
+    )
+    adjacent = Q(parent__in=frontier)
+    derived = Q(source_cell_id__in=frontier)
+    if both_directions:
+        adjacent |= Q(pk__in=frontier)
+        derived |= Q(report__output__id__in=[str(value) for value in frontier])
+    edges = set(attachments.filter(adjacent).values_list("parent", "pk")[:2001])
+    derivations = list(
+        DataExploration.objects.filter(
+            project_id=project_id,
+            source_cell__dataset__project_id=project_id,
+            output_dataset__project_id=project_id,
+            source_fingerprint=F("source_cell__fingerprint"),
+            state="completed",
+            kind="derive",
+        )
+        .filter(derived)
+        .only("source_cell_id", "output_dataset_id", "report")[:2001]
+    )
+    if len(edges) + len(derivations) > 2000:
+        raise DatasetError(
+            "This data's copied lineage exceeds the inspection limit", code="preparation_limit"
+        )
+    retained = []
+    for derivation in derivations:
+        output = derivation.report.get("output", {})
+        try:
+            identifier = UUID(str(output.get("id")))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if not output.get("fingerprint"):
+            continue
+        retained.append(
+            (
+                derivation.source_cell_id,
+                identifier,
+                derivation.output_dataset_id,
+                output["fingerprint"],
+            )
+        )
+    verified = set(
+        cells.filter(pk__in=[item[1] for item in retained]).values_list(
+            "pk", "dataset_id", "fingerprint"
+        )
+    )
+    for parent, child, dataset_id, identity in retained:
+        if (child, dataset_id, identity) in verified:
+            edges.add((parent, child))
+    run_ids = set()
+    for identifier in cells.filter(pk__in=frontier).values_list("review__run", flat=True):
+        try:
+            run_ids.add(UUID(str(identifier)))
+        except (TypeError, ValueError):
+            continue
+    runs = list(
+        DatasetPipelineRun.objects.filter(
+            Q(source_id__in=frontier) | Q(pk__in=run_ids),
+            dataset__project_id=project_id,
+            source__dataset__project_id=project_id,
+            source_fingerprint=F("source__fingerprint"),
+            state="completed",
+            mode="publish",
+        ).only("pk", "dataset_id", "source_id", "source_fingerprint", "result")[:2001]
+    )
+    candidates, inspected = [], len(edges) + len(derivations)
+    if inspected + len(runs) > 2000:
+        raise DatasetError(
+            "This data's copied lineage exceeds the inspection limit", code="preparation_limit"
+        )
+    for run in runs:
+        known = {"source": (run.source_id, run.source_fingerprint)}
+        for step in run.result.get("steps", []):
+            inputs = step.get("inputs", [])
+            inspected += max(1, len(inputs))
+            if inspected > 2000:
+                raise DatasetError(
+                    "This data's copied lineage exceeds the inspection limit",
+                    code="preparation_limit",
+                )
+            try:
+                child = UUID(str(step.get("output_cell")))
+                parents = [(UUID(str(item["cell"])), item["fingerprint"]) for item in inputs]
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+            identity, pin = step.get("step_id"), step.get("output_fingerprint")
+            if (
+                step.get("state") != "completed"
+                or not isinstance(identity, str)
+                or identity in known
+                or not pin
+                or not parents
+                or any(
+                    known.get(item.get("step")) != parent
+                    for item, parent in zip(inputs, parents, strict=True)
+                )
+            ):
+                continue
+            known[identity] = (child, pin)
+            if any(parent in frontier for parent, _ in parents) or (
+                both_directions and child in frontier
+            ):
+                candidates.append((run, child, pin, parents))
+    required = {
+        identifier
+        for run, child, _, parents in candidates
+        for identifier in [run.source_id, child, *(parent for parent, _ in parents)]
+    }
+    identities = {
+        identifier: (dataset_id, pin, owner)
+        for identifier, dataset_id, pin, owner in cells.filter(pk__in=required).values_list(
+            "pk", "dataset_id", "fingerprint", "review__run"
+        )
+    }
+    for run, child, pin, parents in candidates:
+        source = identities.get(run.source_id)
+        if (
+            source is None
+            or source[1] != run.source_fingerprint
+            or identities.get(child) != (run.dataset_id, pin, str(run.pk))
+        ):
+            continue
+        if all(
+            identities.get(parent) == source
+            if parent == run.source_id
+            else identities.get(parent) == (run.dataset_id, parent_pin, str(run.pk))
+            for parent, parent_pin in parents
+        ):
+            edges.update((parent, child) for parent, _ in parents)
+    return edges
+
+
+def lineage(cell):
+    try:
+        process = describe(cell.dataset, cell=cell, include_siblings=False)
+    except DatasetError as error:
+        if error.code != "preparation_limit":
+            raise
+        return {"stage": "unknown", "status": "incomplete", "parents": [], "source_cells": []}
+    cells = {str(node["cell"].pk): node["cell"] for node in process["nodes"]}
+    incoming = {}
+    for edge in process["edges"]:
+        incoming.setdefault(edge["target"], []).append(edge)
+
+    def identity(value):
+        return {
+            "cell": str(value.pk),
+            "dataset": str(value.dataset_id),
+            "fingerprint": value.fingerprint,
+        }
+
+    stages, incomplete = {}, any(node.get("unresolved_inputs") for node in process["nodes"])
+    try:
+        tuple(
+            TopologicalSorter(
+                {
+                    identifier: [edge["source"] for edge in incoming.get(identifier, [])]
+                    for identifier in cells
+                }
+            ).static_order()
+        )
+    except CycleError:
+        incomplete = True
+    ambiguous = set()
+    for identifier, value in cells.items():
+        links = incoming.get(identifier, [])
+        if links:
+            kinds = {edge["kind"] for edge in links}
+            stages[identifier] = (
+                "partition_member"
+                if "split" in kinds
+                else "attachment"
+                if "attachment" in kinds
+                else "derived"
+                if "derived" in kinds
+                else "prepared"
+            )
+            if (
+                "attachment" in kinds
+                and value.dataset.cells.filter(
+                    position__lt=value.position, fingerprint=value.input_fingerprint, state="ok"
+                ).count()
+                != 1
+            ):
+                incomplete = True
+                ambiguous.add(identifier)
+        elif (
+            value.position == 0
+            and not value.input_fingerprint
+            and not value.review
+            and not value.dataset.source_spec.get("partition_plan")
+            and not DataPartitionMember.objects.filter(cell=value).exists()
+            and not DataExploration.objects.filter(
+                output_dataset=value.dataset, kind="derive"
+            ).exists()
+        ):
+            stages[identifier] = "source"
+        else:
+            stages[identifier] = "unknown"
+            incomplete = True
+    return {
+        "stage": stages[str(cell.pk)],
+        "status": "incomplete" if incomplete else "resolved_links",
+        "parents": [
+            {
+                **identity(cells[edge["source"]]),
+                "relationship": edge["kind"],
+                "certainty": "ambiguous" if str(cell.pk) in ambiguous else "retained",
+            }
+            for edge in incoming.get(str(cell.pk), [])
+        ],
+        "source_cells": [
+            {**identity(value), "certainty": "ambiguous" if ambiguous else "retained"}
+            for identifier, value in cells.items()
+            if stages[identifier] == "source"
+        ],
+    }

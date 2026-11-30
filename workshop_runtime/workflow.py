@@ -4,16 +4,21 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
+TASK_QUEUE = "overmind-workshop-agent"
+
 
 @workflow.defn
-class WorkshopWorkflow:
+class WorkshopTaskWorkflow:
+    """One run of a Workshop task's loop, until the task settles or is paused. A message, a
+    resume or a cancellation that needs the loop again starts another run."""
+
     @workflow.run
-    async def run(self, request: dict) -> dict:
+    async def run(self, task: str) -> dict:
         while True:
             try:
                 result = await workflow.execute_activity(
                     "supervise_run",
-                    request["task"],
+                    task,
                     start_to_close_timeout=timedelta(days=1),
                     heartbeat_timeout=timedelta(seconds=30),
                     retry_policy=RetryPolicy(
@@ -22,10 +27,10 @@ class WorkshopWorkflow:
                 )
             except ActivityError:
                 result = await workflow.execute_activity(
-                    "fence_run", request["task"], start_to_close_timeout=timedelta(seconds=30)
+                    "fence_run", task, start_to_close_timeout=timedelta(seconds=30)
                 )
-            if result["state"] in {"completed", "cancelled", "failed"}:
+            if not result.get("settlement_pending"):
                 return result
-            await workflow.sleep(5)
+            await workflow.sleep(timedelta(seconds=30))
             if workflow.info().is_continue_as_new_suggested():
-                workflow.continue_as_new(request)
+                workflow.continue_as_new(task)
