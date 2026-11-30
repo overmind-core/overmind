@@ -190,7 +190,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 ),
                 code="account_key_required",
             )
-        project = serializer.save()
+        project = serializer.save(owner=self.request.user)
         ProjectMembership.objects.create(user=self.request.user, project=project)
 
     def perform_destroy(self, instance):
@@ -265,6 +265,8 @@ class ProjectMembershipViewSet(
             raise PermissionDenied(
                 "You cannot remove yourself from a project. Delete the project instead."
             )
+        if instance.user_id == instance.project.owner_id:
+            raise PermissionDenied("The project's owner cannot be removed.")
         instance.delete()
 
 

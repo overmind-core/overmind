@@ -48,6 +48,7 @@ def test_create_project_creates_owner_membership():
     assert r.status_code == 201
     pid = r.data["id"]
     assert ProjectMembership.objects.filter(user=u, project_id=pid).exists()
+    assert r.data["owner"] == u.pk and Project.objects.get(pk=pid).owner == u
 
 
 def test_account_scoped_api_key_can_create_project():
@@ -200,3 +201,18 @@ def test_partial_update_project():
     )
     assert r.status_code == 200
     assert r.data["name"] == "Updated"
+
+
+@pytest.mark.covers("ledger")
+def test_a_member_cannot_remove_the_projects_owner():
+    owner = make_user("payer@example.com")
+    peer = make_user("peer@example.com")
+    project = Project.objects.create(name="Paid", slug=f"pd-{uuid.uuid4().hex[:6]}", owner=owner)
+    held = ProjectMembership.objects.create(user=owner, project=project)
+    ProjectMembership.objects.create(user=peer, project=project)
+
+    r = auth_client(peer).delete(
+        reverse("project-membership-detail", kwargs={"project_id": project.id, "id": held.id}),
+    )
+    assert r.status_code == 403
+    assert ProjectMembership.objects.filter(id=held.id).exists()

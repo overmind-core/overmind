@@ -446,6 +446,9 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
     "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
     "overbae.tasks.assistant.remove_workspace": {"queue": "assistant"},
+    "overbae.tasks.assistant.charge_generation": {"queue": "assistant"},
+    "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
+    "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
     # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
@@ -552,6 +555,14 @@ CELERY_BEAT_SCHEDULE = {
     },
     "sweep-guest-workspaces": {
         "task": "overbae.tasks.guest_cleanup.sweep_guest_workspaces",
+        "schedule": 86400.0,
+    },
+    "bill-workspaces": {
+        "task": "overbae.tasks.assistant.bill_workspaces",
+        "schedule": 900.0,
+    },
+    "sweep-idle-workspaces": {
+        "task": "overbae.tasks.assistant.sweep_idle_workspaces",
         "schedule": 86400.0,
     },
     "reconcile-deployments": {
@@ -750,9 +761,12 @@ INFERENCE_API_KEY: str = os.environ.get("INFERENCE_API_KEY", "")
 
 SANDBOX_URL = os.environ.get("SANDBOX_URL", "").rstrip("/")
 SANDBOX_TOKEN = os.environ.get("SANDBOX_TOKEN", "")
-# Where the assistant runs Python: native (the sandbox service) or daytona.
-WORKSPACE_PROVIDER = os.environ.get("WORKSPACE_PROVIDER", "native")
-DAYTONA_API_KEY = os.environ.get("DAYTONA_API_KEY", "")
+# Where the assistant runs Python: modal, or native (the sandbox service, one server) for
+# installs that run offline.
+WORKSPACE_PROVIDER = os.environ.get("WORKSPACE_PROVIDER", "modal")
+# A Modal region name such as "eu": workspaces start there and fall back to any region
+# when it has no room. Empty lets Modal place them.
+MODAL_WORKSPACE_REGION = os.environ.get("MODAL_WORKSPACE_REGION", "")
 # Prompt tokens of one assistant reply above which the older conversation is summarized.
 ASSISTANT_COMPACT_TOKENS = int(os.environ.get("ASSISTANT_COMPACT_TOKENS", "120000"))
 
@@ -769,6 +783,10 @@ _REQUIRED_KEYS = {
     "AWS_BUCKET_NAME": "the fine-tuning checkpoint archive",
     "HF_TOKEN": "gated Hugging Face base models",
 }
+if WORKSPACE_PROVIDER == "modal":
+    _REQUIRED_KEYS["MODAL_ENVIRONMENT"] = "the assistant's Modal workspaces"
+elif WORKSPACE_PROVIDER != "native":
+    raise ImproperlyConfigured("WORKSPACE_PROVIDER must be modal or native.")
 _missing_keys = [
     f"{name} ({purpose})"
     for name, purpose in _REQUIRED_KEYS.items()

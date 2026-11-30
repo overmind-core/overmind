@@ -13,8 +13,11 @@ class BillingService(models.TextChoices):
     INFERENCE = "inference", "Inference"
     INFERENCE_FT_MODEL = "inference-ft-model", "Fine-tuned inference"
     DEDICATED_INFERENCE = "dedicated-inference", "Dedicated inference"
+    # Rows written before the assistant charged as its own service.
     DATA_WORKSHOP = "data-workshop", "Data workshop"
     EVALUATION = "evaluation", "Evaluation"
+    ASSISTANT = "assistant", "Assistant"
+    WORKSPACE = "workspace", "Assistant workspace"
 
 
 class BillingTelemetry(models.Model):
@@ -47,3 +50,26 @@ class BillingTelemetry(models.Model):
 
     def __str__(self) -> str:
         return f"BillingTelemetry({self.user_id}, {self.service}, {self.amount})"
+
+
+class WorkspaceSandbox(models.Model):
+    """A provider sandbox of a project workspace, metered from its start until it ends."""
+
+    sandbox_id = models.CharField(max_length=64, unique=True)
+    project = models.ForeignKey(
+        "overbae.Project",
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="workspace_sandboxes",
+    )
+    # The project's owner when the sandbox started; empty for a sandbox of no project, such
+    # as the provider's own checks.
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        null=True,
+        related_name="workspace_sandboxes",
+    )
+    started_at = models.DateTimeField(auto_now_add=True)
+    billed_until = models.DateTimeField()
+    finished = models.BooleanField(default=False, db_index=True)

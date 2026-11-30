@@ -2,9 +2,9 @@
 conversation in it. A provider is one module in this package and one entry in
 ``PROVIDERS``; nothing outside this package names a provider.
 
-Every provider gives a kernel the same layout: its working directory is its own and
-outlives it, and ``data/<name>`` holds the project's versions, read-only. A kernel is
-disposable: a provider may end it at any time, and the next cell starts a new one.
+Every provider gives a kernel the same layout: its working directory is its own, closed
+to the project's other kernels, and outlives it, and ``data/<name>`` holds the project's
+versions, read-only. A kernel is disposable: a provider may end it at any time, and the next cell starts a new one.
 """
 
 from dataclasses import dataclass
@@ -35,7 +35,21 @@ class WorkspaceUnavailableError(Exception):
     """The provider cannot serve the call now. Nothing ran."""
 
 
+class DataTooLargeError(Exception):
+    """A version is larger than the provider's workspace takes. Nothing was copied."""
+
+
 class Provider(Protocol):
+    def warm(self, project: str) -> None:
+        """Prepare the workspace for a cell that may follow soon. Optional to wait for."""
+
+    def projects(self) -> list[str]:
+        """The projects that have a workspace."""
+
+    def bill(self) -> int:
+        """Charge project owners for the provider's compute measured since it was last
+        charged; how many charges were made."""
+
     def put_data(self, project: str, name: str, source: BinaryIO) -> None:
         """Copy a version into the project's ``data``, once: a name already there is kept."""
 
@@ -61,8 +75,8 @@ class Provider(Protocol):
 
 
 PROVIDERS = {
+    "modal": "overbae.services.workspaces.modal_sandbox.ModalProvider",
     "native": "overbae.services.workspaces.native.NativeProvider",
-    "daytona": "overbae.services.workspaces.daytona.DaytonaProvider",
 }
 
 

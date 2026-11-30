@@ -16,7 +16,6 @@ import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -30,6 +29,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from sandbox import execute
+from sandbox.kernel import answers, exchange
 
 logger = logging.getLogger(__name__)
 KERNEL_BYTES = 2 * execute.GIB
@@ -41,11 +41,7 @@ MAX_DATA_BYTES = execute.GIB
 MAX_FILE_BYTES = 64 * 1024**2
 MAX_EXECUTION_SECONDS = 600
 DATA_BUDGET_BYTES = 20 * execute.GIB
-# What a kernel may answer: its bounded output and error, as JSON. The kernel runs the
-# tenant's code, so the server holds it to this size itself.
-MAX_REPLY_BYTES = 1024**2
 START_SECONDS = 20
-REPLY_GRACE_SECONDS = 15
 WATCH_SECONDS = 1
 FOOTPRINT_EVERY = 5
 RENEW_EVERY = 60
@@ -110,15 +106,6 @@ def project_dir(project: str) -> Path:
     return path
 
 
-def _answers(path: str) -> bool:
-    with socket.socket(socket.AF_UNIX) as probe:
-        try:
-            probe.connect(path)
-        except OSError:
-            return False
-    return True
-
-
 def _start(project: str, conversation: str) -> tuple[Kernel, str | None]:
     """A kernel for the conversation, and why its variables are gone when an earlier
     kernel of the same conversation existed."""
@@ -157,7 +144,7 @@ def _start(project: str, conversation: str) -> tuple[Kernel, str | None]:
             )
         kernel = Kernel(slot, work, process, directory)
         deadline = time.monotonic() + START_SECONDS
-        while not _answers(kernel.socket_path):
+        while not answers(kernel.socket_path):
             code = process.poll()
             if code is not None or time.monotonic() > deadline:
                 ended = (
@@ -213,38 +200,6 @@ def stop(project: str, conversation: str, kernel: Kernel | None = None) -> None:
         execute.release(held.slot)
 
 
-def _text(value) -> str:
-    # A lone surrogate is valid in a Python string and in no response this server sends.
-    return str(value).encode("utf-8", "replace").decode()
-
-
-def _exchange(kernel: Kernel, request: dict) -> dict:
-    """One cell and its reply, within one deadline and one size. The kernel runs the
-    tenant's code: nothing it sends is taken on trust."""
-    deadline = time.monotonic() + request["timeout"] + REPLY_GRACE_SECONDS
-    received = bytearray()
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(REPLY_GRACE_SECONDS)
-        connection.connect(kernel.socket_path)
-        connection.sendall(json.dumps(request).encode() + b"\n")
-        while True:
-            connection.settimeout(max(0.01, deadline - time.monotonic()))
-            chunk = connection.recv(65536)
-            if not chunk:
-                break
-            received += chunk
-            if len(received) > MAX_REPLY_BYTES or time.monotonic() > deadline:
-                raise ValueError("The kernel's reply passed its limits.")
-    reply = json.loads(received)
-    return {
-        "ok": reply["ok"] is True,
-        "output": _text(reply["output"]),
-        "error": _text(reply["error"]),
-        "truncated": reply["truncated"] is True,
-        "seconds": float(reply["seconds"]),
-    }
-
-
 def run(project: str, conversation: str, code: str, timeout: int) -> dict:
     """Run a cell in the conversation's kernel, starting one when it has none."""
     restarted = None
@@ -265,7 +220,7 @@ def run(project: str, conversation: str, code: str, timeout: int) -> dict:
         if not kernel.executing.acquire(blocking=False):
             raise BusyError("This conversation's kernel already runs a cell.")
         try:
-            reply = _exchange(kernel, {"code": code, "timeout": timeout})
+            reply = exchange(kernel.socket_path, {"code": code, "timeout": timeout})
         except (OSError, ValueError, KeyError, TypeError):
             # The kernel's own deadline did not fire: it is stuck outside Python, or dead.
             stop(project, conversation, kernel)
@@ -368,7 +323,12 @@ async def put_data(request: Request) -> Response:
             async for chunk in request.stream():
                 written += len(chunk)
                 if written > MAX_DATA_BYTES:
-                    return JSONResponse({"error": "The file is too large."}, status_code=413)
+                    return JSONResponse(
+                        {
+                            "error": f"The version is larger than {MAX_DATA_BYTES // execute.GIB} GiB."
+                        },
+                        status_code=413,
+                    )
                 fh.write(chunk)
         partial.chmod(0o444)
         partial.replace(data / name)
@@ -447,6 +407,11 @@ async def forget_files(request: Request) -> Response:
     return Response(status_code=204)
 
 
+async def list_projects(_request: Request) -> Response:
+    found = [path.name for path in root().iterdir() if path.is_dir()] if root().is_dir() else []
+    return JSONResponse({"projects": sorted(found)})
+
+
 async def remove_workspace(request: Request) -> Response:
     project = request.path_params["project"]
     if not ID.fullmatch(project):
@@ -464,6 +429,7 @@ async def delete(request: Request) -> Response:
 
 
 ROUTES = [
+    ("/v1/workspaces", list_projects, ["GET"]),
     ("/v1/workspaces/{project}", remove_workspace, ["DELETE"]),
     ("/v1/workspaces/{project}/forget", forget_files, ["POST"]),
     ("/v1/workspaces/{project}/data/{name}", has_data, ["HEAD"]),

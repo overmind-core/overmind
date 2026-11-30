@@ -99,6 +99,13 @@ class Project(models.Model):
     )
     is_active = models.BooleanField(default=True)
     settings = models.JSONField(default=dict, blank=True)
+    # Pays for what the project's work costs. Empty only once the owner's account is gone.
+    owner = models.ForeignKey(
+        "overbae.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="owned_projects",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

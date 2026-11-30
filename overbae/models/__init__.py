@@ -4,7 +4,7 @@ from .assistant import (
     AssistantInput,
     AssistantThread,
 )
-from .billing import BillingService, BillingTelemetry
+from .billing import BillingService, BillingTelemetry, WorkspaceSandbox
 from .capabilities import Capability, IdentityAlias, Prompt
 from .connectors import ConnectorCredential, ConnectorSyncConfig, ConnectorSyncRun
 from .dataset_admission import DatasetLandingWork
@@ -112,6 +112,7 @@ __all__ = [
     "IdentityAlias",
     "BillingService",
     "BillingTelemetry",
+    "WorkspaceSandbox",
     "ConnectorCredential",
     "ConnectorSyncConfig",
     "ConnectorSyncRun",

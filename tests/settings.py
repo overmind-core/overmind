@@ -25,6 +25,10 @@ os.environ["AWS_S3_CUSTOM_DOMAIN"] = ""
 
 from overbae.settings import *  # noqa: E402, F403
 
+# The suite runs workspaces on the native sandbox server it starts; the Modal provider runs
+# against tests/fakes here and against Modal itself in the Workspaces workflow.
+WORKSPACE_PROVIDER = "native"
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",

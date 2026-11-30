@@ -3,7 +3,7 @@ from typing import BinaryIO
 import httpx
 from django.conf import settings
 
-from overbae.services.workspaces import Execution, WorkspaceUnavailableError
+from overbae.services.workspaces import DataTooLargeError, Execution, WorkspaceUnavailableError
 
 CHUNK_BYTES = 1024**2
 # The sandbox waits for memory before it starts a kernel; a cell may run to its deadline.
@@ -48,6 +48,18 @@ class NativeProvider:
             raise WorkspaceUnavailableError(reason)
         return response
 
+    def warm(self, project: str) -> None:
+        pass
+
+    def bill(self) -> int:
+        # The sandbox server is the install's own: nothing is charged.
+        return 0
+
+    def projects(self) -> list[str]:
+        response = self._request("GET", "", timeout=30)
+        response.raise_for_status()
+        return response.json()["projects"]
+
     def has_data(self, project: str, name: str) -> bool:
         response = self._request("HEAD", f"/{project}/data/{name}", timeout=30)
         return response.status_code == 204
@@ -56,9 +68,12 @@ class NativeProvider:
         if self.has_data(project, name):
             return
         chunks = iter(lambda: source.read(CHUNK_BYTES), b"")
-        self._request(
+        response = self._request(
             "PUT", f"/{project}/data/{name}", content=chunks, timeout=TRANSFER_SECONDS
-        ).raise_for_status()
+        )
+        if response.status_code == 413:
+            raise DataTooLargeError(_body(response).get("error", "The version is too large."))
+        response.raise_for_status()
 
     def run(self, project: str, conversation: str, code: str, timeout: int) -> Execution:
         try:

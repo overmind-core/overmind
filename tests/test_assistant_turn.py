@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from conftest import frozen_dataset
@@ -12,6 +13,7 @@ from overbae.core.llms import stream_llm_tools
 from overbae.models import (
     AssistantInput,
     AssistantThread,
+    BillingService,
     BillingTelemetry,
     Dataset,
     DatasetPipeline,
@@ -20,6 +22,7 @@ from overbae.models import (
 from overbae.services import workspaces
 from overbae.services.assistant import log, threads, tools, turn
 from overbae.services.datasets import land, lifecycle, list_activity
+from overbae.services.workspaces.modal_sandbox import ModalProvider
 from overbae.tasks import assistant as assistant_tasks
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("assistant-turn")]
@@ -87,11 +90,70 @@ def test_a_turn_runs_code_on_the_datasets_version_and_charges_each_model_call(
     (counted,) = results(thread)
     assert counted["ok"] and counted["content"]["output"] == "2\n", counted
     assert thread.state == AssistantThread.State.IDLE
-    charged = BillingTelemetry.objects.filter(idempotency_key__startswith=f"assistant:{thread.pk}")
+    charged = BillingTelemetry.objects.filter(service=BillingService.ASSISTANT)
     assert charged.count() == 2 and {row.user_id for row in charged} == {user.pk}
+    assert all(row.idempotency_key.startswith("openrouter:") for row in charged)
     # The model read the dataset's facts with the message, once.
     first = fake_llm.streamed()[0].body["messages"][-1]["content"]
     assert f"data/{source.pk}.parquet" in first
+
+
+@pytest.mark.covers("ledger")
+def test_a_members_turn_is_charged_to_the_projects_owner(fake_llm, user, thread):
+    member = make_user()
+    ProjectMembership.objects.create(user=member, project=thread.project)
+    fake_llm.stream_rounds([([], "Hello.")])
+    say(thread, member, "Hi.")
+    (charge,) = BillingTelemetry.objects.filter(service=BillingService.ASSISTANT)
+    assert charge.user_id == user.pk == thread.project.owner_id
+
+
+@pytest.mark.covers("ledger")
+def test_a_call_the_provider_did_not_price_is_charged_at_its_generation_cost(
+    fake_llm, user, thread, monkeypatch, django_capture_on_commit_callbacks
+):
+    later = []
+    monkeypatch.setattr(assistant_tasks.charge_generation, "delay", lambda *a: later.append(a))
+    fake_llm.stream_rounds([([], "Hello.")], cost=None)
+    with django_capture_on_commit_callbacks(execute=True):
+        say(thread, user, "Hi.")
+    assert not BillingTelemetry.objects.filter(service=BillingService.ASSISTANT).exists()
+    ((payer, project, generation),) = later
+    with pytest.raises(assistant_tasks.NotPricedError):
+        assistant_tasks.charge_generation(payer, project, generation)
+    fake_llm.generations[generation] = 0.02
+    assistant_tasks.charge_generation(payer, project, generation)
+    assistant_tasks.charge_generation(payer, project, generation)
+    (charge,) = BillingTelemetry.objects.filter(service=BillingService.ASSISTANT)
+    assert charge.amount == Decimal("-0.02") and str(charge.user_id) == payer == str(user.pk)
+
+
+@pytest.mark.covers("ledger")
+def test_a_generation_of_a_deleted_project_is_still_charged_to_its_owner(fake_llm, user):
+    project = make_project(member=user)
+    project_id = str(project.pk)
+    project.delete()
+    fake_llm.generations["gen-gone"] = 0.03
+    assistant_tasks.charge_generation(str(user.pk), project_id, "gen-gone")
+    (charge,) = BillingTelemetry.objects.filter(service=BillingService.ASSISTANT)
+    assert charge.amount == Decimal("-0.03") and charge.project_id is None and charge.user == user
+
+
+# The workspace starts in a thread of its own, on its own connection.
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("workspaces")
+def test_a_turn_starts_the_modal_workspace_while_the_model_replies(fake_llm, fake_modal, settings):
+    settings.WORKSPACE_PROVIDER, settings.MODAL_WORKSPACE_REGION = "modal", ""
+    ModalProvider._sandboxes.clear()
+    user = make_user()
+    thread = threads.open_thread(frozen_dataset(make_project(member=user), user=user))
+    fake_llm.stream_rounds([([], "Hello.")])
+    say(thread, user, "Hi.")
+    deadline = time.monotonic() + 5
+    while not fake_modal.sandboxes and time.monotonic() < deadline:
+        time.sleep(0.05)
+    (sandbox,) = fake_modal.sandboxes.values()
+    assert sandbox.name == f"overmind-ws-{thread.project_id.hex}"
 
 
 def test_the_summary_of_a_call_is_for_the_reader_and_no_tool_receives_it(fake_llm, user, thread):
