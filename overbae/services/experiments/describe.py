@@ -1,0 +1,144 @@
+"""An experiment and its runs as the Console, MCP and the experiment's agent read them."""
+
+import json
+
+from overbae.models import Experiment, ExperimentRun, ExperimentStep
+from overbae.services.experiments import document as flow
+from overbae.services.experiments import records
+
+ACTIVE = (ExperimentRun.State.RUNNING, ExperimentRun.State.STOPPING)
+# Runs the agent's brief carries; older ones it reads with inspect_experiment.
+BRIEF_RUNS = 3
+# A run's state in get_job's terms: an incomplete run failed, a stopped one was cancelled.
+JOB_STATUS = {ExperimentRun.State.UNMET: "failed", ExperimentRun.State.STOPPED: "cancelled"}
+
+
+def experiment(found: Experiment) -> dict:
+    latest = found.runs.filter(parent=None).order_by("-number").first()
+    return {
+        "id": str(found.pk),
+        "project": str(found.project_id),
+        "name": found.name,
+        "objective": found.objective,
+        "version": found.version,
+        "running": found.runs.filter(parent=None, state__in=ACTIVE).exists(),
+        "runs": found.runs.filter(parent=None).count(),
+        "last_run": summary(latest) if latest else None,
+        "created_at": found.created_at,
+        "updated_at": found.updated_at,
+    }
+
+
+def job_status(run: ExperimentRun) -> str:
+    return JOB_STATUS.get(run.state, run.state)
+
+
+def progress(run: ExperimentRun) -> dict:
+    """How many stages are in each state, from each stage's newest attempt."""
+    counts: dict[str, int] = {}
+    for item in _stage_states(run):
+        counts[item["state"]] = counts.get(item["state"], 0) + 1
+    return {"stages": len(run.revision.document["nodes"]), "by_state": counts}
+
+
+def summary(run: ExperimentRun) -> dict:
+    return {
+        "id": str(run.pk),
+        "number": run.number,
+        "revision": run.revision.number,
+        "state": run.state,
+        "origin": run.origin,
+        "created_at": run.created_at,
+        "ended_at": run.ended_at,
+        "reason": run.result.get("reason", ""),
+    }
+
+
+def step(found: ExperimentStep) -> dict:
+    return {
+        "id": str(found.pk),
+        "node": found.node,
+        "attempt": found.attempt,
+        "state": found.state,
+        "inputs": found.inputs,
+        "outputs": found.outputs,
+        "receipts": found.receipts,
+        "calls": found.calls,
+        "error": found.error,
+        "reused_from": str(found.reused_from_id) if found.reused_from_id else None,
+        "started_at": found.started_at,
+        "ended_at": found.ended_at,
+        "children": [summary(child) for child in found.children.order_by("number")],
+    }
+
+
+def run(found: ExperimentRun) -> dict:
+    return {
+        **summary(found),
+        "experiment": str(found.experiment_id),
+        "parameters": found.parameters,
+        "deadline": found.deadline,
+        "checked_at": found.checked_at,
+        "plan": found.result.get("plan", []),
+        "outputs": found.result.get("outputs", []),
+        "label": found.result.get("label", ""),
+        "parent_step": str(found.parent_id) if found.parent_id else None,
+        "created_by": found.created_by.email,
+        "steps": [
+            step(item)
+            for item in found.steps.select_related("reused_from").prefetch_related("children")
+        ],
+    }
+
+
+def _stage_states(found: ExperimentRun) -> list[dict]:
+    latest: dict[str, ExperimentStep] = {}
+    for item in found.steps.order_by("attempt"):
+        latest[item.node] = item
+    return [
+        {
+            "node": item.node,
+            "state": item.state,
+            **({"error": item.error} if item.error else {}),
+            **({"outputs": item.outputs} if item.outputs else {}),
+        }
+        for item in latest.values()
+    ]
+
+
+def brief(found: Experiment) -> dict:
+    """What the experiment's agent reads with a message, in JSON types: the flow it would
+    edit, what a run still needs, and how the latest runs went."""
+    document = records.current(found)
+    runs = found.runs.filter(parent=None).select_related("revision").order_by("-number")
+    out = {
+        "experiment": {
+            "id": str(found.pk),
+            "name": found.name,
+            "objective": found.objective,
+            "version": found.version,
+        },
+        "flow": document,
+        "problems": flow.problems(document),
+        "runs": [{**summary(item), "stages": _stage_states(item)} for item in runs[:BRIEF_RUNS]],
+        "triggers": triggers(found),
+    }
+    return json.loads(json.dumps(out, default=str))
+
+
+def triggers(found: Experiment) -> list[dict]:
+    return [
+        {
+            "id": str(trigger.pk),
+            "kind": trigger.kind,
+            "instruction": trigger.instruction,
+            "hours": trigger.hours,
+            "capability": str(trigger.capability_id) if trigger.capability_id else None,
+            "threshold": trigger.threshold,
+            "sends": trigger.sends,
+            "max_sends": trigger.max_sends,
+            "next_at": trigger.next_at,
+            "last_sent_at": trigger.last_sent_at,
+        }
+        for trigger in found.triggers.filter(deleted_at=None)
+    ]

@@ -1,8 +1,15 @@
+import hashlib
 import json
 import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def fingerprint(value: Any) -> str:
+    """The sha256 of a JSON value written canonically: equal values hash equal."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def safe_int(val, default: int = 0) -> int:

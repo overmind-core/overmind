@@ -35,7 +35,18 @@ CATALOG_TOOLS = (
     "inspect_dataset_workbench",
     "create_data_partition",
     "get_job",
+    "list_objects",
+    "get_model_catalog",
+    "create_experiment",
+    "inspect_experiment",
+    "revise_experiment",
+    "plan_experiment_run",
+    "start_experiment_run",
+    "control_experiment_run",
+    "configure_experiment_trigger",
 )
+# Starting or retrying a run returns at once: the run is watched, not waited for.
+DETACHED = frozenset({"start_experiment_run", "control_experiment_run"})
 # What the user reads while a call runs and in the list of steps afterwards.
 SUMMARY = {
     "type": "string",
@@ -243,7 +254,12 @@ def _platform(turn: Turn, name: str, arguments: dict) -> Outcome:
     if result.isError:
         return Outcome(False, content)
     job = content.get("job")
-    if not definition.read_only and isinstance(job, dict) and job.get("kind"):
+    if (
+        not definition.read_only
+        and name not in DETACHED
+        and isinstance(job, dict)
+        and job.get("kind")
+    ):
         content = {**content, "job": _wait(turn, job)}
     return Outcome(True, content)
 

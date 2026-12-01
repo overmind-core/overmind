@@ -1,0 +1,97 @@
+"""Triggers send an instruction to the experiment's agent on a schedule, or when a
+capability's failing traces reach a threshold within a window."""
+
+from datetime import timedelta
+
+from django.db.models import F
+from django.utils import timezone
+
+from overbae.core.errors import InputValidationError
+from overbae.innermind import health
+from overbae.models import AssistantInput, Capability, ExperimentTrigger
+from overbae.services.experiments import operator, records
+
+Kind = ExperimentTrigger.Kind
+MAX_HOURS = 720
+MAX_SENDS = 100
+# How often a failing-traces trigger counts again while under its threshold.
+RECHECK = timedelta(minutes=10)
+
+
+def create(
+    experiment, user, *, kind, instruction, hours, max_sends, capability=None, threshold=None
+) -> ExperimentTrigger:
+    if kind not in Kind.values:
+        raise InputValidationError("A trigger runs on a schedule or on failing traces.")
+    instruction = instruction.strip()
+    if not instruction or len(instruction) > 8000:
+        raise InputValidationError("Write an instruction of at most 8,000 characters.")
+    if not 1 <= hours <= MAX_HOURS or not 1 <= max_sends <= MAX_SENDS:
+        raise InputValidationError(f"Hours are 1 to {MAX_HOURS}; sends are 1 to {MAX_SENDS}.")
+    found = None
+    if kind == Kind.FAILING_TRACES:
+        found = Capability.objects.filter(project=experiment.project, pk=capability).first()
+        if found is None or not threshold or threshold < 1:
+            raise InputValidationError("Choose a capability and a failing-trace threshold.")
+    now = timezone.now()
+    trigger = ExperimentTrigger.objects.create(
+        experiment=experiment,
+        kind=kind,
+        instruction=instruction,
+        hours=hours,
+        capability=found,
+        threshold=threshold if found else None,
+        max_sends=max_sends,
+        next_at=now + timedelta(hours=hours) if kind == Kind.SCHEDULE else now,
+        created_by=user,
+    )
+    records.log(experiment, "trigger_added", {"trigger": str(trigger.pk), "kind": kind})
+    return trigger
+
+
+def remove(trigger: ExperimentTrigger) -> None:
+    ExperimentTrigger.objects.filter(pk=trigger.pk).update(deleted_at=timezone.now())
+    records.log(trigger.experiment, "trigger_removed", {"trigger": str(trigger.pk)})
+
+
+def fire_due() -> int:
+    """Send every trigger that is due and still has sends left."""
+    now, sent = timezone.now(), 0
+    due = ExperimentTrigger.objects.filter(
+        deleted_at=None,
+        experiment__deleted_at=None,
+        next_at__lte=now,
+        sends__lt=F("max_sends"),
+    ).select_related("experiment__project", "capability", "created_by")
+    for trigger in due:
+        window = timedelta(hours=trigger.hours)
+        if trigger.kind == Kind.FAILING_TRACES:
+            failing = len(
+                health.failures(
+                    trigger.experiment.project, trigger.capability, now - window, trigger.threshold
+                )
+            )
+            if failing < trigger.threshold:
+                ExperimentTrigger.objects.filter(pk=trigger.pk).update(next_at=now + RECHECK)
+                continue
+            text = (
+                f"{failing} failing traces for {trigger.capability.name} in the last "
+                f"{trigger.hours} hours.\n\n{trigger.instruction}"
+            )
+        else:
+            text = trigger.instruction
+        claimed = ExperimentTrigger.objects.filter(
+            pk=trigger.pk, next_at=trigger.next_at, sends=trigger.sends
+        ).update(sends=F("sends") + 1, last_sent_at=now, next_at=now + window)
+        if not claimed:
+            continue
+        operator.notify(
+            trigger.experiment,
+            trigger.created_by,
+            origin=AssistantInput.Origin.TRIGGER,
+            text=text,
+            request_key=f"trigger:{trigger.pk}:{trigger.sends + 1}",
+        )
+        records.log(trigger.experiment, "trigger_fired", {"trigger": str(trigger.pk)})
+        sent += 1
+    return sent

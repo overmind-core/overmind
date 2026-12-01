@@ -1,8 +1,26 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import z from "zod";
 
-import { AgentPage } from "@/components/agent-page";
+import { projectIdSearchSchema } from "@/lib/schemas";
 
-// Home shows the project map until the Home page lands.
+// Home renders in the layout, one kept-alive instance per Home chat (`workspace`).
 export const Route = createFileRoute("/_auth/")({
-  component: AgentPage,
+  beforeLoad: ({ search }) => {
+    // An earlier link named the experiment on Home; it has its own page now.
+    if (search.experiment)
+      throw redirect({
+        params: { experimentId: search.experiment },
+        replace: true,
+        search: {
+          projectId: search.projectId,
+          workspaceTab: `/experiments:${search.experiment}`,
+        },
+        to: "/experiments/$experimentId",
+      });
+  },
+  component: () => null,
+  validateSearch: projectIdSearchSchema.extend({
+    experiment: z.string().optional(),
+    workspace: z.string().optional(),
+  }),
 });

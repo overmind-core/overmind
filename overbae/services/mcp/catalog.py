@@ -397,6 +397,10 @@ from overbae.services.mcp.tools_monitoring import register_monitoring_tools  # n
 
 register_monitoring_tools(CATALOG)
 
+from overbae.services.mcp.tools_experiments import register_experiment_tools  # noqa: E402
+
+register_experiment_tools(CATALOG)
+
 from overbae.services.mcp.tools_feedback import register_feedback_tools  # noqa: E402
 
 register_feedback_tools(CATALOG)

@@ -15,10 +15,12 @@ import { ConnectionScene } from "@/components/connection-scene";
 import { WorkshopSidebar } from "@/components/datasets/workshop-sidebar";
 import { CreateAccountDialog } from "@/components/guest/create-account-dialog";
 import { AuthenticationLoadingState } from "@/components/route-error";
+import { type HomeSearch, HomeWorkspace } from "@/components/workspace/home-workspace";
 import { WorkspaceTabs } from "@/components/workspace/workspace-tabs";
 import { useAuthContext } from "@/contexts/auth-context";
 import { WorkshopSidebarContext } from "@/contexts/workshop-sidebar-context";
 import { datasetDetailQuery } from "@/hooks/use-datasets";
+import { experimentDetail } from "@/hooks/use-experiments";
 import { useFinetuningRunJobsQuery } from "@/hooks/use-finetuning";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useOnboardingStatus } from "@/hooks/use-query";
@@ -59,6 +61,7 @@ const DYNAMIC_PARENTS = new Set([
   "observability",
   "datasets",
   "inference",
+  "experiments",
 ]);
 
 const HIDDEN_BREADCRUMB_PATHS = new Set(["/evaluations/runs"]);
@@ -129,6 +132,13 @@ function useCachedName(
     select: (plan) => plan.name?.trim(),
   });
 
+  const experimentNameQuery = useQuery({
+    ...experimentDetail(slug ?? ""),
+    enabled: kind === "experiments" && !!slug,
+    select: (experiment) => experiment.name,
+  });
+
+  if (kind === "experiments") return experimentNameQuery.data ?? "Experiment";
   if (kind === "evaluations") {
     return (
       (evaluationFormat === "decision"
@@ -219,6 +229,32 @@ function useBreadcrumbs(): BreadcrumbInfo {
   };
 }
 
+/** The Home chats opened in this session, kept mounted so each keeps its draft. */
+function useHomes(pathname: string) {
+  const search = useRouterState({ select: (s) => s.location.search as HomeSearch });
+  const [homes, setHomes] = useState<HomeSearch[]>([]);
+  const id = search.workspace ?? "home";
+  const same = (home: HomeSearch) =>
+    home.projectId === search.projectId && (home.workspace ?? "home") === id;
+  const scoped = homes.filter((home) => home.projectId === search.projectId);
+  useEffect(() => {
+    if (pathname === "/") setHomes((old) => (old.some(same) ? old : [...old, search]));
+  });
+  const current = pathname === "/" && !scoped.some(same) ? [...scoped, search] : scoped;
+  return {
+    close: (tab: string) =>
+      setHomes((old) => old.filter((home) => `chat:${home.workspace}` !== tab)),
+    homes: current.map((home) => {
+      const active = pathname === "/" && (home.workspace ?? "home") === id;
+      return {
+        active,
+        key: `${home.projectId}:${home.workspace ?? "home"}`,
+        search: active ? search : home,
+      };
+    }),
+  };
+}
+
 function RootLayout() {
   useProjectSearchSync();
   const { open: cmdOpen, setOpen: setCmdOpen } = useCommandPalette();
@@ -226,6 +262,7 @@ function RootLayout() {
     select: (s) => s.location.pathname,
   });
   const mobile = useIsMobile();
+  const homes = useHomes(pathname);
   const { crumbs } = useBreadcrumbs();
   const projectId = useRouterState({
     select: (s) => (s.location.search as { projectId?: string }).projectId,
@@ -265,6 +302,7 @@ function RootLayout() {
           <div className="flex h-svh min-w-0 flex-col p-2" data-workspace-shell>
             <WorkspaceTabs
               key={projectId ?? "no-project"}
+              onClosed={homes.close}
               title={crumbs.at(-1)?.label ?? "Workspace"}
             />
             <div
@@ -292,11 +330,22 @@ function RootLayout() {
                   aria-label={crumbs.at(-1)?.label ?? "Workspace"}
                   className={cn(
                     "relative flex min-h-0 flex-1 flex-col",
-                    flowFull ? "overflow-hidden p-0" : "overflow-y-auto scroll-fade-y p-4 md:p-6"
+                    flowFull || pathname === "/" || pathname.startsWith("/experiments/")
+                      ? "overflow-hidden p-0"
+                      : "overflow-y-auto scroll-fade-y p-4 md:p-6"
                   )}
                   id="workspace-panel"
                   role="tabpanel"
                 >
+                  {homes.homes.map((home) => (
+                    <div
+                      className={home.active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+                      inert={!home.active}
+                      key={home.key}
+                    >
+                      <HomeWorkspace active={home.active} search={home.search} />
+                    </div>
+                  ))}
                   <Outlet />
                 </div>
               </div>

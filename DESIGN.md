@@ -432,7 +432,8 @@ SidebarProvider
 └─ SidebarInset (bg-sidebar, p-2)
    ├─ WorkspaceTabs (Home pinned, one tab per section or opened run)
    └─ panel (rounded-b-md border border-t-0 border-border bg-card)
-      └─ scroll area p-4 md:p-6 → <Outlet />
+      ├─ Home chats (kept mounted, one per Home chat tab; full bleed)
+      └─ scroll area p-4 md:p-6 → <Outlet /> (an experiment fills it: full bleed)
 ```
 
 Spacing runs on Tailwind's default `0.25rem` unit, with steps of 1.5 / 2 / 3 / 4
@@ -651,9 +652,13 @@ tones get away with a 1.65:1 border because their hue does the work.
 - **Active row:** 8% foreground tint, a genuine 700 bitmap cut, foreground-tinted
   icon, 4px radius.
 - **Workspace tabs:** One tab per section; detail views reuse their section's
-  tab. Home is pinned first and cannot close. Tabs reorder by drag or Alt+Arrow
-  and restore per user and project for the browser session. A running job opens
-  its own tab, outlined until viewed.
+  tab. Home is pinned first and cannot close; "New experiment" opens another Home
+  chat tab that keeps its draft. Tabs reorder by drag or Alt+Arrow and restore per
+  user and project for the browser session. A running job opens its own tab,
+  outlined until viewed.
+- **Experiment canvas:** A read-only graph of stage cards laid out left to right;
+  a card shows its inputs, settings and state, its settings and results open as
+  dialogs over the canvas, and the conversation is the assistant dock at its foot.
 - **Scroll fades:** Scroll areas fade at an edge that has more content
   (`scroll-fade-y`; `scroll-fade-bottom` under a sticky table header).
 

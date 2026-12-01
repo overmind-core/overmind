@@ -38,6 +38,8 @@ from overbae.models import (
     EvalMatrix,
     EvalRun,
     EvalSet,
+    Experiment,
+    ExperimentRun,
     FinetuningJob,
     InferenceRequest,
     ModelActivation,
@@ -70,6 +72,7 @@ from overbae.services.entity_resolution import (
     resolve_eval_run,
     resolve_session,
 )
+from overbae.services.experiments import describe as experiment_describe
 from overbae.services.inference_live import worker_status
 from overbae.services.inference_metrics import model_activity, model_metrics, monitoring_options
 from overbae.services.mcp import CONTRACT_VERSION
@@ -1150,6 +1153,15 @@ def _deployment_resource(project, value: str, uri: str) -> dict:
 
 
 def _job_resource(project, kind: str, value: str, uri: str) -> dict:
+    if kind == "experiment_run":
+        run = (
+            ExperimentRun.objects.select_related("experiment", "revision", "created_by")
+            .filter(experiment__project=project, pk=uuid_reference(value))
+            .first()
+        )
+        if run is None:
+            raise _not_found("experiment run", value)
+        return {"uri": uri, **experiment_describe.run(run)}
     if kind == "inference_request":
         request = InferenceRequest.objects.filter(project=project, pk=uuid_reference(value)).first()
         if request is None:
@@ -1457,6 +1469,13 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
                 "milestones": activity.milestones(query, values.path),
             }
         ).model_dump(mode="json")
+    if host == "experiments" and len(segments) == 1:
+        found = Experiment.objects.filter(
+            project=project, pk=uuid_reference(segments[0]), deleted_at=None
+        ).first()
+        if found is None:
+            raise _not_found("experiment", segments[0])
+        return {"uri": raw_uri, **experiment_describe.brief(found)}
     if host == "interface" and segments == ["current"]:
         return interface_resource()
     if host == "project" and segments == ["current"]:
@@ -1703,6 +1722,7 @@ def resource_templates() -> list[types.ResourceTemplate]:
         ("checkpoint", "overmind://checkpoints/{id}", "Retained checkpoint identity"),
         ("eval-row", "overmind://eval-rows/{row}", "Evaluation row definition"),
         ("eval-run", "overmind://eval-runs/{eval_run}", "Evaluation run status"),
+        ("experiment", "overmind://experiments/{experiment}", "Experiment flow, runs and triggers"),
         (
             "eval-set",
             "overmind://eval-sets/{eval_set}",

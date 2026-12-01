@@ -29,6 +29,8 @@ ObjectKind = Literal[
     "training_experiment",
     "training_plan",
     "decision_performance",
+    "experiment",
+    "experiment_run",
 ]
 
 

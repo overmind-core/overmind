@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from django.db.models import Case, CharField, Exists, OuterRef, Q, Value, When
 from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -109,7 +110,17 @@ class EvalMatrixViewSet(viewsets.ModelViewSet):
 
 
 @extend_schema_view(
-    list=extend_schema(summary="List eval sets"),
+    list=extend_schema(
+        summary="List eval sets",
+        parameters=[
+            OpenApiParameter("project", OpenApiTypes.UUID, description="Only this project's sets."),
+            OpenApiParameter(
+                "capability",
+                OpenApiTypes.UUID,
+                description="This capability's sets and shared ones.",
+            ),
+        ],
+    ),
     retrieve=extend_schema(summary="Get an eval set"),
     create=extend_schema(summary="Create an eval set"),
     partial_update=extend_schema(summary="Update an eval set's name or rows"),

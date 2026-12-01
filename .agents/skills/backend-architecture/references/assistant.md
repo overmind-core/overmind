@@ -1,10 +1,11 @@
 # Platform assistant and project workspaces
 
-The Console's assistant is a second author beside a customer's coding agent, scoped to the Data Workshop. MCP stays the primary surface; both reach the same domain services.
+The Console's assistant is a second author beside a customer's coding agent, in the Data Workshop and in each experiment. MCP stays the primary surface; both reach the same domain services.
 
 ## Turn
 
-- A dataset has at most one `AssistantThread` (`dataset.assistant_thread`) and its append-only `AssistantEvent` log (`user`, `assistant`, `tool_result`, `status`, `summary`). The log is the model context and the transcript. Messages wait in `AssistantInput` until a turn delivers them.
+- A dataset or an experiment has at most one `AssistantThread` (`dataset.assistant_thread`, `experiment.assistant_thread`; references/experiments.md) and its append-only `AssistantEvent` log (`user`, `assistant`, `tool_result`, `status`, `summary`). The log is the model context and the transcript. Messages wait in `AssistantInput` until a turn delivers them.
+- A turn that fails before it delivers its message leaves the message queued and does not wake itself: the next message starts the turn.
 - A turn is one Celery task (`tasks/assistant.run_turn`, queue `assistant`): from the delivered messages to a reply without tool calls, or to a `present` that asks a Question or Choices. `turn.wake` sends it after the commit that queued a message; a second task finds the thread taken and ends. The task starts the next turn itself when messages arrived while it ran.
 - A turn takes the thread by raising `AssistantThread.turn` and writes only while it still holds that number (`log.append(..., turn=)` raises `LostTurnError`). `updated_at` is its progress mark, which a heartbeat also moves while the worker lives. The `resume_lost_turns` beat task (control queue, every minute) wakes a running turn whose mark is older than `turn.LEASE` (2 minutes); `run` takes it over under a new number, writes a `resumed` status and continues the reply from the log, where a call left without a result is answered as abandoned and never run again. After `turn.RESUMES` take-overs for one message, or when nothing resumed it for `STALE` (`turn.settle`, called by every read and message), the turn is marked interrupted. A turn ends itself after `TURN_SECONDS`.
 - A message for a dataset whose source still lands waits: `_begin` leaves it queued, and the landing task calls `turn.wake_dataset` when it ends.

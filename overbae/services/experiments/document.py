@@ -1,0 +1,322 @@
+"""An experiment's flow document: its parameters, the outputs a run retains, and its stages.
+
+    {"parameters": [{"name", "type", "default"?, "description"?}],
+     "outputs": [{"node", "port"}],
+     "nodes": [{"id", "kind", "title", "settings", "inputs": {port: ["node.port", ...]},
+                "notes"}]}
+
+A saved revision may be unfinished; ``problems`` lists what a run needs first."""
+
+import re
+from copy import deepcopy
+
+from overbae.core.errors import InputValidationError
+from overbae.services.experiments.catalog import FLOWS, KINDS, PARAMETER_TYPES, SELECTING
+
+MAX_NODES = 100
+MAX_PARAMETERS = 50
+MAX_OUTPUTS = 30
+NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+PARAMETER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+EMPTY = {"parameters": [], "outputs": [], "nodes": []}
+
+
+def _refuse(message: str):
+    raise InputValidationError(message)
+
+
+def binding(text) -> tuple[str, str]:
+    node, _, port = str(text).partition(".")
+    return node, port
+
+
+def normalize(document) -> dict:
+    """The document with every field present, or a refusal naming its first structural
+    error: an unknown stage kind or port, a binding between different types, a cycle, or a
+    read of the final holdout by a stage that is not its last evaluation."""
+    if not isinstance(document, dict):
+        _refuse("The flow document is a JSON object.")
+    unknown = set(document) - set(EMPTY)
+    if unknown:
+        _refuse(f"The flow document has no field {sorted(unknown)[0]}.")
+    parameters = _parameters(document.get("parameters") or [])
+    nodes = [_node(raw) for raw in document.get("nodes") or []]
+    if len(nodes) > MAX_NODES:
+        _refuse(f"A flow has at most {MAX_NODES} stages.")
+    by_id = {}
+    for node in nodes:
+        if node["id"] in by_id:
+            _refuse(f"Two stages are named {node['id']}.")
+        by_id[node["id"]] = node
+    for node in nodes:
+        kind = KINDS[node["kind"]]
+        for port, sources in node["inputs"].items():
+            target = kind.port("inputs", port)
+            if target is None:
+                _refuse(f"{node['id']}: {kind.label} has no input {port}.")
+            if len(sources) > 1 and not target.many:
+                _refuse(f"{node['id']}: input {port} takes one binding.")
+            for source in sources:
+                source_id, source_port = binding(source)
+                upstream = by_id.get(source_id)
+                if upstream is None:
+                    _refuse(f"{node['id']}: input {port} names no stage {source_id}.")
+                output = KINDS[upstream["kind"]].port("outputs", source_port)
+                if output is None:
+                    _refuse(f"{node['id']}: {source_id} has no output {source_port}.")
+                if output.type != target.type:
+                    _refuse(f"{node['id']}: input {port} takes {target.type}, not {output.type}.")
+    order(nodes)
+    _holdout(nodes, by_id)
+    outputs = []
+    for raw in document.get("outputs") or []:
+        if not isinstance(raw, dict):
+            _refuse("Each retained output names a stage and its port.")
+        node, port = raw.get("node"), raw.get("port")
+        if node not in by_id or KINDS[by_id[node]["kind"]].port("outputs", port) is None:
+            _refuse(f"No stage output {node}.{port} to retain.")
+        outputs.append({"node": node, "port": port})
+    if len(outputs) > MAX_OUTPUTS:
+        _refuse(f"A flow retains at most {MAX_OUTPUTS} outputs.")
+    return {"parameters": parameters, "outputs": outputs, "nodes": nodes}
+
+
+def _parameters(raw) -> list[dict]:
+    if not isinstance(raw, list) or len(raw) > MAX_PARAMETERS:
+        _refuse(f"parameters lists at most {MAX_PARAMETERS} parameters.")
+    out, seen = [], set()
+    for item in raw:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not PARAMETER.match(name):
+            _refuse("Use a parameter name beginning with a letter.")
+        if name in seen:
+            _refuse(f"Two parameters are named {name}.")
+        seen.add(name)
+        if item.get("type") not in PARAMETER_TYPES:
+            _refuse(f"Parameter {name} has no type {item.get('type')!r}.")
+        parameter = {"name": name, "type": item["type"]}
+        if "default" in item:
+            _typed(item["default"], item["type"], name)
+            parameter["default"] = item["default"]
+        if item.get("description"):
+            parameter["description"] = str(item["description"])[:500]
+        out.append(parameter)
+    return out
+
+
+def _node(raw) -> dict:
+    if not isinstance(raw, dict):
+        _refuse("Each stage is a JSON object.")
+    node_id, kind = raw.get("id"), raw.get("kind")
+    if not isinstance(node_id, str) or not NAME.match(node_id):
+        _refuse("A stage id is lowercase letters, digits and underscores, starting with a letter.")
+    if kind not in KINDS:
+        _refuse(f"{node_id}: there is no stage kind {kind!r}.")
+    settings = raw.get("settings") or {}
+    inputs = raw.get("inputs") or {}
+    if not isinstance(settings, dict) or not isinstance(inputs, dict):
+        _refuse(f"{node_id}: settings and inputs are JSON objects.")
+    bound = {}
+    for port, sources in inputs.items():
+        sources = [sources] if isinstance(sources, str) else sources
+        if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+            _refuse(f"{node_id}: input {port} lists stage outputs as stage.port.")
+        if sources:
+            bound[port] = sources
+    return {
+        "id": node_id,
+        "kind": kind,
+        "title": str(raw.get("title") or KINDS[kind].label)[:120],
+        "settings": settings,
+        "inputs": bound,
+        "notes": str(raw.get("notes") or "")[:4000],
+    }
+
+
+def upstream(node) -> list[str]:
+    return [binding(source)[0] for sources in node["inputs"].values() for source in sources]
+
+
+def order(nodes) -> list[dict]:
+    """The stages so that each comes after every stage it reads."""
+    by_id = {node["id"]: node for node in nodes}
+    placed, out = set(), []
+    visiting = set()
+
+    def visit(node):
+        if node["id"] in placed:
+            return
+        if node["id"] in visiting:
+            _refuse(f"The flow loops through {node['id']}.")
+        visiting.add(node["id"])
+        for source in upstream(node):
+            visit(by_id[source])
+        visiting.discard(node["id"])
+        placed.add(node["id"])
+        out.append(node)
+
+    for node in nodes:
+        visit(node)
+    return out
+
+
+def _holdout(nodes, by_id) -> None:
+    """The final holdout is read once, by a qualify stage that nothing trains or selects
+    after."""
+    downstream: dict[str, set[str]] = {node["id"]: set() for node in nodes}
+    for node in nodes:
+        for source in upstream(node):
+            downstream[source].add(node["id"])
+
+    def after(node_id, seen):
+        for child in downstream[node_id]:
+            if child not in seen:
+                seen.add(child)
+                after(child, seen)
+        return seen
+
+    for node in nodes:
+        reads_final = any(
+            by_id[binding(ref)[0]]["kind"] == "split" and binding(ref)[1] == "final"
+            for sources in node["inputs"].values()
+            for ref in sources
+        )
+        if not reads_final:
+            continue
+        if node["kind"] != "qualify":
+            _refuse(f"{node['id']}: only a Qualify stage reads the final holdout.")
+        later = [by_id[i] for i in after(node["id"], set())]
+        selecting = next((n for n in later if n["kind"] in SELECTING), None)
+        if selecting is not None:
+            _refuse(
+                f"{selecting['id']}: no stage trains or selects after the final holdout is read."
+            )
+
+
+def problems(document: dict) -> list[dict]:
+    """What a run needs before it can start, per stage: required inputs and settings, and
+    parameters that exist."""
+    names = {parameter["name"] for parameter in document["parameters"]}
+    out = []
+    if not document["nodes"]:
+        out.append({"node": None, "message": "Add a stage."})
+    for node in document["nodes"]:
+        kind = KINDS[node["kind"]]
+        for port in kind.inputs:
+            if port.required and port.name not in node["inputs"]:
+                out.append({"node": node["id"], "message": f"Connect its {port.name} input."})
+        for key in kind.required:
+            if node["settings"].get(key) in (None, "", [], {}):
+                title = kind.settings[key].get("title", key)
+                out.append({"node": node["id"], "message": f"Set {title}."})
+        if node["kind"] == "model" and not (
+            node["settings"].get("base_model") or node["settings"].get("finetune")
+        ):
+            out.append({"node": node["id"], "message": "Choose a model."})
+        if (
+            node["kind"] == "train"
+            and "model" not in node["inputs"]
+            and not node["settings"].get("base_model")
+        ):
+            out.append({"node": node["id"], "message": "Connect a model or set Base model."})
+        for name in _references(node["settings"]):
+            if name not in names:
+                out.append({"node": node["id"], "message": f"Declare the parameter {name}."})
+    return out
+
+
+def _references(value) -> list[str]:
+    if isinstance(value, dict):
+        if set(value) == {"$parameter"}:
+            return [str(value["$parameter"])]
+        return [name for item in value.values() for name in _references(item)]
+    if isinstance(value, list):
+        return [name for item in value for name in _references(item)]
+    return []
+
+
+def resolve(value, parameters: dict):
+    """Settings with every ``{"$parameter": name}`` replaced by the run's value."""
+    if isinstance(value, dict):
+        if set(value) == {"$parameter"}:
+            return deepcopy(parameters.get(value["$parameter"]))
+        return {key: resolve(item, parameters) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve(item, parameters) for item in value]
+    return value
+
+
+def _typed(value, kind: str, name: str):
+    checks = {
+        "string": lambda v: isinstance(v, str),
+        "number": lambda v: isinstance(v, int | float) and not isinstance(v, bool),
+        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        "boolean": lambda v: isinstance(v, bool),
+        "object": lambda v: isinstance(v, dict),
+        "array": lambda v: isinstance(v, list),
+        # A dataset version id, or a model as an input stage's settings name one.
+        "data": lambda v: isinstance(v, str),
+        "model": lambda v: isinstance(v, dict | str),
+    }
+    if not checks[kind](value):
+        _refuse(f"Enter a valid {kind} for {name}.")
+    return value
+
+
+def run_parameters(document: dict, given: dict) -> dict:
+    """The values a run takes: those given, else the defaults. Every parameter needs one."""
+    if not isinstance(given, dict):
+        _refuse("parameters maps each parameter's name to its value.")
+    declared = {parameter["name"]: parameter for parameter in document["parameters"]}
+    unknown = set(given) - set(declared)
+    if unknown:
+        _refuse(f"The flow has no parameter {sorted(unknown)[0]}.")
+    out = {}
+    for name, parameter in declared.items():
+        if name in given:
+            out[name] = _typed(given[name], parameter["type"], name)
+        elif "default" in parameter:
+            out[name] = deepcopy(parameter["default"])
+        else:
+            _refuse(f"Enter a value for {name}.")
+    return out
+
+
+def flows(document: dict) -> list[str]:
+    """The other experiments this flow runs as stages."""
+    return [
+        str(node["settings"]["experiment"])
+        for node in document["nodes"]
+        if node["kind"] in FLOWS and isinstance(node["settings"].get("experiment"), str)
+    ]
+
+
+def apply(document: dict, changes: list[dict]) -> dict:
+    """The document after stage edits, in order: ``set`` adds a stage or replaces the fields
+    it names, ``remove`` drops a stage with every binding and output that names it, and
+    ``parameters`` or ``outputs`` replace those lists."""
+    out = deepcopy(document)
+    for change in changes:
+        if change.get("set") is not None:
+            given = change["set"]
+            existing = next((n for n in out["nodes"] if n["id"] == given.get("id")), None)
+            if existing is None:
+                out["nodes"].append(given)
+            else:
+                existing.update(given)
+        elif change.get("remove") is not None:
+            gone = change["remove"]
+            if not any(node["id"] == gone for node in out["nodes"]):
+                _refuse(f"There is no stage {gone} to remove.")
+            out["nodes"] = [node for node in out["nodes"] if node["id"] != gone]
+            for node in out["nodes"]:
+                node["inputs"] = {
+                    port: [ref for ref in refs if binding(ref)[0] != gone]
+                    for port, refs in node.get("inputs", {}).items()
+                }
+            out["outputs"] = [item for item in out["outputs"] if item["node"] != gone]
+        elif change.get("parameters") is not None:
+            out["parameters"] = change["parameters"]
+        elif change.get("outputs") is not None:
+            out["outputs"] = change["outputs"]
+    return normalize(out)

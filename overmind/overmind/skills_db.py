@@ -47,6 +47,12 @@ skills = [
         provider="overmind-core",
     ),
     Skill(
+        name="Overmind Experiments",
+        slug="overmind-experiments",
+        description="Build, run and steer saved flows of platform stages",
+        provider="overmind-core",
+    ),
+    Skill(
         name="Model Training Engineering",
         slug="model-training-engineering",
         description="Engineer evidence-led data, training and model comparisons",

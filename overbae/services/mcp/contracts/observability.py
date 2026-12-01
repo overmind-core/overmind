@@ -193,6 +193,7 @@ JobKind = Literal[
     "decision_job",
     "deployment",
     "model_activation",
+    "experiment_run",
 ]
 
 

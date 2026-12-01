@@ -23,6 +23,8 @@ export * from './EvalRunRowsApi';
 export * from './EvalRunsApi';
 export * from './EvalScoresApi';
 export * from './EvalSetsApi';
+export * from './ExperimentRunsApi';
+export * from './ExperimentsApi';
 export * from './FeedbackApi';
 export * from './FinetuningJobsApi';
 export * from './HealthApi';

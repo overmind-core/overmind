@@ -1,0 +1,567 @@
+import { type ReactNode, useState } from "react";
+
+import { SearchableSelect } from "@/components/evaluations/searchable-select";
+import { rankedModels } from "@/components/finetuning/train/model-picker";
+import { ModelOptionLabel } from "@/components/model-option-label";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { activeCellOf, datasetDisplayName, useProjectDatasetsQuery } from "@/hooks/use-datasets";
+import { useModelCatalogQuery } from "@/hooks/use-finetuning";
+import { cn } from "@/lib/utils";
+import type { StageKind } from "@/openapi";
+import { bind, type FlowDocument, type FlowNode, inputOptions, portLabel } from "./flow";
+import { StageIcon } from "./stage-card";
+
+export const control =
+  "h-8 w-full min-w-0 rounded-sm border border-border bg-background px-2.5 text-sm leading-none transition-colors hover:border-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+
+export function Field({
+  label,
+  optional,
+  action,
+  hint,
+  children,
+}: {
+  label: string;
+  optional?: boolean;
+  action?: ReactNode;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col">
+      <div className="mb-1.5 flex min-h-5 min-w-0 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-xs leading-4 font-medium">
+          {label}
+          {optional && <span className="ml-1.5 font-normal text-muted-foreground">optional</span>}
+        </span>
+        {action}
+      </div>
+      {children}
+      {hint && <p className="mt-1.5 text-xs leading-4 text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+export function Disclosure({
+  title,
+  initialOpen = false,
+  children,
+}: {
+  title: string;
+  initialOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(initialOpen);
+  return (
+    <div className="min-w-0">
+      <button
+        aria-expanded={open}
+        className="flex h-6 w-full items-center gap-1.5 rounded-sm text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        onClick={() => setOpen(!open)}
+        type="button"
+      >
+        <Icon.chevronDown className={cn("size-3 transition-transform", !open && "-rotate-90")} />
+        {title}
+      </button>
+      {open && <div className="flex min-w-0 flex-col gap-3 pt-2">{children}</div>}
+    </div>
+  );
+}
+
+type Schema = {
+  type?: string;
+  title?: string;
+  description?: string;
+  enum?: string[];
+  default?: unknown;
+  minimum?: number;
+  maximum?: number;
+  properties?: Record<string, Schema>;
+};
+
+const isParameter = (value: unknown): value is { $parameter: string } =>
+  !!value && typeof value === "object" && "$parameter" in value;
+
+/** One settings value, edited by its schema's type. */
+function SettingInput({
+  name,
+  schema,
+  value,
+  disabled,
+  onChange,
+}: {
+  name: string;
+  schema: Schema;
+  value: unknown;
+  disabled: boolean;
+  onChange: (value: unknown) => void;
+}) {
+  const [text, setText] = useState(() => JSON.stringify(value ?? schema.default ?? null, null, 2));
+  const [invalid, setInvalid] = useState(false);
+  if (isParameter(value))
+    return (
+      <span className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-border px-2 text-xs">
+        <Icon.link className="size-3 text-muted-foreground" />
+        Run parameter · {value.$parameter}
+      </span>
+    );
+  if (schema.type === "boolean")
+    return (
+      <Switch
+        aria-label={name}
+        checked={Boolean(value ?? schema.default)}
+        disabled={disabled}
+        onCheckedChange={onChange}
+      />
+    );
+  if (schema.enum)
+    return (
+      <select
+        aria-label={name}
+        className={control}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        value={String(value ?? schema.default ?? "")}
+      >
+        {schema.enum.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
+        ))}
+      </select>
+    );
+  if (schema.type === "number" || schema.type === "integer" || schema.type === "string")
+    return (
+      <Input
+        aria-label={name}
+        disabled={disabled}
+        max={schema.maximum}
+        min={schema.minimum}
+        onChange={(event) => {
+          const raw = event.target.value;
+          if (schema.type === "string") return onChange(raw || undefined);
+          if (raw === "") return onChange(undefined);
+          const number = Number(raw);
+          if (Number.isFinite(number))
+            onChange(schema.type === "integer" ? Math.trunc(number) : number);
+        }}
+        placeholder={schema.default !== undefined ? `Default ${String(schema.default)}` : undefined}
+        step={schema.type === "integer" ? 1 : "any"}
+        type={schema.type === "string" ? "text" : "number"}
+        value={value === undefined || value === null ? "" : String(value)}
+      />
+    );
+  return (
+    <>
+      <Textarea
+        aria-invalid={invalid}
+        aria-label={name}
+        className="min-h-24 font-mono text-xs"
+        disabled={disabled}
+        onChange={(event) => {
+          setText(event.target.value);
+          try {
+            onChange(JSON.parse(event.target.value));
+            setInvalid(false);
+          } catch {
+            setInvalid(true);
+          }
+        }}
+        spellCheck={false}
+        value={text}
+      />
+      {invalid && <p className="text-xs text-destructive">Enter valid JSON.</p>}
+    </>
+  );
+}
+
+function SettingsFields({
+  schema,
+  values,
+  skip,
+  disabled,
+  onChange,
+}: {
+  schema: Record<string, Schema>;
+  values: Record<string, unknown>;
+  skip: Set<string>;
+  disabled: boolean;
+  onChange: (values: Record<string, unknown>) => void;
+}) {
+  const set = (key: string, value: unknown) => {
+    const next = { ...values, [key]: value };
+    if (value === undefined) delete next[key];
+    onChange(next);
+  };
+  return (
+    <>
+      {Object.entries(schema)
+        .filter(([key]) => !skip.has(key))
+        .map(([key, field]) =>
+          field.type === "object" && field.properties ? (
+            <Disclosure key={key} title={field.title ?? key}>
+              <SettingsFields
+                disabled={disabled}
+                onChange={(nested) => set(key, Object.keys(nested).length ? nested : undefined)}
+                schema={field.properties}
+                skip={new Set()}
+                values={(values[key] ?? {}) as Record<string, unknown>}
+              />
+            </Disclosure>
+          ) : (
+            <Field hint={field.description || undefined} key={key} label={field.title ?? key}>
+              <SettingInput
+                disabled={disabled}
+                name={field.title ?? key}
+                onChange={(value) => set(key, value)}
+                schema={field}
+                value={values[key]}
+              />
+            </Field>
+          )
+        )}
+    </>
+  );
+}
+
+function ModelField({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (model: string) => void;
+}) {
+  const catalog = useModelCatalogQuery();
+  return (
+    <Field label="Base model">
+      <SearchableSelect
+        ariaLabel="Base model"
+        isLoading={catalog.isLoading}
+        onChange={onChange}
+        options={
+          catalog.data
+            ? rankedModels(catalog.data).map(({ model }) => ({
+                label: model.display,
+                tag: model.params || undefined,
+                value: model.id,
+              }))
+            : []
+        }
+        placeholder={value || "Choose a model"}
+        renderOption={(option) => <ModelOptionLabel model={option.value} name={option.label} />}
+        searchPlaceholder="Search models…"
+        triggerClassName={cn(control, disabled && "pointer-events-none opacity-60")}
+        value={value}
+      />
+      {catalog.error && <Alert variant="destructive">{catalog.error.message}</Alert>}
+    </Field>
+  );
+}
+
+function DataField({
+  projectId,
+  value,
+  disabled,
+  onChange,
+}: {
+  projectId: string;
+  value: string;
+  disabled: boolean;
+  onChange: (cell: string) => void;
+}) {
+  const datasets = useProjectDatasetsQuery(projectId);
+  const options = (datasets.data ?? []).flatMap((dataset) => {
+    const cell = activeCellOf(dataset);
+    return cell
+      ? [
+          {
+            label: datasetDisplayName(dataset),
+            tag: `${dataset.rows.toLocaleString()} rows`,
+            value: cell.id,
+          },
+        ]
+      : [];
+  });
+  const current = (datasets.data ?? [])
+    .flatMap((dataset) => dataset.cells ?? [])
+    .find((cell) => cell.id === value);
+  return (
+    <>
+      <Field label="Dataset version">
+        <SearchableSelect
+          ariaLabel="Dataset version"
+          isLoading={datasets.isLoading}
+          onChange={onChange}
+          options={options}
+          placeholder={value ? "Pinned version" : "Choose a dataset"}
+          searchPlaceholder="Search datasets…"
+          triggerClassName={cn(control, disabled && "pointer-events-none opacity-60")}
+          value={value}
+        />
+      </Field>
+      {value && (
+        <dl className="space-y-2 text-xs">
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted-foreground">Version</dt>
+            <dd>{current?.title ?? "Unknown"}</dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">Source fingerprint</dt>
+            <dd className="mt-1 break-all">{current?.fingerprint || "Unknown"}</dd>
+          </div>
+        </dl>
+      )}
+    </>
+  );
+}
+
+/** A stage's settings: its input bindings, model, settings, notes and raw JSON. Edits change
+ *  the page's draft; Save writes a revision. */
+export function StageSettings({
+  node,
+  flow,
+  catalog,
+  projectId,
+  locked,
+  saved,
+  saving,
+  error,
+  onFlowChange,
+  onSave,
+  onDelete,
+  onClose,
+}: {
+  node: FlowNode;
+  flow: FlowDocument;
+  catalog: Map<string, StageKind>;
+  projectId: string;
+  locked: boolean;
+  saved: boolean;
+  saving: boolean;
+  error?: string;
+  onFlowChange: (flow: FlowDocument, invalid?: boolean) => void;
+  onSave: () => void;
+  onDelete: () => void;
+  onClose: () => void;
+}) {
+  const kind = catalog.get(node.kind);
+  const schema = (kind?.settings?.properties ?? {}) as Record<string, Schema>;
+  const [json, setJson] = useState(() => JSON.stringify(node.settings, null, 2));
+  const [invalid, setInvalid] = useState(false);
+  const update = (next: Partial<FlowNode>) =>
+    onFlowChange({
+      ...flow,
+      nodes: flow.nodes.map((item) => (item.id === node.id ? { ...item, ...next } : item)),
+    });
+  const setSettings = (settings: Record<string, unknown>) => {
+    update({ settings });
+    setJson(JSON.stringify(settings, null, 2));
+    setInvalid(false);
+  };
+  const boundModel = (node.inputs.model ?? []).length > 0;
+  const showModel = node.kind === "model" || (node.kind === "train" && !boundModel);
+  const skip = new Set(
+    [
+      node.kind === "data" && "cell",
+      showModel && "base_model",
+      node.kind === "model" && "finetune",
+    ].filter(Boolean) as string[]
+  );
+  return (
+    <section
+      aria-label={`${node.title} settings`}
+      className="flex min-h-0 min-w-0 flex-col gap-3 bg-card p-3"
+    >
+      <div className="flex shrink-0 flex-col gap-2">
+        <div className="flex h-6 min-w-0 items-center gap-2">
+          <StageIcon kind={kind} node={node} />
+          <input
+            aria-label="Step name"
+            className="-mx-1 h-6 min-w-0 flex-1 truncate rounded-sm border-0 bg-transparent px-1 text-sm leading-none font-medium tracking-tight outline-none hover:bg-wash focus:bg-background focus-visible:ring-2 focus-visible:ring-ring/50"
+            maxLength={120}
+            onChange={(event) => update({ title: event.target.value })}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+            readOnly={locked}
+            value={node.title}
+          />
+          <span className="rounded-sm bg-cat-1/10 px-1.5 py-0.5 text-xs leading-none text-cat-1">
+            {kind?.label ?? node.kind}
+          </span>
+          <Button aria-label="Close editor" onClick={onClose} size="icon-xs" variant="ghost">
+            <Icon.close />
+          </Button>
+        </div>
+        {kind?.description && (
+          <p className="pl-0.5 text-xs leading-4 text-muted-foreground">{kind.description}</p>
+        )}
+      </div>
+      <div className="-m-1 flex min-h-0 flex-col gap-3 overflow-y-auto scroll-fade-y p-1">
+        {error && <Alert variant="destructive">{error}</Alert>}
+        {kind?.inputs.map((port) => {
+          const values = node.inputs[port.name] ?? [];
+          const options = inputOptions(flow, catalog, node.id, port.name);
+          const slots = port.many ? [...values, ""] : [values[0] ?? ""];
+          return (
+            <Field
+              action={
+                <span className="inline-flex h-5 items-center gap-1 rounded-sm px-1.5 text-xs text-muted-foreground">
+                  <Icon.link className="size-3" />
+                  Step output
+                </span>
+              }
+              key={port.name}
+              label={portLabel(port.name)}
+              optional={!port.required}
+            >
+              <div className="space-y-1">
+                {slots.map((value, index) => (
+                  <div className="flex min-w-0 items-center gap-1" key={value || `empty-${index}`}>
+                    <SearchableSelect
+                      ariaLabel={`${node.title} ${port.name} input${port.many ? ` ${index + 1}` : ""}`}
+                      emptyMessage="No compatible outputs."
+                      onChange={(next) => onFlowChange(bind(flow, node.id, port.name, next, value))}
+                      options={options.filter(
+                        (option) => option.value === value || !values.includes(option.value)
+                      )}
+                      placeholder="Choose an output"
+                      searchPlaceholder="Search outputs…"
+                      triggerClassName={cn(control, locked && "pointer-events-none opacity-60")}
+                      value={value}
+                    />
+                    {value && !locked && (
+                      <Button
+                        aria-label={`Clear ${port.name} input${port.many ? ` ${index + 1}` : ""}`}
+                        onClick={() => onFlowChange(bind(flow, node.id, port.name, "", value))}
+                        size="icon-xs"
+                        variant="ghost"
+                      >
+                        <Icon.close />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </Field>
+          );
+        })}
+        {showModel && (
+          <ModelField
+            disabled={locked}
+            onChange={(model) => setSettings({ ...node.settings, base_model: model })}
+            value={String(node.settings.base_model ?? "")}
+          />
+        )}
+        {node.kind === "data" && (
+          <DataField
+            disabled={locked}
+            onChange={(cell) => setSettings({ ...node.settings, cell })}
+            projectId={projectId}
+            value={String(node.settings.cell ?? "")}
+          />
+        )}
+        <SettingsFields
+          disabled={locked}
+          onChange={setSettings}
+          schema={schema}
+          skip={skip}
+          values={node.settings}
+        />
+        <Disclosure title="Notes">
+          <Textarea
+            aria-label={`${node.title} notes`}
+            className="min-h-16 resize-none text-sm"
+            disabled={locked}
+            onChange={(event) => update({ notes: event.target.value })}
+            placeholder="Hypothesis or interpretation"
+            value={node.notes}
+          />
+        </Disclosure>
+        <Disclosure title="Advanced settings">
+          {kind?.tool && (
+            <Field label="Execution">
+              <span className="text-xs text-muted-foreground">
+                {kind.tool.replaceAll("_", " ")}
+              </span>
+            </Field>
+          )}
+          <Field label="Settings JSON">
+            <Textarea
+              aria-invalid={invalid}
+              aria-label={`${node.title} settings`}
+              className="min-h-32 font-mono text-xs"
+              disabled={locked}
+              onChange={(event) => {
+                setJson(event.target.value);
+                try {
+                  const parsed = JSON.parse(event.target.value);
+                  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+                    throw new Error();
+                  setInvalid(false);
+                  onFlowChange(
+                    {
+                      ...flow,
+                      nodes: flow.nodes.map((item) =>
+                        item.id === node.id ? { ...item, settings: parsed } : item
+                      ),
+                    },
+                    false
+                  );
+                } catch {
+                  setInvalid(true);
+                  onFlowChange(flow, true);
+                }
+              }}
+              spellCheck={false}
+              value={json}
+            />
+          </Field>
+          {invalid && <p className="text-xs text-destructive">Enter a JSON object.</p>}
+        </Disclosure>
+        {kind && kind.outputs.length > 0 && (
+          <div className="flex flex-col gap-1 text-xs">
+            <span className="text-muted-foreground">Output</span>
+            <ul className="m-0 list-none p-0">
+              {kind.outputs.map((port) => (
+                <li className="flex h-6 items-center gap-2" key={port.name}>
+                  <span>{portLabel(port.name)}</span>
+                  <span className="text-muted-foreground">{port.type}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+      <div className="flex min-h-6 shrink-0 items-center gap-2">
+        <Button
+          aria-label="Remove node"
+          disabled={locked}
+          onClick={onDelete}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <Icon.delete />
+        </Button>
+        <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+          {locked ? "Read only" : saved ? "Saved" : "Unsaved changes"}
+        </span>
+        <Button
+          disabled={locked || saved || saving || invalid}
+          onClick={onSave}
+          size="xs"
+          variant="secondary"
+        >
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </section>
+  );
+}

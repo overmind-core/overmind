@@ -106,13 +106,47 @@ def _package_contract() -> dict:
     return {**guide, "manifest": {k: v for k, v in guide["manifest"].items() if k != "runtime"}}
 
 
+EXPERIMENT = """\
+Experiments
+This conversation is about one experiment: a flow of stages saved as numbered revisions. A
+run executes one revision; each stage calls a platform tool or decides from its inputs, and
+its outputs feed the stages bound to them. Each message carries the flow, what a run still
+needs (`problems`) and the newest runs with each stage's state.
+- Change the flow with `revise_experiment`, as stage edits on the newest revision with
+  `expected_version` set to the experiment's version. A refusal for a newer revision means
+  the user changed the flow: read it with `inspect_experiment` and apply your change again on
+  top of theirs. Their edit stays.
+- Read the stage catalogue with `inspect_experiment` and `catalog` true before you use a stage
+  kind for the first time. Bind each input to an upstream output of the same type.
+- The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains
+  or selects after. Do not try to read it elsewhere.
+- Runs start training, evaluation, inference and data jobs that cost credits. Start one when
+  the user asked for a run; otherwise review it with `plan_experiment_run`, say in a sentence
+  what would run, and ask. A run is watched, not waited for: say it started and end the turn.
+- A notice that a run ended is the platform's, not the user's. Say in one or two sentences
+  what it measured or why it stopped. When a stage failed for a reason the flow can fix,
+  revise it and run again with `start_experiment_run`, or retry its failed stages with
+  `control_experiment_run`; you may start three runs before a person asks again. When it
+  cannot be fixed, say what is needed.
+"""
+
+
 def system(thread: AssistantThread) -> str:
     # Only what never changes in a thread's life: providers cache the prompt from its start.
+    if thread.experiment_id is not None:
+        subject = (
+            f"Project: {thread.project.name!r}. The conversation is about the experiment "
+            f"{thread.experiment.name!r} (id {thread.experiment_id}).\n\n{EXPERIMENT}"
+        )
+    else:
+        subject = (
+            f"Project: {thread.project.name!r}. The conversation is about the dataset "
+            f"{thread.dataset.name!r} (id {thread.dataset_id})."
+        )
     return "\n\n".join(
         (
             RULES,
-            f"Project: {thread.project.name!r}. The conversation is about the dataset "
-            f"{thread.dataset.name!r} (id {thread.dataset_id}).",
+            subject,
             "Pipeline package contract:\n" + json.dumps(_package_contract(), indent=1),
             "Training and evaluation row formats. A key names a format; the final step's "
             "`consumer` takes the matching value: decision_training is decision_train, "

@@ -80,6 +80,8 @@ def ready(thread):
     """The queued messages a turn may take. The first pass prepares landed rows: after an
     import fails it stays queued for the landing that succeeds."""
     queued = thread.inputs.filter(state=Queued)
+    if thread.dataset_id is None:
+        return queued
     if not Cell.objects.filter(
         dataset_id=thread.dataset_id, position=0, state=Cell.State.OK
     ).exists():
@@ -143,6 +145,7 @@ def run(thread_id) -> None:
     beat = heartbeat.start(
         lambda: _held(thread).update(updated_at=timezone.now()), owner=f"assistant {thread_id}"
     )
+    failed = False
     try:
         if resumed:
             _resume(thread)
@@ -155,22 +158,26 @@ def run(thread_id) -> None:
     except Exception:
         logger.exception("assistant turn failed on %s", thread_id)
         _status(thread, "failed", "The turn failed. Send a message to continue.")
+        failed = True
     finally:
         beat.set()
     if _held(thread).update(state=State.IDLE, stop_requested=False):
         log.changed(thread)
-        if ready(thread).exists():
+        # After a failure the next message starts the turn: the one that failed would fail again.
+        if not failed and ready(thread).exists():
             wake(thread)
 
 
 def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
     """Take the thread for a turn, when a message waits and nothing holds it, or take over
     a turn whose worker was lost. True with a take-over."""
-    thread = settle(AssistantThread.objects.select_related("project", "dataset").get(pk=thread_id))
+    thread = settle(
+        AssistantThread.objects.select_related("project", "dataset", "experiment").get(pk=thread_id)
+    )
     with transaction.atomic():
         thread = (
             AssistantThread.objects.select_for_update(of=("self",))
-            .select_related("project", "dataset")
+            .select_related("project", "dataset", "experiment")
             .get(pk=thread_id)
         )
         resumed = thread.state == State.RUNNING
@@ -188,7 +195,7 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             if not ready(thread).exists():
                 return None, False
             # A first message on a new dataset waits for its source; landing wakes the thread.
-            if thread.dataset.state == Dataset.State.LANDING:
+            if thread.dataset_id and thread.dataset.state == Dataset.State.LANDING:
                 return None, False
             thread.state, thread.stop_requested = State.RUNNING, False
             thread.turn += 1
@@ -339,9 +346,10 @@ def _deliver(thread, message) -> bool:
     )
     # Saving a recipe updates the row, not the dataset this turn loaded.
     # A turn's publish changes these; the brief reads them fresh.
-    thread.dataset.refresh_from_db(
-        fields=["preparation_pipeline", "intent", "train_format", "capability", "source_spec"]
-    )
+    if thread.dataset_id is not None:
+        thread.dataset.refresh_from_db(
+            fields=["preparation_pipeline", "intent", "train_format", "capability", "source_spec"]
+        )
     now = threads.brief(thread)
     with transaction.atomic():
         # The thread first, as every queue change locks it: a stop that came after the
@@ -366,6 +374,7 @@ def _deliver(thread, message) -> bool:
                 "text": message.text,
                 "cells": message.cells,
                 "interaction": message.interaction,
+                "origin": message.origin,
                 **({"context": now} if now != known else {}),
             },
             turn=thread.turn,
@@ -449,8 +458,17 @@ def _compact(thread, payer) -> None:
     )
 
 
+NOTICES = {
+    AssistantInput.Origin.RUN: "A run of this experiment ended. This is the platform's notice, "
+    "not the user's words.",
+    AssistantInput.Origin.TRIGGER: "A trigger of this experiment fired with this instruction. "
+    "This is the platform's notice, not the user's words.",
+}
+
+
 def _user_text(payload) -> str:
-    parts = [payload["text"]]
+    notice = NOTICES.get(payload.get("origin"))
+    parts = [notice, payload["text"]] if notice else [payload["text"]]
     if payload["cells"]:
         parts.append(
             "Dataset versions the user refers to (cell ids): " + ", ".join(payload["cells"])
@@ -459,8 +477,9 @@ def _user_text(payload) -> str:
         answers = json.dumps(payload["interaction"]["values"], ensure_ascii=False)
         parts.append(f"Answers: {answers}")
     if payload.get("context"):
+        subject = "experiment" if "experiment" in payload["context"] else "dataset"
         parts.append(
-            "The dataset now, as the platform measured it:\n"
+            f"The {subject} now, as the platform measured it:\n"
             + json.dumps(payload["context"], ensure_ascii=False)
         )
     return "\n\n".join(part for part in parts if part)

@@ -126,6 +126,8 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
         "launch_training_experiment": (False, True, True, "gpu", "job"),
         "measure_decision_performance": (False, True, True, "gpu", "job"),
         "resume_decision_performance": (False, True, True, "gpu", "job"),
+        "start_experiment_run": (False, True, False, "gpu", "job"),
+        "plan_experiment_run": (True, True, False, "free", "sync"),
     }
     definitions = {definition.name: definition for definition in CATALOG.definitions()}
 

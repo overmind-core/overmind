@@ -58,7 +58,8 @@ function openQuestion(events: AssistantEvent[], answered: ReadonlySet<string>) {
 function statusOf(
   assistant: ReturnType<typeof useAssistantThread>,
   active: boolean,
-  stopping: boolean
+  stopping: boolean,
+  idle: string
 ) {
   if (stopping) return "Stopping";
   const last = assistant.events.at(-1);
@@ -74,23 +75,36 @@ function statusOf(
       resumed: "Complete",
       stopped: "Stopped",
     }[last.payload.state];
-  return last ? "Complete" : "Ask about this data";
+  return last ? "Complete" : idle;
 }
+
+const NO_CELLS: Cell[] = [];
 
 export function AssistantDock({
   assistant,
   projectId,
   datasetId,
-  cells,
-  selectedCell,
+  cells = NO_CELLS,
+  selectedCell = null,
   onSelectCell,
+  label = "Assistant chat",
+  idle = "Ask about this data",
+  placeholder = "Ask about the data or describe a change…",
+  readOnly,
 }: {
   assistant: ReturnType<typeof useAssistantThread>;
   projectId: string;
-  datasetId: string;
-  cells: Cell[];
-  selectedCell: string | null;
-  onSelectCell: (id: string) => void;
+  /** The dataset the conversation is about; an experiment's conversation has none. */
+  datasetId?: string;
+  cells?: Cell[];
+  selectedCell?: string | null;
+  onSelectCell?: (id: string) => void;
+  label?: string;
+  /** The status line before the first message. */
+  idle?: string;
+  placeholder?: string;
+  /** Why the conversation takes no message now. */
+  readOnly?: string;
 }) {
   const navigate = useNavigate();
   const guard = useGuestGate();
@@ -127,7 +141,7 @@ export function AssistantDock({
     return keys;
   }, [events, queue]);
   const question = useMemo(() => openQuestion(events, answered), [events, answered]);
-  const status = statusOf(assistant, active, stopping);
+  const status = statusOf(assistant, active, stopping, idle);
 
   const collapse = () => {
     setPanel(false);
@@ -162,7 +176,7 @@ export function AssistantDock({
   };
   const submit = guard(() => {
     const message = text.trim();
-    if (!message || send.isPending || stopping) return;
+    if (!message || send.isPending || stopping || readOnly) return;
     setText("");
     const field = question?.node.fields[0].name;
     deliver(
@@ -194,7 +208,7 @@ export function AssistantDock({
           handlers.current.deliver(message, interaction, false, onSent)
         )(),
       onCell: (cell, dataset) => {
-        if (dataset === datasetId || cells.some((item) => item.id === cell)) {
+        if (onSelectCell && (dataset === datasetId || cells.some((item) => item.id === cell))) {
           if (window.matchMedia(PHONE).matches) handlers.current.collapse();
           onSelectCell(cell);
         } else
@@ -210,11 +224,12 @@ export function AssistantDock({
     }),
     [answered, cells, datasetId, loadImage, navigate, onSelectCell, projectId, sending]
   );
-  const sendHint = stopping ? "Stopping" : active ? "Queue a follow-up" : "Send message";
+  const sendHint =
+    readOnly ?? (stopping ? "Stopping" : active ? "Queue a follow-up" : "Send message");
 
   return (
     <Card
-      aria-label="Assistant chat"
+      aria-label={label}
       className="assistant-surface assistant-dock absolute bottom-3 z-20 flex min-h-0 flex-col gap-2 overflow-hidden bg-muted p-1.5"
       data-expanded={expanded}
       data-panel={panel}
@@ -254,7 +269,7 @@ export function AssistantDock({
           events={events}
           onSelectCell={(id) => {
             if (window.matchMedia(PHONE).matches) collapse();
-            onSelectCell(id);
+            onSelectCell?.(id);
           }}
           sent={sent}
           teammates={teammates}
@@ -309,7 +324,7 @@ export function AssistantDock({
                 }}
                 placeholder={
                   question?.node.fields[0].placeholder ||
-                  (active ? "Queue a follow-up…" : "Ask about the data or describe a change…")
+                  (active ? "Queue a follow-up…" : placeholder)
                 }
                 ref={textarea}
                 value={text}
@@ -340,7 +355,7 @@ export function AssistantDock({
                   {selected && (
                     <Button
                       className="max-w-full truncate px-0 text-xs text-muted-foreground no-underline hover:text-foreground"
-                      onClick={() => onSelectCell(selected.id)}
+                      onClick={() => onSelectCell?.(selected.id)}
                       size="xs"
                       type="button"
                       variant="link"
@@ -373,7 +388,7 @@ export function AssistantDock({
                       <Button
                         aria-label={active ? "Queue" : "Send"}
                         className="px-1 no-underline"
-                        disabled={send.isPending || stopping}
+                        disabled={send.isPending || stopping || !!readOnly}
                         size="xs"
                         type="submit"
                         variant="link"
@@ -390,7 +405,7 @@ export function AssistantDock({
               <Button
                 aria-controls={bodyId}
                 aria-expanded={false}
-                aria-label="Expand assistant chat"
+                aria-label={`Expand ${label.toLowerCase()}`}
                 className="min-w-0 flex-1 justify-start border-0 bg-transparent text-muted-foreground"
                 onClick={() => {
                   // The field is inert until the body is expanded in the DOM.

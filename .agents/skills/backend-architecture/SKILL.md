@@ -44,3 +44,4 @@ Read the one that matches the task:
 | [references/serving.md](references/serving.md)                         | Deployments, shared-base LoRA, activation, inference requests, operational receipts |
 | [references/data-first.md](references/data-first.md)                   | Training plans, partitions, native evaluation, experiments, performance runs        |
 | [references/assistant.md](references/assistant.md)                     | The Console assistant's turn and tools, project workspaces, the dataset stream      |
+| [references/experiments.md](references/experiments.md)                 | Experiment flows, revisions, runs and stages, the experiment's agent, triggers      |
