@@ -351,13 +351,25 @@ class DatasetSerializer(serializers.ModelSerializer):
 
 
 class SourceSerializer(serializers.Serializer):
-    """Exactly one of ``uploads``, ``upload_id``, ``text``, ``rows``, ``traces`` or ``llm_calls``.
+    """Exactly one of ``uploads``, ``upload_id``, ``text``, ``rows``, ``traces`` or ``llm_calls``;
+    a new dataset also takes ``datasets``, alone or beside ``uploads``.
     ``traces`` is a traces-list selection or ``{"trace_ids": [...]}``.
     ``llm_calls`` is ``{capability_id, since, until?, model?, limit?}``."""
 
     upload_id = serializers.UUIDField(required=False, allow_null=True)
     uploads = serializers.ListField(
         child=serializers.UUIDField(), required=False, allow_empty=False, max_length=100
+    )
+    datasets = serializers.ListField(
+        child=serializers.UUIDField(),
+        required=False,
+        allow_empty=False,
+        max_length=100,
+        help_text=(
+            "Datasets whose published versions become sources of a new dataset. Members with "
+            "the same column names and types stack into one source; each other member lands "
+            "as a dataset listed in source_spec.separate_sources."
+        ),
     )
     filename = serializers.CharField(required=False, allow_blank=True)
     text = serializers.CharField(required=False, allow_blank=True)
@@ -378,10 +390,14 @@ class SourceSerializer(serializers.Serializer):
             for k in ("uploads", "upload_id", "text", "rows", "traces", "llm_calls")
             if attrs.get(k)
         ]
-        if len(keys) != 1:
+        if len(keys) != 1 and not (attrs.get("datasets") and set(keys) <= {"uploads"}):
             raise serializers.ValidationError(
                 "Give exactly one source: uploads, upload_id, text, rows, traces or llm_calls."
             )
+        if attrs.get("datasets"):
+            attrs["datasets"] = [str(dataset) for dataset in attrs["datasets"]]
+            if len(set(attrs["datasets"])) != len(attrs["datasets"]):
+                raise serializers.ValidationError("Each dataset may only be included once.")
         if attrs.get("upload_id"):
             attrs["upload_id"] = str(attrs["upload_id"])
         if "uploads" in attrs:

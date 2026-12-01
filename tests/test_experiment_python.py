@@ -692,7 +692,7 @@ def test_pinned_python_next_node_and_output_collection_continue_under_decision_l
     assert research.artifact_bytes(artifact, limit=100) == b"second"
     assert len(fake_modal.sandboxes) == 1
     assert not ResearchAction.objects.filter(
-        agent__assignment__in=[controller, run], tool__in=["model", "review_model"]
+        agent__assignment__in=[controller, run], tool="model"
     ).exists()
 
 

@@ -441,7 +441,7 @@ export class EvalSetsApi extends runtime.BaseAPI {
     }
 
     /**
-     * A named selection of matrix rows. The capability\'s active set drives the optimizer, backtests and training evaluations.
+     * A named selection of matrix rows. The capability\'s active set drives live scoring, eval runs and training evaluations.
      */
     async evalSetsValidatePythonCreateRaw(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PythonValidationResult>> {
         if (requestParameters['pythonValidationRequest'] == null) {
@@ -492,7 +492,7 @@ export class EvalSetsApi extends runtime.BaseAPI {
     }
 
     /**
-     * A named selection of matrix rows. The capability\'s active set drives the optimizer, backtests and training evaluations.
+     * A named selection of matrix rows. The capability\'s active set drives live scoring, eval runs and training evaluations.
      */
     async evalSetsValidatePythonCreate(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PythonValidationResult> {
         const response = await this.evalSetsValidatePythonCreateRaw(requestParameters, initOverrides);

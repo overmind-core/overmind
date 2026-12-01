@@ -200,25 +200,25 @@ def response_usage(payload: dict, elapsed: float) -> dict[str, Any]:
     return {
         "response_cost": cost,
         "response_ms": round(elapsed * 1000),
-        "prompt_tokens": tokens("input_tokens"),
-        "completion_tokens": tokens("output_tokens"),
+        "prompt_tokens": tokens("input_tokens") or tokens("prompt_tokens"),
+        "completion_tokens": tokens("output_tokens") or tokens("completion_tokens"),
         "served_model": str(payload.get("model") or ""),
         "provider": str(payload.get("provider") or "TypeSafe"),
         "request_id": str(payload.get("id") or ""),
     }
 
 
-def post_request(body, *, remaining):
+def post_request(body, *, remaining, endpoint="systemone"):
     provider = PROVIDERS["openrouter"]
     return httpx.post(
-        f"{provider.base_url}/systemone",
+        f"{provider.base_url}/{endpoint}",
         headers={"Authorization": f"Bearer {provider.key()}", **provider.headers},
         json=body,
         timeout=httpx.Timeout(min(remaining, _TIMEOUT), connect=min(remaining, 5)),
     )
 
 
-def request_once(body):
+def request_once(body, *, endpoint="systemone"):
     provider = PROVIDERS["openrouter"]
     if not provider.configured():
         raise DecisionError("not_configured")
@@ -226,7 +226,11 @@ def request_once(body):
     account = hashlib.sha256(provider.key().encode()).hexdigest()[:24]
     reserve_capacity(account, len(_encoded(body)), started + _TIMEOUT)
     try:
-        response = post_request(body, remaining=max(0.1, _TIMEOUT - (time.monotonic() - started)))
+        response = post_request(
+            body,
+            remaining=max(0.1, _TIMEOUT - (time.monotonic() - started)),
+            endpoint=endpoint,
+        )
     except httpx.HTTPError as exc:
         raise DecisionError("submission_unknown", stats={"response_cost": None}) from exc
     if not response.is_success:

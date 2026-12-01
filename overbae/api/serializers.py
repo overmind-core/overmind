@@ -99,7 +99,8 @@ class ProjectSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = "__all__"
-        read_only_fields = ["id", "owner", "created_at", "updated_at"]
+        # is_active and settings are server-owned: workers and MCP gate on one, sync writes the other.
+        read_only_fields = ["id", "owner", "is_active", "settings", "created_at", "updated_at"]
         # ``_unique_project_slug`` resolves collisions; the auto
         # ``UniqueTogetherValidator`` would hard-400 them first.
         validators = []
@@ -151,7 +152,7 @@ class ProjectInviteSerializer(serializers.ModelSerializer):
 
 
 class ProjectInviteCreateSerializer(serializers.Serializer):
-    email = serializers.EmailField(required=True)
+    email = serializers.EmailField(required=True, max_length=254)
 
 
 class ProjectMembershipCreateSerializer(serializers.Serializer):
@@ -481,6 +482,10 @@ class CapabilitySerializer(serializers.ModelSerializer):
             "slug",
             "created_at",
             "updated_at",
+            # Measured by ingest; ``observed`` decides whether a scan may retire the row.
+            "usage_stats",
+            "last_activity_at",
+            "observed",
             "previous_active_model",
             "active_model_activated_at",
             "first_application_request_at",
@@ -535,6 +540,12 @@ class CapabilitySerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "Only a ready deployment can be set as the capability's active model."
             )
+        return value
+
+    def validate_active_eval_set(self, value):
+        project_id = self.instance.project_id if self.instance else self.initial_data.get("project")
+        if value is not None and str(value.project_id) != str(project_id):
+            raise serializers.ValidationError("The eval set must belong to this project.")
         return value
 
     def validate_benchmark_model(self, value):
@@ -1542,6 +1553,20 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                     }
                 )
 
+        # A version is checked against its dataset, and the dataset against the project:
+        # alone, any cell id would be accepted and its size and fingerprint echoed back.
+        for cell_field, owner in (
+            ("validation_cell", validation_dataset),
+            (
+                "eval_cell",
+                attrs.get("eval_dataset") or getattr(self.instance, "eval_dataset", None),
+            ),
+        ):
+            if attrs.get(cell_field) is not None and owner is None:
+                raise serializers.ValidationError(
+                    {cell_field: "Send the dataset this version belongs to."}
+                )
+
         if validation_dataset:
             if project and validation_dataset.project_id != project.id:
                 raise serializers.ValidationError(
@@ -1927,9 +1952,13 @@ class ConnectorActiveConfigSerializer(serializers.Serializer):
 
 
 class ConnectorSyncConfigWriteSerializer(serializers.Serializer):
-    source_project_id = serializers.CharField(required=False, allow_blank=True, default="")
+    source_project_id = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=128
+    )
     target_project_id = serializers.UUIDField(required=False, allow_null=True)
-    lookback_days = serializers.IntegerField(required=False, allow_null=True)
+    lookback_days = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1, max_value=365
+    )
     backfill_from = serializers.DateTimeField(required=False, allow_null=True)
     backfill_to = serializers.DateTimeField(required=False, allow_null=True)
 
@@ -1949,7 +1978,9 @@ class ConnectorSyncConfigCreateResponseSerializer(serializers.Serializer):
 
 
 class ConnectorPreviewRequestSerializer(serializers.Serializer):
-    lookback_days = serializers.IntegerField(required=False, allow_null=True)
+    lookback_days = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1, max_value=365
+    )
     source_project_id = serializers.CharField(required=False, allow_blank=True, default="")
     backfill_from = serializers.DateTimeField(required=False, allow_null=True)
     backfill_to = serializers.DateTimeField(required=False, allow_null=True)
@@ -2103,6 +2134,8 @@ class ConnectorCredentialSerializer(serializers.ModelSerializer):
             "total_spans_imported",
             "total_traces_imported",
             "next_poll_at",
+            # Written by the capability-mapping action, which validates and relabels.
+            "capability_mapping",
             "active_config",
         ]
         # Only connected integrations own a name; a soft-disconnected row (kept
@@ -2154,6 +2187,25 @@ class ConnectorCredentialSerializer(serializers.ModelSerializer):
 
     def validate_poll_interval_seconds(self, value: int) -> int:
         return max(60, min(value, 86400))
+
+    def validate(self, attrs):
+        """A stored secret goes only to the vendor and host it was entered for."""
+        stored = self.instance
+        if stored is None:
+            return attrs
+        if attrs.get("connector_type", stored.connector_type) != stored.connector_type:
+            raise serializers.ValidationError(
+                {"connector_type": "Create a new connector for another provider."}
+            )
+        moved = "base_url" in attrs and self._normalize_base_url(
+            attrs["base_url"]
+        ) != self._normalize_base_url(stored.base_url)
+        entered = attrs.get("api_key") and (attrs.get("api_secret") or not stored.api_secret)
+        if moved and not entered:
+            raise serializers.ValidationError(
+                {"base_url": "Re-enter the provider credentials to change the host."}
+            )
+        return attrs
 
     def _apply_credential_fields(self, instance: ConnectorCredential, validated_data: dict) -> None:
         """Write api_key / api_secret only when non-blank values are provided."""
@@ -2456,6 +2508,9 @@ class DeployedModelSerializer(serializers.ModelSerializer):
     deployment_progress = serializers.SerializerMethodField()
     finetuning_job_id = serializers.UUIDField(read_only=True)
     finetuning_job_name = serializers.SerializerMethodField()
+    trained_at = serializers.DateTimeField(
+        source="finetuning_job.completed_at", read_only=True, allow_null=True, default=None
+    )
     capability_id = serializers.SerializerMethodField()
     capability_name = serializers.SerializerMethodField()
     # Aggregates annotated in DeployedModelViewSet.get_queryset (default 0/null
@@ -2493,6 +2548,7 @@ class DeployedModelSerializer(serializers.ModelSerializer):
             "deployed_at",
             "finetuning_job_id",
             "finetuning_job_name",
+            "trained_at",
             "capability_id",
             "capability_name",
             "request_count",

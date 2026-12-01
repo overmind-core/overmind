@@ -13,6 +13,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from overbae.api.eval_serializers import EvalCriterionSerializer
 from overbae.api.workbench import ProjectPipelineViewSet
 from overbae.models import Dataset, Project, WorkshopTask
 from overbae.services.datasets.lifecycle import DatasetError
@@ -97,9 +98,38 @@ class ChatQuestionSerializer(serializers.Serializer):
     multi_select = serializers.BooleanField()
 
 
+class ChatAccessSerializer(serializers.Serializer):
+    purpose = serializers.CharField()
+    hosts = serializers.ListField(child=serializers.CharField())
+    credentials = serializers.ListField(child=serializers.CharField())
+
+
+class ChatEvalSetDefinitionSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    description = serializers.CharField(allow_blank=True)
+    criteria = EvalCriterionSerializer(many=True)
+
+
+class ChatEvalSetDraftSerializer(ChatEvalSetDefinitionSerializer):
+    rationale = serializers.CharField()
+    eval_set = serializers.UUIDField(allow_null=True)
+    current = ChatEvalSetDefinitionSerializer(allow_null=True)
+
+
+class ChatTerminalSerializer(serializers.Serializer):
+    output = serializers.CharField(allow_blank=True, trim_whitespace=False)
+    truncated = serializers.BooleanField()
+    exit_code = serializers.IntegerField(required=False, allow_null=True)
+    started_at = serializers.IntegerField(required=False, allow_null=True)
+    duration_ms = serializers.IntegerField(required=False, allow_null=True)
+
+
 class WorkshopMessageSerializer(serializers.Serializer):
     questions = ChatQuestionSerializer(many=True, required=False)
     question = serializers.UUIDField(required=False)
+    access = ChatAccessSerializer(required=False)
+    eval_set_draft = ChatEvalSetDraftSerializer(required=False)
+    approved = serializers.BooleanField(required=False, allow_null=True)
 
     id = serializers.CharField()
     role = serializers.CharField()
@@ -111,6 +141,8 @@ class WorkshopMessageSerializer(serializers.Serializer):
     tool = serializers.CharField(required=False)
     code = serializers.CharField(required=False, allow_blank=True)
     error = serializers.CharField(required=False, allow_null=True)
+    detail = serializers.CharField(required=False, allow_blank=True)
+    terminal = ChatTerminalSerializer(required=False)
     presentation = WorkshopPresentationSerializer(required=False)
     interaction = WorkshopInteractionSerializer(required=False)
 

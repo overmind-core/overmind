@@ -6,6 +6,7 @@ from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAssignment
+from overbae.services import execution_mandates
 
 
 def flow_bound(assignment):
@@ -82,6 +83,11 @@ def settled(assignment, request):
     ).exists()
 
 
+def undelivered(assignment):
+    """User messages the runtime still owes the lead; a removed one is never owed."""
+    return assignment.user_messages.filter(sdk_event_id__isnull=True).exclude(state="removed")
+
+
 def instruction_history(assignment):
     messages = {
         item["request_key"]: str(item["id"])
@@ -141,13 +147,30 @@ TEAM_TOOLS = {"delegate", "manage_agent", "review_handoff", "message_agent", "in
 AUTHORING = ("stage", "define", "remove")
 
 
+# Operation families a flow stage states. The workspace and a dataset import have no stage kind,
+# and a Workshop delegation publishes the dataset a flow then names as its source.
+STAGED = {"prepare", "train", "evaluate", "qualify", "serve"}
+UNSTAGED = {"experiment", "workspace", "import_dataset", "workshop"}
+
+
 def permits(agent, tool, arguments):
     return not (flow_bound(agent.assignment) and (agent.parent_id or tool in TEAM_TOOLS))
 
 
+def owed_to_a_stage(action):
+    """An experiment lead's own call for work that its flow starts, so the canvas shows it."""
+    return (
+        flow_bound(action.agent.assignment)
+        and action.tool not in UNSTAGED
+        and not action.experiment_node
+        and not action.request_key.startswith("flow:")
+        and execution_mandates.operation_family(action.tool, action.arguments) in STAGED
+    )
+
+
 @transaction.atomic
-def finish(action, request, *, reviews=None, record=None):
-    """Retain the reviewed answer or definition and close its current request."""
+def finish(action, request, *, record=None):
+    """Retain the answer or definition and close its current request."""
     from overbae.services import (  # Native completion shares the research lease.
         research,
         research_experiments,
@@ -166,8 +189,7 @@ def finish(action, request, *, reviews=None, record=None):
         "fingerprint": revision.fingerprint,
     }
     if request.delivery == "answer":
-        # The reply is the deliverable; its review ran before this lock was taken.
-        result |= {"acceptance_reviews": reviews or [], **(record or {})}
+        result |= record or {}
     else:
         receipts = list(
             agent.actions.filter(

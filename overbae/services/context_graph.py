@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -331,9 +332,28 @@ PRIVATE_KEY = re.compile(
 
 
 def canonical(value):
-    return json.dumps(
-        value, cls=DjangoJSONEncoder, sort_keys=True, separators=(",", ":"), allow_nan=False
-    )
+    try:
+        return json.dumps(
+            value, cls=DjangoJSONEncoder, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+    except ValueError as exc:
+        # A JSON body may spell infinity as 1e999; no identity or stored record can hold it.
+        raise InputValidationError("Numbers must be finite") from exc
+
+
+def require_storable(value):
+    """jsonb refuses a NUL in text and stores a non-finite number as null."""
+    if isinstance(value, str) and "\x00" in value:
+        raise InputValidationError("Text cannot contain the NUL character")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise InputValidationError("Numbers must be finite")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            require_storable(key)
+            require_storable(item)
+    if isinstance(value, list):
+        for item in value:
+            require_storable(item)
 
 
 def source_matches(value, files, manifest):

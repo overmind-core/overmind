@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import api from "@/client";
 import { CONNECTORS, ConnectorDialog, type ConnectorMeta } from "@/components/connectors";
+import { HuggingFaceCard } from "@/components/connectors/huggingface-card";
 import { ConnectorSetupWizard } from "@/components/connectors/setup-wizard";
 import { SlackCard } from "@/components/connectors/slack-card";
 import { CreateProjectDialog } from "@/components/create-project";
@@ -51,10 +52,11 @@ const SYNC_NUDGE_KEY = (credentialId: string) => `connector-sync-nudge:${credent
 /** Keep the credentials list on the 2s poll path after Sync now / start sync. */
 const FAST_POLL_AFTER_SYNC_MS = 45_000;
 
-export const Route = createFileRoute("/_auth/observability_/integrations")({
+export const Route = createFileRoute("/_auth/integrations")({
   component: IntegrationsPage,
-  search: { middlewares: [retainWorkspaceTab("/observability")] },
+  search: { middlewares: [retainWorkspaceTab("/integrations")] },
   validateSearch: projectIdSearchSchema.extend({
+    huggingface: z.enum(["connected", "error"]).optional(),
     slack: z.enum(["connected", "error"]).optional(),
   }),
 });
@@ -549,8 +551,6 @@ function ConnectorSection({
   );
 }
 
-/** Moved out of Settings: connectors feed traces, so they live with the
-    Observability surface they fill. */
 function IntegrationsPage() {
   const routeSearch = Route.useSearch();
   const authSearch = useSearch({ from: "/_auth" });
@@ -685,6 +685,12 @@ function IntegrationsPage() {
           projectId={projectId}
           query={query}
         />
+        <HuggingFaceCard
+          connectedOnly={connectedOnly}
+          onRequireProject={() => setCreateProjectOpen(true)}
+          projectId={projectId}
+          query={query}
+        />
         {shownConnectors.map((meta) => (
           <ConnectorSection
             credentials={credentialsByType[meta.type] ?? []}
@@ -723,7 +729,9 @@ function IntegrationsPage() {
 
       {shownConnectors.length === 0 &&
         query.trim() &&
-        !"slack notifications channel messages".includes(query.trim().toLowerCase()) && (
+        !"slack notifications channel messages hugging face huggingface hub mcp".includes(
+          query.trim().toLowerCase()
+        ) && (
           <p className="text-sm text-muted-foreground">
             {query.trim() ? "No matching integrations." : "No connected integrations."}
           </p>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ScriptCode } from "@/components/datasets/notebook/script-code";
+import { ToolMark } from "@/components/tool-mark";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icons";
@@ -146,7 +147,6 @@ function errorOf(result: Result | undefined): string {
 function ToolRow({ step }: { step: Step }) {
   const { call, result, state } = step;
   const python = call.name === "run_python";
-  const ToolIcon = python ? Icon.python : call.name === "present" ? Icon.chart : Icon.terminal;
   const { summary: _summary, ...args } = argumentsOf(call);
   const code = python ? String(args.code ?? "") : JSON.stringify(args, null, 2);
   const output = python ? String((result?.content as { output?: string })?.output ?? "") : "";
@@ -161,8 +161,10 @@ function ToolRow({ step }: { step: Step }) {
         <Tooltip>
           <TooltipTrigger asChild>
             <span className="flex shrink-0">
-              <ToolIcon
+              <ToolMark
                 className={cn("size-4 shrink-0", call.name === "present" && "text-cat-4")}
+                generic="terminal"
+                name={call.name}
               />
             </span>
           </TooltipTrigger>

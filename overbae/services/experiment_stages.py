@@ -800,13 +800,13 @@ EXAMPLES = {
             "name": "Development comparison",
             "participants": [
                 {
-                    "key": "base",
-                    "name": "Untrained base model",
-                    "kind": "foundation",
-                    "model": "<model id from get_model_catalog>",
+                    "key": "reference",
+                    "name": "OpenRouter reference model",
+                    "kind": "external",
+                    "model": "<OpenRouter model id from benchmark(operation=catalog)>",
                 }
             ],
-            "baseline": "base",
+            "baseline": "reference",
         },
     },
     "compare": {

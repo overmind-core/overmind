@@ -4,6 +4,7 @@ from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Case, F, IntegerField, Value, When
+from django.utils import timezone
 from pydantic import ValidationError
 
 from overbae.core.errors import InputValidationError
@@ -41,6 +42,8 @@ def validate_document(project, document):
         experiment_assets,
     )  # Asset definitions are admitted before graph compilation.
 
+    require_shape(document)
+    context_graph.require_storable(document)
     document = inline_models(document)
     for node in document.get("nodes", []):
         kind, config = node.get("kind"), node.get("config", {})
@@ -132,6 +135,38 @@ def validate_document(project, document):
     return parsed.model_dump(mode="json")
 
 
+def require_shape(document):
+    """The asset and model passes read the raw JSON before the typed check; they need this much."""
+
+    def records(value):
+        return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+    def texts(record, *keys):
+        return all(isinstance(record.get(key), str) for key in keys)
+
+    if not (
+        isinstance(document, dict)
+        and records(document.get("nodes", []))
+        and records(document.get("edges", []))
+        and isinstance(document.get("outputs", {}), dict)
+        and records(list(document.get("outputs", {}).values()))
+        and all(texts(output, "node") for output in document.get("outputs", {}).values())
+        and all(
+            texts(edge, "source", "output", "target", "input") for edge in document.get("edges", [])
+        )
+        and all(
+            texts(node, "id", "kind")
+            and isinstance(node.get("config", {}), dict)
+            and isinstance(node.get("operation") or {}, dict)
+            and isinstance((node.get("operation") or {}).get("arguments", {}), dict)
+            for node in document.get("nodes", [])
+        )
+    ):
+        raise InputValidationError(
+            "Check node identities, compatible ports and acyclic connections"
+        )
+
+
 def inline_models(document):
     # Constant model references belong to their consumers. Preserve old revisions
     # verbatim; saving a revision canonicalizes them without rewriting run evidence.
@@ -168,7 +203,12 @@ def inline_models(document):
         ):
             native = arguments.get("arguments", {})
             # Equal copies are executor-owned bindings, not additional constraints.
-            if selection.get("model") and native.get("allowed_models") == [selection["model"]]:
+            if (
+                isinstance(selection, dict)
+                and isinstance(native, dict)
+                and selection.get("model")
+                and native.get("allowed_models") == [selection["model"]]
+            ):
                 native.pop("allowed_models")
     return document
 
@@ -211,12 +251,14 @@ def sources(project):
 
 
 @transaction.atomic
-def create(project, user, *, name, objective, cells, request_key):
+def create(project, user, *, name, objective, cells, request_key, document=None):
     Project.objects.select_for_update().get(pk=project.pk)
     identifiers = list(dict.fromkeys(str(c) for c in cells))
-    identity = context_graph.fingerprint(
-        {"name": name, "objective": objective, "cells": identifiers}
-    )
+    request = {"name": name, "objective": objective, "cells": identifiers}
+    if document is not None:
+        # Absent for a plain send, so fingerprints retained before definitions still match.
+        request["document"] = document
+    identity = context_graph.fingerprint(request)
     existing = ResearchExperiment.objects.filter(project=project, request_key=request_key).first()
     if existing:
         if existing.fingerprint != identity:
@@ -262,6 +304,16 @@ def create(project, user, *, name, objective, cells, request_key):
     )
     experiment.refresh_from_db()
     return experiment
+
+
+@transaction.atomic
+def delete(experiment):
+    experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
+    # A hidden experiment has no stop control, so its runs stop here.
+    for run in ResearchAssignment.objects.filter(experiment_revision__experiment=experiment):
+        research.stop(run)
+    experiment.deleted_at = timezone.now()
+    experiment.save(update_fields=["deleted_at", "updated_at"])
 
 
 def scientific_document(document):
@@ -839,46 +891,6 @@ def admit_inputs(agent, base, document):
             research_tools.source_cell(agent.assignment, cell)
 
 
-def training_data_issues(agent, document):
-    """Review the data of every train stage whose partitions already exist, before a run is
-    admitted. A refusal is returned as an issue with the flow; an accepted review is the one
-    the stage's own admission then reads."""
-    from overbae.services import (  # Acceptance and native tools consume this document service.
-        research_acceptance,
-        research_tools,
-    )
-
-    problems = []
-    for node in document["nodes"]:
-        operation = node.get("operation") or {}
-        arguments = operation.get("arguments", {})
-        if operation.get("tool") != "training" or arguments.get("operation") != "create":
-            continue
-        wired = {edge["input"]: edge for edge in document["edges"] if edge["target"] == node["id"]}
-        identifiers = {
-            role: experiment_partitions.member_cell(agent.assignment.project, document, wired[port])
-            for port, role in (("data", "train_cell"), ("development", "development_cell"))
-            if port in wired
-        }
-        task = arguments.get("arguments", {}).get("task")
-        if len(identifiers) != 2 or not all(identifiers.values()) or not task:
-            continue
-        try:
-            cells = {
-                role: research_tools.source_cell(agent.assignment, identifier)
-                for role, identifier in identifiers.items()
-            }
-        except InputValidationError:
-            # Data this assignment cannot read yet is reviewed when the stage is admitted.
-            continue
-        stage = {key: node.get(key, "") for key in ("id", "title", "notes")}
-        try:
-            research_acceptance.check_training_data(agent, {"task": task, "stage": stage}, cells)
-        except InputValidationError as refused:
-            problems.append(f"{node['id']}: {refused.detail}")
-    return problems
-
-
 def agent_operation(action, request):
     from overbae.services import (
         experiment_dispatch,  # Dispatch consumes this document service.
@@ -982,7 +994,7 @@ def agent_operation(action, request):
                 "ready": False,
                 "errors": ["The flow has no stage to execute; add one before running it."],
             }
-        issues = readiness["errors"] or training_data_issues(agent, version.document)
+        issues = readiness["errors"]
         details = {}
         if not issues:
             try:
@@ -1064,16 +1076,16 @@ def agent_operation(action, request):
     if request.operation == "define" and request.run:
         if not result["ready"]:
             return result | {"started": False}
-        issues = training_data_issues(agent, saved.document)
-        details = {}
-        if not issues:
-            try:
-                return result | experiment_dispatch.launch(action, request, saved)
-            except InputValidationError as refused:
-                issues = [str(refused.detail)]
-                if isinstance(refused, ToolStateError):
-                    details = {"details": refused.details}
-        return result | {"started": False, "ready": False, "issues": issues, **details}
+        try:
+            return result | experiment_dispatch.launch(action, request, saved)
+        except InputValidationError as refused:
+            details = {"details": refused.details} if isinstance(refused, ToolStateError) else {}
+            return result | {
+                "started": False,
+                "ready": False,
+                "issues": [str(refused.detail)],
+                **details,
+            }
     if identifier:
         earlier = {
             node["id"]: experiment_stages.stage(revision.document, node)

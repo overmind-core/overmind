@@ -102,7 +102,7 @@ class SlackCallbackView(APIView):
         except InputValidationError:
             pass
         response = HttpResponseRedirect(
-            f"{settings.FRONTEND_URL.rstrip('/')}/observability/integrations?{urlencode(query)}"
+            f"{settings.FRONTEND_URL.rstrip('/')}/integrations?{urlencode(query)}"
         )
         response["Cache-Control"] = "no-store"
         response["Referrer-Policy"] = "no-referrer"

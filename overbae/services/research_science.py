@@ -24,12 +24,10 @@ from overbae.services import (
     execution_mandates,
     research_effects,
     research_evidence,
-    research_questions,
-    research_requests,
     research_workshop,
     training_campaigns,
 )
-from overbae.services.judging.decisions import decision_question
+from overbae.services.research_contract import WORKSPACE_RUNS
 from overbae.services.research_errors import ToolStateError
 
 
@@ -240,7 +238,7 @@ def pending(assignment, receipt=None):
         ResearchAction.objects.filter(
             agent__assignment_id__in=owners,
             tool="workspace",
-            arguments__operation="python",
+            arguments__operation__in=WORKSPACE_RUNS,
             result__state__in=["accepted", "running"],
         )
         .exclude(agent__workspace__has_key="stopped_at")
@@ -669,116 +667,13 @@ def decision_state(action, request, *, lock=False):
     return assignment, experiment, evidence
 
 
-def acceptance_requests(assignment):
-    requests, seen = [], set()
-    while assignment is not None:
-        if assignment.pk in seen:
-            raise InputValidationError("The controlling scientific request forms a cycle")
-        seen.add(assignment.pk)
-        if assignment.user_messages.filter(state="pending").exists() or research_questions.pending(
-            assignment
-        ):
-            raise InputValidationError(
-                "Address the pending user follow-up before declaring satisfaction"
-            )
-        requests.append(
-            {
-                "assignment": str(assignment.pk),
-                "objective": assignment.specification.get("objective", ""),
-                "acceptance": assignment.specification.get("acceptance", []),
-                "constraints": assignment.specification.get("constraints", {}),
-                "instructions": assignment.specification.get("task", {}).get("instructions", ""),
-                "request": research_requests.for_assignment(assignment)
-                or {"amendments": research_requests.amendments(assignment)},
-            }
-        )
-        assignment = execution_mandates.parent_assignment(assignment)
-    return requests
-
-
-def satisfaction_evidence(assignment, experiment, request, evidence):
-    revision = experiment.revisions.get(number=experiment.version)
-    comparisons = [
-        {
-            "reference": item["reference"],
-            "fingerprint": item["fingerprint"],
-            "outputs": ExperimentNodeExecution.objects.get(
-                pk=item["reference"].partition(":")[2]
-            ).outputs,
-        }
-        for item in evidence
-        if item["reference"].startswith("comparison:")
-    ]
-    return {
-        "objective": assignment.specification["objective"],
-        "acceptance": assignment.specification.get("acceptance", {}),
-        "constraints": assignment.specification.get("constraints", {}),
-        "experiment_objective": experiment.objective,
-        "requests": acceptance_requests(assignment),
-        "revision": {
-            "number": revision.number,
-            "fingerprint": revision.fingerprint,
-            "document": revision.document,
-        },
-        "decision": request.model_dump(mode="json"),
-        "evidence_identities": evidence,
-        "comparisons": comparisons,
-    }
-
-
 def record(action, request):
-    # The independent review may call a provider; hold the experiment lock only for revalidation.
-    from overbae.services import research_acceptance
-
-    assignment, experiment, evidence = decision_state(action, request)
-    review, reviewed = None, None
-    if request.outcome == "satisfied":
-        reviewed = satisfaction_evidence(assignment, experiment, request, evidence)
-        review = research_acceptance.assessment(
-            action.agent,
-            {
-                "scientific_outcome": "satisfied",
-                "experiment": str(experiment.pk),
-                "parent_run": str(request.parent_run),
-                "revision": request.expected_revision,
-            },
-            reviewed,
-            {
-                "declared_acceptance": decision_question(
-                    "Do these exact development comparisons establish every declared acceptance requirement "
-                    "for the selected candidate, including subgroup minima and regression constraints? "
-                    "The assignment, experiment and user requests are authoritative; apply later user amendments "
-                    "to earlier instructions. An agent's criterion cannot weaken them. "
-                    "Aggregate improvement does not compensate for a failed subgroup requirement. "
-                    "Missing required evidence is insufficient. Selecting the baseline is acceptable only "
-                    "when it independently meets the declared goal."
-                )
-            },
-        )
-        if not review.get("accepted"):
-            raise InputValidationError(
-                "The retained comparison does not satisfy the declared acceptance requirements"
-            )
     with transaction.atomic():
-        assignment, experiment, evidence = decision_state(action, request, lock=True)
-        if reviewed is not None and context_graph.fingerprint(
-            satisfaction_evidence(assignment, experiment, request, evidence)
-        ) != context_graph.fingerprint(reviewed):
-            raise InputValidationError("The scientific evidence changed during acceptance review")
+        _, experiment, evidence = decision_state(action, request, lock=True)
         return {
             **request.model_dump(mode="json"),
             "experiment": str(experiment.pk),
             "evidence_identities": evidence,
-            **(
-                {
-                    "acceptance": {
-                        "receipt": review["receipt"],
-                        "evidence_fingerprint": context_graph.fingerprint(reviewed),
-                    }
-                }
-                if review
-                else {}
-            ),
         }
 
 

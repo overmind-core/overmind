@@ -159,13 +159,12 @@ def test_data_check_gates_export_and_retains_native_artifact(valid, tampered, fa
         report.size = len(data)
         report.save()
         with pytest.raises(InputValidationError, match="differs"):
-            research_acceptance.review_report(report.agent, report)
+            research_acceptance.verify_report(report.agent.assignment, report)
     else:
         for _ in range(2):
-            result = research_acceptance.review_report(report.agent, report)
+            result = research_acceptance.verify_report(report.agent.assignment, report)
             assert result["accepted"]
             assert result["report"]["passed"] is valid
-    assert not ResearchAction.objects.filter(tool="review_model").exists()
     assert not fake_llm.unscripted
 
 

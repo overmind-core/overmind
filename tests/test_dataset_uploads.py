@@ -10,7 +10,7 @@ from conftest import read_table
 from rest_framework.test import APIClient
 
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import files, paths
+from overbae.services.datasets import files, paths, preparation
 
 pytestmark = pytest.mark.covers("data-logic")
 
@@ -172,6 +172,54 @@ def test_multiple_files_land_in_order_and_split_across_the_combined_rows(client_
     assert all(not files.upload_data_path(upload_id).exists() for upload_id in ids)
 
 
+@pytest.mark.django_db(transaction=True)
+def test_a_selection_stacks_matching_sources_and_lands_the_rest_separately(client_project):
+    client, project = client_project
+
+    def create(name, source):
+        for upload_id in source.get("uploads", []):
+            files.inspect_upload(upload_id, size=files.upload_received(upload_id))
+        response = client.post(
+            "/api/datasets/",
+            {"project": str(project.id), "name": name, "source": source},
+            format="json",
+        )
+        assert response.status_code == 201, response.data
+        dataset = Dataset.objects.get(pk=response.data["id"])
+        assert dataset.state == Dataset.State.IDLE, dataset.error
+        return dataset
+
+    existing = create(
+        "Existing", {"uploads": [_upload("old.csv", b"input,expected_output\nq0,a0\nq1,a1\n")]}
+    )
+    selection = create(
+        "Selection",
+        {
+            "uploads": [
+                _upload("new.csv", b"input,expected_output\nq2,a2\n"),
+                _upload("other.csv", b"question\nwhy\nhow\n"),
+            ],
+            "datasets": [str(existing.id)],
+        },
+    )
+
+    stacked = read_table(paths.cell_path(selection.id, selection.source.id))
+    assert stacked["input"].tolist() == ["q2", "q0", "q1"]
+    assert stacked["source_row"].tolist() == [0, 1, 2]
+    [member] = selection.source_spec["combined_from"]
+    assert (member["dataset"], member["offset"], member["rows"]) == (str(existing.id), 1, 2)
+    [separate] = selection.source_spec["separate_sources"]
+    other = Dataset.objects.get(pk=separate["dataset"], project=project)
+    assert read_table(paths.cell_path(other.id, other.source.id))["question"].tolist() == [
+        "why",
+        "how",
+    ]
+    assert existing.cells.count() == 1 and existing.source.rows == 2
+    assert (existing.source.pk, selection.source.pk) in preparation.copied_source_edges(
+        project.id, {existing.source.pk}
+    )
+
+
 @pytest.mark.parametrize("split", [False, True])
 def test_an_upload_lands_only_as_the_file_it_was_inspected_as(client_project, split):
     client, project = client_project
@@ -202,6 +250,8 @@ def test_invalid_multi_file_sources_are_rejected_before_creation(client_project)
         {"uploads": [str(uuid.uuid4()) for _ in range(101)]},
         {"uploads": [upload_id], "upload_id": upload_id},
         {"uploads": [upload_id], "rows": [{"input": "one"}]},
+        {"datasets": [str(uuid.uuid4())]},
+        {"datasets": [str(uuid.uuid4())], "rows": [{"input": "one"}]},
     ):
         response = client.post(
             "/api/datasets/", {"project": str(project.id), "source": source}, format="json"

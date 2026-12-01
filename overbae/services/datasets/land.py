@@ -7,6 +7,7 @@ present. Ambiguous invocations fail before publication. Landing never triggers s
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import logging
 import shutil
@@ -331,7 +332,7 @@ class SourceRows:
 
 @dataclass
 class UploadRows:
-    sources: list[SourceRows]
+    sources: list[SourceRows | CellRows]
 
     def __len__(self):
         return sum(len(source) for source in self.sources)
@@ -341,15 +342,8 @@ class UploadRows:
             yield from source
 
 
-def read_uploads(
-    upload_ids: list[str],
-    *,
-    on_progress: Callable[[dict], None] | None = None,
-    project_id=None,
-    ocr_languages=None,
-) -> Landing:
+def _read_each(upload_ids, *, on_progress, project_id, ocr_languages) -> list[Landing]:
     parts = []
-    sources = []
     for index, upload_id in enumerate(upload_ids):
         filename = files.upload_filename(upload_id)
         path = files.upload_data_path(upload_id)
@@ -360,27 +354,156 @@ def read_uploads(
             if on_progress:
                 on_progress({"completed": index, "total": len(upload_ids), **detail})
 
-        part = _read_one(
-            path,
-            filename=filename,
-            on_progress=progress,
-            project_id=project_id,
-            ocr_languages=ocr_languages,
-            json_rows_field=(files.inspection(upload_id) or {}).get("json_rows_field"),
+        parts.append(
+            _read_one(
+                path,
+                filename=filename,
+                on_progress=progress,
+                project_id=project_id,
+                ocr_languages=ocr_languages,
+                json_rows_field=(files.inspection(upload_id) or {}).get("json_rows_field"),
+            )
         )
-        sources.extend(part.spec["sources"])
-        parts.append(part.rows)
     if on_progress:
         on_progress({"completed": len(upload_ids), "total": len(upload_ids), "stage": "merging"})
-    return _require_rows(
-        Landing(
-            UploadRows(parts),
-            spec={
-                "sources": sources,
-                "files": [{k: item[k] for k in ("filename", "bytes", "rows")} for item in sources],
-            },
-        )
+    return parts
+
+
+def _file_spec(parts: list[Landing]) -> dict[str, Any]:
+    sources = [source for part in parts for source in part.spec["sources"]]
+    return {
+        "sources": sources,
+        "files": [{k: item[k] for k in ("filename", "bytes", "rows")} for item in sources],
+    }
+
+
+def read_uploads(
+    upload_ids: list[str],
+    *,
+    on_progress: Callable[[dict], None] | None = None,
+    project_id=None,
+    ocr_languages=None,
+) -> Landing:
+    parts = _read_each(
+        upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
     )
+    return _require_rows(Landing(UploadRows([part.rows for part in parts]), spec=_file_spec(parts)))
+
+
+@dataclass
+class CellRows:
+    """A published version's rows, read again on each pass."""
+
+    cell: Cell
+
+    def __len__(self):
+        return self.cell.rows
+
+    def __iter__(self):
+        return store.iter_rows(paths.cell_path(self.cell.dataset_id, self.cell.pk))
+
+
+@dataclass
+class SourceGroup:
+    """Selected files and dataset versions whose columns agree in name and type: one source."""
+
+    uploads: list[Landing] = field(default_factory=list)
+    cells: list[Cell] = field(default_factory=list)
+
+    @property
+    def reference(self) -> Cell | None:
+        """The version this group already is, when it holds nothing else."""
+        return self.cells[0] if not self.uploads and len(self.cells) == 1 else None
+
+    @property
+    def name(self) -> str:
+        names = [Path(part.spec["sources"][0]["filename"]).stem for part in self.uploads] + [
+            cell.dataset.name for cell in self.cells
+        ]
+        return names[0] if len(names) == 1 else f"{names[0]} +{len(names) - 1}"
+
+    def landing(self) -> Landing:
+        if not self.cells and len(self.uploads) == 1:
+            return _require_rows(self.uploads[0])
+        uploaded = sum(len(part.rows) for part in self.uploads)
+        combined, offset = [], uploaded
+        for cell in self.cells:
+            combined.append(
+                {
+                    "dataset": str(cell.dataset_id),
+                    "name": cell.dataset.name,
+                    "cell": str(cell.pk),
+                    "fingerprint": cell.fingerprint,
+                    "rows": cell.rows,
+                    "offset": offset,
+                }
+            )
+            offset += cell.rows
+        return _require_rows(
+            Landing(
+                UploadRows(
+                    [part.rows for part in self.uploads] + [CellRows(cell) for cell in self.cells]
+                ),
+                spec={
+                    **_file_spec(self.uploads),
+                    **({"combined_from": combined} if combined else {}),
+                },
+                # A column no row fills keeps the type its version declared.
+                manifest=(
+                    store.read_manifest(paths.cell_path(self.cells[0].dataset_id, self.cells[0].pk))
+                    if self.cells
+                    else None
+                ),
+                inherited=(
+                    itertools.chain(
+                        itertools.repeat(lineage.NONE, uploaded),
+                        *(lineage.stream(cell) for cell in self.cells),
+                    )
+                    if self.cells
+                    else None
+                ),
+            )
+        )
+
+
+def _columns(manifest) -> frozenset[tuple[str, str]]:
+    return frozenset(
+        (column["name"], column["type"])
+        for column in manifest
+        if column["name"] != store.SOURCE_ROW
+    )
+
+
+def read_sources(
+    upload_ids: list[str],
+    cells: list[Cell],
+    *,
+    on_progress: Callable[[dict], None] | None = None,
+    project_id=None,
+    ocr_languages=None,
+) -> list[SourceGroup]:
+    """The selection as sources, in selection order with files first. Members whose columns
+    match exactly stack into one source; any other member is a source of its own."""
+    parts = _read_each(
+        upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
+    )
+    if len(parts) + len(cells) == 1:
+        return [SourceGroup(uploads=parts, cells=cells)]
+    groups: dict[frozenset, SourceGroup] = {}
+    empty = []
+    for part in parts:
+        # A document without text adds no rows; it stays recorded with the first source.
+        if not len(part.rows):
+            empty.append(part)
+            continue
+        groups.setdefault(_columns(store.infer_manifest(part.rows)), SourceGroup()).uploads.append(
+            part
+        )
+    for cell in cells:
+        groups.setdefault(_columns(cell.columns), SourceGroup()).cells.append(cell)
+    ordered = list(groups.values()) or [SourceGroup()]
+    ordered[0].uploads.extend(empty)
+    return ordered
 
 
 def read_rows(rows: list[dict[str, Any]], *, spec: dict[str, Any] | None = None) -> Landing:
@@ -456,15 +579,18 @@ def _delivered(spans: list[Span]) -> Any:
     return None
 
 
-def _first(usage: dict[str, Any], keys: tuple[str, ...]) -> float:
-    for key in keys:
-        value = usage.get(key)
-        if value is not None:
+def _reported(spans: list[Span], keys: tuple[str, ...]) -> float | None:
+    """Summed over the spans that report it; ``None`` when none does, never zero."""
+    total = None
+    for span in spans:
+        for key in keys:
             try:
-                return float(value)
-            except (TypeError, ValueError):
+                value = float((span.usage or {})[key])
+            except (KeyError, TypeError, ValueError):
                 continue
-    return 0.0
+            total = (total or 0.0) + value
+            break
+    return total
 
 
 def _usage(spans: list[Span]) -> dict[str, Any]:
@@ -472,21 +598,19 @@ def _usage(spans: list[Span]) -> dict[str, Any]:
     as sent (``genai.prompt_tokens``, ``gen_ai.usage.input_tokens``, ...)."""
     from overbae.services.transcripts import chatml
 
-    prompt = completion = 0
-    cost = 0.0
+    prompt = _reported(spans, chatml.PROMPT_TOKEN_KEYS)
+    completion = _reported(spans, chatml.COMPLETION_TOKEN_KEYS)
+    cost = _reported(spans, chatml.COST_KEYS)
     models: list[str] = []
     for span in spans:
         usage = span.usage or {}
-        prompt += int(_first(usage, chatml.PROMPT_TOKEN_KEYS))
-        completion += int(_first(usage, chatml.COMPLETION_TOKEN_KEYS))
-        cost += _first(usage, chatml.COST_KEYS)
         model = next((usage.get(k) for k in chatml.MODEL_KEYS if usage.get(k)), None)
         if model and str(model) not in models:
             models.append(str(model))
     return {
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "cost_usd": round(cost, 6),
+        "prompt_tokens": None if prompt is None else int(prompt),
+        "completion_tokens": None if completion is None else int(completion),
+        "cost_usd": None if cost is None else round(cost, 6),
         "model": models[-1] if models else None,
     }
 

@@ -158,7 +158,7 @@ def stage(execution, *, run_id, engine_environment, gpu_type, gpu_count):
     if trial and trial.proposal["initialization"] != "base":
         parent = trial.campaign.trials.select_related("job").get(pk=trial.proposal["parent_trial"])
         source = re.fullmatch(r"modal/([A-Za-z0-9_-]+)/final", parent.job.result.get("model", ""))
-        if source is None or parent.job.status != "succeeded":
+        if source is None or parent.job.status not in {"succeeded", "deploying"}:
             raise InputValidationError("The parent model is not a published, verified artifact")
         owner = parent.job.executions.filter(
             state="succeeded",

@@ -387,10 +387,9 @@ def test_large_native_receipt_verification_checks_exact_record_without_model_cal
     research.complete(action, research.artifact_record(receipt), cost=0)
     if changed:
         with pytest.raises(InputValidationError, match="differs"):
-            research_acceptance.review_report(lead, receipt)
+            research_acceptance.verify_report(work, receipt)
     else:
-        assert research_acceptance.review_report(lead, receipt)["accepted"]
-    assert not work.agents.filter(actions__tool="review_model").exists()
+        assert research_acceptance.verify_report(work, receipt)["accepted"]
     assert not fake_llm.unscripted
 
 

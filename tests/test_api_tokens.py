@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from overbae.api.scoping import project_ids_for
-from overbae.models import APIToken, Project, ProjectMembership, User
+from overbae.models import APIToken, BillingTelemetry, Project, ProjectMembership, User
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("authentication")]
 
@@ -146,6 +146,17 @@ def test_api_key_mints_only_permissions_it_holds():
     assert r.data["scope"]["permission"] == ["write"]
 
 
+def test_a_requested_permission_is_never_widened():
+    user, project = make_user(), make_project()
+    ProjectMembership.objects.create(user=user, project=project)
+    read = {"scope": "project", "resourceIds": [str(project.id)], "permission": ["read"]}
+
+    for body in ({"project": str(project.id), "scope": read}, {"scope": read | {"permission": []}}):
+        r = _jwt(user).post("/api/auth/api-keys/", body, format="json")
+        assert r.status_code == status.HTTP_400_BAD_REQUEST, body
+    assert not APIToken.objects.filter(user=user).exists()
+
+
 def test_api_key_current_returns_scope():
     user, project = make_user(), make_project()
     ProjectMembership.objects.create(user=user, project=project)
@@ -258,3 +269,24 @@ def test_project_key_cannot_read_sibling_trace():
     response = client.get("/api/traces/", {"project": str(sibling.pk)})
     assert response.status_code == 200
     assert response.data["results"] == []
+
+
+@pytest.mark.covers("tenancy")
+def test_a_project_key_reaches_only_its_own_projects_keys_and_ledger():
+    user, mine, other = make_user(), make_project(), make_project()
+    for project in (mine, other):
+        ProjectMembership.objects.create(user=user, project=project)
+    client, _ = _api_key_client(user, project=mine)
+    _, sibling = APIToken.create_for_user(user, project=other)
+    _, account = APIToken.create_for_user(user)
+    spent = BillingTelemetry.objects.create(user=user, project=mine, amount=-1, service="inference")
+    BillingTelemetry.objects.create(user=user, project=other, amount=-2, service="inference")
+
+    listed = client.get("/api/auth/api-keys/")
+    assert listed.status_code == 200
+    assert {row["project"] for row in listed.data["results"]} == {mine.id}
+    for key in (sibling, account):
+        assert client.delete(f"/api/auth/api-keys/{key.id}/").status_code == 404
+        assert APIToken.objects.filter(pk=key.pk).exists()
+    ledger = client.get("/api/billing/ledger/")
+    assert [row["id"] for row in ledger.data["results"]] == [str(spent.id)]

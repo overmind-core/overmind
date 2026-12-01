@@ -260,6 +260,7 @@ export function DatasetNotebook({
               <SourceDetails
                 datasetId={datasetId}
                 kind={dataset.sourceKind}
+                projectId={projectId}
                 spec={dataset.sourceSpec}
               />
             ) : undefined

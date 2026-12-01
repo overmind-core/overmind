@@ -7,7 +7,6 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connections, transaction
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, extend_schema_field
 from pydantic import ValidationError as ContractError
@@ -16,11 +15,13 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from overbae.api.eval_serializers import EvalCriterionSerializer
 from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import PipelineRunSerializer
 from overbae.api.workshop_agent import WorkshopMessageControlSerializer, WorkshopMessageSerializer
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
+    Capability,
     Project,
     ResearchAssignment,
     ResearchExperiment,
@@ -50,6 +51,9 @@ class ExperimentCreateSerializer(serializers.Serializer):
 
 class ExperimentMessageInputSerializer(serializers.Serializer):
     question = serializers.UUIDField(required=False)
+    approved = serializers.BooleanField(required=False)
+    # The criteria the user kept and edited in an eval set review.
+    criteria = EvalCriterionSerializer(many=True, required=False, max_length=50)
     text = serializers.CharField(max_length=8000)
     request_key = serializers.CharField(max_length=48)
 
@@ -247,7 +251,9 @@ class ExperimentTriggerInputSerializer(serializers.Serializer):
     def to_internal_value(self, data):
         # The domain validates the retained schema before parsing new settings on keyed replay.
         if not isinstance(data, dict):
-            raise ValidationError("Supply a trigger request object")
+            raise ValidationError(
+                {"code": "validation_error", "detail": "Supply a trigger request object"}
+            )
         if not isinstance(data.get("request_key"), str) or not 1 <= len(data["request_key"]) <= 128:
             raise ValidationError(
                 {"code": "validation_error", "detail": "Supply a request_key of 1–128 characters"}
@@ -269,8 +275,8 @@ class ExperimentEventInputSerializer(serializers.Serializer):
     request_key = serializers.CharField(max_length=100)
 
     def to_internal_value(self, data):
-        if set(data) - set(self.fields):
-            raise ValidationError("Unsupported event fields")
+        if not isinstance(data, dict) or set(data) - set(self.fields):
+            raise ValidationError({"detail": "Unsupported event fields"})
         super().to_internal_value(data)
         return dict(data)
 
@@ -310,9 +316,12 @@ class ExperimentFireSerializer(serializers.Serializer):
 
 
 class ExperimentTriggerSerializer(serializers.ModelSerializer):
-    capability_name = serializers.CharField(
-        source="capability.name", read_only=True, allow_null=True, default=None
-    )
+    # Renders the service's snapshot (a dict), which a keyed retry replays unchanged.
+    capability = serializers.UUIDField(read_only=True, allow_null=True)
+    capability_name = serializers.SerializerMethodField()
+
+    def get_capability_name(self, trigger) -> str | None:
+        return self.context["capability_names"].get(trigger["capability"])
 
     class Meta:
         model = ResearchExperimentTrigger
@@ -337,6 +346,12 @@ class ExperimentTriggerSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+
+def capability_names(experiment, triggers):
+    identifiers = {trigger["capability"] for trigger in triggers if trigger["capability"]}
+    names = Capability.objects.filter(project_id=experiment.project_id, pk__in=identifiers)
+    return {"capability_names": {str(pk): name for pk, name in names.values_list("pk", "name")}}
 
 
 class ExperimentAutomationSerializer(serializers.Serializer):
@@ -449,9 +464,7 @@ class ResearchExperimentViewSet(
 
     @extend_schema(responses={204: None})
     def destroy(self, request, pk=None):
-        experiment = self.get_object()
-        experiment.deleted_at = timezone.now()
-        experiment.save(update_fields=["deleted_at", "updated_at"])
+        research_experiments.delete(self.get_object())
         return Response(status=204)
 
     @extend_schema(
@@ -585,7 +598,9 @@ class ResearchExperimentViewSet(
 
         def create():
             with transaction.atomic():
-                experiment = research_experiments.create(project, request.user, **args)
+                experiment = research_experiments.create(
+                    project, request.user, **args, document=document
+                )
                 if document is not None:
                     research_experiments.revise(
                         experiment,
@@ -638,8 +653,15 @@ class ResearchExperimentViewSet(
     def triggers(self, request, pk=None):
         experiment = self.get_object()
         if request.method == "GET":
-            rows = experiment.triggers.select_related("capability").order_by("created_at")
-            return Response(ExperimentTriggerSerializer(rows, many=True).data)
+            rows = [
+                research_triggers.snapshot(row)
+                for row in experiment.triggers.order_by("created_at")
+            ]
+            return Response(
+                ExperimentTriggerSerializer(
+                    rows, many=True, context=capability_names(experiment, rows)
+                ).data
+            )
         body = ExperimentTriggerInputSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         try:
@@ -648,7 +670,12 @@ class ResearchExperimentViewSet(
             raise ValidationError(
                 {"code": getattr(exc, "code", "validation_error"), "detail": exc.detail}
             ) from exc
-        return Response(ExperimentTriggerSerializer(trigger).data, status=201)
+        return Response(
+            ExperimentTriggerSerializer(
+                trigger, context=capability_names(experiment, [trigger])
+            ).data,
+            status=201,
+        )
 
     @extend_schema(methods=["delete"], responses={204: None})
     @extend_schema(
@@ -674,7 +701,9 @@ class ResearchExperimentViewSet(
             raise ValidationError(
                 {"code": getattr(exc, "code", "validation_error"), "detail": exc.detail}
             ) from exc
-        return Response(ExperimentTriggerSerializer(result).data)
+        return Response(
+            ExperimentTriggerSerializer(result, context=capability_names(experiment, [result])).data
+        )
 
     @extend_schema(
         parameters=[ExperimentFireQuerySerializer], responses=ExperimentAutomationSerializer
@@ -683,11 +712,16 @@ class ResearchExperimentViewSet(
     def trigger_fires(self, request, pk=None):
         query = ExperimentFireQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
+        experiment = self.get_object()
         try:
-            result = research_triggers.inspect(self.get_object(), **query.validated_data)
+            result = research_triggers.inspect(experiment, **query.validated_data)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from exc
-        return Response(ExperimentAutomationSerializer(result).data)
+        return Response(
+            ExperimentAutomationSerializer(
+                result, context=capability_names(experiment, result.get("triggers", []))
+            ).data
+        )
 
     @extend_schema(request=WorkshopMessageControlSerializer, responses=ExperimentDetailSerializer)
     @action(detail=True, methods=["post"], url_path="messages/control")

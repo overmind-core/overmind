@@ -19,6 +19,10 @@ from uuid import UUID, uuid4
 from jupyter_client import KernelManager
 
 MAX_OUTPUT = 16 * 1024 * 1024
+TAIL_BYTES = 512 * 1024
+TAIL_CHARS = 12000
+MAX_JOBS = 4
+MAX_JOB_SECONDS = 14400
 KERNEL_UID = 10001
 CONTEXT_FILES = (
     "skills",
@@ -82,7 +86,10 @@ def file_request(root, payload):
         os.setuid(KERNEL_UID)
     path = (root / "work" / payload["path"]).resolve()
     if not any(path.is_relative_to(root / area) for area in ("work", "inputs", "context")):
-        raise ValueError("Path is outside the task data and working files")
+        raise ValueError(
+            f"Path is outside the working directory {root / 'work'}. Give a path relative to "
+            "it, such as report.md; task data is under data/."
+        )
     if payload["operation"] == "write":
         if not path.is_relative_to(root / "work"):
             raise ValueError("Source and context files are read-only")
@@ -103,18 +110,25 @@ def file_request(root, payload):
     return {"base64": base64.b64encode(data).decode()}
 
 
+NETWORK_CREDENTIALS = ("HF_TOKEN",)
+
+
 def kernel_environment(work):
-    return {
+    environment = {
         "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
         "HOME": str(work),
         "IPYTHONDIR": str(work / ".ipython"),
         "JUPYTER_RUNTIME_DIR": str(work / ".jupyter"),
         "MPLBACKEND": "Agg",
         "TIKTOKEN_CACHE_DIR": "/opt/overmind-runtime/tokenizers",
-        "PIP_NO_INDEX": "1",
-        "HF_HUB_OFFLINE": "1",
         "PYTHONNOUSERSITE": "1",
         "LANG": "C.UTF-8",
+    }
+    # The platform sets OVERMIND_NETWORK only on a sandbox the user approved for internet access.
+    if os.environ.get("OVERMIND_NETWORK") != "1":
+        return environment | {"PIP_NO_INDEX": "1", "HF_HUB_OFFLINE": "1"}
+    return environment | {
+        name: os.environ[name] for name in NETWORK_CREDENTIALS if os.environ.get(name)
     }
 
 
@@ -125,6 +139,25 @@ class WorkspaceKernelManager(KernelManager):
         if os.geteuid() == 0:
             os.chown(self.connection_file, 0, KERNEL_UID)
             Path(self.connection_file).chmod(0o640)
+
+
+def drawn_tail(path):
+    """Recent output as a terminal shows it: a redrawn line appears as last drawn."""
+    size = path.stat().st_size if path.exists() else 0
+    if not size:
+        return "", False
+    with path.open("rb") as stream:
+        stream.seek(max(0, size - TAIL_BYTES))
+        text = stream.read().decode(errors="replace")
+    cut = size > TAIL_BYTES
+    text = "\n".join(
+        ([write for write in line.split("\r") if write] or [""])[-1] for line in text.split("\n")
+    )
+    if cut or len(text) > TAIL_CHARS:
+        text = text[-TAIL_CHARS:]
+        text = text[text.find("\n") + 1 :]
+        cut = True
+    return text, cut
 
 
 class Session:
@@ -141,6 +174,7 @@ class Session:
         self.manager = None
         self.client = None
         self.active = None
+        self.jobs = {}
         self.meta_path = self.private / "kernel.json"
         self.meta = json.loads(self.meta_path.read_text()) if self.meta_path.exists() else {}
         # A new supervisor cannot infer the state of an orphaned Python namespace.
@@ -201,7 +235,8 @@ class Session:
             "supervisor_pid": os.getpid(),
             "generation": self.meta.get("generation"),
             "pid": self.meta.get("pid"),
-            "active": self.active,
+            # A running terminal job holds the workspace open exactly as a running program does.
+            "active": self.active or next(iter(self.jobs), None),
             "fenced": self.fenced,
             "alive": bool(self.manager and self.manager.is_alive()),
         }
@@ -214,7 +249,8 @@ class Session:
             raise ValueError("Invalid output offset")
         record = json.loads(self.record(execution).read_text())
         record.pop("code", None)
-        output = self.runs / f"{execution}.jsonl"
+        terminal = record.pop("command", None) is not None
+        output = self.runs / f"{execution}.{'log' if terminal else 'jsonl'}"
         text = output.read_text() if output.exists() else ""
         record.update(
             output=text[offset : offset + 32000],
@@ -222,6 +258,8 @@ class Session:
             next_offset=offset + 32000 if len(text) > offset + 32000 else None,
             total_output_chars=len(text),
         )
+        if terminal:
+            record["tail"], record["tail_truncated"] = drawn_tail(output)
         return record
 
     def submit(self, execution, code, timeout=120):
@@ -255,6 +293,90 @@ class Session:
             self.active = execution
             threading.Thread(target=self.execute, args=(record,), daemon=True).start()
             return self.status(execution)
+
+    def start(self, execution, command, timeout=900):
+        execution = str(UUID(execution))
+        if not isinstance(command, str) or not 1 <= len(command) <= 8000:
+            raise ValueError("Command must contain 1–8000 characters")
+        if type(timeout) is not int or not 1 <= timeout <= MAX_JOB_SECONDS:
+            raise ValueError(f"Terminal timeout must be 1–{MAX_JOB_SECONDS} seconds")
+        digest = hashlib.sha256(json.dumps([command, timeout]).encode()).hexdigest()
+        with self.lock:
+            path = self.record(execution)
+            if path.exists():
+                if json.loads(path.read_text())["request_sha256"] != digest:
+                    raise ValueError("Execution identity conflicts with a different request")
+                return self.status(execution)
+            if len(self.jobs) >= MAX_JOBS:
+                raise ValueError(
+                    f"{MAX_JOBS} terminal jobs are running; wait for one or interrupt it"
+                )
+            record = {
+                "execution": execution,
+                "request_sha256": digest,
+                "command": command,
+                "state": "running",
+                "timeout": timeout,
+                "accepted_at": time.time(),
+                "started_at": time.time(),
+            }
+            options = (
+                {"user": KERNEL_UID, "group": KERNEL_UID, "extra_groups": []}
+                if os.geteuid() == 0
+                else {}
+            )
+            with path.with_suffix(".log").open("ab") as log:
+                process = subprocess.Popen(
+                    ["bash", "-c", command],
+                    cwd=str(self.work),
+                    env=kernel_environment(self.work) | {"PYTHONUNBUFFERED": "1"},
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    **options,
+                )
+            save(path, record)
+            self.jobs[execution] = process
+            threading.Thread(target=self.follow, args=(record, process), daemon=True).start()
+            return self.status(execution)
+
+    def follow(self, record, process):
+        path = self.record(record["execution"])
+        interruption, log = path.with_suffix(".interrupt"), path.with_suffix(".log")
+        deadline = time.monotonic() + record["timeout"]
+        kill_at = None
+        reason = None
+        while process.poll() is None:
+            if kill_at is None:
+                reason = (
+                    "interrupted"
+                    if interruption.exists()
+                    else "timed_out"
+                    if time.monotonic() > deadline
+                    else "output_limit_exceeded"
+                    if log.stat().st_size > MAX_OUTPUT
+                    else None
+                )
+                if reason:
+                    # The job leads its own process group: its children stop with it.
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGINT)
+                    kill_at = time.monotonic() + 10
+            elif time.monotonic() > kill_at:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            time.sleep(0.2)
+        record.update(
+            state="completed",
+            exit_code=process.returncode,
+            timed_out=reason == "timed_out",
+            finished_at=time.time(),
+            **({"reason": reason} if reason else {}),
+        )
+        save(path, record)
+        with self.lock:
+            self.jobs.pop(record["execution"], None)
 
     def execute(self, record):
         path = self.record(record["execution"])
@@ -357,7 +479,7 @@ class Session:
     def interrupt(self, execution):
         execution = str(UUID(execution))
         with self.lock:
-            if self.active == execution:
+            if self.active == execution or execution in self.jobs:
                 path = self.record(execution).with_suffix(".interrupt")
                 if not path.exists():
                     save(path, {"requested_at": time.time(), "deadline": time.monotonic() + 10})
@@ -400,6 +522,8 @@ class Session:
             return self.health()
         if operation == "submit":
             return self.submit(request["execution"], request["code"], request.get("timeout", 120))
+        if operation == "start":
+            return self.start(request["execution"], request["command"], request.get("timeout", 900))
         if operation == "status":
             return self.status(request["execution"], request.get("offset", 0))
         if operation == "interrupt":
@@ -407,7 +531,7 @@ class Session:
         if operation == "reset":
             return self.reset()
         if operation == "close":
-            if self.active:
+            if self.active or self.jobs:
                 raise ValueError("Execution is still active")
             if self.manager:
                 self.manager.shutdown_kernel(now=True)
@@ -495,7 +619,12 @@ def main():
     if args.operation == "serve":
         serve(args.root)
     elif args.operation == "file":
-        print(json.dumps(file_request(args.root, json.loads(base64.b64decode(args.payload)))))
+        try:
+            result = file_request(args.root, json.loads(base64.b64decode(args.payload)))
+        except ValueError as refused:
+            # A refused path is the caller's to correct: the reason alone, without a traceback.
+            sys.exit(str(refused))
+        print(json.dumps(result))
     else:
         result = (
             ensure(args.root)

@@ -53,6 +53,7 @@ from overbae.api.inference_requests import (
     InferenceRequestView,
     SystemOneView,
 )
+from overbae.api.mcp_connections import McpCallbackView, McpConnectionViewSet
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
 from overbae.api.otlp import otlp_traces
@@ -97,6 +98,7 @@ from overbae.api.workshop_agent import WorkshopTaskViewSet
 
 router = DefaultRouter()
 router.register(r"slack-integrations", SlackIntegrationViewSet, basename="slack-integration")
+router.register(r"mcp-connections", McpConnectionViewSet, basename="mcp-connection")
 router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
 router.register("research-assignments", ResearchViewSet, basename="research-assignment")
 router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
@@ -170,6 +172,7 @@ urlpatterns = [
     path("api/internal/research/tools/", NativeDispatchView.as_view()),
     path("api/internal/research/events/", EventProjectionView.as_view()),
     path("api/slack/callback/", SlackCallbackView.as_view(), name="slack-callback"),
+    path("api/mcp-connections/callback/", McpCallbackView.as_view(), name="mcp-callback"),
 ]
 # Register internal Overwatch metrics only when an admin token is configured.
 if settings.SALES_DASHBOARD_TOKEN:

@@ -366,7 +366,7 @@ def emit_action(identifier, started, *, inputs=None, outputs=None):
         if isinstance(identifier, str):
             with suppress(ValueError):
                 attributes[f"research.{key}.id"] = str(UUID(identifier))
-    model_call = action.tool in {"model", "review_model", "prediction_model"}
+    model_call = action.tool in {"model", "prediction_model"}
     attributes[attrs.SPAN_TYPE] = "llm_call" if model_call else "tool_call"
     if model_call:
         requested = action.arguments.get("model") or result.get("model")

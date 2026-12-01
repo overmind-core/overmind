@@ -89,7 +89,7 @@ export function AccountMenu({ onFeedback }: { onFeedback: () => void }) {
           <Link
             onClick={guard(closeMobile)}
             search={(prev) => ({ projectId: prev.projectId })}
-            to="/observability/integrations"
+            to="/integrations"
           >
             <Icon.integrations />
             Integrations

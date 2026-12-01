@@ -61,7 +61,7 @@ def rebind_unbound_spans(*, project_id: str) -> dict:
         for probe in _probes(span):
             key = probe.lower()
             if key not in cache:
-                cache[key] = identity.lookup(project_id, probe)
+                cache[key] = identity.lookup_id(project_id, probe)
             if cache[key] is not None:
                 span.capability = cache[key]
                 batch.append(span)

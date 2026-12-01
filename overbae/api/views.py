@@ -1643,10 +1643,27 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         ConnectorCredential.objects.filter(pk=credential.pk).update(
             sync_error="", sync_retry_count=0
         )
-        if credential.auto_sync_enabled and ({"api_key", "api_secret", "base_url"} & changed):
+        if (
+            credential.auto_sync_enabled
+            and credential.active_config()
+            and ({"api_key", "api_secret", "base_url"} & changed)
+        ):
             from overbae.services.connectors.sync import enqueue_connector_sync
 
             enqueue_connector_sync(credential)
+
+    def _importing_credential(self):
+        """For actions that write or delete imported spans: those land in the config's
+        target project, which this caller must reach too."""
+        from overbae.services.connectors.sync import import_target
+
+        credential = self.get_object()
+        allowed = set(project_ids_for(self.request.user, self.request.auth))
+        if import_target(credential).pk not in allowed:
+            raise PermissionDenied(
+                "This connector imports into a project this credential cannot reach."
+            )
+        return credential
 
     @extend_schema(
         summary="Trigger a background sync for this connector now",
@@ -1657,7 +1674,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
     def sync(self, request, id=None):
         from overbae.services.connectors.sync import enqueue_connector_sync
 
-        enqueue_connector_sync(self.get_object())
+        try:
+            enqueue_connector_sync(self._importing_credential())
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError({"detail": str(exc)}) from exc
         return Response({"status": "queued"}, status=status.HTTP_202_ACCEPTED)
 
     @extend_schema(
@@ -1709,7 +1729,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
     )
     @action(detail=True, methods=["post"], url_path="config")
     def config(self, request, id=None):
-        credential = self.get_object()
+        credential = self._importing_credential()
         from overbae.services.connectors.feedforward import save_sync_config
 
         write = ConnectorSyncConfigWriteSerializer(data=request.data)
@@ -1818,7 +1838,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         key = request.query_params.get("key") or mapping.get("key")
         raw_lookback = request.query_params.get("lookback_days")
         if raw_lookback is not None and str(raw_lookback).strip() != "":
-            lookback_days = max(1, min(int(raw_lookback), 365))
+            try:
+                lookback_days = max(1, min(int(raw_lookback), 365))
+            except ValueError:
+                raise drf_serializers.ValidationError(
+                    {"lookback_days": "A valid integer is required."}
+                ) from None
         else:
             cfg = credential.active_config()
             lookback_days = (cfg.lookback_days if cfg and cfg.lookback_days else None) or 30
@@ -1866,7 +1891,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             relabel_connector_capabilities,
         )
 
-        credential = self.get_object()
+        credential = self._importing_credential()
         write = ConnectorCapabilityMappingWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
         mapping = {k: v for k, v in write.validated_data.items() if v is not None}

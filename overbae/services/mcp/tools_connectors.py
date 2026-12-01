@@ -23,7 +23,11 @@ from overbae.services.connectors.capability_resolution import (
 )
 from overbae.services.connectors.feedforward import save_sync_config
 from overbae.services.connectors.profiling import profile_capability_candidates
-from overbae.services.connectors.sync import enqueue_connector_sync, will_recarve
+from overbae.services.connectors.sync import (
+    enqueue_connector_sync,
+    import_target,
+    will_recarve,
+)
 from overbae.services.mcp.context import MCPContext
 from overbae.services.mcp.contracts.connectors import (
     AvailableConnectorType,
@@ -738,6 +742,8 @@ def _sync_connector_sync(payload: SyncConnectorInput, context: MCPContext) -> Sy
             human_action=_mapping_action(),
             resource_links=[link],
         )
+    if import_target(connector).pk != context.project.pk:
+        raise MCPError("permission_denied", "This connector imports into another project.")
     recarving = will_recarve(connector)
     try:
         enqueue_connector_sync(connector)

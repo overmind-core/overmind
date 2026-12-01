@@ -4,6 +4,7 @@ from uuid import UUID
 from pydantic import Field, field_validator
 
 from agent_runtime.contracts import Contract
+from overbae.core.errors import InputValidationError
 
 MAX_EVALUATION_PARTICIPANTS = 8
 
@@ -14,7 +15,10 @@ class Participant(Contract):
     )
     name: str = Field(min_length=1, max_length=255)
     kind: Literal["foundation", "trained", "external"]
-    model: str | None = None
+    model: str | None = Field(
+        default=None,
+        description="With kind=external, an OpenRouter model id from the benchmark catalogue.",
+    )
     job: UUID | None = Field(
         default=None,
         description=(
@@ -43,3 +47,13 @@ class InferenceSettings(Contract):
     batch_size: int = Field(default=64, ge=1, le=256, strict=True)
     padded_tokens: int = Field(default=32768, ge=128, le=262144, strict=True)
     concurrency: int = Field(default=8, ge=1, le=16, strict=True)
+
+
+def require_selectable(participants):
+    """A comparison a person or agent assembles draws on OpenRouter and this project's training
+    runs. The training catalogue is not a source; a job's own base is measured by qualification."""
+    if any(participant.get("kind") == "foundation" for participant in participants):
+        raise InputValidationError(
+            "A benchmark compares OpenRouter models (kind=external) and trained jobs "
+            "(kind=trained); training catalogue models are not participants"
+        )

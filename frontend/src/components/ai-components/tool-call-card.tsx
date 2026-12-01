@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { DynamicToolUIPart, ToolUIPart } from "ai";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
+import { ToolMark } from "@/components/tool-mark";
 import { Icon as AppIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -413,7 +414,7 @@ const Elapsed = ({ className, watch }: { className?: string; watch: Stopwatch | 
   );
 };
 
-const StatusIcon = ({ status }: { status: ToolCallStatus }) => {
+const StatusIcon = ({ className, status }: { className?: string; status: ToolCallStatus }) => {
   const reduce = useReducedMotion();
   const meta = STATUS_META[status];
   const spinning = isToolCallActive(status);
@@ -421,7 +422,8 @@ const StatusIcon = ({ status }: { status: ToolCallStatus }) => {
     <span
       className={cn(
         "relative inline-flex size-4 flex-none items-center justify-center transition-colors duration-200 ease-out motion-reduce:transition-none",
-        meta.tone
+        meta.tone,
+        className
       )}
       data-slot="tool-call-status"
       data-status={status}
@@ -763,7 +765,17 @@ const ToolCallRow = ({
           type="button"
         >
           <span className="flex min-w-0 items-center gap-2">
-            {call.icon ?? <StatusIcon status={call.status} />}
+            {call.icon ?? (
+              <span className="relative inline-flex size-4 flex-none items-center justify-center">
+                <ToolMark name={call.name} />
+                {(isToolCallActive(call.status) || call.status === "error") && (
+                  <StatusIcon
+                    className="absolute -right-1.5 -bottom-1.5 scale-75 rounded-xs bg-card"
+                    status={call.status}
+                  />
+                )}
+              </span>
+            )}
             <span
               className={cn(
                 "min-w-0 flex-1 truncate leading-4",

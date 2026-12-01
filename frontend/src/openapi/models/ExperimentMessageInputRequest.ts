@@ -13,6 +13,14 @@
  */
 
 import { mapValues } from '../runtime';
+import type { EvalCriterionRequest } from './EvalCriterionRequest';
+import {
+    EvalCriterionRequestFromJSON,
+    EvalCriterionRequestFromJSONTyped,
+    EvalCriterionRequestToJSON,
+    EvalCriterionRequestToJSONTyped,
+} from './EvalCriterionRequest';
+
 /**
  *
  * @export
@@ -25,6 +33,18 @@ export interface ExperimentMessageInputRequest {
      * @memberof ExperimentMessageInputRequest
      */
     question?: string;
+    /**
+     *
+     * @type {boolean}
+     * @memberof ExperimentMessageInputRequest
+     */
+    approved?: boolean;
+    /**
+     *
+     * @type {Array<EvalCriterionRequest>}
+     * @memberof ExperimentMessageInputRequest
+     */
+    criteria?: Array<EvalCriterionRequest>;
     /**
      *
      * @type {string}
@@ -59,6 +79,8 @@ export function ExperimentMessageInputRequestFromJSONTyped(json: any, ignoreDisc
     return {
 
         'question': json['question'] == null ? undefined : json['question'],
+        'approved': json['approved'] == null ? undefined : json['approved'],
+        'criteria': json['criteria'] == null ? undefined : ((json['criteria'] as Array<any>).map(EvalCriterionRequestFromJSON)),
         'text': json['text'],
         'requestKey': json['request_key'],
     };
@@ -76,6 +98,8 @@ export function ExperimentMessageInputRequestToJSONTyped(value?: ExperimentMessa
     return {
 
         'question': value['question'],
+        'approved': value['approved'],
+        'criteria': value['criteria'] == null ? undefined : ((value['criteria'] as Array<any>).map(EvalCriterionRequestToJSON)),
         'text': value['text'],
         'request_key': value['requestKey'],
     };

@@ -489,7 +489,8 @@ class LeakSignal(Signal):
         "api key": re.compile(
             r"\b(?:sk-[A-Za-z0-9_-]{20,}|phx_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36})\b"
         ),
-        "email": re.compile(r"\b[\w.+-]+@[\w-]+\.[A-Za-z]{2,}\b"),
+        # Possessive and anchored on the left: the plain form rescans every suffix of a dotted run.
+        "email": re.compile(r"(?<![\w.+-])[\w.+-]++@[\w-]+\.[A-Za-z]{2,}\b"),
         "card number": re.compile(r"\b(?:\d[ -]?){13,15}\d\b"),
     }
 
@@ -614,6 +615,8 @@ class SignalFactory:
         if signal_type not in self.signals:
             raise ValueError(f"Unknown signal type: {signal_type}")
         cls = self.signals[signal_type]
+        if not isinstance(config, dict):
+            raise ValueError("config must be an object.")
         for key, value in config.items():
             if key not in cls.params:
                 raise ValueError(f"'{signal_type}' has no parameter '{key}'.")

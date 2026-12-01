@@ -120,7 +120,10 @@ def main():
             stop_reason = "amendment"
             conversation.interrupt()
         elif (
-            tool in {"wait", "ask_user"}
+            (
+                tool in {"wait", "ask_user", "request_access"}
+                or (tool == "eval_set" and arguments.get("operation") == "draft")
+            )
             and result.get("accepted")
             and result.get("data", {}).get("running") is not False
         ):

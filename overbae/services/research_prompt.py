@@ -20,7 +20,14 @@ def build(agent):
     assignment = agent.assignment
     alone = research_requests.flow_bound(assignment)
     responsibility = (
-        "You are the sole lead for this request. Native tools admit execution; no helper is required."
+        "You are the sole lead of this experiment; no helper is required. The flow is the plan "
+        "the user reads on the canvas. Before starting any work, define every stage of it "
+        "(transformation, partition, training, prediction, evaluation, deployment) with "
+        "experiment(operation=define), then start it with experiment(operation=run); when the "
+        "plan changes, save the changed stages before running them. Reads and inspection are "
+        "direct. Use the workspace directly only to read and to fetch external files for "
+        "import_dataset; a transformation of project data is a transform stage, or a Workshop "
+        "delegation whose published dataset the flow names as a source."
         if alone
         else research_team.ROLES[research_team.role(agent)]
     )

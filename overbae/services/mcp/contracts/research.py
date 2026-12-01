@@ -34,6 +34,10 @@ class AnswerResearchQuestion(MCPModel):
     assignment: UUID
     question: UUID
     text: str = Field(min_length=1, max_length=8000)
+    approved: bool | None = Field(
+        default=None,
+        description="Decision on an access request or a benchmark draft. For an access request, true opens the workspace network for the current request. For a benchmark draft (a user_question carrying eval_set_draft), true saves the drafted eval set as proposed; anything else rejects it and saves nothing. Omit for an ordinary question.",
+    )
     request_key: str = Field(min_length=1, max_length=48)
 
 

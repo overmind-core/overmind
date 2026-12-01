@@ -1,5 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 
+import { Link } from "@tanstack/react-router";
+
 import apiClient from "@/client";
 import { Attachment } from "@/components/datasets/attachment";
 import { SOURCE_KIND_LABEL } from "@/components/datasets/badges";
@@ -51,18 +53,22 @@ export function extractionStatus(spec: unknown): string | undefined {
 export function SourceDetails({
   datasetId,
   kind,
+  projectId,
   spec,
 }: {
   datasetId: string;
   kind: Dataset["sourceKind"];
+  projectId: string;
   spec: unknown;
 }) {
   const sourceSpec = spec as {
     sources?: SourceArtifact[];
+    combined_from?: { dataset: string; name: string; rows: number }[];
     filename?: string;
     derived_from?: { version?: string };
   } | null;
   const sources = sourceSpec?.sources ?? [];
+  const combined = sourceSpec?.combined_from ?? [];
   const [error, setError] = useState("");
   const [downloading, setDownloading] = useState<string | null>(null);
   const download = async (source: SourceArtifact) => {
@@ -94,6 +100,22 @@ export function SourceDetails({
   return (
     <div aria-label="Dataset sources" className="border-b border-border/70 px-2.5 py-2">
       <div className="flex flex-wrap gap-2">
+        {combined.map((member) => (
+          <Link
+            className="min-w-0 max-w-full rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            key={member.dataset}
+            params={{ datasetId: member.dataset }}
+            search={{ projectId }}
+            title={member.name}
+            to="/datasets/$datasetId"
+          >
+            <Badge className="h-7 max-w-full gap-2 bg-card" size="chip" variant="outline">
+              <Icon.dataset className="size-3" />
+              <span className="min-w-0 max-w-sm truncate">{member.name}</span>
+              <span className="text-muted-foreground">{member.rows.toLocaleString()} rows</span>
+            </Badge>
+          </Link>
+        ))}
         {sources.length ? (
           sources.map((source) => (
             <Badge
@@ -116,7 +138,7 @@ export function SourceDetails({
               </Button>
             </Badge>
           ))
-        ) : (
+        ) : combined.length ? null : (
           <Badge className="max-w-full gap-2 bg-card" size="chip" title={label} variant="outline">
             {kind === "file" && !sourceSpec?.derived_from ? (
               <FileTypeIcon className="size-3" filename={String(label)} />

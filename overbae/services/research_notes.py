@@ -18,6 +18,7 @@ from overbae.models import (
     ResearchEvent,
 )
 from overbae.services import context_graph
+from overbae.services.research_contract import WORKSPACE_RUNS
 
 UNRESOLVED = {"unresolved_evidence"}
 OBSERVATION_LIMIT = 200
@@ -115,7 +116,7 @@ def extend_workspace_inputs(agent, source_cells):
         .filter(
             action_key__in=bindings,
             tool="workspace",
-            arguments__operation="python",
+            arguments__operation__in=WORKSPACE_RUNS,
         )
         .filter(
             Q(state__in=["pending", "running", "unknown"])

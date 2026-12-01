@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import signal
@@ -277,3 +278,24 @@ def test_interrupt_before_kernel_dispatch_is_bounded_and_does_not_repeat_code(
             assert not health["fenced"] and health["generation"] == generation
         assert execute(session, "print(42)")["exit_code"] == 0
         assert request(session, command) == result
+
+
+def test_file_outside_the_working_directory_is_refused_with_the_reason_alone(tmp_path):
+    payload = {"operation": "write", "path": "/workspace/report.md", "text": "x"}
+    refused = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_runtime.session",
+            "--root",
+            str(tmp_path),
+            "file",
+            "--payload",
+            base64.b64encode(json.dumps(payload).encode()).decode(),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode == 1
+    assert "Traceback" not in refused.stderr
+    assert str(tmp_path.resolve() / "work") in refused.stderr

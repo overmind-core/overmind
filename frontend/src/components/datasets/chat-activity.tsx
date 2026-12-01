@@ -1,7 +1,8 @@
 import type { IconName } from "@/components/ui/icons";
 
 export function activityIcon(tool?: string): IconName {
-  if (tool === "python" || tool === "execute_python") return "python";
+  if (tool === "present") return "chart";
+  if (tool === "python" || tool === "execute_python" || tool === "run_python") return "python";
   if (["training", "train"].includes(tool ?? "")) return "finetuning";
   if (["benchmark", "evaluate", "score", "review"].includes(tool ?? "")) return "eval";
   if (

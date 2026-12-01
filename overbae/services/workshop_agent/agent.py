@@ -313,6 +313,16 @@ def briefing(task, source, previous):
             "rows": source.rows,
             "path": "/workspace/inputs/source.parquet",
             **(
+                {
+                    "combined_from": [
+                        {key: member[key] for key in ("name", "rows", "offset")}
+                        for member in task.dataset.source_spec["combined_from"]
+                    ]
+                }
+                if source.position == 0 and task.dataset.source_spec.get("combined_from")
+                else {}
+            ),
+            **(
                 {"profile": column_profile.of(source)}
                 if profiled
                 else {"columns": [[c["name"], c["type"]] for c in source.columns]}

@@ -15,6 +15,7 @@ from overbae.models import (
     ResearchEvent,
 )
 from overbae.services import (
+    agent_mcp,
     context_graph,
     research_evidence,
     research_notes,
@@ -77,12 +78,7 @@ def admit_mutation(agent):
     if not connection.in_atomic_block:
         raise RuntimeError("Mutation admission must share the owning transaction")
     current = current_turn(agent)
-    if (
-        current.sdk_conversation_id
-        and current.assignment.user_messages.filter(sdk_event_id__isnull=True)
-        .exclude(state="cancelled")
-        .exists()
-    ):
+    if current.sdk_conversation_id and research_requests.undelivered(current.assignment).exists():
         raise InputValidationError("Read the pending user message before admitting new work")
     return current
 
@@ -98,6 +94,8 @@ ROLES = {
 LEAD_TOOLS = {
     "experiment_decision",
     "ask_user",
+    "request_access",
+    "import_dataset",
     "delegate",
     "manage_agent",
     "review_handoff",
@@ -604,7 +602,7 @@ def require_verification(assignment, artifacts):
     candidates = [
         item for item in artifacts if verification_records.get(str(item.pk)) != item.sha256
     ]
-    # Narrative reports have an exact-byte fidelity gate in check_completion.
+    # A narrative report is its author's account; the evaluator verifies what it describes.
     substantive = [item for item in candidates if item.kind != "report"]
     if not substantive and not expected_campaigns:
         substantive = candidates
@@ -770,9 +768,10 @@ def fence_stop(agent, *, actor=None):
 
 
 def pending_tools(agent):
-    return agent.actions.filter(state__in=["pending", "running"], tool__in=TOOLS).order_by(
-        "created_at"
-    )
+    return agent.actions.filter(
+        state__in=["pending", "running"],
+        tool__in=[*TOOLS, *agent_mcp.names(agent.assignment.project_id)],
+    ).order_by("created_at")
 
 
 @transaction.atomic
@@ -784,7 +783,10 @@ def next_tools(agent, *, limit=4):
     pending = list(pending_tools(locked)[:limit])
     selected = []
     for action in pending:
-        read = TOOLS[action.tool].execution_effect(action.arguments) == "read"
+        # A connected server's tool may write, so it never joins a parallel read batch.
+        read = (
+            action.tool in TOOLS and TOOLS[action.tool].execution_effect(action.arguments) == "read"
+        )
         if selected and (not read or action.state != "pending"):
             break
         selected.append(action)

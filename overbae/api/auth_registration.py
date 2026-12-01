@@ -28,7 +28,7 @@ class InvalidCredentials(APIException):
 
 
 class LocalSessionSerializer(serializers.Serializer):
-    email = serializers.EmailField()
+    email = serializers.EmailField(max_length=254)
     password = serializers.CharField(write_only=True, min_length=8, max_length=128)
 
     def validate_email(self, value):

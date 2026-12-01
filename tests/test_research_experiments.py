@@ -26,6 +26,7 @@ from overbae.models import (
 )
 from overbae.services import (
     context_graph,
+    deployment,
     experiment_checkpoints,
     experiment_compiler,
     experiment_conversation,
@@ -40,13 +41,14 @@ from overbae.services import (
     research_evidence,
     research_experiments,
     research_notes,
+    research_serving,
     research_team,
     research_tools,
     research_workspace,
     training_campaigns,
 )
 from overbae.services.datasets import land, partition_plans
-from overbae.services.research_contract import Artifact, Benchmark, Finish
+from overbae.services.research_contract import Artifact, Benchmark, Finish, Serving
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -309,212 +311,6 @@ def test_draft_revision_is_usable_immutable_and_idempotent():
             cells=[dataset.active_cell.pk],
             request_key="draft",
         )
-
-
-@pytest.mark.parametrize(
-    ("outcome", "failure"),
-    [
-        ("completed", None),
-        ("completed", "record_fidelity"),
-        ("completed", "deliverable_coverage"),
-        ("completed", "task_semantics"),
-        ("unmet", None),
-        ("unmet", "record_fidelity"),
-        ("unmet", "stopping_basis"),
-        ("blocked", "record_fidelity"),
-    ],
-)
-def test_completion_checks_report_bytes_and_claims_in_one_reusable_assessment(
-    fake_llm, outcome, failure
-):
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    if outcome != "completed":
-        run.specification["acceptance"]["serving_examples"] = [{"id": "unexecuted-example"}]
-        run.save(update_fields=["specification"])
-    lead = run.agents.get(parent__isnull=True)
-    action = research.claim(lead, "report", "retain_artifact", {})
-    report = research.retain(
-        action,
-        Artifact(path="result.md", title="Evidence", kind="report"),
-        b"Exact retained report text for the independent assessment.\n",
-    )
-    research.complete(action, research.artifact_record(report), cost=0)
-    other_experiment = research_experiments.create(
-        run.project,
-        user,
-        name="Unrelated investigation",
-        objective="Inspect other evidence",
-        cells=[],
-        request_key="unrelated-review-evidence",
-    )
-    other_run = start(other_experiment, user)
-    other_lead = other_run.agents.get(parent__isnull=True)
-    other_action = research.claim(other_lead, "report", "retain_artifact", {})
-    unrelated_report = research.retain(
-        other_action,
-        Artifact(
-            path="other.md",
-            title="Other evidence",
-            kind="report",
-            metadata={"details": "unrelated " * 25000},
-        ),
-        b"Other investigation's report",
-    )
-    research.complete(other_action, research.artifact_record(unrelated_report), cost=0)
-    assert research_evidence.artifacts(run).filter(pk=unrelated_report.pk).exists()
-    reused_action = research.claim(other_lead, "reused-report", "retain_artifact", {})
-    reused_report = research.retain(
-        reused_action,
-        Artifact(path="reused.md", title="Referenced evidence", kind="report"),
-        b"Explicitly referenced external evidence",
-    )
-    research.complete(reused_action, research.artifact_record(reused_report), cost=0)
-    lead.work_order["artifacts"] = [str(reused_report.pk)]
-    lead.save(update_fields=["work_order"])
-    subject = {"artifact": str(report.pk), "sha256": report.sha256}
-    prior_review = research.claim(
-        lead, "prior-artifact-review", "review_model", {"subject": subject}
-    )
-    research.complete(
-        prior_review,
-        {
-            "subject": subject,
-            "accepted": True,
-            "criteria": {"record_fidelity": {"choice": "pass"}},
-        },
-        cost=0,
-    )
-    rejected = research.claim(lead, "rejected-qualification", "training", {"operation": "qualify"})
-    research.complete(
-        rejected, {"error": "No qualification allowance remains"}, state="failed", cost=0
-    )
-
-    def assess(request):
-        payload = json.loads(request.messages[-1]["content"])
-        evidence = payload["evidence"]
-        assert {
-            a["id"]: a["sha256"] for a in evidence["verified_records"]["retained_artifacts"]
-        } == {str(report.pk): report.sha256, str(reused_report.pk): reused_report.sha256}
-        expected = {"record_fidelity"}
-        if outcome == "completed":
-            expected.update({"deliverable_coverage", "task_semantics"})
-        else:
-            expected.add("stopping_basis")
-        assert set(payload["questions"]) == expected
-        assert evidence["reports"] == [
-            {
-                "artifact": str(report.pk),
-                "sha256": report.sha256,
-                "text": "Exact retained report text for the independent assessment.\n",
-            }
-        ]
-        assert evidence["completion_claims"]["summary"] == "Retained the measured result"
-        assert evidence["artifact_reviews"][0]["receipt"] == str(prior_review.pk)
-        assert evidence["artifact_reviews"][0]["subject"] == subject
-        assert evidence["verified_records"]["execution_failures"][0]["receipt"] == str(rejected.pk)
-        assert (
-            evidence["verified_records"]["execution_failures"][0]["error"]
-            == "No qualification allowance remains"
-        )
-        return json.dumps(
-            {
-                "answers": {
-                    key: {
-                        "choice": "fail" if key == failure else "pass",
-                        "reasoning": "Evidence checked",
-                    }
-                    for key in expected
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), assess)
-    completion = Finish(
-        outcome=outcome, summary="Retained the measured result", artifacts=[report.pk]
-    )
-    for _ in range(2):
-        reviews = research_acceptance.check_completion(lead, [report], completion)
-        assert all(review["accepted"] for review in reviews) == (failure is None)
-    assert lead.actions.filter(tool="review_model").count() == 2
-
-
-def test_completion_reviewer_receives_retained_discovery_without_source_rows(fake_llm):
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    lead = run.agents.get(parent__isnull=True)
-    receipts = []
-    for tool, arguments in (
-        ("platform", {"name": "get_model_catalog"}),
-        ("inspect_source", {"cell": str(dataset.active_cell.pk), "limit": 1}),
-    ):
-        action = research.claim(lead, tool, tool, arguments)
-        research.complete(action, research_tools.invoke(action), cost=0)
-        action.refresh_from_db()
-        receipts.append(action)
-    unrelated = ResearchAssignment.objects.create(
-        project=run.project,
-        created_by=user,
-        context=run.context,
-        request_key="unrelated",
-        fingerprint="b" * 64,
-        specification=run.specification,
-        deadline=run.deadline,
-    )
-    assert research_acceptance.discovery_facts(unrelated) == []
-    assert [r["receipt"] for r in research_acceptance.discovery_facts(run)] == [
-        str(a.pk) for a in receipts
-    ]
-
-    partition = partition_plans.request_plan(
-        run.project,
-        name="Available continuation",
-        request_key="continuation",
-        source_cell=dataset.active_cell,
-        recipe={"seed": 12, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
-    )
-    partition_plans.build(partition.pk)
-
-    def assess(request):
-        payload = json.loads(request.messages[-1]["content"])
-        return json.dumps(
-            {
-                "answers": {
-                    name: {"choice": "pass", "reasoning": "Discovery receipts verified"}
-                    for name in payload["questions"]
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), assess)
-    result = research_acceptance.check_completion(
-        lead, [], Finish(outcome="blocked", summary="Inspected catalogue and source")
-    )
-    assert all(review["accepted"] for review in result), result
-    reviewed = lead.actions.get(tool="review_model")
-    assert research_agent.tool_content(reviewed)["accepted"] is True
-    reopened = research.claim(
-        lead, "inspect-safe-review", "inspect_action", {"action": str(reviewed.pk), "limit": 32000}
-    )
-    inspected = research_tools.invoke(reopened)
-    assert "source_access_changed" not in json.dumps(inspected)
-    assert "case 0" not in json.dumps(inspected)
-    payload = json.loads(fake_llm.requests[-1].messages[-1]["content"])
-    available = payload["evidence"]["verified_records"]["input_partitions"]
-    assert [item["partition"] for item in available] == [str(partition.pk)]
-    assert {item["role"]: item["access"] for item in available[0]["members"]} == {
-        "train": "readable",
-        "development": "readable",
-        "final": "readable",
-    }
-    assert "case 0" not in json.dumps(available)
-    observed = payload["evidence"]["verified_records"]["discovery"]
-    assert [item["receipt"] for item in observed] == [str(a.pk) for a in receipts]
-    assert observed[0]["observed"] == receipts[0].result
-    assert observed[1]["observed"]["retained_cell"]["rows"] == 40
-    assert observed[1]["observed"]["dataset"]["id"] == str(dataset.pk)
-    assert "rows" not in observed[1]["observed"]
-    assert "case 0" not in json.dumps(observed)
 
 
 def test_stage_wires_a_flow_from_its_kind_inputs_and_settings():
@@ -855,10 +651,33 @@ def test_a_train_stage_whose_rows_are_held_out_for_its_final_evaluation_is_told_
     assert [issue for issue in trained["issues"] if "held out for final evaluation" in issue]
 
 
-def semantics_verdict(choice):
-    return json.dumps(
-        {"answers": {"task_semantics": {"choice": choice, "reasoning": "Checked the subject"}}}
+def test_a_train_stage_reserving_data_that_is_no_partitions_final_member_is_told_so():
+    user = make_user()
+    project = make_project(member=user)
+    cells = []
+    for name in ("Training rows", "Hand-made holdout"):
+        dataset = Dataset.objects.create(project=project, name=name, intent="train")
+        land.land_rows(dataset, [case(i) for i in range(40)])
+        cells.append(Dataset.objects.get(pk=dataset.pk).active_cell.pk)
+    experiment = research_experiments.create(
+        project,
+        user,
+        name="Unsealed holdout",
+        objective="Train and qualify",
+        cells=cells,
+        request_key="draft",
     )
+    run = start(experiment, user)
+    trained = invoke(
+        run,
+        "stage",
+        id="train",
+        kind="train",
+        inputs={"data": "data_0", "final": "data_1"},
+        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+    )
+    assert trained["ready"] is False
+    assert [issue for issue in trained["issues"] if "not a partition's final member" in issue]
 
 
 def partitioned_run(experiment, user):
@@ -876,55 +695,6 @@ def partitioned_run(experiment, user):
     partition_plans.build(DataPartitionPlan.objects.get().pk)
     experiment_engine.advance(child.pk)
     return run, child
-
-
-def test_a_run_whose_training_data_is_refused_starts_nothing_and_says_why(fake_llm):
-    experiment, user, _ = setup_experiment()
-    run, prepared = partitioned_run(experiment, user)
-    verdicts = iter(["fail", "pass"])
-    fake_llm.on(
-        lambda request: bool(request.schema), lambda request: semantics_verdict(next(verdicts))
-    )
-    invoke(
-        run,
-        "stage",
-        id="train",
-        kind="train",
-        inputs={"data": "split.train"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Predict the outcome"},
-    )
-    for _ in range(2):
-        # The same rows for the same task have one verdict, however often the run is asked for.
-        refused = invoke(run, "run")
-        assert refused["started"] is False and refused["issues"][0].startswith("train")
-    assert ResearchAssignment.objects.filter(execution__isnull=False).count() == 1
-    invoke(run, "stage", id="train", settings={"task": "Predict the recorded outcome"})
-    assert "run" in invoke(run, "run", admission=continuation(run, prepared))
-    assert ResearchAction.objects.filter(tool="review_model").count() == 2
-
-
-def test_a_refused_training_data_review_is_made_again_once_the_user_has_answered(fake_llm):
-    experiment, user, _ = setup_experiment()
-    run, prepared = partitioned_run(experiment, user)
-    verdicts = iter(["fail", "pass"])
-    fake_llm.on(
-        lambda request: bool(request.schema), lambda request: semantics_verdict(next(verdicts))
-    )
-    invoke(
-        run,
-        "stage",
-        id="train",
-        kind="train",
-        inputs={"data": "split.train"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Predict the outcome"},
-    )
-    assert invoke(run, "run")["started"] is False
-    # What the user says next is evidence the refusal had not seen.
-    research.event(
-        run, "agent_message", {"sender": "user", "message": "The label is the recorded outcome."}
-    )
-    assert "run" in invoke(run, "run", admission=continuation(run, prepared))
-    assert "The label is the recorded outcome." in fake_llm.requests[-1].messages[-1]["content"]
 
 
 def test_a_node_whose_operation_returned_a_list_is_still_described():
@@ -1001,57 +771,6 @@ def test_an_inference_stage_is_asked_in_one_form():
     assert [issue for issue in problems if issue.startswith("inference")]
     del document["nodes"][-1]["operation"]["arguments"]["example"]
     assert not experiment_preflight.issues(run.project, document)
-
-
-def test_a_flow_run_reads_the_training_data_review_its_investigation_holds(fake_llm):
-    experiment, user, _ = setup_experiment()
-    run, child = partitioned_run(experiment, user)
-    cells = {
-        f"{member.role}_cell": member.cell
-        for member in DataPartitionPlan.objects.get().members.select_related("cell__dataset")
-    }
-    fake_llm.on(lambda request: bool(request.schema), semantics_verdict("pass"))
-    held = research_acceptance.check_training_data(
-        run.agents.get(parent__isnull=True), {"task": "Predict the outcome"}, cells
-    )
-    # A flow run admits its train stage under its own agent, on the verdict already held.
-    read = research_acceptance.check_training_data(
-        child.agents.get(parent__isnull=True), {"task": "Predict the outcome"}, cells
-    )
-    assert read["receipt"] == held["receipt"]
-    assert ResearchAction.objects.filter(tool="review_model").count() == 1
-
-
-def test_rows_a_transformation_chose_are_checked_against_the_request_before_training(fake_llm):
-    experiment, user, _ = setup_experiment()
-    run, prepared = partitioned_run(experiment, user)
-    members = {
-        f"{member.role}_cell": member.cell
-        for member in DataPartitionPlan.objects.get().members.select_related("cell__dataset")
-    }
-    chosen = Dataset.objects.create(project=run.project, name="Half", intent="train")
-    land.land_rows(chosen, [case(i) for i in range(8)])
-    subset = Dataset.objects.get(pk=chosen.pk).active_cell
-    asked = []
-
-    def verdict(request):
-        packet = json.loads(request.messages[-1]["content"])
-        asked.append((set(packet["questions"]), packet["evidence"].get("stage")))
-        return json.dumps(
-            {"answers": {key: {"choice": "pass", "reasoning": "ok"} for key in packet["questions"]}}
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), verdict)
-    lead = run.agents.get(parent__isnull=True)
-    stage = {"id": "train_half", "title": "Half arm", "notes": ""}
-    specification = {"task": "Predict the outcome", "stage": stage}
-    research_acceptance.check_training_data(lead, specification, members)
-    research_acceptance.check_training_data(lead, specification, {**members, "train_cell": subset})
-    # A partition's own train output is every training row, so there is nothing to ask.
-    assert asked == [
-        ({"task_semantics"}, None),
-        ({"task_semantics", "requested_rows"}, stage),
-    ]
 
 
 def test_an_operation_answer_is_reviewed_with_the_flow_run_states_the_lead_is_sent():
@@ -1686,13 +1405,23 @@ def test_train_receipt_only_releases_its_exact_selected_trial():
             assert experiment_execution.observe(action)["outputs"] == outputs
 
 
+@pytest.mark.parametrize("later_run", [False, True])
 def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_qualification(
-    monkeypatch,
+    monkeypatch, later_run
 ):
     monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     campaign, trials = selected_campaign(run, user, dataset)
+    if later_run:
+        # A later run of the experiment compares what a stopped earlier run trained, on the
+        # final data that run reserved.
+        ResearchAssignment.objects.filter(pk=run.pk).update(
+            state="cancelled", completed_at=timezone.now()
+        )
+        run = research_experiments.start(
+            experiment, user, revision=experiment.version, request_key="later", budget={}
+        )
     final = Dataset.objects.create(project=run.project, name="Sealed decisions", intent="eval")
     land.land_rows(
         final,
@@ -1975,6 +1704,38 @@ def test_deployment_receipt_cannot_claim_a_later_generation():
     assert experiment_execution.observe(action) == {"state": "superseded", "outputs": {}}
 
 
+@pytest.mark.parametrize("status", ["ready", "failed", None])
+def test_deploy_stage_uses_the_checkpoints_standard_deployment(status):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    campaign, trials = selected_campaign(run, user, dataset)
+    campaign.state = "completed"
+    campaign.save(update_fields=["state"])
+    job = trials[1].job
+    job.remote_job_id = "training:standard"
+    job.save(update_fields=["remote_job_id"])
+    if status:
+        DeployedModel.objects.create(
+            project=run.project, finetuning_job=job, model_id="trained-model", status=status
+        )
+    lead = run.agents.get(parent__isnull=True)
+    action = research.claim(
+        lead, "deploy", "serving", {"operation": "deploy", "campaign": str(campaign.pk)}
+    )
+    result = research_serving.invoke(action, Serving.model_validate(action.arguments))
+    research.complete(action, result, cost=0)
+
+    model = DeployedModel.objects.get(finetuning_job=job)
+    assert "lease" not in model.serving_runtime
+    assert [item["deployment"] for item in result] == [str(model.pk)]
+    observed = experiment_execution.observe(action)
+    if status == "ready":
+        assert observed["outputs"]["deployment"]["deployment"] == str(model.pk)
+    else:
+        assert model.status in deployment.ACTIVE_STATUSES
+        assert observed["state"] == model.status
+
+
 def test_completion_facts_carry_a_deployment_state_and_the_lease_it_served_under():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
@@ -2019,21 +1780,9 @@ def test_a_deployment_that_answered_nothing_holds_completion_and_says_what_to_se
         },
     )
 
-    def accept(request):
-        questions = json.loads(request.messages[-1]["content"])["questions"]
-        return json.dumps(
-            {"answers": {key: {"choice": "pass", "reasoning": "Checked"} for key in questions}}
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), accept)
-    lead = run.agents.get(parent__isnull=True)
-    reviews = research_acceptance.check_completion(
-        lead, [], Finish(outcome="completed", summary="Deployed the model.")
-    )
-    (held,) = [review for review in reviews if not review["accepted"]]
-    assert held["deployment"] == str(model.pk) and "serving(operation=infer)" in held["reason"]
-    # Closed after its one request failed, it delivers nothing and holds nothing: a later
-    # deployment is reviewed on its own answer.
+    (held,) = research_acceptance.serving_gaps(run)
+    assert str(model.pk) in held and "serving(operation=infer)" in held
+    # Closed after its one request failed, it delivers nothing and holds nothing.
     InferenceRequest.objects.create(
         project=run.project,
         deployment=model,
@@ -2046,12 +1795,9 @@ def test_a_deployment_that_answered_nothing_holds_completion_and_says_what_to_se
     )
     model.serving_runtime["lease"]["closed_at"] = timezone.now().isoformat()
     model.save(update_fields=["serving_runtime"])
-    reviews = research_acceptance.check_completion(
-        lead, [], Finish(outcome="completed", summary="Deployed the model.", retry=True)
-    )
-    assert all(review["accepted"] for review in reviews)
-    # A deployment that answered in full is verified on that. How good a chat model's reply
-    # is belongs to its benchmark: no review of the reply holds the run.
+    assert research_acceptance.serving_gaps(run) == []
+    # A deployment that answered in full holds nothing. How good a chat model's reply is
+    # belongs to its benchmark.
     serving = DeployedModel.objects.create(
         project=run.project,
         finetuning_job=trials[0].job,
@@ -2077,13 +1823,8 @@ def test_a_deployment_that_answered_nothing_holds_completion_and_says_what_to_se
         next_poll_at=timezone.now(),
         deadline=timezone.now(),
     )
-    asked = lead.actions.filter(tool="review_model").count()
-    reviews = research_acceptance.check_completion(
-        lead, [], Finish(outcome="completed", summary="Deployed the model.", retry=True)
-    )
-    assert all(review["accepted"] for review in reviews)
-    assert [review["state"] for review in reviews if review.get("state")][-1] == "verified"
-    assert lead.actions.filter(tool="review_model").count() == asked + 1
+    assert research_acceptance.serving_gaps(run) == []
+    assert not fake_llm.requests
 
 
 def test_qualification_without_final_data_does_not_lock_further_research():
@@ -2198,9 +1939,18 @@ def test_home_send_starts_once_and_rejects_changed_retry(
     assert repeated.data["id"] == identifier
     assert ResearchAssignment.objects.count() == 1
     assert ResearchAssignment.objects.get().user_messages.count() == 1
+    sent_objective = body["objective"]
     body["objective"] = "Changed request"
     rejected = client.post("/api/research-experiments/", body, format="json")
     assert rejected.status_code == 400
+    created = ResearchAssignment.objects.get().experiment_revision.experiment
+    document = created.revisions.get(number=1).document
+    document["nodes"][0]["title"] = "Renamed input"
+    body.update(objective=sent_objective, document=document)
+    redefined = client.post("/api/research-experiments/", body, format="json")
+    assert redefined.status_code == 400
+    created.refresh_from_db()
+    assert created.version == 1
 
 
 def test_queued_followup_prevents_terminal_transition():
@@ -2349,7 +2099,7 @@ def test_chat_followup_renews_exhausted_resources_without_losing_evidence(
     assert client.post(path, body, format="json").status_code == 400
 
 
-def test_conversation_retains_public_activity_without_model_request_or_private_reasoning():
+def test_conversation_lists_every_call_without_the_model_request_or_private_reasoning():
     from overbae.services import experiment_conversation
 
     experiment, user, _ = setup_experiment()
@@ -2381,8 +2131,8 @@ def test_conversation_retains_public_activity_without_model_request_or_private_r
     assert any(item.get("code") == "print(1)" for item in transcript)
     assert "private" not in str(transcript)
     assert "hidden output" not in str(transcript)
-    assert not any(item["id"].endswith(str(note.pk)) for item in transcript)
-    assert not any(item["id"].endswith(str(schema.pk)) for item in transcript)
+    assert any(item["id"].endswith(str(note.pk)) for item in transcript)
+    assert any(item["id"].endswith(str(schema.pk)) for item in transcript)
     assert not any(item["id"].endswith(str(lease.pk)) for item in transcript)
     assert any(item.get("error") == "Notes could not be saved" for item in transcript)
 
@@ -2585,6 +2335,31 @@ def test_a_call_the_platform_would_not_run_is_shown_refused_with_its_reason():
         if message["role"] == "activity"
     ]
     assert step["status"] == "refused" and "No stage nope exists" in step["error"]
+
+
+def test_each_tool_call_is_shown_with_what_it_acted_on():
+    from overbae.services import experiment_conversation
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    lead = run.agents.get(parent__isnull=True)
+    calls = [
+        {"operations": [{"cmd": "cat", "args": [f"hf://datasets/a/b/{name}"]}]}
+        for name in ("README.md", "LICENSE")
+    ]
+    for key, arguments in zip(("first", "second"), calls, strict=True):
+        read = research.claim(lead, key, "huggingface__hf_fs", arguments)
+        research.complete(read, {"content": [{"type": "text", "text": "Paired"}]}, cost=0)
+    first, second = [
+        message
+        for message in experiment_conversation.conversation(experiment)
+        if message["role"] == "activity"
+    ]
+    assert first["text"] == second["text"] == "huggingface · hf fs"
+    assert first["detail"] == "cat hf://datasets/a/b/README.md"
+    assert second["detail"] == "cat hf://datasets/a/b/LICENSE"
 
 
 def test_a_chat_train_stage_is_held_until_it_says_how_the_final_model_is_qualified():
@@ -3384,7 +3159,7 @@ def test_experiment_history_renames_and_hides_deleted_experiments():
     assert client.get(path).status_code == 404
     experiment.refresh_from_db()
     assert experiment.deleted_at is not None
-    assert ResearchAssignment.objects.filter(pk=run.pk).exists()
+    assert ResearchAssignment.objects.get(pk=run.pk).state == "stopping"
 
 
 def test_nested_partition_creation_keeps_original_and_all_members_readable():
@@ -3486,3 +3261,112 @@ def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope()
     assert research_tools.source_cell(run, dataset.active_cell.pk).pk == dataset.active_cell.pk
     final = plan.members.get(role="final")
     assert research_tools.source_cell(run, final.cell_id).pk == final.cell_id
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("training", {"operation": "create", "arguments": {}}),
+        (
+            "platform",
+            {"name": "create_data_partition", "arguments": {"name": "Split"}},
+        ),
+        ("benchmark", {"operation": "run", "cell": str(uuid.uuid4())}),
+        ("serving", {"operation": "deploy", "campaign": str(uuid.uuid4())}),
+    ],
+)
+def test_a_lead_starting_work_outside_its_flow_is_sent_to_a_stage(tool, arguments):
+    experiment, user, _ = setup_experiment()
+    lead = start(experiment, user).agents.get(parent__isnull=True)
+    action = research.claim(lead, str(uuid.uuid4()), tool, arguments)
+    answer = research_tools.invoke(action)
+    assert answer["executed"] is False and "experiment(operation=define)" in answer["reason"]
+    assert not TrainingCampaign.objects.exists()
+    assert not DataPartitionPlan.objects.exists()
+
+
+def test_a_lead_reads_directly_before_its_flow_is_defined():
+    experiment, user, dataset = setup_experiment()
+    lead = start(experiment, user).agents.get(parent__isnull=True)
+    action = research.claim(
+        lead, str(uuid.uuid4()), "inspect_source", {"cell": str(dataset.active_cell.pk)}
+    )
+    assert research_tools.invoke(action)["rows"]
+
+
+MALFORMED_DOCUMENTS = [
+    [],
+    "abc",
+    {"nodes": [{"id": "a"}]},
+    {"nodes": [1]},
+    {"nodes": [], "edges": [{}]},
+    {"nodes": [], "outputs": []},
+    {"nodes": [{"id": "a", "kind": "program", "title": "a", "config": []}]},
+]
+
+
+@pytest.mark.covers("http-api")
+@pytest.mark.parametrize("document", MALFORMED_DOCUMENTS)
+def test_a_document_without_the_shape_of_a_flow_is_refused_as_input(document):
+    experiment, _, _ = setup_experiment()
+    with pytest.raises(InputValidationError):
+        research_experiments.validate_document(experiment.project, document)
+
+
+@pytest.mark.covers("http-api")
+@pytest.mark.parametrize("value", ["a\x00b", float("inf")])
+def test_a_document_holding_a_value_the_store_cannot_keep_is_refused(value):
+    experiment, _, _ = setup_experiment()
+    document = deepcopy(experiment.revisions.get(number=1).document)
+    document["nodes"][0]["notes"] = "kept"
+    document["nodes"].append(
+        {
+            "id": "p",
+            "kind": "program",
+            "title": "Program",
+            "position": {"x": 0, "y": 0},
+            "config": {"value": value},
+        }
+    )
+    with pytest.raises(InputValidationError):
+        research_experiments.revise(
+            experiment, expected_version=1, document=document, request_key="unstorable"
+        )
+    assert experiment.revisions.count() == 1
+
+
+@pytest.mark.covers("http-api")
+def test_a_non_finite_run_parameter_is_refused_as_input():
+    experiment, user, _ = setup_experiment()
+    with pytest.raises(InputValidationError):
+        experiment_engine.start(
+            experiment,
+            user,
+            revision=1,
+            request_key="inf",
+            budget={"max_seconds": 600},
+            parameters={"x": float("inf")},
+        )
+
+
+@pytest.mark.covers("http-api")
+def test_a_queued_message_is_removed_by_the_identifier_the_experiment_lists_for_it():
+    from overbae.services import experiment_conversation
+
+    experiment, user, _ = setup_experiment()
+    run = experiment_conversation.send(
+        experiment, user, text=experiment.objective, request_key="initial"
+    )
+    experiment_conversation.send(experiment, user, text="queued", request_key="queued")
+    queued = run.user_messages.get(state="pending")
+
+    experiment_conversation.control(
+        experiment,
+        message=experiment_conversation.message_record(queued)["id"],
+        command="remove",
+        revision=queued.revision,
+        request_key="remove",
+    )
+
+    queued.refresh_from_db()
+    assert queued.state == "removed"

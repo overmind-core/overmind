@@ -516,7 +516,7 @@ def operation_family(tool, arguments):
         return "evaluate"
     if tool == "serving":
         return "serve"
-    if tool == "component" or tool == "workshop":
+    if tool in {"component", "workshop", "import_dataset"}:
         return "prepare"
     if tool == "experiment":
         return "prepare" if operation == "preview" else "author"
@@ -534,7 +534,14 @@ def operation_family(tool, arguments):
     return (
         "author"
         if tool
-        in {"asset", "retain_artifact", "retain_pipeline", "remember", "experiment_decision"}
+        in {
+            "asset",
+            "eval_set",
+            "retain_artifact",
+            "retain_pipeline",
+            "remember",
+            "experiment_decision",
+        }
         else "read"
     )
 

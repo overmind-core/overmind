@@ -8,7 +8,9 @@ from overbae.models import (
     DataExploration,
     DataPartitionMember,
     DataPartitionPlan,
+    Dataset,
     DatasetPipelineRun,
+    WorkshopTask,
 )
 from overbae.services.datasets.lifecycle import DatasetError
 
@@ -196,6 +198,30 @@ def describe(dataset, *, cell=None, include_siblings=True):
     }
 
 
+def with_task_sources(process, dataset):
+    """``process`` plus the other sources the dataset's latest Workshop task reads."""
+    task = WorkshopTask.objects.filter(dataset=dataset).order_by("-created_at", "-pk").first()
+    if task is None or not task.context_sources:
+        return process
+    pins = {item["cell"]: item["fingerprint"] for item in task.context_sources}
+    shown = {str(node["cell"].pk) for node in process["nodes"]}
+    sources = [
+        {
+            "cell": cell,
+            "dataset": str(cell.dataset_id),
+            "dataset_name": cell.dataset.name,
+            "intent": cell.dataset.intent,
+            "train_format": cell.dataset.train_format,
+            "role": "",
+        }
+        for cell in Cell.objects.filter(
+            pk__in=pins, state="ok", dataset__project_id=dataset.project_id
+        ).select_related("dataset")
+        if str(cell.pk) not in shown and cell.fingerprint == pins[str(cell.pk)]
+    ]
+    return {**process, "nodes": [*process["nodes"], *sources]}
+
+
 def record(process):
     return {
         **process,
@@ -259,6 +285,32 @@ def copied_source_edges(project_id, frontier, *, both_directions=False):
         raise DatasetError(
             "This data's copied lineage exceeds the inspection limit", code="preparation_limit"
         )
+    combined = list(
+        Dataset.objects.filter(
+            project_id=project_id, source_spec__has_key="combined_from"
+        ).values_list("pk", "source_spec__combined_from")[:2001]
+    )
+    if len(edges) + len(derivations) + len(combined) > 2000:
+        raise DatasetError(
+            "This data's copied lineage exceeds the inspection limit", code="preparation_limit"
+        )
+    stacked = dict(
+        cells.filter(dataset_id__in=[pk for pk, _ in combined], position=0).values_list(
+            "dataset_id", "pk"
+        )
+    )
+    parents = {
+        (UUID(member["cell"]), member["fingerprint"]): stacked[pk]
+        for pk, members in combined
+        if pk in stacked
+        for member in members
+        if UUID(member["cell"]) in frontier or (both_directions and stacked[pk] in frontier)
+    }
+    for parent, pin in cells.filter(pk__in=[cell for cell, _ in parents]).values_list(
+        "pk", "fingerprint"
+    ):
+        if (parent, pin) in parents:
+            edges.add((parent, parents[(parent, pin)]))
     retained = []
     for derivation in derivations:
         output = derivation.report.get("output", {})

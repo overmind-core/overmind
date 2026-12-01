@@ -1646,3 +1646,14 @@ def test_new_partition_preserves_campaign_reads_and_previously_admitted_work(
     trial.job.refresh_from_db()
     assert trial.job.status != "cancelled"
     assert campaign.trials.count() == 1
+
+
+def test_a_development_version_that_does_not_fit_training_is_refused_as_input(settings, tmp_path):
+    campaign, values = campaign_setup(settings, tmp_path)
+    unfit = Dataset.objects.create(project=campaign.project, name="notes", intent="train")
+    land.land_rows(unfit, [{"note": "no messages or decision here"}], user=campaign.created_by)
+    unfit.refresh_from_db()
+    changed = {**values, "request_key": "unfit", "development_cell": str(unfit.active_cell.pk)}
+
+    with pytest.raises(InputValidationError):
+        training_campaigns.create(campaign.project, user=campaign.created_by, **changed)

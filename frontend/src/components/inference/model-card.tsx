@@ -14,6 +14,7 @@ import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { DateTime } from "@/components/ui/datetime";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -74,6 +75,11 @@ export function InferenceModelCard({
                   </Link>
                 )}
                 <ModelProviderChip compact model={model.baseModelId} />
+                {model.trainedAt && (
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    Trained <DateTime value={model.trainedAt} />
+                  </span>
+                )}
                 <div className="flex min-w-20 shrink-0">
                   <ServingStatusIndicator live={live} status={model.status} />
                 </div>

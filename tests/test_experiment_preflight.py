@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 from test_experiment_engine import admit_node
 from test_experiment_preparation import experiment_on, passengers
-from test_research_experiments import invoke, save, semantics_verdict, setup_experiment, start
+from test_research_experiments import invoke, save, setup_experiment, start
 from test_training_campaigns import campaign_setup
 from test_transform_spec import SPEC
 
@@ -28,6 +28,20 @@ from overbae.services.decision_providers import qualify_participants
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
+@pytest.fixture(autouse=True)
+def openrouter(fake_llm):
+    fake_llm.catalog_payload = [
+        {
+            "id": "openai/gpt-4o",
+            "name": "GPT-4o",
+            "supported_parameters": ["logprobs", "top_logprobs"],
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "architecture": {"modality": "text->text"},
+        }
+    ]
+    return fake_llm
+
+
 def training_document(experiment, *, allocated=3):
     document = deepcopy(experiment.revisions.get(number=1).document)
     document["nodes"].extend(
@@ -38,7 +52,7 @@ def training_document(experiment, *, allocated=3):
                 "title": "Train Qwen",
                 "position": {"x": 300, "y": 0},
                 "config": {
-                    "model": {"model": "Qwen/Qwen2.5-0.5B-Instruct"},
+                    "model": {"model": "Qwen/Qwen3.5-0.8B"},
                     "trial": {
                         "name": "Candidate",
                         "hyperparameters": {},
@@ -81,9 +95,9 @@ def training_document(experiment, *, allocated=3):
                         "participants": [
                             {
                                 "key": "base",
-                                "name": "Base Qwen",
-                                "kind": "foundation",
-                                "model": "Qwen/Qwen2.5-0.5B-Instruct",
+                                "name": "GPT-4o",
+                                "kind": "external",
+                                "model": "openai/gpt-4o",
                             },
                         ],
                     },
@@ -160,7 +174,7 @@ def test_future_checkpoint_binds_once_with_the_baseline_preserved(named):
     job = FinetuningJob.objects.create(
         project=experiment.project,
         dataset=dataset,
-        base_model="Qwen/Qwen2.5-0.5B-Instruct",
+        base_model="Qwen/Qwen3.5-0.8B",
         hyperparameters={"objective": "decision_cross_entropy"},
     )
     inputs = {
@@ -249,7 +263,6 @@ def test_invalid_native_monitoring_is_reported_without_repeating_admission(
         assert not run.campaigns.exists()
         return
 
-    fake_llm.on(lambda request: bool(request.schema), semantics_verdict("pass"))
     node["config"]["trial"]["hyperparameters"] = {}
     revision = research_experiments.revise(
         experiment, expected_version=1, document=document, request_key="admit-training"

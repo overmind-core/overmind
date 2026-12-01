@@ -208,6 +208,19 @@ def save_pipeline(
         return saved
 
 
+# A run or partition whose key carries one of these is authorized as that Research action's
+# or Workshop task's own work, so REST and MCP callers may not choose them.
+PLATFORM_KEY_PREFIXES = ("research:", "workshop:")
+
+
+def caller_key(request_key: str) -> str:
+    if request_key.startswith(PLATFORM_KEY_PREFIXES):
+        raise DatasetError(
+            "Request keys starting with research: or workshop: are reserved.", code="request_key"
+        )
+    return request_key
+
+
 def submit(
     dataset,
     user,

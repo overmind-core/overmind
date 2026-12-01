@@ -790,7 +790,7 @@ def observe(action):
         if action.arguments.get("operation") in {"infer", "stop"}:
             return experiment_native.observe_serving(action)
         campaign = (
-            research_evidence.campaigns(assignment)
+            research_evidence.experiment_campaigns(assignment)
             .filter(pk=action.arguments.get("campaign"))
             .first()
         )
@@ -819,8 +819,8 @@ def observe(action):
         )
         if model:
             lease = model.serving_runtime.get("lease", {})
-            if submitted.get("generation") != str(model.deployment_generation) or submitted.get(
-                "lease", {}
+            if submitted.get("generation") != str(model.deployment_generation) or (
+                submitted.get("lease") or {}
             ).get("allocation") != lease.get("allocation"):
                 return {"state": "superseded", "outputs": {}}
             if model.status == "ready" and not serving_lease.closed(model):
@@ -1033,7 +1033,7 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
         or tool == "serving"
         and args.get("operation") == "deploy"
     ) and not (
-        research_evidence.campaigns(assignment)
+        research_evidence.experiment_campaigns(assignment)
         .filter(pk=args.get("campaign"), selected_trial__job_id=model.get("job"))
         .exists()
     ):
@@ -1056,7 +1056,7 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
             raise InputValidationError("The benchmark must include the connected model")
     if tool == "training" and args.get("operation") == "qualify" and inputs.get("data"):
         campaign = (
-            research_evidence.campaigns(assignment)
+            research_evidence.experiment_campaigns(assignment)
             .select_related("final_cell")
             .filter(pk=args.get("campaign"))
             .first()

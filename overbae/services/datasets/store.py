@@ -229,6 +229,15 @@ def _row_batches(rows):
         yield batch
 
 
+def infer_manifest(rows: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+    """The manifest ``write_rows`` infers for ``rows``, without writing them."""
+    builder = ManifestBuilder()
+    for batch in _row_batches(rows):
+        for record in batch:
+            builder.add(record)
+    return builder.manifest()
+
+
 def write_rows(
     path: Path, rows: Iterable[dict[str, Any]], manifest: list[dict[str, str]] | None = None
 ) -> list[dict[str, str]]:
@@ -450,6 +459,8 @@ def _filter_sql(filters: list[dict[str, Any]], names: set[str]) -> tuple[str, li
     clauses: list[str] = []
     params: list[Any] = []
     for flt in filters or []:
+        if not isinstance(flt, dict):
+            raise StoreError("Each filter is an object with field, op and value.")
         field = str(flt.get("field") or "")
         op = str(flt.get("op") or "contains")
         value = flt.get("value")
@@ -479,8 +490,12 @@ def _filter_sql(filters: list[dict[str, Any]], names: set[str]) -> tuple[str, li
             )
         else:
             symbol = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise StoreError(f"Filter {op!r} compares with a number.") from None
             clauses.append(f"TRY_CAST({col} AS DOUBLE) {symbol} ?")
-            params.append(float(value))
+            params.append(number)
     return (" AND ".join(clauses) if clauses else "TRUE"), params
 
 

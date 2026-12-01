@@ -16,6 +16,7 @@ from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import completion_provider, normalize_model_name, openrouter_slug
 from overbae.models import ResearchAgent, ResearchAssignment, ResearchEvent
 from overbae.services import (
+    agent_mcp,
     research,
     research_agent,
     research_requests,
@@ -151,8 +152,7 @@ def restore_contract(agent_id, *, conversation, release, epoch, manifest):
 
 def pending_messages(agent):
     return list(
-        agent.assignment.user_messages.filter(sdk_event_id__isnull=True)
-        .exclude(state="cancelled")
+        research_requests.undelivered(agent.assignment)
         .order_by("position", "created_at")
         .values("id", "text", "position")
     )
@@ -189,7 +189,7 @@ def acknowledge_message(identity, *, message_id, event_id):
             raise InputValidationError("The message is already bound to another SDK event")
         return
     pending = pending_messages(agent)
-    if message.state == "cancelled" or not pending or str(pending[0]["id"]) != str(message_id):
+    if not pending or str(pending[0]["id"]) != str(message_id):
         raise InputValidationError("Deliver eligible inbox messages in order")
     if event.payload["text"] != message.text:
         raise InputValidationError("The delivered message differs from its retained text")
@@ -271,17 +271,25 @@ def locked_agent(identity):
 
 
 def dispatch(identity, *, action_id, tool, arguments):
-    if tool not in TOOLS:
-        raise InputValidationError("This native tool is unavailable")
     action_id = UUID(str(action_id))
-    try:
-        TOOLS[tool].parse(arguments)
-    except (ValidationError, ToolArgumentsError):
-        raise InputValidationError("Arguments do not satisfy the native tool contract") from None
+    if tool in TOOLS:
+        try:
+            TOOLS[tool].parse(arguments)
+        except (ValidationError, ToolArgumentsError):
+            raise InputValidationError(
+                "Arguments do not satisfy the native tool contract"
+            ) from None
     with transaction.atomic():
         agent = locked_agent(identity)
+        if tool in TOOLS:
+            declared = set(TOOLS[tool].schema().get("properties", {}))
+        else:
+            remote = agent_mcp.binding(agent.assignment.project_id, tool)
+            if remote is None:
+                raise InputValidationError("This native tool is unavailable")
+            declared = agent_mcp.argument_names(remote)
         event = ResearchEvent.objects.filter(agent=agent, sdk_event_id=str(action_id)).first()
-        metadata = {"summary", "security_risk"} - set(TOOLS[tool].schema().get("properties", {}))
+        metadata = {"summary", "security_risk"} - declared
         original = event.payload.get("arguments") if event else None
         if (
             event is None

@@ -254,6 +254,18 @@ def trainable(project, training, selecting, reserved):
         cell = admitted(training, "train")
         selected = admitted(selecting, "development")
         held = bound(reserved)
+        if (
+            held
+            and not reserved["config"].get("sealed")
+            and not held.partition_memberships.filter(role="final", plan__project=project).exists()
+        ):
+            # The train stage refuses this binding when it launches; said here, it is
+            # corrected before anything runs.
+            raise InputValidationError(
+                f"{held.dataset.name} is not a partition's final member, so it cannot be "
+                "reserved for qualification. Connect a split's final output, or a dataset a "
+                "partition published as its final member."
+            )
         if cell and held and not training.get("uncut"):
             use.check_held_out(cell, held)
     except DatasetError as exc:

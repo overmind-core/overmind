@@ -229,7 +229,8 @@ def test_foundation_model_cannot_claim_native_checkpoint_evidence(operation):
     document["edges"].append(
         {"source": "data_0", "target": "measure", "output": "data", "input": "data"}
     )
-    experiment_compiler.compile_document(document, {})
+    with pytest.raises(InputValidationError, match="model.catalogue.*model.checkpoint"):
+        experiment_compiler.compile_document(document, {})
 
 
 def test_missing_partition_output_is_rejected_before_launch():
@@ -355,16 +356,12 @@ def test_benchmark_contract_is_validated_before_graph_admission(fault):
             {"source": "benchmark", "target": "select", "output": "scores", "input": "scores"}
         )
         document["outputs"] = {"model": {"node": "select", "port": "model"}}
-    with (
-        nullcontext()
-        if fault == "connected_default"
-        else pytest.raises(
-            InputValidationError,
-            match="baseline|concurrency|connected model|select.model|participant keys",
-        )
+    with pytest.raises(
+        InputValidationError,
+        match="baseline|concurrency|connected model|select.model|participant keys|model.catalogue",
     ):
         research_experiments.revise(
             experiment, expected_version=1, document=document, request_key=fault
         )
         experiment_engine.start(experiment, user, revision=2, request_key=fault, budget={})
-    assert ResearchAssignment.objects.exists() is (fault == "connected_default")
+    assert not ResearchAssignment.objects.exists()

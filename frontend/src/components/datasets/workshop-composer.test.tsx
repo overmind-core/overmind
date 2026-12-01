@@ -187,11 +187,12 @@ it("waits for all files and landed source, then retries the same agent request w
   expect(calls.create).toHaveBeenCalledTimes(1);
 });
 
-it("keeps table selections across filters, synchronizes chip removal, and starts on existing data", async () => {
+it("keeps table selections across filters, synchronizes chip removal, and sends the selection as sources", async () => {
   const started = setup(true);
   calls.retrieve.mockResolvedValue({
     cells: [{ fingerprint: "hash", id: "cell", state: "ok" }],
-    id: "existing-0",
+    id: "dataset",
+    sourceSpec: { separate_sources: [{ dataset: "separate", name: "Ports" }] },
     state: "idle",
   });
   calls.start.mockResolvedValue({ id: "task" });
@@ -217,16 +218,38 @@ it("keeps table selections across filters, synchronizes chip removal, and starts
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Passengers to chat" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Ports to chat" }));
   fireEvent.click(send);
-  await waitFor(() => expect(started).toHaveBeenCalledWith("existing-0"));
-  expect(calls.create).not.toHaveBeenCalled();
+  await waitFor(() => expect(started).toHaveBeenCalledWith("dataset"));
+  expect(calls.create.mock.calls[0][0].datasetCreateRequest).toMatchObject({
+    name: "Passengers +1",
+    source: { datasets: ["existing-0", "existing-1"] },
+  });
   expect(calls.start.mock.calls[0][0].workshopStartRequest).toMatchObject({
-    contextDatasets: ["existing-1"],
-    dataset: "existing-0",
+    contextDatasets: ["separate"],
+    dataset: "dataset",
     objective: "Prepare a decision dataset",
   });
 });
 
-it("retains selected datasets as references alongside uploaded files", async () => {
+it("starts on the selected dataset when it is the only attachment", async () => {
+  const started = setup(true);
+  calls.retrieve.mockResolvedValue({
+    cells: [{ fingerprint: "hash", id: "cell", state: "ok" }],
+    id: "existing-0",
+    sourceSpec: { separate_sources: [{ dataset: "separate", name: "Ports" }] },
+    state: "idle",
+  });
+  calls.start.mockResolvedValue({ id: "task" });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Attach Passengers to chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(started).toHaveBeenCalledWith("existing-0"));
+  expect(calls.create).not.toHaveBeenCalled();
+  expect(calls.start.mock.calls[0][0].workshopStartRequest).toMatchObject({
+    contextDatasets: [],
+    dataset: "existing-0",
+  });
+});
+
+it("sends selected datasets and uploaded files as one selection", async () => {
   const started = setup(true);
   calls.retrieve.mockResolvedValue({
     cells: [{ fingerprint: "hash", id: "cell", state: "ok" }],
@@ -243,10 +266,11 @@ it("retains selected datasets as references alongside uploaded files", async () 
   fireEvent.click(send);
   await waitFor(() => expect(started).toHaveBeenCalledWith("dataset"));
   expect(calls.create.mock.calls[0][0].datasetCreateRequest.source).toEqual({
+    datasets: ["existing-1"],
     uploads: ["data.csv"],
   });
   expect(calls.start.mock.calls[0][0].workshopStartRequest).toMatchObject({
-    contextDatasets: ["existing-1"],
+    contextDatasets: [],
     dataset: "dataset",
   });
 });

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import type { ChatStatus, UIMessage } from "ai";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
+import { ToolMark } from "@/components/tool-mark";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon as AppIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
@@ -33,6 +34,7 @@ export interface ThinkingStep {
   status?: ThinkingStepStatus;
   detail?: string;
   icon?: ReactNode;
+  tool?: string;
   content?: ReactNode;
   collapsible?: boolean;
   stateLabel?: string;
@@ -146,6 +148,7 @@ const toolStep = (part: MessagePart, toolLabels: Record<string, string>): DraftS
     kind: "tool",
     label: toolLabels[name] ?? title ?? toolLabel(name),
     status: toolStepStatus(String(part.state)),
+    tool: name,
   };
 };
 
@@ -340,6 +343,12 @@ const resolveLabel = ({
 
 const DashedRing = ({ spinning }: { spinning: boolean }) =>
   spinning ? <Spinner size="sm" /> : <AppIcon.circle className="size-3.5" />;
+
+const activeTool = (steps: readonly ThinkingStep[]): string | undefined =>
+  [...steps].reverse().find((step) => stepStatus(step) === "active" && step.tool)?.tool;
+
+const HeaderMark = ({ blinking, tool }: { blinking: boolean; tool?: string }) =>
+  tool ? <ToolMark className="size-4" name={tool} /> : <ThinkingEye blinking={blinking} />;
 
 const ThinkingEye = ({ blinking }: { blinking: boolean }) => (
   <img
@@ -628,9 +637,9 @@ const ThinkingStepRow = ({
             aria-hidden
             className={cn("h-[3px] w-px shrink-0 bg-foreground/12", isFirst && "invisible")}
           />
-          {step.icon ? (
+          {step.tool || step.icon ? (
             <span className="relative flex size-5 items-center justify-center rounded-sm bg-wash-raised text-muted-foreground">
-              {step.icon}
+              {step.tool ? <ToolMark name={step.tool} /> : step.icon}
               {(status === "active" || status === "error") && (
                 <StatusGlyph
                   className="absolute -right-1 -bottom-1 rounded-xs bg-card"
@@ -669,7 +678,7 @@ const ThinkingStepRow = ({
           {step.detail ? (
             <p
               className={cn(
-                "-mt-1 line-clamp-2 text-xs leading-4 text-pretty",
+                "-mt-1 line-clamp-2 text-xs leading-4 break-words text-pretty",
                 status === "error" ? "text-(--thinking-state-error)" : "text-muted-foreground"
               )}
             >
@@ -783,6 +792,7 @@ export const ThinkingState = ({
   });
   const text = resolveLabel({ elapsed, label, status, steps });
   const blinking = working && !reduce;
+  const tool = working ? activeTool(steps) : undefined;
 
   if (variant === "inline") {
     return (
@@ -799,7 +809,7 @@ export const ThinkingState = ({
         data-variant="inline"
         style={style}
       >
-        <ThinkingEye blinking={blinking} />
+        <HeaderMark blinking={blinking} tool={tool} />
         <output aria-live="polite" className={cn("flex min-w-0 font-medium", classNames?.label)}>
           <RollingLabel label={text} shimmer={working} />
         </output>
@@ -841,7 +851,7 @@ export const ThinkingState = ({
         type="button"
       >
         <span className="inline-flex size-6 flex-none items-center justify-center rounded-md bg-muted ">
-          <ThinkingEye blinking={blinking} />
+          <HeaderMark blinking={blinking} tool={tool} />
         </span>
         <output
           aria-live="polite"

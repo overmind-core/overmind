@@ -96,16 +96,21 @@ class EfficiencyEvaluator(TrajectoryEvaluator):
             for i, span in enumerate(spans)
         )
         llm_calls = [span for span in spans if evidence.is_llm(span)]
-        tokens = sum(evidence.tokens(span) or 0 for span in llm_calls)
-        cost = sum(evidence.cost(span) or 0 for span in llm_calls)
+        tokens = [n for span in llm_calls if (n := evidence.tokens(span)) is not None]
+        cost = [n for span in llm_calls if (n := evidence.cost(span)) is not None]
         seconds = sum(evidence.seconds(span) for span in llm_calls)
+        # Usage no span reported is left out: "0 tokens, $0" would read as a measurement.
+        measured = [
+            f"{redundant} redundant calls",
+            f"{unrecovered} unrecovered errors",
+            *([f"{sum(tokens):g} tokens"] if tokens else []),
+            *([f"${sum(cost):g}"] if cost else []),
+            f"{seconds:g}s in LLM calls",
+        ]
         return Metric(
             self.expectation,
             score=max(0.0, 1 - (redundant + unrecovered) / len(spans)),
-            reason=(
-                f"{redundant} redundant calls, {unrecovered} unrecovered errors, "
-                f"{tokens:g} tokens, ${cost:g}, {seconds:g}s in LLM calls"
-            ),
+            reason=", ".join(measured),
         )
 
 

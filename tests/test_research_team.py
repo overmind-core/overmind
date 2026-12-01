@@ -21,7 +21,6 @@ from overbae.models import (
     FinetuningJob,
     InferenceRequest,
     NativeEvaluationPlan,
-    ResearchAction,
     ResearchAgent,
     TrainingCampaign,
     TrainingPlan,
@@ -44,7 +43,6 @@ from overbae.services import (
     research_tools,
     research_workspace,
     serving_lease,
-    training_campaigns,
 )
 from overbae.services.datasets import land, partition_plans, pipeline_packages
 from overbae.services.research_contract import (
@@ -52,7 +50,6 @@ from overbae.services.research_contract import (
     Benchmark,
     Delegate,
     EvidenceReference,
-    Finish,
     Serving,
     Workspace,
 )
@@ -285,7 +282,7 @@ def test_model_observed_costs_remain_verifiable_after_reporting_adds_charges(fak
     snapshot = response.arguments["cost_snapshot"]
     assert snapshot["known_recorded_usd"] == 0.125
     assert snapshot["as_of"] == prior.completed_at.isoformat()
-    charge = research.claim(lead, "subsequent-review", "review_model", {})
+    charge = research.claim(lead, "subsequent-charge", "workspace", {})
     research.complete(charge, {}, cost=0.25)
     evidence = research_acceptance.facts(work)
     retained = next(
@@ -1010,38 +1007,6 @@ def test_core_evaluator_must_verify_the_exact_candidate_before_success(max_agent
     review(lead, evaluator, verification)
     research_team.require_verification(work, [candidate])
 
-    def assess(request):
-        packet = json.loads(request.messages[-1]["content"])
-        evidence = packet["evidence"]["verified_records"]["independent_verifications"]
-        assert len(evidence) == 1
-        assert evidence[0]["handoff"] == str(verification.pk)
-        assert evidence[0]["evaluator"] == str(evaluator.pk)
-        assert evidence[0]["verification"] == {
-            "artifacts": [{"id": str(candidate.pk), "sha256": candidate.sha256}],
-            "campaigns": [],
-            "verdict": "passed",
-        }
-        finding = evidence[0]["deliverables"][0]["findings"][0]
-        assert finding["evidence"][0]["id"] == str(check.pk)
-        assert finding["limitations"]
-        return json.dumps(
-            {
-                "answers": {
-                    key: {"choice": "pass", "reasoning": "Checked"} for key in packet["questions"]
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), assess)
-    research_acceptance.check_completion(
-        lead,
-        [candidate],
-        Finish(
-            outcome="completed",
-            summary="Candidate independently verified",
-            artifacts=[candidate.pk],
-        ),
-    )
     evaluator.refresh_from_db()
     assert research_team.record(evaluator)["coordination"] == {
         "message": False,
@@ -1373,36 +1338,6 @@ def test_native_pipeline_cannot_publish_into_an_unapproved_destination():
     assert not DatasetPipelineRun.objects.filter(dataset__project=project).exists()
 
 
-def toxicity_cells(project):
-    cells = []
-    for role in ("train", "development"):
-        dataset = Dataset.objects.create(
-            project=project,
-            name=role,
-            intent="train",
-            brief="Toxicity labels the user request. The response is not the labelled subject.",
-        )
-        land.land_rows(
-            dataset,
-            [
-                {
-                    "decision": {
-                        "state": f"User request {role}",
-                        "question": "Is the user request toxic?",
-                        "kind": "choice",
-                        "options": ["No", "Yes"],
-                        "target_probabilities": [1, 0],
-                        "target_semantics": "categorical_gold",
-                        "target_provenance": {"source": "annotation"},
-                    }
-                }
-            ],
-        )
-        dataset.refresh_from_db()
-        cells.append(dataset.active_cell)
-    return cells
-
-
 def toxicity_campaign(cells):
     return {
         "operation": "create",
@@ -1422,102 +1357,6 @@ def toxicity_campaign(cells):
             "direction": "minimize",
         },
     }
-
-
-def semantics_verdict(choice):
-    return json.dumps(
-        {"answers": {"task_semantics": {"choice": choice, "reasoning": "Checked target subject"}}}
-    )
-
-
-@pytest.mark.parametrize("verdict", ["pass", "fail", "insufficient"])
-def test_training_admission_requires_an_independent_data_semantics_review(fake_llm, verdict):
-    user = make_user()
-    project = make_project(member=user)
-    cells = toxicity_cells(project)
-    work, lead = assignment(
-        project=project, user=user, context_roots=[f"cell:{cell.pk}" for cell in cells]
-    )
-
-    def assess(request):
-        evidence = json.loads(request.messages[-1]["content"])["evidence"]
-        assert evidence["task"] == "Classify request toxicity"
-        assert [item["id"] for item in evidence["prepared_data"]] == [str(c.pk) for c in cells]
-        assert all("user request" in item["source_brief"] for item in evidence["prepared_data"])
-        assert all(item["examples"] for item in evidence["prepared_data"])
-        return semantics_verdict(verdict)
-
-    fake_llm.on(lambda request: bool(request.schema), assess)
-    request = toxicity_campaign(cells)
-    if verdict == "pass":
-        invoke(lead, "training", request)
-        assert work.campaigns.count() == 1
-        campaign = work.campaigns.get()
-        review = lead.actions.get(tool="review_model")
-        review_cost = research.committed_cost(review)
-        assert review_cost > 0
-        assert campaign.specification["budget"]["max_cost_usd"] is None
-        proposal = {
-            "name": "Reviewed candidate",
-            "base_model": "Cloudflare/clef-flash",
-            "hyperparameters": {"seed": 713, "batch_size": 8, "max_steps": 20},
-            "rationale": "Train within the remaining allowance after review",
-            "allocation_usd": 2,
-            "max_seconds": 600,
-        }
-        trial = training_campaigns.propose(
-            campaign, proposal=proposal, request_key="reviewed-trial", up_to=True
-        )
-        assert trial.settled_cost_usd is None
-        assert trial.job.hyperparameters["execution_limits"]["max_cost_usd"] is None
-        assert trial.proposal["allocation_usd"] == 2
-        assert campaign.specification["budget"]["evaluation_reserve_usd"] == 0
-        assert (
-            training_campaigns.propose(
-                campaign, proposal=proposal, request_key="reviewed-trial", up_to=True
-            ).pk
-            == trial.pk
-        )
-        assert campaign.trials.count() == 1
-        assert float(research.allowance(work)["committed_usd"]) <= 3
-    else:
-        for _ in range(2):
-            with pytest.raises(InputValidationError, match="Training data review failed"):
-                invoke(lead, "training", request)
-        assert not work.campaigns.exists()
-        assert not lead.actions.filter(tool="campaign_allocation").exists()
-    assert lead.actions.filter(tool="review_model").count() == 1
-
-
-def test_training_admission_takes_over_a_review_whose_worker_was_lost(fake_llm):
-    user = make_user()
-    project = make_project(member=user)
-    cells = toxicity_cells(project)
-    work, lead = assignment(
-        project=project, user=user, context_roots=[f"cell:{cell.pk}" for cell in cells]
-    )
-    request = toxicity_campaign(cells)
-
-    class WorkerLost(BaseException):
-        pass
-
-    def lost(request):
-        raise WorkerLost
-
-    fake_llm.on(lambda request: bool(request.schema), lost)
-    with pytest.raises(WorkerLost):
-        invoke(lead, "training", request)
-    held = lead.actions.get(tool="review_model")
-    assert held.state == "running"
-    # A second admission finds the review held one second short of its takeover: it waits
-    # for the verdict it then has to obtain itself, and does not read the wait as a refusal.
-    ResearchAction.objects.filter(pk=held.pk).update(
-        started_at=timezone.now() - timedelta(seconds=research_acceptance.REVIEW_LOST_AFTER - 1)
-    )
-    fake_llm.forget()
-    fake_llm.on(lambda request: bool(request.schema), semantics_verdict("pass"))
-    invoke(lead, "training", request)
-    assert work.campaigns.count() == 1
 
 
 def test_native_partition_can_bind_a_plan_without_reopening_sealed_source_rows():

@@ -14,7 +14,7 @@ from factories import make_capability, make_member, make_project, make_span, mak
 from rest_framework.test import APIClient
 from temporalio.testing import WorkflowEnvironment
 from test_research_experiments import case, setup_experiment, start
-from test_research_request_edits import invoke, reviewer
+from test_research_request_edits import invoke
 from test_research_runtime import publish
 from test_research_triggers import occurrence, payload, settings_for, subscription
 from test_training_campaigns import campaign_setup, decision
@@ -463,7 +463,6 @@ def test_publication_burst_waits_for_human_answer_and_fences_revoked_creator(fak
         assert human.events.filter(kind="question_answered").count() == 1
         assert research_questions.pending(human) is None
         assert research_agent.prepare(lead)
-        reviewer(fake_llm)
         _, response = invoke(
             lead,
             "finish",

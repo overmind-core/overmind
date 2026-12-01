@@ -13,7 +13,7 @@ from overbae.models import (
     PredictionSet,
     ResearchArtifact,
 )
-from overbae.services import context_graph, experiment_execution, research_evidence
+from overbae.services import context_graph, experiment_execution, research, research_evidence
 from overbae.services.datasets import workbench
 from overbae.services.experiment_interfaces import operation_key
 
@@ -159,13 +159,16 @@ def retained_implementation(project, node, previous):
 def source_scope(project, identifier):
     if not identifier:
         return None
+    # A stopped or expired run keeps the stages it completed; those are as reusable as a
+    # finished run's.
     source = ExperimentExecution.objects.filter(
-        pk=identifier, assignment__project=project, assignment__state__in=["completed", "unmet"]
+        pk=identifier, assignment__project=project, assignment__state__in=research.TERMINAL
     ).first()
     if source is None or source.engine_version != 1:
         raise InputValidationError("Select a settled compatible flow run in this project")
     if (
-        experiment_execution.has_unconfirmed_work(source.assignment)
+        source.lease
+        or experiment_execution.has_unconfirmed_work(source.assignment)
         or source.nodes.filter(action__state__in=["unknown", "running", "pending"]).exists()
     ):
         raise InputValidationError("Settle provider acknowledgements before reusing this run")

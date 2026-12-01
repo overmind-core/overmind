@@ -483,10 +483,15 @@ class FakeModal:
                 self.exit_code = None
                 # Bytes written through the file API, by path, until an exec moves them.
                 self.files = {}
-                self.filesystem = SimpleNamespace(write_bytes=self.write_bytes)
+                self.filesystem = SimpleNamespace(
+                    write_bytes=self.write_bytes, copy_to_local=self.copy_to_local
+                )
 
             def write_bytes(self, data, path):
                 self.files[path] = data
+
+            def copy_to_local(self, remote, local):
+                Path(local).write_bytes(self.files[remote])
 
             @staticmethod
             def create(*args, **kwargs):
@@ -675,6 +680,9 @@ class FakeModal:
                 ]
 
         monkeypatch.setattr(modal, "Sandbox", Sandbox)
+        monkeypatch.setattr(
+            modal.Secret, "from_dict", staticmethod(lambda values: SimpleNamespace(values=values))
+        )
         monkeypatch.setattr(
             modal.Image, "from_id", lambda identity: SimpleNamespace(object_id=identity)
         )

@@ -54,5 +54,5 @@ def test_saved_flow_advances_once_on_worker_and_keeps_its_revision(
     assert plans.count() == 1
     actions = ResearchAction.objects.filter(agent__assignment_id=run)
     assert actions.filter(tool="platform").count() == 1
-    assert not actions.filter(tool__in=["model", "review_model"]).exists()
+    assert not actions.filter(tool="model").exists()
     drain(worker)

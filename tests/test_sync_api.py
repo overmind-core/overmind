@@ -260,3 +260,26 @@ def test_evaluation_definitions_distinguish_catalogue_code_config_and_custom(cli
     row.save(update_fields=["source"])
     response = client.get(f"/api/eval-matrix/{row.pk}/")
     assert response.data["definition_source"] == "unknown"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        [_cap(name="n" * 256)],
+        [_cap(slug="s" * 256)],
+        [_cap(entrypoint_fn="e" * 256)],
+        [_cap(model="m" * 129)],
+        [_cap(source_path="p" * 513)],
+        [_cap(), _cap(name="Same slug again")],
+        [_cap(id=str(PROJECT_ID)), _cap(slug="twin", id=str(PROJECT_ID))],
+    ],
+    ids=["name", "slug", "entrypoint", "model", "source_path", "repeated-slug", "repeated-id"],
+)
+def test_a_snapshot_the_columns_cannot_hold_or_that_names_a_row_twice_is_refused(
+    client, capabilities
+):
+    response = client.post("/api/v1/sync", _snapshot(capabilities), format="json")
+
+    assert response.status_code == 400, response.content
+    assert not Capability.objects.exists()

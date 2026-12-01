@@ -93,6 +93,20 @@ FORBIDDEN_ATTRS = frozenset(
         "popen",
         "spawn",
         "fork",
+        # A traceback, generator or coroutine hands out the frames of the runner itself.
+        "tb_frame",
+        "tb_next",
+        "gi_frame",
+        "gi_code",
+        "cr_frame",
+        "cr_code",
+        "ag_frame",
+        "ag_code",
+        "f_back",
+        "f_builtins",
+        "f_globals",
+        "f_locals",
+        "f_code",
     }
 )
 
@@ -365,9 +379,12 @@ def audit(source: str) -> str | None:
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             violations.append("import is not allowed")
-        elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("_") or node.attr in FORBIDDEN_ATTRS:
-                violations.append(f"attribute {node.attr!r} is not allowed")
+        elif isinstance(node, (ast.Attribute, ast.MatchClass)):
+            # A class pattern reads attributes by keyword, the same access under another syntax.
+            names = [node.attr] if isinstance(node, ast.Attribute) else node.kwd_attrs
+            for name in names:
+                if name.startswith("_") or name in FORBIDDEN_ATTRS:
+                    violations.append(f"attribute {name!r} is not allowed")
         elif isinstance(node, ast.Name) and node.id.startswith("_"):
             violations.append(f"name {node.id!r} is not allowed")
         elif isinstance(node, ast.JoinedStr):

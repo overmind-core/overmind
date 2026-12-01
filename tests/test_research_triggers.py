@@ -14,7 +14,6 @@ from factories import ingest_spans, make_capability, make_connector, make_span, 
 from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
 from test_research_questions import question_run
-from test_research_request_edits import reviewer
 from test_training_campaigns import campaign_setup, proposal
 from test_training_diagnostics import diagnostic
 from test_training_live_campaign import provider_campaign, settle_provider_campaign
@@ -518,6 +517,97 @@ def test_trigger_mutation_missing_envelope_fields_is_a_client_error(method, miss
     response = getattr(client, method)(url, body, format="json")
     assert response.status_code == 400, response.data
     assert ResearchTriggerMutation.objects.count() == 1
+
+
+@pytest.mark.covers("http-api")
+def test_a_failing_traces_trigger_is_served_by_every_trigger_route():
+    experiment, user, _ = setup_experiment()
+    capability = make_capability(experiment.project, "Failures")
+    body = {
+        **settings_for(experiment, kind="failing_traces"),
+        "capability": str(capability.pk),
+        "threshold": 1,
+        "request_key": "failures",
+    }
+    client = APIClient()
+    client.force_authenticate(user)
+    url = f"/api/research-experiments/{experiment.pk}/triggers/"
+
+    created = client.post(url, body, format="json")
+    assert created.status_code == 201, created.data
+    assert created.data["capability"] == str(capability.pk)
+    assert created.data["capability_name"] == "Failures"
+    assert client.post(url, body, format="json").data == created.data
+    assert client.get(url).data == [created.data]
+    fires = client.get(f"/api/research-experiments/{experiment.pk}/trigger-fires/")
+    assert fires.status_code == 200, fires.data
+    assert fires.data["triggers"] == [created.data]
+
+
+@pytest.mark.covers("http-api")
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        (
+            "events/",
+            {
+                "event_name": "x",
+                "occurred_at": "2026-12-01T10:00:00Z",
+                "request_key": "k",
+                "source": "ci",
+            },
+        ),
+        ("events/", [{"a": 1}]),
+        ("events/", 5),
+        ("triggers/", [1]),
+    ],
+)
+def test_a_trigger_or_event_body_of_the_wrong_shape_is_a_client_error(path, body):
+    experiment, user, _ = setup_experiment()
+    client = APIClient()
+    client.force_authenticate(user)
+    response = client.post(f"/api/research-experiments/{experiment.pk}/{path}", body, format="json")
+    assert response.status_code == 400, response.data
+
+
+@pytest.mark.covers("http-api")
+@pytest.mark.parametrize("value", ["a\x00b", float("inf")])
+def test_a_trigger_or_event_holding_a_value_the_store_cannot_keep_is_refused(value):
+    experiment, user, _ = setup_experiment()
+    settings = settings_for(experiment, kind="api")
+    settings["configuration"]["note"] = value
+    with pytest.raises(InputValidationError):
+        research_triggers.create(experiment, user, request_key="unstorable", **settings)
+    with pytest.raises(InputValidationError):
+        research_triggers.receive(
+            experiment,
+            user,
+            {
+                "event_name": "ready",
+                "occurred_at": "2026-12-01T10:00:00Z",
+                "request_key": "unstorable",
+                "bindings": {"x": {"kind": "value", "value": value}},
+            },
+        )
+    assert not experiment.triggers.exists()
+
+
+def test_a_finished_run_settles_its_fire_without_waiting_for_the_periodic_pass(
+    django_capture_on_commit_callbacks,
+):
+    experiment, user, _ = setup_experiment()
+    trigger, _ = subscription(experiment, user)
+    fire = research_triggers.admit(occurrence(trigger).pk)
+    assert fire.state == "admitted"
+    terminal(fire.assignment)
+
+    with (
+        patch("overbae.tasks.research.fire_triggers.delay") as settle,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        research_triggers.wake_pending(experiment.pk)
+
+    settle.assert_called_once_with()
 
 
 def test_failure_subscription_starts_at_activation_and_reenable_boundaries():
@@ -1846,7 +1936,6 @@ def test_trigger_settlement_rechecks_owner_after_concurrent_provider_recovery(
             research.stop(owner)
             assert research_agent.settle_stop(owner.pk)
         else:
-            reviewer(fake_llm)
             native_call(
                 owner,
                 "recovered-source-read",

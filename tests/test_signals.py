@@ -1,3 +1,4 @@
+import time
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -267,3 +268,26 @@ def test_signal_scan_continues_after_concurrent_payload_growth(context):
     assert set(
         SignalEvent.objects.filter(signal_type="errors").values_list("trace_id", flat=True)
     ) == {item.trace_id for item in items[1:]}
+
+
+def test_leak_scan_stays_linear_on_dotted_text_and_still_finds_addresses():
+    email = LeakSignal.patterns["email"]
+    assert [m.group() for m in email.finditer("to jo.doe+x@example.com, cc a@b.io.")] == [
+        "jo.doe+x@example.com",
+        "a@b.io",
+    ]
+    started = time.monotonic()
+    assert email.search("a." * 200_000) is None
+    # The backtracking form needs minutes for this input; the anchored one, milliseconds.
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("config", [[1], "x", 5])
+def test_a_signal_config_that_is_not_an_object_is_refused(context, config):
+    mcp_context, client = context
+    response = client.post(
+        "/api/signal-subscriptions/",
+        {"project": str(mcp_context.project.id), "signal_type": "loop", "config": config},
+        format="json",
+    )
+    assert response.status_code == 400, response.content

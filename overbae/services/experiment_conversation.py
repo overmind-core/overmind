@@ -6,7 +6,7 @@ from uuid import UUID
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import Count, F, Max, Q, TextField
-from django.db.models.functions import Cast, JSONObject, Length
+from django.db.models.functions import MD5, Cast, JSONObject, Left
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
@@ -30,11 +30,75 @@ from overbae.services import (
     research_team,
     research_workshop,
 )
+from overbae.services.research_contract import WORKSPACE_RUNS
 from overbae.services.research_tools import source_boundary
 
 # How a tool call the platform would not run is recorded: its arguments did not fit the
 # tool, or the request named something that is not so.
 REFUSALS = {"ValidationError", "InputValidationError"}
+# Platform bookkeeping the agent did not call, and calls the chat shows in another form.
+UNLISTED = {
+    "finish",
+    "ask_user",
+    "request_access",
+    "workspace_lease",
+    "campaign_allocation",
+    "benchmark_allocation",
+    "flow_allocation",
+}
+# A call's arguments are read no further than this to name what it acted on.
+READ_LIMIT = 20000
+
+
+def clipped(text, limit):
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def call_target(arguments):
+    """One line naming what a call acts on, from its own arguments."""
+    operations = arguments.get("operations")
+    if (
+        isinstance(operations, list)
+        and operations
+        and all(isinstance(item, dict) and item.get("cmd") for item in operations)
+    ):
+        parts = [
+            " ".join([str(item["cmd"]), *(str(value) for value in item.get("args", []))])
+            for item in operations
+        ]
+    else:
+        parts = []
+        for key, value in arguments.items():
+            if key == "operation":
+                continue
+            if isinstance(value, list) and 0 < len(value) <= 5:
+                if not all(isinstance(item, str | int | float) for item in value):
+                    continue
+                value = ", ".join(str(item) for item in value)
+            if isinstance(value, bool) or not isinstance(value, str | int | float):
+                continue
+            value = str(value)
+            if value and len(value) <= 160 and "\n" not in value:
+                parts.append(f"{key} {value}")
+    return clipped(" · ".join(parts), 400)
+
+
+def call_detail(stored):
+    """What a call acted on, from the opening of its stored arguments."""
+    try:
+        arguments = json.loads(stored or "{}")
+    except ValueError:
+        # The read stopped inside a long argument.
+        return ""
+    if not isinstance(arguments, dict):
+        return ""
+    return call_target(
+        {
+            key: value
+            for key, value in arguments.items()
+            if key not in {"description", "code", "text"}
+        }
+    )
 
 
 def message_record(message):
@@ -110,12 +174,14 @@ def admit_canvas_sources(run, experiment):
 
 
 @transaction.atomic
-def send(experiment, user, *, text, request_key, question=None):
+def send(experiment, user, *, text, request_key, question=None, approved=None, criteria=None):
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
     if experiment.deleted_at is not None:
         raise InputValidationError("The experiment has been deleted")
     identity = context_graph.fingerprint(
         {"text": text, **({"question": str(question)} if question else {})}
+        | ({} if approved is None else {"approved": approved})
+        | ({} if criteria is None else {"criteria": criteria})
     )
     previous = experiment.messages.filter(request_key=request_key).first()
     if previous:
@@ -156,7 +222,16 @@ def send(experiment, user, *, text, request_key, question=None):
         else None
     )
     if answering:
-        research_questions.answer(run, question=answering, text=text, request_key=request_key)
+        research_questions.answer(
+            run,
+            question=answering,
+            text=text,
+            request_key=request_key,
+            approved=approved,
+            criteria=criteria,
+        )
+    elif approved is not None:
+        raise InputValidationError("This question is no longer waiting for an answer")
     position = (run.user_messages.aggregate(last=Max("position"))["last"] or 0) + 1
     ResearchExperimentMessage.objects.create(
         experiment=experiment,
@@ -208,9 +283,11 @@ def deliver(agent):
 @transaction.atomic
 def control(experiment, *, message, command, revision, request_key, text=None, position=None):
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
+    # The experiment lists a message as "<run>:<message>"; either form selects it.
+    message = str(message).rpartition(":")[2]
     try:
         identifier = UUID(message)
-    except (ValueError, TypeError) as exc:
+    except ValueError as exc:
         raise InputValidationError("Select an experiment message") from exc
     entry = experiment.messages.filter(pk=identifier).first()
     if entry is None:
@@ -283,10 +360,10 @@ def revision(experiment):
         [
             record,
             actions.aggregate(n=Count("pk"), settled=Count("completed_at")),
-            # A reply still arriving grows in place.
+            # A reply still arriving grows in place; a run's newest output replaces its last.
             list(
-                actions.filter(tool="model", state="running")
-                .annotate(written=Length(Cast("result", TextField())))
+                actions.filter(tool__in=["model", "workspace"], state="running")
+                .annotate(written=MD5(Cast("result", TextField())))
                 .values_list("pk", "written")
             ),
             list(
@@ -469,18 +546,47 @@ def conversation(experiment):
             chat_flow=F("result__delivered_flow"),
             chat_prepared=F("result__prepared"),
             chat_summary=F("result__summary"),
-            chat_review=F("result__review"),
-            chat_subject=F("arguments__subject__delivery"),
+            chat_input=Left(Cast("arguments", TextField()), READ_LIMIT),
             chat_arguments=JSONObject(
                 description=F("arguments__description"),
                 operation=F("arguments__operation"),
                 name=F("arguments__name"),
                 describe=F("arguments__describe"),
                 code=F("arguments__code"),
+                command=F("arguments__command"),
             ),
         )
         .order_by("created_at")
     )
+    # A terminal job and the later reads of it are one terminal: the newest read is its state.
+    jobs = {
+        str(pk)
+        for pk in ResearchAction.objects.filter(
+            agent__assignment__in=runs, tool="workspace", arguments__operation="terminal"
+        ).values_list("pk", flat=True)
+    }
+    executions, reads = {}, set()
+    for pk, execution, *read in (
+        ResearchAction.objects.filter(
+            agent__assignment__in=runs, tool="workspace", result__has_key="tail"
+        )
+        .order_by("created_at")
+        .values_list(
+            "pk",
+            "arguments__execution",
+            "result__state",
+            "result__tail",
+            "result__tail_truncated",
+            "result__exit_code",
+            "result__started_at",
+            "result__finished_at",
+        )
+    ):
+        if (execution or str(pk)) in jobs:
+            executions[execution or str(pk)] = read
+            if execution:
+                reads.add(pk)
+    settled_runs = {run.pk for run in runs if run.state in research.TERMINAL}
     # Stops and resumes of each run in order: a step that ended after a stop was requested,
     # with no resume since, was ended by that stop.
     turns = {}
@@ -496,6 +602,8 @@ def conversation(experiment):
         before = [kind for at, kind in turns.get(action.chat_assignment, ()) if at <= ended]
         return bool(before) and before[-1] == "stop_requested"
 
+    # A run with a withheld source shows no call's arguments: they may quote it.
+    withheld = {run.pk for run in runs if source_boundary(run)[1]}
     # The newest accepted completion of each run, which that run's outcome line restates.
     concluded = {}
     last_answer = {}
@@ -595,60 +703,50 @@ def conversation(experiment):
             and action.state == "completed"
             and action.chat_accepted is False
         ):
-            # An answer sent back stays open; only a reviewer's objection is worth a line.
-            if action.chat_review:
-                rows.append(
-                    (
-                        action.created_at,
-                        2,
-                        {
-                            "id": prefix,
-                            "role": "activity",
-                            "text": "Answer review requested changes",
-                            "status": "completed",
-                            "tool": "review",
-                            "code": "",
-                            "error": None,
-                        },
-                    )
+            # A finish sent back leaves its request open; the line says what held it.
+            rows.append(
+                (
+                    action.created_at,
+                    2,
+                    {
+                        "id": prefix,
+                        "role": "activity",
+                        "text": "Finish held",
+                        "status": "refused",
+                        "tool": "finish",
+                        "code": "",
+                        "error": action.chat_reason,
+                    },
                 )
+            )
             continue
         args = action.chat_arguments
+        if action.pk in reads:
+            continue
         if action.state not in {"failed", "unknown", "denied"} and (
-            args.get("describe")
-            or action.chat_executed is False
-            or action.tool
-            in {
-                "finish",
-                "ask_user",
-                "remember",
-                "inbox",
-                "message_agent",
-                "wait",
-                "inspect_agent",
-                "inspect_action",
-                "workspace_lease",
-                "campaign_allocation",
-                "benchmark_allocation",
-                "flow_allocation",
-            }
-            or (action.tool == "workshop" and args.get("operation") == "inspect")
+            action.chat_executed is False
+            or action.tool in UNLISTED
+            # A draft is shown as its review.
+            or (action.tool == "eval_set" and args.get("operation") == "draft")
         ):
             continue
         tool = (
-            "python"
-            if action.tool == "workspace" and args.get("operation") == "python"
+            args["operation"]
+            if action.tool == "workspace" and args.get("operation") in WORKSPACE_RUNS
             else action.tool
         )
         title = (
             args.get("description")
+            or (tool == "terminal" and (args.get("command") or "").strip()[:2000])
             or (
                 f"{args['operation']} {action.tool}"
-                if args.get("operation") and tool != "python"
+                if args.get("operation") and tool not in WORKSPACE_RUNS
                 else None
             )
             or args.get("name")
-            or action.tool.replace("_", " ")
+            or ("run python" if tool == "python" else None)
+            # A connector's tool is named <connection>__<tool>.
+            or " · ".join(part.replace("_", " ") for part in action.tool.split("__"))
         )
         if args.get("describe"):
             title = f"{title} contract"
@@ -665,13 +763,30 @@ def conversation(experiment):
                 action.state, action.state
             )
         )
-        if action.tool == "review_model":
-            title = "Answer review" if action.chat_subject == "answer" else "Review"
         task = workshop_tasks.get(f"research:{action.pk}")
         if task is not None and action.state in {"running", "completed"}:
             # The delegation is open while the Workshop works; its line says what it is doing.
             working = task.state not in research_workshop.SETTLED and task.result.get("activity")
             title = f"Data Workshop · {task.result['activity']}" if working else "Data Workshop"
+        detail = "" if action.chat_assignment in withheld else call_detail(action.chat_input)
+        terminal = None
+        execution = executions.get(str(action.pk))
+        if tool == "terminal" and execution:
+            ran, output, truncated, exit_code, started, finished = execution
+            if ran in {"accepted", "running"}:
+                # Nothing reads a run after its assignment ends.
+                state = "cancelled" if action.chat_assignment in settled_runs else "running"
+            elif state == "completed" and exit_code != 0:
+                state = "failed"
+            terminal = {
+                "output": output,
+                "truncated": bool(truncated),
+                "exit_code": exit_code,
+                "started_at": started and int(started * 1000),
+                "duration_ms": int((finished - started) * 1000) if started and finished else None,
+            }
+        elif tool == "terminal" and state in {"preparing", "running"}:
+            terminal = {"output": "", "truncated": False}
         rows.append(
             (
                 action.created_at,
@@ -679,19 +794,22 @@ def conversation(experiment):
                 {
                     "id": prefix,
                     "role": "activity",
-                    "text": str(title).replace("_", " "),
+                    "text": str(title) if tool == "terminal" else str(title).replace("_", " "),
                     "status": state,
                     "tool": tool,
                     "code": (args.get("code") or "") if tool == "python" else "",
                     "error": action.chat_error if state in {"failed", "refused"} else None,
+                    "detail": detail,
+                    **({"terminal": terminal} if terminal else {}),
                 },
             )
         )
     for run in runs:
         pending_question = research_questions.pending(run)
-        answered = set(
-            run.events.filter(kind="question_answered").values_list("payload__question", flat=True)
-        )
+        answered = {
+            event.payload["question"]: event.payload
+            for event in run.events.filter(kind="question_answered")
+        }
         for entry in run.events.filter(kind="user_question"):
             question = entry.payload["question"]
             rows.append(
@@ -701,9 +819,33 @@ def conversation(experiment):
                     {
                         "id": f"{run.pk}:{question}:question",
                         "role": "assistant",
-                        "text": "Questions",
+                        "text": "Access request"
+                        if "internet_access" in entry.payload
+                        else "Eval set review"
+                        if "eval_set_draft" in entry.payload
+                        else "Questions",
                         "questions": entry.payload["questions"],
                         "question": question,
+                        **(
+                            {
+                                "access": entry.payload["internet_access"],
+                                "approved": answered.get(question, {}).get("approved"),
+                            }
+                            if "internet_access" in entry.payload
+                            else {}
+                        ),
+                        **(
+                            {
+                                "eval_set_draft": {
+                                    **entry.payload["eval_set_draft"],
+                                    # Once decided, the criteria are the ones that were saved.
+                                    **answered.get(question, {}).get("saved", {}),
+                                },
+                                "approved": answered.get(question, {}).get("approved"),
+                            }
+                            if "eval_set_draft" in entry.payload
+                            else {}
+                        ),
                         "status": "question_answered"
                         if question in answered
                         else "question_cancelled"

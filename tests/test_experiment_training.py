@@ -4,7 +4,6 @@ from unittest.mock import patch
 
 import pytest
 from test_experiment_engine import admit_node
-from test_research_experiments import semantics_verdict
 from test_training_campaigns import campaign_setup
 
 from overbae.core.errors import InputValidationError
@@ -90,7 +89,6 @@ def test_single_trial_returns_published_model_without_claiming_measured_selectio
 
 
 def authored_flow(settings, tmp_path, fake_llm, *, explicit_program=True, mismatched_runtime=False):
-    fake_llm.on(lambda request: bool(request.schema), semantics_verdict("pass"))
     campaign, values = campaign_setup(settings, tmp_path)
     values["budget"] = {**values["budget"], "max_trials": 1, "max_concurrent_trials": 1}
     experiment = research_experiments.create(

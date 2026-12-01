@@ -15,8 +15,10 @@ from overbae.services import (
     training_experiments,
     training_plans,
 )
-from overbae.services.datasets import exploration, partition_plans
+from overbae.services.datasets import exploration, partition_plans, workbench
+from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.decision_providers import catalog
+from overbae.services.evaluation_contract import require_selectable
 from overbae.services.mcp.contracts.model_workflows import (
     CreateComparisonInput,
     CreateExperimentInput,
@@ -41,7 +43,7 @@ from overbae.services.mcp.contracts.model_workflows import (
     WorkflowListOutput,
     WorkflowOutput,
 )
-from overbae.services.mcp.errors import MCPError, serializer_fields
+from overbae.services.mcp.errors import MCPError, dataset_mcp_error, serializer_fields
 from overbae.services.mcp.resources import resource_link
 from overbae.tasks.data_exploration import run as explore
 from overbae.tasks.data_partitions import build_plan
@@ -112,6 +114,10 @@ def derive_data(payload, context):
 
 
 def create_partition(payload, context):
+    try:
+        workbench.caller_key(payload.request_key)
+    except DatasetError as exc:
+        raise dataset_mcp_error(exc) from exc
     values = payload.model_dump(exclude={"source_cell"})
     plan = partition_plans.request_plan(
         context.project, source_cell=cell(context, payload.source_cell), **values
@@ -125,6 +131,7 @@ def create_comparison(payload, context):
     values = payload.model_dump(
         mode="json", exclude_none=True, exclude={"final_cell", "calibration_cell"}
     )
+    require_selectable(values["participants"])
     plan = native_evaluation.create_plan(
         context.project,
         triggered_by=context.user,
@@ -439,7 +446,7 @@ def register_model_workflow_tools(catalog):
         (
             "list_decision_models",
             "Decision model catalog",
-            "List foundation, trained and external decision participants. Catalog eligibility is not measured hardware or quality qualification.",
+            "List decision comparison participants: OpenRouter models (kind=external) and this project's trained jobs. Training catalogue models are not participants. Catalog eligibility is not measured quality qualification.",
             DecisionCatalogInput,
             DecisionCatalogOutput,
             decision_catalog,

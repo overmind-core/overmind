@@ -28,7 +28,6 @@ from overbae.services import (
     research_evidence,
     research_serving,
     research_team,
-    serving_lease,
 )
 from overbae.services.connectors import imports as connector_imports
 from overbae.services.datasets import dispatch, rows, store
@@ -488,7 +487,7 @@ def observe_serving(action):
     except InputValidationError as exc:
         return {"state": "superseded", "outputs": {}, "error": str(exc)}
     if action.arguments["operation"] == "stop":
-        complete = serving_lease.closed(model) and not research_serving.model_pending(model)
+        complete = research_serving.released(model)
         return {
             "state": "completed" if complete else "waiting",
             "outputs": {"receipt": {**action.experiment_inputs["deployment"], "kind": "retirement"}}

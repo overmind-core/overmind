@@ -490,9 +490,12 @@ def poll_connectors() -> dict:
     from overbae.services.connectors import registered_sources
 
     now = timezone.now()
-    due = ConnectorCredential.objects.filter(is_active=True, auto_sync_enabled=True).filter(
-        Q(next_poll_at__isnull=True) | Q(next_poll_at__lte=now)
-    )
+    # A backfill chains its own chunks; when one dies, only this poll picks it up again.
+    # The chunk's claim is a compare-and-set on the lease, so a second message is skipped.
+    due = ConnectorCredential.objects.filter(
+        Q(auto_sync_enabled=True) | Q(sync_status=ConnectorCredential.SyncStatus.BACKFILLING),
+        is_active=True,
+    ).filter(Q(next_poll_at__isnull=True) | Q(next_poll_at__lte=now))
     sources = registered_sources()
     enqueued = 0
     for credential in due:

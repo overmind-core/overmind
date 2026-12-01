@@ -83,6 +83,37 @@ describe("Workspace navigation", () => {
         ?.getAttribute("data-unseen")
     ).toBe("true");
   });
+  it("renames a tab in place only when the tab accepts a new title", () => {
+    const onRename = vi.fn();
+    render(
+      <TooltipProvider>
+        <SessionTabs
+          activeId="data"
+          onClose={() => {}}
+          onReorder={() => {}}
+          onSelect={() => {}}
+          sessions={[
+            { id: "home", pinned: true, title: "Home" },
+            { id: "data", onRename, title: "Tickets" },
+          ]}
+        />
+      </TooltipProvider>
+    );
+    fireEvent.doubleClick(screen.getByRole("tab", { name: "Home" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+
+    fireEvent.doubleClick(screen.getByRole("tab", { name: "Tickets" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Discarded" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(onRename).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Tickets" }), { key: "F2" });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "  Support tickets " } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(onRename).toHaveBeenCalledExactlyOnceWith("Support tickets");
+  });
   it("does not rename tabs on double-click or F2 and keeps Home first", () => {
     render(<Tabs />);
     fireEvent.doubleClick(screen.getByRole("tab", { name: "Data" }));

@@ -45,8 +45,8 @@ def _ensure_contract(dataset) -> bool:
 
 def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bool:
     from overbae.models import Dataset
+    from overbae.services.datasets import attachments, llm_calls
     from overbae.services.datasets import land as landing
-    from overbae.services.datasets import llm_calls
 
     if split:
         train_records, eval_records = llm_calls.hash_split(read.rows, int(split["eval_percent"]))
@@ -79,19 +79,25 @@ def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bo
                     infer_capability=infer_capability,
                 )
     else:
-        target = targets[0]
-        landing.commit(
-            target,
-            landing.Landing(
-                llm_calls.shape(read.rows, target.intent),
-                kind=Dataset.SourceKind.LLM_CALLS,
-                spec=read.spec,
-                manifest=llm_calls.manifest_for(target.intent),
-            ),
-            user=user,
-            state=Dataset.State.IDLE,
-            infer_capability=infer_capability,
+        shaped = landing.Landing(
+            llm_calls.shape(read.rows, targets[0].intent),
+            kind=Dataset.SourceKind.LLM_CALLS,
+            spec=read.spec,
+            manifest=llm_calls.manifest_for(targets[0].intent),
         )
+        with transaction.atomic():
+            target = Dataset.objects.select_for_update().get(pk=targets[0].pk)
+            if target.cells.exists():
+                # More calls for an existing dataset are a new version, like any other source.
+                attachments.commit(target, shaped, user=user)
+            else:
+                landing.commit(
+                    target,
+                    shaped,
+                    user=user,
+                    state=Dataset.State.IDLE,
+                    infer_capability=infer_capability,
+                )
     return all(_ensure_contract(target) for target in targets)
 
 

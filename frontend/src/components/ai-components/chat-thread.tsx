@@ -5,8 +5,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 
 import type { ChatStatus, UIMessage } from "ai";
 
+import { ToolMark } from "@/components/tool-mark";
 import { Icon as AppIcon } from "@/components/ui/icons";
-import { Spinner } from "@/components/ui/spinner";
 import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 import { ChatCitationText } from "./chat-inline-citation";
@@ -15,8 +15,6 @@ import { ComponentIcon, type IconSvgElement } from "./component-icon";
 const AlertCircleIcon = AppIcon.warning;
 const ArrowDown02Icon = AppIcon.arrowDown;
 const File01Icon = AppIcon.file;
-const Tick02Icon = AppIcon.success;
-
 export interface ChatThreadMessageInfo {
   last: boolean;
   streaming: boolean;
@@ -97,9 +95,11 @@ const textOf = (message: UIMessage): string =>
     .join("\n\n")
     .trim();
 
+const toolName = (part: ToolPart): string =>
+  part.type === "dynamic-tool" ? (part.toolName ?? "") : part.type.slice("tool-".length);
+
 const toolLabel = (part: ToolPart): string => {
-  const raw =
-    part.type === "dynamic-tool" ? (part.toolName ?? "tool") : part.type.slice("tool-".length);
+  const raw = toolName(part) || "tool";
   const words = raw
     .replaceAll(/([a-z0-9])([A-Z])/gu, "$1 $2")
     .replaceAll(/[_-]+/gu, " ")
@@ -221,17 +221,6 @@ const ToolRow = ({ className, part }: { className?: string; part: ToolPart }) =>
   const done = part.state === "output-available";
   const denied = part.state === "output-denied";
   const running = !failed && !done && !denied;
-  let mark: ReactNode = <Spinner size="sm" />;
-  if (failed || denied) {
-    mark = (
-      <Icon
-        className={cn("size-3.5", failed ? "text-(--chat-thread-error)" : "text-muted-foreground")}
-        icon={AlertCircleIcon}
-      />
-    );
-  } else if (done) {
-    mark = <Icon className="size-3.5 text-(--chat-thread-done)" icon={Tick02Icon} />;
-  }
   return (
     <div
       className={cn(
@@ -241,7 +230,7 @@ const ToolRow = ({ className, part }: { className?: string; part: ToolPart }) =>
       data-slot="chat-thread-tool"
       data-state={part.state}
     >
-      <span className="inline-flex size-4 flex-none items-center justify-center">{mark}</span>
+      <ToolMark className="size-4 flex-none" name={toolName(part)} />
       <span className="min-w-0 truncate">
         <span className={cn(running && "text-card-foreground")}>{toolLabel(part)}</span>
         {failed ? ` failed${part.errorText ? `: ${part.errorText}` : ""}` : null}

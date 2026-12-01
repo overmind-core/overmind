@@ -833,7 +833,6 @@ def test_model_call_exhaustion_finishes_only_the_admitted_predictions(fake_llm):
     with pytest.raises(InputValidationError):
         predictions.resume(predicted)
     assert research.claim(lead, "new-model", "model", {}).state == "denied"
-    assert research.claim(lead, "new-review", "review_model", {}).state == "denied"
     assert len(fake_llm.requests) == 2
 
 

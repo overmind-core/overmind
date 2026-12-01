@@ -11,7 +11,7 @@ from pydantic import ValidationError as ContractError
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_control import default_limits
 from overbae.api.serializers import FinetuningJobSerializer
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.modal.model_registry import get_model_config_any_backend
 from overbae.modal.training_type import training_context_length
 from overbae.models import (
@@ -51,9 +51,10 @@ from overbae.services.training_campaign_contract import (
 )
 from overbae.services.training_contract import dataset_objective
 
-TERMINAL_JOBS = {"succeeded", "failed", "cancelled"}
-# Deployment holds a succeeded job in "deploying" until the model serves.
+# Deployment holds a succeeded job in "deploying" until the model serves. Its training is
+# over, so a campaign settles, selects and qualifies without waiting for that.
 TRAINED = {"succeeded", "deploying"}
+TERMINAL_JOBS = {*TRAINED, "failed", "cancelled"}
 
 
 def qualification_protocol(campaign, retained=None):
@@ -327,7 +328,10 @@ def create(
             )
         if research_assignment:
             execution_mandates.require_cell(mandate, cell, assignment=research_assignment)
-        use.check(cell.dataset, role, cell=cell, verify=False)
+        try:
+            use.check(cell.dataset, role, cell=cell, verify=False)
+        except DatasetError as exc:
+            raise InputValidationError(exc.detail) from exc
         use.freeze(cell)
         cells[role] = cell
     training_sources.require_readable_inputs(project, [cell.pk for cell in cells.values()])
@@ -528,7 +532,7 @@ def propose(campaign, *, proposal, request_key, up_to=False, seed_action=None):
         )
     if proposal["initialization"] != "base":
         parent = campaign.trials.select_related("job").filter(pk=proposal["parent_trial"]).first()
-        if parent is None or parent.job.status != "succeeded":
+        if parent is None or parent.job.status not in TRAINED:
             raise InputValidationError("Weight transfer requires a successful parent trial")
         if (
             proposal["initialization"] == "parent_encoder"
@@ -770,7 +774,7 @@ def finish(campaign, *, decision=None):
         raise InputValidationError("Reconcile the active trial before finishing the campaign")
     candidates = []
     for trial in (
-        campaign.trials.filter(job__status="succeeded").select_related("job").order_by("created_at")
+        campaign.trials.filter(job__status__in=TRAINED).select_related("job").order_by("created_at")
     ):
         selected = selection_evidence(trial, campaign.specification["metric"])
         if selected["eligible"]:
@@ -840,7 +844,7 @@ def select(campaign, *, trial_id, decision=None):
             "Selection requires the executing diagnostic to settle; inspect its receipt first."
         )
     trial = campaign.trials.select_related("job").filter(pk=trial_id).first()
-    if trial is None or trial.job.status != "succeeded" or not development_evidence(trial):
+    if trial is None or trial.job.status not in TRAINED or not development_evidence(trial):
         raise InputValidationError("Select a successful trial with complete development evidence")
     if selection_value(trial, campaign.specification["metric"]) is None:
         raise InputValidationError(

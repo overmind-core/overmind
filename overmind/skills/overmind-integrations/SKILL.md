@@ -55,7 +55,7 @@ without starting another sync. There are no MCP deletion or credential-rotation
 tools to invent.
 
 Return the source/destination identities, mapping decision, sync outcome and
-`console_traces_url`. For configuration, open `observability/integrations` under
+`console_traces_url`. For configuration, open `integrations` under
 the project's Console base with its `projectId`.
 
 Langfuse backfills expose `details.sync.progress` in `get_job` and `sync.progress`

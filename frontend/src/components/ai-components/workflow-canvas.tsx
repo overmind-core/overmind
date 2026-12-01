@@ -26,7 +26,7 @@ import type {
 } from "@xyflow/react";
 import {
   EdgeLabelRenderer,
-  getBezierPath,
+  getSmoothStepPath,
   Handle,
   Position,
   ReactFlow,
@@ -37,6 +37,7 @@ import {
   useStore,
 } from "@xyflow/react";
 
+import { CORNER_RADIUS } from "@/components/capability-detail/flow/trajectoryRouting";
 import { Icon as AppIcon } from "@/components/ui/icons";
 import { ComponentIcon } from "./component-icon";
 
@@ -469,7 +470,7 @@ export interface WorkflowCanvasProps {
 }
 
 const THEME_VARS =
-  "[--workflow-canvas-accent:var(--info)] [--workflow-canvas-model:var(--cat-4)] [--workflow-canvas-tool:var(--cat-1)] [--workflow-canvas-condition:var(--cat-3)] [--workflow-canvas-handoff:var(--cat-2)] [--workflow-canvas-line:var(--border)] [--workflow-canvas-dot:var(--border)]";
+  "[--workflow-canvas-accent:var(--info)] [--workflow-canvas-line:var(--foreground)] [--workflow-canvas-running:var(--success)] [--workflow-canvas-dot:var(--border)]";
 
 const FLOW_CSS = `
 [data-slot="workflow-canvas"] .react-flow__node { cursor: grab; outline: none; }
@@ -504,16 +505,17 @@ const FLOW_CSS = `
 }
 `;
 
-const TONE: Record<WorkflowStepKind, string> = {
-  condition: "var(--workflow-canvas-condition)",
-  handoff: "var(--workflow-canvas-handoff)",
-  model: "var(--workflow-canvas-model)",
-  tool: "var(--workflow-canvas-tool)",
-};
-
 const FOCUS_CLASS = "focus-visible:ring-2 focus-visible:ring-ring/50  focus-visible:outline-none";
 
 const EASE_CLASS = "ease-[cubic-bezier(0.25,1,0.5,1)]";
+// Opacity only: React Flow measures port positions while a step enters, and a scaled or shifted
+// step would leave its lines attached short of the ports. The backwards fill keeps a staggered
+// step hidden until its own delay has passed.
+const ENTER_CLASS = cn(
+  "animate-in fill-mode-backwards duration-300 fade-in-0 motion-reduce:animate-none",
+  EASE_CLASS
+);
+const LEAVE_CLASS = "scale-[0.98] opacity-0 duration-[160ms]";
 
 const ease = (t: number): number => 1 - (1 - t) ** 4;
 
@@ -524,7 +526,10 @@ const FIT_EDGE = 32;
 const HISTORY_LIMIT = 50;
 const EDIT_MERGE_MS = 900;
 const VIRTUALIZE_AFTER = 60;
-const EXIT_MS = 120;
+const EXIT_MS = 160;
+const ENTER_STAGGER_MS = 40;
+const ENTER_STAGGER_MAX_MS = 240;
+const REFIT_MS = 300;
 const PICKER_EXIT_MS = 100;
 const INSPECTOR_EXIT_MS = 150;
 const HOVER_IN_MS = 80;
@@ -572,7 +577,7 @@ type StepNodeData = { step: WorkflowCanvasStep; placed: boolean };
 type StepNode = Node<StepNodeData, "step">;
 
 type EdgeState = "idle" | "lit" | "active" | "skipped";
-type FlowEdgeData = { state: EdgeState; tone: string };
+type FlowEdgeData = { state: EdgeState };
 type FlowEdge = Edge<FlowEdgeData, "flow">;
 
 interface PickerRequest {
@@ -595,7 +600,8 @@ interface CanvasBridge {
   stepClassName?: string;
   connected: ReadonlySet<string>;
   blocked: ReadonlySet<string>;
-  entered: ReadonlySet<string>;
+  // Entering ids and the delay, in ms, before each one's entrance starts.
+  entered: ReadonlyMap<string, number>;
   leaving: ReadonlySet<string>;
   hoveredEdge: string | null;
   addFromPort: (stepId: string, portId: string, button: HTMLElement, instant: boolean) => void;
@@ -639,6 +645,7 @@ interface StepCardProps {
   placed: boolean;
   blocked: boolean;
   entering: boolean;
+  enterDelay: number;
   leaving: boolean;
   connectedKey: string;
   bridge: CanvasBridge;
@@ -653,6 +660,7 @@ const StepCard = memo(
     placed,
     blocked,
     entering,
+    enterDelay,
     leaving,
     connectedKey,
     bridge,
@@ -700,10 +708,18 @@ const StepCard = memo(
         <div style={{ width: step.width ?? STEP_WIDTH }}>
           <div
             aria-label={name}
-            className={cn("relative rounded-md border border-border p-3", !placed && "opacity-0")}
+            className={cn(
+              "relative rounded-md border border-border p-3 transition-[opacity,scale] ease-out motion-reduce:transition-none",
+              !placed && "opacity-0",
+              entering && ENTER_CLASS,
+              leaving && LEAVE_CLASS
+            )}
             data-slot="workflow-group"
             role="group"
-            style={{ width: step.width ?? STEP_WIDTH }}
+            style={{
+              animationDelay: entering ? `${enterDelay}ms` : undefined,
+              width: step.width ?? STEP_WIDTH,
+            }}
           >
             {bridge.renderBody?.(step)}
             {step.inputs?.map((port, index) => (
@@ -736,12 +752,8 @@ const StepCard = memo(
           className={cn(
             "transition-[box-shadow,opacity,outline-color,scale]",
             !placed && "opacity-0",
-            entering &&
-              cn(
-                "origin-left animate-in duration-200 fade-in-0 zoom-in-[0.96] motion-reduce:animate-none",
-                EASE_CLASS
-              ),
-            leaving && "scale-[0.98] opacity-0 duration-[120ms]",
+            entering && ENTER_CLASS,
+            leaving && LEAVE_CLASS,
             bridge.stepClassName
           )}
           classNames={step.asset ? { root: "bg-muted" } : undefined}
@@ -763,7 +775,10 @@ const StepCard = memo(
           renderPort={renderPort}
           run={run}
           selected={selected}
-          style={step.width ? { width: step.width } : undefined}
+          style={{
+            animationDelay: entering ? `${enterDelay}ms` : undefined,
+            width: step.width,
+          }}
           title={step.title}
         >
           {bridge.renderBody?.(step)}
@@ -778,6 +793,7 @@ const StepCard = memo(
     a.placed === b.placed &&
     a.blocked === b.blocked &&
     a.entering === b.entering &&
+    a.enterDelay === b.enterDelay &&
     a.leaving === b.leaving &&
     a.connectedKey === b.connectedKey &&
     a.now === b.now &&
@@ -806,6 +822,7 @@ const StepNodeView = ({ id, data, selected }: NodeProps<StepNode>) => {
       blocked={bridge.blocked.has(id)}
       bridge={bridge}
       connectedKey={connectedKey}
+      enterDelay={bridge.entered.get(id) ?? 0}
       entering={bridge.entered.has(id)}
       leaving={bridge.leaving.has(id)}
       now={now}
@@ -835,7 +852,8 @@ const FlowEdgeView = memo(
     selected,
   }: EdgeProps<FlowEdge>) => {
     const bridge = useBridge();
-    const [path, labelX, labelY] = getBezierPath({
+    const [path, labelX, labelY] = getSmoothStepPath({
+      borderRadius: CORNER_RADIUS,
       sourcePosition,
       sourceX,
       sourceY,
@@ -844,7 +862,7 @@ const FlowEdgeView = memo(
       targetY,
     });
     const state = data?.state ?? "idle";
-    const lit = state === "lit" || state === "active";
+    const running = state === "active";
     const leaving = bridge.leaving.has(id);
     const entering = bridge.entered.has(id);
     const hovered = bridge.hoveredEdge === id;
@@ -856,10 +874,13 @@ const FlowEdgeView = memo(
           className={cn(
             "transition-opacity duration-200 ease-out motion-reduce:transition-none",
             state === "skipped" && "opacity-45",
-            leaving && "opacity-0 duration-[120ms]"
+            entering &&
+              "animate-in fill-mode-backwards duration-300 fade-in-0 motion-reduce:animate-none",
+            leaving && "opacity-0 duration-[160ms]"
           )}
           data-slot="workflow-canvas-edge"
           data-state={state}
+          style={entering ? { animationDelay: `${bridge.entered.get(id) ?? 0}ms` } : undefined}
         >
           <path
             className="react-flow__edge-interaction"
@@ -885,11 +906,11 @@ const FlowEdgeView = memo(
             d={path}
             pathLength={1}
             style={{
-              opacity: lit && !selected ? 1 : 0,
-              stroke: data?.tone,
-              strokeDashoffset: lit ? 0 : 1,
-              // Lighting draws along the line. Going dark only fades.
-              transition: lit
+              opacity: running && !selected ? 1 : 0,
+              stroke: "var(--workflow-canvas-running)",
+              strokeDashoffset: running ? 0 : 1,
+              // Running draws along the line. Settling only fades.
+              transition: running
                 ? "stroke-dashoffset 350ms ease-out, opacity 150ms ease-out"
                 : "opacity 200ms ease-out, stroke-dashoffset 0s 200ms",
             }}
@@ -899,7 +920,7 @@ const FlowEdgeView = memo(
               className="animate-[workflow-canvas-dash_1.2s_linear_infinite] fill-none [stroke-width:3] [stroke-dasharray:9_91] [stroke-linecap:round] motion-reduce:hidden"
               d={path}
               pathLength={100}
-              style={{ stroke: data?.tone }}
+              style={{ stroke: "var(--workflow-canvas-running)" }}
             />
           ) : null}
         </g>
@@ -971,7 +992,8 @@ const ConnectionLine = ({
   toY,
   toPosition,
 }: ConnectionLineComponentProps) => {
-  const [path] = getBezierPath({
+  const [path] = getSmoothStepPath({
+    borderRadius: CORNER_RADIUS,
     sourcePosition: fromPosition,
     sourceX: fromX,
     sourceY: fromY,
@@ -1182,7 +1204,7 @@ const CanvasInner = ({
   const [active, setActive] = useState(false);
   const [coarse, setCoarse] = useState(false);
   const [connecting, setConnecting] = useState<ReadonlySet<string> | null>(null);
-  const [entered, setEntered] = useState<ReadonlySet<string>>(() => new Set());
+  const [entered, setEntered] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
   const [hoveredEdge, setHoveredEdge] = useState<string | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1273,13 +1295,66 @@ const CanvasInner = ({
     }
   }, []);
 
+  const markEntered = useCallback(
+    (ids: readonly string[], delays?: ReadonlyMap<string, number>) => {
+      const batch = new Map(ids.map((id) => [id, delays?.get(id) ?? 0]));
+      setEntered(batch);
+      // The class only has to be there for the entrance.
+      setTimeout(
+        () => {
+          setEntered((current) => (current === batch ? new Map() : current));
+        },
+        Math.max(0, ...batch.values()) + 400
+      );
+    },
+    []
+  );
+
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const leavingRef = useRef(leaving);
+  leavingRef.current = leaving;
+  // Steps a graph update removed, kept on the canvas while they fade.
+  const ghosts = useRef(new Set<string>());
+
   useEffect(() => {
     if (tween.current !== null) {
       return;
     }
+    const live = new Set(graph.steps.map((step) => step.id));
+    const shown = nodesRef.current;
+    const departing = shown
+      .filter(
+        (node) =>
+          !live.has(node.id) &&
+          node.data.placed &&
+          !leavingRef.current.has(node.id) &&
+          !ghosts.current.has(node.id)
+      )
+      .map((node) => node.id);
+    // Another workflow replaces this one outright; only a change within a workflow fades.
+    if (
+      departing.length > 0 &&
+      shown.some((node) => live.has(node.id)) &&
+      !prefersReducedMotion()
+    ) {
+      for (const id of departing) {
+        ghosts.current.add(id);
+      }
+      setLeaving((current) => new Set([...current, ...departing]));
+      setTimeout(() => {
+        for (const id of departing) {
+          ghosts.current.delete(id);
+        }
+        const kept = new Set(graphRef.current.steps.map((step) => step.id));
+        setNodes((all) => all.filter((node) => kept.has(node.id) || ghosts.current.has(node.id)));
+        setLeaving((current) => new Set([...current].filter((id) => !departing.includes(id))));
+      }, EXIT_MS);
+    }
     setNodes((current) => {
       const byId = new Map(current.map((node) => [node.id, node]));
-      let changed = current.length !== graph.steps.length;
+      const fading = current.filter((node) => !live.has(node.id) && ghosts.current.has(node.id));
+      let changed = current.length !== graph.steps.length + fading.length;
       const next = graph.steps.map((step): StepNode => {
         const existing = byId.get(step.id);
         const position = step.position ?? placed.current[step.id];
@@ -1307,6 +1382,7 @@ const CanvasInner = ({
           position: moved && position ? position : existing.position,
         };
       });
+      next.push(...fading);
       if (!changed && next.every((node, index) => node === current[index])) {
         return current;
       }
@@ -1396,17 +1472,28 @@ const CanvasInner = ({
             : node;
         })
       );
+      const delays = new Map<string, number>();
+      for (const [index, step] of missing.entries()) {
+        delays.set(step.id, Math.min(index * ENTER_STAGGER_MS, ENTER_STAGGER_MAX_MS));
+      }
+      // A line appears with the later of the two steps it joins.
+      for (const edge of current.edges) {
+        if (delays.has(edge.source) || delays.has(edge.target)) {
+          delays.set(edge.id, Math.max(delays.get(edge.source) ?? 0, delays.get(edge.target) ?? 0));
+        }
+      }
+      markEntered([...delays.keys()], delays);
     }
     if (!ready || (missing.length > 0 && !userMoved.current)) {
       const frame = requestAnimationFrame(() => {
-        fitCanvas(0);
+        fitCanvas(ready ? REFIT_MS : 0);
         setReady(true);
       });
       return () => {
         cancelAnimationFrame(frame);
       };
     }
-  }, [initialized, stepKey, fitCanvas, flow, measuredSizes, ready, setNodes]);
+  }, [initialized, stepKey, fitCanvas, flow, markEntered, measuredSizes, ready, setNodes]);
 
   const measurements = nodes
     .map((node) => `${node.id}:${node.measured?.width}:${node.measured?.height}`)
@@ -1679,14 +1766,6 @@ const CanvasInner = ({
     },
     [clear, flow, openPicker, portPoint, selected, contextFor]
   );
-
-  const markEntered = useCallback((ids: readonly string[]) => {
-    setEntered(new Set(ids));
-    // The class only has to be there for the entrance.
-    setTimeout(() => {
-      setEntered((current) => (ids.every((id) => current.has(id)) ? new Set() : current));
-    }, 400);
-  }, []);
 
   const addStep = useCallback(
     (item: WorkflowPickedStep, request: PickerRequest) => {
@@ -2044,7 +2123,7 @@ const CanvasInner = ({
         state = "skipped";
       }
       all.push({
-        data: { state, tone: TONE[source.kind] },
+        data: { state },
         id: edge.id,
         selected: selectedEdges.has(edge.id),
         source: source.id,

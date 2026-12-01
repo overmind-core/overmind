@@ -55,6 +55,12 @@ export function WorkshopComposer({
   const create = useCreateDatasetMutation();
   const source = useDatasetQuery(submission?.dataset);
   const sourceCell = activeCellOf(source.data)?.id;
+  // A selection lands as a new dataset; sources it could not stack are datasets beside it.
+  const separateSources: { dataset: string }[] = datasets.some(
+    (dataset) => dataset.id === source.data?.id
+  )
+    ? []
+    : (source.data?.sourceSpec?.separate_sources ?? []);
   const qc = useQueryClient();
   const guard = useGuestGate();
   const start = useMutation({
@@ -73,8 +79,11 @@ export function WorkshopComposer({
     if (!submission || !sourceCell || source.data?.state === "landing") return;
     if (startRequested.current || source.data?.state === "error") return;
     startRequested.current = true;
-    startTask(submission);
-  }, [submission, sourceCell, source.data?.state, startTask]);
+    startTask({
+      ...submission,
+      contextDatasets: separateSources.map((separate) => separate.dataset),
+    });
+  }, [submission, sourceCell, source.data?.state, separateSources, startTask]);
 
   const attachmentCount = upload.files.length + datasets.length;
   useEffect(() => {
@@ -125,20 +134,26 @@ export function WorkshopComposer({
     sending.current = true;
     setError(null);
     try {
-      const dataset = upload.files.length
-        ? await create.mutateAsync({
-            brief: objective.trim(),
-            capabilityId: null,
-            intent: "pending",
-            name: upload.files[0].file.name.replace(/\.[^.]+$/, ""),
-            projectId,
-            source: { uploads: upload.files.map((file) => file.uploadId!) },
-          })
-        : datasets[0];
+      const first = upload.files.length
+        ? upload.files[0].file.name.replace(/\.[^.]+$/, "")
+        : datasetDisplayName(datasets[0]);
+      const dataset =
+        attachmentCount > 1 || upload.files.length
+          ? await create.mutateAsync({
+              brief: objective.trim(),
+              capabilityId: null,
+              intent: "pending",
+              name: attachmentCount > 1 ? `${first} +${attachmentCount - 1}` : first,
+              projectId,
+              source: {
+                ...(upload.files.length && {
+                  uploads: upload.files.map((file) => file.uploadId!),
+                }),
+                ...(datasets.length && { datasets: datasets.map((selected) => selected.id) }),
+              },
+            })
+          : datasets[0];
       setSubmission({
-        contextDatasets: datasets
-          .filter((reference) => reference.id !== dataset.id)
-          .map((reference) => reference.id),
         dataset: dataset.id,
         objective: objective.trim(),
         requestKey: crypto.randomUUID(),
@@ -218,7 +233,7 @@ export function WorkshopComposer({
             <span>Request retained</span>
             {start.isError && (
               <Button
-                onClick={() => start.mutate(submission)}
+                onClick={() => start.variables && start.mutate(start.variables)}
                 size="xs"
                 type="button"
                 variant="secondary"
@@ -283,7 +298,7 @@ export function WorkshopComposer({
             className="workshop-attachments col-span-full row-start-2 mt-2 flex min-w-0 items-center gap-1.5 overflow-x-auto empty:hidden"
             ref={attachments}
           >
-            {datasets.map((dataset, index) => (
+            {datasets.map((dataset) => (
               <li
                 className="workshop-attachment flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-sm border border-border/70 bg-card pl-1.5 pr-0.5 text-xs text-muted-foreground"
                 key={dataset.id}
@@ -305,9 +320,7 @@ export function WorkshopComposer({
                       {dataset.activeVersion} · {dataset.rows.toLocaleString()} rows
                     </p>
                     <p className="text-muted-foreground">
-                      {index === 0 && !upload.files.length
-                        ? "Working dataset"
-                        : "Reference dataset"}
+                      {attachmentCount === 1 ? "Working dataset" : "Source"}
                     </p>
                   </PopoverContent>
                 </Popover>

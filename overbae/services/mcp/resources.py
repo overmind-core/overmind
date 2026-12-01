@@ -1482,7 +1482,7 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
     if host == "slack" and not segments:
         return {
             **slack.connection_status(project),
-            "setup_url": f"{settings.FRONTEND_URL.rstrip('/')}/observability/integrations?projectId={project.pk}",
+            "setup_url": f"{settings.FRONTEND_URL.rstrip('/')}/integrations?projectId={project.pk}",
             "setup_action": "Connect Slack in the Console and approve the destination channel.",
         }
     if host == "activity" and not segments:

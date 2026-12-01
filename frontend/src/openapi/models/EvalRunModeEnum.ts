@@ -16,11 +16,13 @@
 /**
  * * `recorded` - Recorded
  * * `generate` - Generate
+ * * `provided` - Provided
  * @export
  */
 export const EvalRunModeEnum = {
     recorded: 'recorded',
-    generate: 'generate'
+    generate: 'generate',
+    provided: 'provided'
 } as const;
 export type EvalRunModeEnum = typeof EvalRunModeEnum[keyof typeof EvalRunModeEnum];
 

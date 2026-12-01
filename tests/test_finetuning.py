@@ -195,3 +195,25 @@ def test_events_endpoint_returns_events_for_job():
     r = auth_client(u).get(reverse("finetuningjob-events", kwargs={"id": job.id}))
     assert r.status_code == 200
     assert {row["message"] for row in r.data} == {"one", "two"}
+
+
+@pytest.mark.parametrize("field", ["validation_cell", "eval_cell"])
+def test_create_rejects_a_data_version_sent_without_its_dataset(field):
+    u, p, _, ds = _setup_project_with_dataset()
+    foreign = _dataset(make_capability(make_project("foreign")))
+    payload = _job_payload(project_id=str(p.id), dataset_id=str(ds.id))
+    payload.pop("eval_dataset")
+    payload.pop("eval_set")
+    payload |= {
+        "eval_model_before": False,
+        "eval_model_after": False,
+        field: str(foreign.active_cell.id),
+    }
+
+    with patch(CELERY_PATH) as mock_apply:
+        r = auth_client(u).post(reverse("finetuningjob-list"), payload, format="json")
+
+    assert r.status_code == 400, r.data
+    assert field in r.data
+    assert not FinetuningJob.objects.filter(project=p).exists()
+    mock_apply.assert_not_called()

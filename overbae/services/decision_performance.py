@@ -53,6 +53,10 @@ def create(evaluation, *, name, request_key, workload):
         )
     qualified = {}
     for participant in native_evaluation.participants(evaluation):
+        if participant.get("adapter") == "chat":
+            raise InputValidationError(
+                "Performance measurement supports native and System One participants"
+            )
         if participant["kind"] == "external":
             qualified[participant["key"]] = {
                 "role": "final",

@@ -277,6 +277,14 @@ it("shows real activity, restores a rejected follow-up, and stops the run", asyn
   const { client, beforeSend } = setup();
   const inspecting = await screen.findByText("Inspecting the source");
   expect(inspecting.closest("li")?.textContent).toContain("Running");
+  expect(
+    inspecting.closest("li")?.querySelector('[data-slot="tool-mark"][data-tool="python"]')
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("region", { name: "Assistant activity" })
+      .querySelector('[data-slot="thinking-state-header"] [data-tool="python"]')
+  ).toBeTruthy();
   expect(screen.getByText("Also compare latency")).toBeTruthy();
   fireEvent.change(screen.getByRole("textbox", { name: "Research follow-up" }), {
     target: { value: "Compare accuracy too" },
@@ -301,6 +309,38 @@ it("shows real activity, restores a rejected follow-up, and stops the run", asyn
   expect(screen.queryByText("Compare models")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   expect(screen.getByText("Compare models")).toBeTruthy();
+  client.clear();
+});
+
+it("folds one integration's consecutive calls into a row that opens onto each call", async () => {
+  const call = (id: string, tool: string, text: string, detail: string): WorkshopMessage => ({
+    detail,
+    id,
+    role: "activity",
+    status: "completed",
+    text,
+    tool,
+  });
+  const { client } = setup(record, [
+    liveMessages[0],
+    call("run:a", "huggingface__hub_repo_details", "huggingface · hub repo details", "repo a/b"),
+    call("run:b", "huggingface__hf_fs", "huggingface · hf fs", "cat hf://datasets/a/b/README.md"),
+    call("run:c", "huggingface__hf_fs", "huggingface · hf fs", "cat hf://datasets/a/b/LICENSE"),
+    call("run:d", "artifact", "retain artifact", "kind report"),
+  ]);
+  const row = (await screen.findByText("huggingface · 3 calls")).closest("li")!;
+  expect(screen.getByText("retain artifact")).toBeTruthy();
+  expect(screen.queryByText(/README\.md/)).toBeNull();
+  fireEvent.click(row.querySelector("button")!);
+  await waitFor(() => expect(row.textContent).toContain("cat hf://datasets/a/b/README.md"));
+  expect(row.textContent).toContain("hub repo details");
+  client.clear();
+});
+
+it("shows thinking as soon as a sent message has no reply yet", async () => {
+  const { client } = setup(record, [liveMessages[0]]);
+  expect(await screen.findByRole("region", { name: "Assistant activity" })).toBeTruthy();
+  expect(screen.getByLabelText("Overmind response").textContent).toContain("Thinking");
   client.clear();
 });
 

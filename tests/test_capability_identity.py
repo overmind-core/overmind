@@ -75,6 +75,9 @@ def test_ingest_binds_by_id_only_and_never_mints():
     # The name is a display label: it never resolves, however exact.
     assert _bound(project, {"overmind.capability.name": "Ledgerline Invoice Triage"}) is None
     assert _bound(project, {"overmind.capability.id": str(uuid.uuid4())}) is None
+    # Nor does a name or slug sent in the id attribute: aliases are mutable labels.
+    for label in (capability.slug, capability.name):
+        assert _bound(project, {"overmind.capability.id": label}) is None
     assert Capability.objects.filter(project=project).count() == 1
 
 

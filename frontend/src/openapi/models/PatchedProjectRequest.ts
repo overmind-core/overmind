@@ -45,18 +45,6 @@ export interface PatchedProjectRequest {
      * @memberof PatchedProjectRequest
      */
     integrationType?: IntegrationTypeEnum;
-    /**
-     *
-     * @type {boolean}
-     * @memberof PatchedProjectRequest
-     */
-    isActive?: boolean;
-    /**
-     *
-     * @type {any}
-     * @memberof PatchedProjectRequest
-     */
-    settings?: any | null;
 }
 
 
@@ -81,8 +69,6 @@ export function PatchedProjectRequestFromJSONTyped(json: any, ignoreDiscriminato
         'name': json['name'] == null ? undefined : json['name'],
         'slug': json['slug'] == null ? undefined : json['slug'],
         'integrationType': json['integration_type'] == null ? undefined : IntegrationTypeEnumFromJSON(json['integration_type']),
-        'isActive': json['is_active'] == null ? undefined : json['is_active'],
-        'settings': json['settings'] == null ? undefined : json['settings'],
     };
 }
 
@@ -100,7 +86,5 @@ export function PatchedProjectRequestToJSONTyped(value?: PatchedProjectRequest |
         'name': value['name'],
         'slug': value['slug'],
         'integration_type': IntegrationTypeEnumToJSON(value['integrationType']),
-        'is_active': value['isActive'],
-        'settings': value['settings'],
     };
 }

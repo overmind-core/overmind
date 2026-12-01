@@ -68,7 +68,12 @@ from overbae.services.mcp.resources import (
     safe_json,
 )
 from overbae.services.model_activation import activation_progress
-from overbae.services.trace_usage import trace_usage_totals
+from overbae.services.trace_usage import (
+    span_model,
+    span_total_cost,
+    span_total_tokens,
+    trace_usage_totals,
+)
 
 _HEALTH_METRIC_CAP = 50
 _NS_PER_SECOND = 1_000_000_000
@@ -283,7 +288,19 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
     total = query.count()
     spans = list(query[offset : offset + payload.limit])
     trace_ids = [span.trace_id for span in spans]
-    usage = trace_usage_totals([context.project.id], trace_ids)
+    # As in the REST list: a span row carries its own usage, a trace row the trace's total.
+    if payload.all_spans:
+        usage = {
+            span.span_id: {
+                "total_tokens": span_total_tokens(span.attributes),
+                "total_cost": span_total_cost(span.attributes),
+                "model": span_model(span.attributes),
+            }
+            for span in spans
+        }
+    else:
+        totals = trace_usage_totals([context.project.id], trace_ids)
+        usage = {span.span_id: totals.get(span.trace_id) or {} for span in spans}
     statuses = trace_status_map([context.project.id], list(dict.fromkeys(trace_ids)))
     rows = [
         TraceRow(
@@ -298,9 +315,9 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
             duration_ms=round(span.duration_ns / 1_000_000, 1),
             start_time_ns=span.start_time_ns,
             received_at=span.received_at,
-            total_tokens=(usage.get(span.trace_id) or {}).get("total_tokens"),
-            total_cost=(usage.get(span.trace_id) or {}).get("total_cost"),
-            model=(usage.get(span.trace_id) or {}).get("model"),
+            total_tokens=usage[span.span_id].get("total_tokens"),
+            total_cost=usage[span.span_id].get("total_cost"),
+            model=usage[span.span_id].get("model"),
             trace_status=statuses.get(span.trace_id, "live"),
             eval_score=(span.eval_attributes or {}).get("score"),
             trajectory_score=((span.eval_attributes or {}).get("trajectory") or {}).get("score"),

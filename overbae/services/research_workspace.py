@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import time
 from contextlib import suppress
 from datetime import datetime, timedelta
@@ -13,16 +14,25 @@ import modal
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.core.errors import InputValidationError
-from overbae.models import ResearchAction, ResearchAgent, ResearchArtifact, ResearchAssignment
+from overbae.core.errors import DatasetError, InputValidationError
+from overbae.models import (
+    Dataset,
+    ResearchAction,
+    ResearchAgent,
+    ResearchArtifact,
+    ResearchAssignment,
+)
 from overbae.services import (
+    agent_mcp,
     provider_pricing,
     research,
     research_evidence,
     research_notes,
+    research_questions,
     research_team,
 )
-from overbae.services.research_contract import Workspace
+from overbae.services.datasets import dispatch, files
+from overbae.services.research_contract import WORKSPACE_RUNS, Workspace
 
 APP = "overmind-research-workspace"
 ROOT = "/workspace"
@@ -190,10 +200,37 @@ def checkpoint(agent, sandbox, *, covered, force=False):
             return
 
 
+def network_access(agent):
+    """The approved access request this agent's workspace runs under; helpers stay offline."""
+    if agent.parent_id:
+        return None
+    return research_questions.granted_access(agent.assignment)
+
+
+def network_secrets(agent, saved):
+    if not saved.get("network"):
+        return []
+    values = {"OVERMIND_NETWORK": "1"}
+    if "huggingface" in saved["network"]["credentials"]:
+        values["HF_TOKEN"] = agent_mcp.credential(agent.assignment.project, "huggingface")
+    return [modal.Secret.from_dict(values)]
+
+
 def attach(agent, *, initialize=True):
     agent.refresh_from_db()
     sandbox = existing(agent)
     saved = agent.workspace
+    access = network_access(agent)
+    if (
+        sandbox is not None
+        and not saved.get("initialization_pending")
+        and (saved.get("network") or {}).get("question") != (access or {}).get("question")
+    ):
+        # Network policy is fixed when a sandbox is created: a decision restarts it from its snapshot.
+        if not stop(agent):
+            raise InputValidationError("Workspace termination is still unconfirmed")
+        agent.refresh_from_db()
+        sandbox, saved = None, agent.workspace
     if sandbox is not None:
         if not saved.get("initialization_pending"):
             require_authority(agent, "prepare" if initialize else "read", sandbox=sandbox)
@@ -271,6 +308,7 @@ def attach(agent, *, initialize=True):
                 "source_cells": saved.get("source_cells", []),
                 "discarded_sources_at": saved.get("discarded_sources_at"),
                 "generation": generation,
+                "network": network_access(agent),
                 "lease": str(action.pk),
                 "seconds": seconds,
                 "name": f"research-{agent.pk}-{generation}",
@@ -308,8 +346,8 @@ def attach(agent, *, initialize=True):
             cpu=(2, 2),
             memory=(4096, 4096),
             timeout=saved["seconds"],
-            block_network=True,
-            secrets=[],
+            block_network=not saved.get("network"),
+            secrets=network_secrets(agent, saved),
             include_oidc_identity_token=False,
         )
     saved = save_lease(agent, saved, sandbox=sandbox.object_id)
@@ -503,24 +541,30 @@ def checked_rpc(agent, sandbox, payload, *, operation="request"):
         passive
         and payload.get("operation") != "health"
         and not agent.actions.filter(
-            pk=payload.get("execution"), tool="workspace", arguments__operation="python"
+            pk=payload.get("execution"), tool="workspace", arguments__operation__in=WORKSPACE_RUNS
         ).exists()
     ):
         raise InputValidationError("This execution does not belong to this agent")
     if not passive:
         family = "read" if operation == "file" and payload.get("operation") == "read" else "prepare"
         require_authority(agent, family, sandbox=sandbox)
-        if operation == "request" and payload.get("operation") == "submit":
+        if operation == "request" and payload.get("operation") in {"submit", "start"}:
             # The ambient continuation may authorize only its exact retained action.
             from overbae.services import execution_mandates
 
             action = agent.actions.filter(
-                pk=payload.get("execution"), tool="workspace", arguments__operation="python"
+                pk=payload.get("execution"),
+                tool="workspace",
+                arguments__operation="python" if payload["operation"] == "submit" else "terminal",
             ).first()
             if action is None:
                 raise InputValidationError("This execution does not belong to this agent")
             request = Workspace.model_validate(action.arguments)
-            if payload.get("code") != request.code or payload.get("timeout") != request.timeout:
+            if (
+                payload.get("code", "") != request.code
+                or payload.get("command", "") != request.command
+                or payload.get("timeout") != request.timeout
+            ):
                 raise InputValidationError("The workspace request differs from its retained action")
             execution_mandates.require_action(action, family)
     result = rpc(sandbox, payload, operation=operation)
@@ -533,7 +577,7 @@ def checked_rpc(agent, sandbox, payload, *, operation="request"):
 def execute(action, request, *, sandbox=None):
     validate_write_progress(action, request)
     require_sources(action.agent)
-    if request.operation in {"write", "python"}:
+    if request.operation in {"write", *WORKSPACE_RUNS}:
         # Retain authored inputs before provider preparation can fail or lose acknowledgement.
         from overbae.services.research_tools import source_boundary
 
@@ -549,7 +593,7 @@ def execute(action, request, *, sandbox=None):
         if request.execution is None:
             raise InputValidationError("Supply the retained execution identity")
         if not action.agent.actions.filter(
-            pk=request.execution, tool="workspace", arguments__operation="python"
+            pk=request.execution, tool="workspace", arguments__operation__in=WORKSPACE_RUNS
         ).exists():
             raise InputValidationError("This execution does not belong to this agent")
     if sandbox is None:
@@ -564,7 +608,7 @@ def execute(action, request, *, sandbox=None):
             "reason": "workspace_exited",
             "execution": str(request.execution),
         }
-    if request.operation in {"write", "python"}:
+    if request.operation in {"write", *WORKSPACE_RUNS}:
         with transaction.atomic():
             current = research_team.current_turn(action.agent)
             source_cells = staged_sources(current) | research_notes.retained_sources(
@@ -602,15 +646,19 @@ def execute(action, request, *, sandbox=None):
         )
         checkpoint(action.agent, sandbox, covered=str(action.pk))
         return with_sources(result)
-    if request.operation == "python":
+    if request.operation in WORKSPACE_RUNS:
+        terminal = request.operation == "terminal"
         result = checked_rpc(
             action.agent,
             sandbox,
             {
-                "operation": "submit",
                 "execution": str(action.pk),
-                "code": request.code,
                 "timeout": request.timeout,
+                **(
+                    {"operation": "start", "command": request.command}
+                    if terminal
+                    else {"operation": "submit", "code": request.code}
+                ),
             },
         )
         # Most programs finish in seconds: return their output with the call instead of
@@ -621,6 +669,9 @@ def execute(action, request, *, sandbox=None):
             result = checked_rpc(
                 action.agent, sandbox, {"operation": "status", "execution": str(action.pk)}
             )
+            if terminal:
+                # The experiment's chat shows the job's output as it arrives.
+                ResearchAction.objects.filter(pk=action.pk, state="running").update(result=result)
         return with_sources(result)
     if request.operation in {"status", "interrupt"}:
         return with_sources(
@@ -635,6 +686,71 @@ def execute(action, request, *, sandbox=None):
             )
         )
     return with_sources(checked_rpc(action.agent, sandbox, {"operation": "reset"}))
+
+
+def import_state(dataset):
+    cell = dataset.active_cell
+    if cell is None or cell.state != "ok":
+        return {"state": dataset.state, **({"error": dataset.error} if dataset.error else {})}
+    return {"state": "landed", "cell": str(cell.pk), "rows": cell.rows}
+
+
+def import_dataset(action, request):
+    agent = action.agent
+    assignment = agent.assignment
+    # A repeated call is a status read: landing is asynchronous and must not duplicate the dataset.
+    previous = (
+        assignment.events.filter(
+            kind="dataset_imported", payload__path=request.path, payload__name=request.name
+        )
+        .order_by("-pk")
+        .first()
+    )
+    if previous:
+        dataset = Dataset.objects.select_related("active").get(pk=previous.payload["dataset"])
+        return previous.payload | import_state(dataset)
+    path = Path(request.path)
+    if path.is_absolute() or ".." in path.parts:
+        raise InputValidationError(f"Name a file relative to the working directory {ROOT}/work")
+    sandbox = attach(agent, initialize=False)
+    upload, filename = files.begin_upload(path.name)
+    stored = files.upload_data_path(upload)
+    try:
+        measured = sandbox.exec("stat", "-c", "%s", f"{ROOT}/work/{path}", timeout=30)
+        size = measured.stdout.read().strip()
+        if measured.wait() or not size.isdigit():
+            raise InputValidationError(f"{request.path} is not a file in the working directory")
+        if int(size) > files.upload_byte_limit(filename):
+            raise InputValidationError(
+                f"{request.path} exceeds the {files.upload_byte_limit(filename)} byte import limit"
+            )
+        require_authority(agent, "prepare", sandbox=sandbox)
+        sandbox.filesystem.copy_to_local(f"{ROOT}/work/{path}", stored)
+        require_authority(agent, "prepare", sandbox=sandbox)
+        inspected = files.inspect_upload(upload, size=files.stored_stat(stored).st_size)
+        with transaction.atomic():
+            dataset = dispatch.create_dataset(
+                project=assignment.project,
+                user=assignment.created_by,
+                name=request.name,
+                source={"uploads": [upload]},
+                capability=assignment.capability,
+                infer_capability=False,
+            )
+            result = {
+                "action": str(action.pk),
+                "dataset": str(dataset.pk),
+                "name": dataset.name,
+                "path": request.path,
+                "bytes": inspected["bytes"],
+                "rows": inspected["rows"],
+            }
+            research.event(assignment, "dataset_imported", result, agent)
+            result |= import_state(dataset)
+    except (InputValidationError, DatasetError) as refused:
+        shutil.rmtree(files.upload_dir(upload), ignore_errors=True)
+        raise InputValidationError(str(refused)) from None
+    return result
 
 
 def stop(agent, *, actor=None):

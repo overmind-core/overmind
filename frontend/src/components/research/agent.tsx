@@ -18,6 +18,7 @@ import { useDatasetUploads } from "@/hooks/use-uploads";
 import type {
   Cell,
   Dataset,
+  EvalCriterion,
   ExperimentSource,
   WorkshopMessage,
   WorkshopMessageControlRequest,
@@ -152,12 +153,28 @@ export function ExperimentAgent({
   });
   const answerRequest = useRef({ identity: "", key: "" });
   const answer = useMutation({
-    mutationFn: ({ question, text }: { question: string; text: string }) => {
-      const identity = JSON.stringify({ question, text });
+    mutationFn: ({
+      question,
+      text,
+      approved,
+      criteria,
+    }: {
+      question: string;
+      text: string;
+      approved?: boolean;
+      criteria?: EvalCriterion[];
+    }) => {
+      const identity = JSON.stringify({ approved, criteria, question, text });
       if (answerRequest.current.identity !== identity)
         answerRequest.current = { identity, key: crypto.randomUUID() };
       return api.researchExperiments.researchExperimentsMessagesCreate({
-        experimentMessageInputRequest: { question, requestKey: answerRequest.current.key, text },
+        experimentMessageInputRequest: {
+          approved,
+          criteria,
+          question,
+          requestKey: answerRequest.current.key,
+          text,
+        },
         id: record.id,
       });
     },
@@ -279,6 +296,7 @@ export function ExperimentAgent({
   return (
     <WorkspaceChat
       active={active}
+      activityTool={activity && !stopping && !stop.isPending ? activity.tool : undefined}
       attachment={
         projectId && onAttach && !readOnly ? (
           <>
@@ -336,15 +354,16 @@ export function ExperimentAgent({
           cells={emptyCells}
           messages={messages}
           nodes={record.document.nodes}
-          onAnswer={async (question, text) => {
+          onAnswer={async (question, text, approved, criteria) => {
             if (readOnly) return;
-            await answer.mutateAsync({ question, text });
+            await answer.mutateAsync({ approved, criteria, question, text });
           }}
           onCell={noop}
           onNode={onSelect}
           onSelect={noop}
           onSend={send}
           readOnly={readOnly || stopping}
+          sending={start.isPending}
         />
       }
       failure={start.error || stop.error || change.error || answer.error || connectionError}

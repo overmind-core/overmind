@@ -101,9 +101,7 @@ def event(assignment, kind, payload, agent=None):
 
 def model_calls(assignment):
     return (
-        ResearchAction.objects.filter(
-            agent__assignment=assignment, tool__in=["model", "review_model"]
-        )
+        ResearchAction.objects.filter(agent__assignment=assignment, tool="model")
         .exclude(state="denied")
         .count()
     )
@@ -240,12 +238,10 @@ def ensure_evaluator(assignment):
     return assignment
 
 
-def recorded_costs(assignment, *, include_reviews=True):
+def recorded_costs(assignment):
     # An assignment's flow runs spend on its behalf: their charges are its charges.
     scope = research_evidence.owners(assignment)
     actions = ResearchAction.objects.filter(agent__assignment_id__in=scope)
-    if not include_reviews:
-        actions = actions.exclude(tool="review_model")
     jobs = FinetuningJob.objects.filter(
         trial__campaign__research_assignment_id__in=scope
     ).distinct()
@@ -271,7 +267,6 @@ def recorded_costs(assignment, *, include_reviews=True):
         "known_recorded_usd": float(sum(observed)) if observed else None,
         "estimated_action_usd": float(sum(estimates)) if estimates else None,
         "all_in_actual_usd": None,
-        "acceptance_review_charges_included": include_reviews,
         "unsettled_action_count": actions.filter(
             cost_usd__isnull=True, reservation_usd__gt=0
         ).count(),
@@ -296,7 +291,7 @@ def allowance(assignment, agent=None):
         )
     )
     total = sum((committed_cost(a) for a in actions), Decimal(0))
-    calls = sum(a.tool in {"model", "review_model"} and a.state != "denied" for a in actions)
+    calls = sum(a.tool == "model" and a.state != "denied" for a in actions)
     call_limit = assignment.specification["budget"]["max_model_calls"]
     return {
         "committed_usd": str(total),
@@ -424,7 +419,7 @@ def claim(agent, key, tool, arguments, reservation=0, *, effect=None, authored_b
         settlement = require_recorded_effect(agent, effect, key, tool, arguments)
         authority_denied = not settlement and not continues_admitted_work(assignment, agent=agent)
     call_limited = (
-        tool in {"model", "review_model"}
+        tool == "model"
         and model_calls(assignment) >= assignment.specification["budget"]["max_model_calls"]
     )
     denied = authority_denied or call_limited
@@ -469,7 +464,7 @@ def complete(
     if usage is not None:
         action.usage = json.loads(context_graph.canonical(usage))
     action.save(update_fields=["state", "result", "completed_at", "cost_usd", "usage"])
-    if action.tool in {"model", "review_model", "prediction_model"} and usage:
+    if action.tool in {"model", "prediction_model"} and usage:
         charge_llm_usage(
             action.agent.assignment.created_by,
             usage,

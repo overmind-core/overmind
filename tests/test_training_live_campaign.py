@@ -19,7 +19,6 @@ from django.db import close_old_connections, connection, transaction
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
-from test_research_request_edits import reviewer
 from test_training_campaigns import campaign_setup, decision, proposal
 from test_training_execution import event
 from test_training_monitoring_receipts import receipt as monitoring_receipt
@@ -1805,7 +1804,6 @@ def compound_saved_train(settings, tmp_path, fake_llm, *, sft=None):
         land.land_rows(dataset, [decision(role, i) for i in range(100)], user=source.created_by)
         dataset.refresh_from_db()
         values[f"{role}_cell"] = str(dataset.active_cell.pk)
-    reviewer(fake_llm)
     with experiment_checkpoints.store() as store:
         store.setup()
     experiment = research_experiments.create(
@@ -4229,10 +4227,13 @@ def settle_provider_campaign(execution, session, monitor, fake_modal, *, succeed
         execution.refresh_from_db()
         call = fake_modal.calls[execution.submission["publication"]["call_id"]]
         call.run()
-    observed = observe_finetuning_job(execution.job)
+    with patch("overbae.tasks.model_deployment.register_finetuned_model.delay") as deploy:
+        observed = observe_finetuning_job(execution.job)
     execution.refresh_from_db()
     execution.job.refresh_from_db()
-    assert observed["status"] == ("succeeded" if succeeded else "failed")
+    # A campaign trial deploys as any training job does.
+    assert observed["status"] == ("deploying" if succeeded else "failed")
+    assert deploy.call_count == int(succeeded)
     assert execution.submission["exit_confirmed_at"]
     assert fake_modal.sandboxes[execution.provider_id].poll() is not None
     assert not training_provider.pending_publications(

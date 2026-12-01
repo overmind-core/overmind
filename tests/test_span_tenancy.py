@@ -81,3 +81,41 @@ def test_one_export_naming_the_same_new_span_for_two_projects_keeps_the_first():
     assert response.json()["spans_rejected"] == 1
     span = Span.objects.get(span_id=span_id)
     assert (span.project_id, span.name) == (first.id, "first.run")
+
+
+@pytest.mark.parametrize("named", ["another tenant's project", "not-a-uuid"])
+def test_an_account_key_naming_a_project_it_cannot_reach_is_refused(named):
+    user = make_user()
+    own, foreign = make_project(member=user), make_project()
+    project_id = str(foreign.id) if named == "another tenant's project" else named
+    request = ExportTraceServiceRequest(
+        resource_spans=[
+            ResourceSpans(
+                resource=Resource(
+                    attributes=[
+                        KeyValue(key="overmind.project.id", value=AnyValue(string_value=project_id))
+                    ]
+                ),
+                scope_spans=[
+                    ScopeSpans(
+                        spans=[
+                            ProtoSpan(
+                                trace_id=bytes.fromhex(uuid.uuid4().hex),
+                                span_id=bytes.fromhex(uuid.uuid4().hex[:16]),
+                                name="run",
+                                start_time_unix_nano=1_000,
+                                end_time_unix_nano=9_000,
+                            )
+                        ]
+                    )
+                ],
+            )
+        ]
+    )
+
+    response = api_key_client(user).post(
+        "/api/v1/traces", data=request.SerializeToString(), content_type="application/x-protobuf"
+    )
+
+    assert response.status_code == 403, response.content
+    assert not Span.objects.filter(project__in=[own, foreign]).exists()

@@ -175,6 +175,9 @@ function ModelDetailPage() {
                   {model.inferenceContract === "decision" ? "Decision probabilities" : "Chat"}
                 </LineageField>
                 <LineageField label="Precision">{model.quantization || "—"}</LineageField>
+                <LineageField label="Trained">
+                  <DateTime value={model.trainedAt} />
+                </LineageField>
                 <LineageField label="Deployed">
                   <DateTime value={model.deployedAt ?? model.createdAt} />
                 </LineageField>

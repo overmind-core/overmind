@@ -733,3 +733,23 @@ def test_reported_zero_input_and_output_remain_zero_in_receipt():
     result = client.get(f"{TRACES_URL}{trace_id}/").json()
     assert result["usage"]["total_tokens"] == 0
     assert result["receipt"][0]["total_tokens"] == 0
+
+
+@pytest.mark.parametrize("value", ["n/a", "1e999", "abc", ""])
+def test_usage_text_that_is_not_a_number_does_not_break_ordering_or_filtering(value):
+    client, project = _client_and_project()
+    good, odd = uuid.uuid4().hex, uuid.uuid4().hex
+    _span(project, trace_id=good, attributes={"genai.total_tokens": 40, "cost": 0.5})
+    _span(project, trace_id=odd, attributes={"genai.total_tokens": value, "cost": value})
+
+    for query in (
+        {"ordering": "-total_cost"},
+        {"ordering": "total_tokens"},
+        {"total_cost__gte": "0.01"},
+        {"total_tokens__gte": "1", "all_spans": "true"},
+    ):
+        result = client.get(TRACES_URL, {"project": project.id, **query})
+        assert result.status_code == 200, (query, result.content)
+    filtered = client.get(TRACES_URL, {"project": project.id, "total_tokens__gte": "1"}).json()
+    assert [row["trace_id"] for row in filtered["results"]] == [good]
+    assert client.get(TRACES_URL, {"project_id": "1"}).status_code == 200

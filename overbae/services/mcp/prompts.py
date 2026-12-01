@@ -142,7 +142,7 @@ PROMPTS = (
             "and holdouts containing field, values and role. Inspect get_job(kind=data_partition) for actual "
             "coverage and assignments. Prepare each member for its intended consumer through the Workshop. "
             "Save the exact prepared_cell and partition in the plan. Audit target contradictions, unavailable/post-outcome inputs, connected group leakage and slice coverage. Measure a simple baseline and a fitting sanity check on train/development only; retain methods, cells, metrics and limitations as attributed evidence. Create stage=full directly from the prepared plan when full training is requested; no pilot job or measured pilot selection is required. Only create stage=pilot when the user wants a bounded quality experiment, with max_steps up to 2048 and explicit development-loss selection. If the user chooses a pilot-derived recipe, retain its measured development-check ID, rationale and permitted budget_fields. Never reuse an unrelated pilot to satisfy a prerequisite. Never use final/calibration scores to choose a recipe. "
-            "Use list_decision_models to discover eligible foundations, trained artifacts and external models. "
+            "Use list_decision_models to discover OpenRouter models and trained artifacts. "
             "Eligibility does not establish measured hardware fit. Use create_native_evaluation with frozen "
             "final_cell, optional calibration_cell, named participants and baseline key. Creation saves a draft without inference. prepare_native_evaluation verifies inputs; launch_native_evaluation starts the authorized saved scope. "
             "Temperature fitting requires probability targets; omit it for a mean-only suite. Inspect all "

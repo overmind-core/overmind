@@ -47,7 +47,7 @@ def test_decision_catalog_reports_eligibility_without_claiming_hardware_qualific
     result = call_tool("list_decision_models", {}, context)
     assert not result.isError, result
     options = catalog(project)
-    assert any(p["kind"] == "foundation" for p in options)
+    assert {p["kind"] for p in options} == {"external"}
     assert all(p["qualification"] == "catalog_eligible" for p in options)
     request = decision_request(
         {
@@ -63,4 +63,5 @@ def test_decision_catalog_reports_eligibility_without_claiming_hardware_qualific
         model for model in training.structuredContent["models"] if model["training_available"]
     ]
     assert trainable
-    assert all(model["limits"]["options"] >= len(request["options"]) for model in trainable)
+    # Kev models take 26 options; the 77-option request fits the Clef family only.
+    assert any(model["limits"]["options"] >= len(request["options"]) for model in trainable)

@@ -538,6 +538,20 @@ def test_a_later_run_qualifies_the_model_an_earlier_run_trained(settings, tmp_pa
     assert campaign.state == "evaluating" and campaign.evaluation_id
 
 
+@pytest.mark.parametrize(("tool", "operation"), [("training", "qualify"), ("serving", "deploy")])
+def test_a_later_run_binds_an_earlier_runs_selected_model_without_reusing_its_stages(
+    settings, tmp_path, tool, operation
+):
+    experiment, original, campaign = retained_training(settings, tmp_path, with_final=True)
+    later = experiment_engine.start(
+        experiment, original.created_by, revision=2, request_key="later", budget={}
+    )
+    model = research_evidence.published_model(experiment.project, campaign.selected_trial.job_id)
+    experiment_execution.validate_native_bindings(
+        later, tool, {"operation": operation, "campaign": str(campaign.pk)}, {"model": model}
+    )
+
+
 @pytest.mark.parametrize("owner_state", ["completed", "unmet"])
 def test_a_later_run_takes_over_the_deployment_an_earlier_run_left_serving(
     settings, tmp_path, owner_state
@@ -738,7 +752,7 @@ def test_a_flow_runs_training_is_read_and_stopped_by_the_lead_that_started_it(se
 def test_benchmark_participant_constraints_are_available_before_execution(key):
     request = {
         "operation": "run",
-        "participants": [{"key": key, "name": "Candidate", "kind": "foundation", "model": "model"}],
+        "participants": [{"key": key, "name": "Candidate", "kind": "external", "model": "model"}],
         "baseline": key,
     }
     advertised = Draft202012Validator(Benchmark.model_json_schema())
@@ -762,11 +776,21 @@ def test_explicit_benchmark_participants_do_not_require_an_optional_model_edge(m
         experiment_execution.validate_native_bindings(None, "benchmark", args, inputs)
 
 
-def test_native_benchmark_catalog_is_available_before_planning_and_every_model_is_admissible():
+def test_benchmark_catalog_lists_openrouter_models_and_every_one_is_admissible(fake_llm):
     from test_research_experiments import setup_experiment, start
 
     from overbae.services.decision_providers import qualify_participants
 
+    fake_llm.catalog_payload = [
+        {
+            "id": slug,
+            "name": slug,
+            "supported_parameters": ["logprobs", "top_logprobs"],
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "architecture": {"modality": "text->text"},
+        }
+        for slug in ("openai/gpt-4o", "openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct")
+    ]
     experiment, user, _ = setup_experiment()
     work = start(experiment, user)
     lead = work.agents.get(parent__isnull=True)
@@ -779,8 +803,7 @@ def test_native_benchmark_catalog_is_available_before_planning_and_every_model_i
     assert not Draft202012Validator(schema).is_valid({"operation": "run"})
     action = research.claim(lead, "native-catalog", "benchmark", {"operation": "catalog"})
     options = research_tools.invoke(action)["models"]
-    assert len(options) >= 4
-    assert options == sorted(options, key=lambda item: (item["parameters_b"], item["model"]))
+    assert {"openai/gpt-4o", "openai/gpt-4o-mini"} <= {option["model"] for option in options}
     for option in options:
         assert (
             qualify_participants(
@@ -789,14 +812,17 @@ def test_native_benchmark_catalog_is_available_before_planning_and_every_model_i
                     {
                         "key": "candidate",
                         "name": option["name"],
-                        "kind": "foundation",
+                        "kind": "external",
                         "model": option["model"],
                     }
                 ],
-                tool_calls=True,
             )[0]["model"]
             == option["model"]
         )
+    filtered = research.claim(
+        lead, "openai-catalog", "benchmark", {"operation": "catalog", "search": "gpt-4o-mini"}
+    )
+    assert [m["model"] for m in research_tools.invoke(filtered)["models"]] == ["openai/gpt-4o-mini"]
 
 
 def test_discovered_checkpoint_baseline_keeps_saved_model_identity_and_project():
@@ -831,8 +857,8 @@ def test_discovered_checkpoint_baseline_keeps_saved_model_identity_and_project()
         {
             "operation": "run",
             "cell": str(dataset.active_cell.pk),
-            "participants": pair["participants"],
-            "baseline": "base",
+            "participants": [pair["participant"]],
+            "baseline": "candidate",
         },
     )
     with pytest.raises(InputValidationError, match="reload-verified published checkpoint"):
@@ -870,17 +896,16 @@ def test_discovered_checkpoint_baseline_keeps_saved_model_identity_and_project()
     checkpoint.save(update_fields=["state"])
     assert not research_evidence.verified_model(work.project, binding)
     assert research_tools.invoke(action)["checkpoints"][0]["admission"] != "eligible"
-    resolved = qualify_participants(work.project, pair["participants"])
-    assert {(item["kind"], item["job"], item["model"]) for item in resolved} == {
-        ("foundation", str(job.pk), job.base_model),
-        ("trained", str(job.pk), job.base_model),
-    }
-    wrong = {**pair["participants"][0], "model": "Qwen/Qwen3.5-0.8B"}
+    resolved = qualify_participants(work.project, [pair["participant"]])
+    assert [(item["kind"], item["job"], item["model"]) for item in resolved] == [
+        ("trained", str(job.pk), job.base_model)
+    ]
+    wrong = {**pair["participant"], "model": "Qwen/Qwen3.5-0.8B"}
     with pytest.raises(InputValidationError, match="identity"):
         qualify_participants(work.project, [wrong])
     foreign, _, _ = setup_experiment()
     with pytest.raises(InputValidationError, match="this project"):
-        qualify_participants(foreign.project, pair["participants"])
+        qualify_participants(foreign.project, [pair["participant"]])
 
 
 def test_a_pointer_that_misses_names_the_measurements_the_report_holds():

@@ -419,6 +419,19 @@ export function usePatchDatasetMutation(id: string) {
   });
 }
 
+export function useRenameDatasetMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      apiClient.datasets.datasetsPartialUpdate({ id, patchedDatasetRequest: { name } }),
+    onError: (e) => notify.error(e, "Couldn't rename dataset"),
+    onSuccess: (dataset) => {
+      qc.setQueryData(datasetKeys.detail(dataset.id), dataset);
+      invalidateDataset(qc, dataset.id);
+    },
+  });
+}
+
 export function useDeleteDatasetMutation() {
   const qc = useQueryClient();
   return useMutation({

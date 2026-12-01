@@ -50,6 +50,7 @@ import {
   FeedbackApi,
   FinetuningJobsApi,
   InferenceRequestsApi,
+  McpConnectionsApi,
   McpOauthApi,
   ModelsApi,
   NativeEvaluationsApi,
@@ -427,6 +428,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export class API {
+  mcpConnections: McpConnectionsApi;
   mcpOauth: McpOauthApi;
   agent: AgentApi;
   capabilities: CapabilitiesApi;
@@ -482,6 +484,7 @@ export class API {
   constructor(private cfg: Configuration) {
     this.activity = new ActivityApi(this.cfg);
     this.assistantThreads = new AssistantThreadsApi(this.cfg);
+    this.mcpConnections = new McpConnectionsApi(this.cfg);
     this.mcpOauth = new McpOauthApi(this.cfg);
     this.agent = new AgentApi(this.cfg);
     this.capabilities = new CapabilitiesApi(this.cfg);

@@ -543,6 +543,11 @@ code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+/* Terminal output is column-aligned: progress bars and tables need a fixed advance. */
+[data-slot="terminal-result"] :is(code, [data-slot="terminal-result-body"]) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .workshop-tool-code [data-streamdown="code-block"] {
   margin-block: 0.25rem;
 }
@@ -902,6 +907,12 @@ code {
   --chip-inline-fg: #201b15;
   --chip-inline-icon: #706962;
   --code-surface: #161512;
+  /* The ANSI palette of the adapted terminal-result component; red is --destructive. */
+  --terminal-green: #4ade80;
+  --terminal-yellow: #facc15;
+  --terminal-blue: #60a5fa;
+  --terminal-magenta: #e879f9;
+  --terminal-cyan: #22d3ee;
   --code-fg: #ece7df;
   --code-action: #9b938a;
   --code-action-hover: #ece7df;

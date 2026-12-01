@@ -243,6 +243,7 @@ export function WorkshopAgent({
   return (
     <WorkspaceChat
       active={active}
+      activityTool={active && !paused && !stopping ? latestActivity?.tool : undefined}
       collapsedActivity={
         active && !paused && !stopping ? (latestActivity?.text ?? current ?? status) : status
       }
@@ -270,6 +271,7 @@ export function WorkshopAgent({
           }}
           onSelect={selectCell}
           onSend={send}
+          sending={start.isPending}
         />
       }
       failure={failure}

@@ -143,7 +143,7 @@ def verify_controls(execution):
             )
             if measured_execution is None:
                 if (
-                    execution.job.status in {"failed", "cancelled", "succeeded"}
+                    execution.job.status in {"failed", "cancelled", "succeeded", "deploying"}
                     or control.execution.controls.filter(operation="stop", origin="user").exists()
                 ):
                     control.verification = {

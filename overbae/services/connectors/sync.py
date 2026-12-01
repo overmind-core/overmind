@@ -7,6 +7,7 @@ import uuid
 
 from django.db.models import Q
 
+from overbae.core.errors import InputValidationError
 from overbae.services.connectors.schema import CONNECTOR_CREDENTIAL_ID_ATTR
 
 
@@ -115,11 +116,20 @@ def prepare_connector_sync(credential) -> bool:
     return recarving
 
 
+def import_target(credential):
+    """The project this connector's spans land in: its config's target, else its own."""
+    config = credential.active_config()
+    return config.target_project if config and config.target_project else credential.project
+
+
 def enqueue_connector_sync(credential) -> None:
     """Reset the manual-sync lease and enqueue one connector chunk."""
     from overbae.models import ConnectorCredential
     from overbae.tasks.connector_sync import sync_connector_chunk
 
+    # The chunk skips either row, so queueing one would leave it backfilling for good.
+    if not credential.is_active or credential.active_config() is None:
+        raise InputValidationError("Configure and connect this connector before syncing.")
     updates = {
         "next_poll_at": None,
         "sync_error": "",

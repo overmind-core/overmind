@@ -44,7 +44,7 @@ BINDINGS = {
     },
     "model.catalogue": {
         "fields": ["model"],
-        "description": "Foundation model catalogue identity. Starts native training or foundation-model evaluation; it is not a trained checkpoint.",
+        "description": "Training catalogue identity. Starts native training; it is not a trained checkpoint and not a benchmark participant.",
     },
     "model.checkpoint": {
         "fields": ["model", "campaign", "job", "checkpoint", "fingerprint"],
@@ -172,7 +172,7 @@ NATIVE = {
     ("benchmark", "run"): {
         "consumes": {
             "data": ["dataset.cell"],
-            "model": ["model.catalogue", "model.checkpoint"],
+            "model": ["model.checkpoint"],
         },
         "requires": ["data"],
         "produces": {"scores": ["evaluation.scores"]},

@@ -50,8 +50,10 @@ def invoke(name, payload, context):
             if run:
                 result["run"] = workbench.run_record(run)
         elif name in {"run_dataset_pipeline", "import_dataset_version"}:
+            workbench.caller_key(args["request_key"])
             result["run"] = workbench.run_record(workbench.submit(dataset, context.user, **args))
         elif name == "prepare_dataset":
+            workbench.caller_key(args["request_key"])
             result["run"] = workbench.run_record(
                 prepare.prepare(dataset, context.user, **{**args, "spec": payload.spec})
             )

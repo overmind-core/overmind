@@ -21,46 +21,8 @@ import { useAllEvalRunsQuery, useEvalMatrixQuery, useEvalSetsQuery } from "@/hoo
 import { errorMessage } from "@/lib/notify";
 import type { EvalCriterion, EvalSet } from "@/openapi";
 import { BenchmarkCard } from "./benchmark-card";
-import { CriteriaCard } from "./criteria-card";
+import { CriteriaCard, saveBlocker } from "./criteria-card";
 import styles from "./eval-components.module.css";
-
-function saveBlocker(name: string, criteria: EvalCriterion[]) {
-  if (!name.trim()) return "Enter a benchmark name.";
-  if (!criteria.length) return "Add at least one criterion.";
-  const names = new Set<string>();
-  for (const [index, criterion] of criteria.entries()) {
-    const title = criterion.name.trim();
-    if (!title) return `Enter a name for criterion ${index + 1}.`;
-    if (names.has(title)) return `Use a unique name for criterion ${index + 1}.`;
-    names.add(title);
-    if (!criterion.source.trim()) {
-      return criterion.type === "deterministic"
-        ? `Enter Python code for “${title}”.`
-        : `Enter a judge question for “${title}”.`;
-    }
-    if (criterion.type === "deterministic") continue;
-    if (!criterion.output) return `Choose an answer type for “${title}”.`;
-    const options = criterion.options ?? [];
-    if (options.length < 2 || options.length > 20) {
-      return `Add 2 to 20 answers for “${title}”.`;
-    }
-    const labels = options.map(({ label }) => label.trim());
-    if (labels.some((label) => !label)) return `Name every answer for “${title}”.`;
-    if (new Set(labels).size !== labels.length) {
-      return `Use distinct answer names for “${title}”.`;
-    }
-    if (
-      criterion.output === "yes_no" &&
-      (labels.length !== 2 || labels[0] !== "Yes" || labels[1] !== "No")
-    ) {
-      return `Use Yes and No as the answers for “${title}”.`;
-    }
-    if (options.some(({ score }) => !Number.isFinite(score) || score < 0 || score > 1)) {
-      return `Enter a score from 0 to 1 for each answer to “${title}”.`;
-    }
-  }
-  return null;
-}
 
 function SetEditor({
   set,

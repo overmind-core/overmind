@@ -103,7 +103,7 @@ const platformNavTree: NavEntry[] = [
 const configNavTree: NavLeaf[] = [
   { flag: null, icon: Icon.settings, label: "Settings", to: "/settings" },
   { flag: null, icon: Icon.project, label: "Projects", to: "/projects" },
-  { flag: null, icon: Icon.integrations, label: "Integrations", to: "/observability/integrations" },
+  { flag: null, icon: Icon.integrations, label: "Integrations", to: "/integrations" },
 ];
 
 const filterNav = (tree: NavEntry[]): NavEntry[] =>

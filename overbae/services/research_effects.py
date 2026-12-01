@@ -16,6 +16,7 @@ from overbae.models import (
     ResearchAgent,
     WorkshopTask,
 )
+from overbae.services.research_contract import WORKSPACE_RUNS
 
 
 def action_owners(assignments, project_field="project_id"):
@@ -212,7 +213,7 @@ def pending(assignments):
         ResearchAction.objects.filter(
             agent__assignment_id__in=assignments,
             tool="workspace",
-            arguments__operation="python",
+            arguments__operation__in=WORKSPACE_RUNS,
         )
         .exclude(agent__workspace__has_key="stopped_at")
         .filter(

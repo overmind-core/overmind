@@ -183,7 +183,15 @@ function TrainingJobEvidence({
                       `${event.observedAt.toISOString()} ${event.kind}${event.step == null ? "" : ` · step ${event.step}`}\n${typeof event.payload === "string" ? event.payload : JSON.stringify(event.payload, null, 2)}`
                   )
                   .join("\n")}
-                state={execution.state}
+                status={
+                  ["failed", "error"].includes(execution.state)
+                    ? "failed"
+                    : execution.state === "cancelled"
+                      ? "stopped"
+                      : ["completed", "succeeded"].includes(execution.state)
+                        ? "success"
+                        : "running"
+                }
               />
               <p className="text-xs text-muted-foreground">
                 {observed.length} events loaded

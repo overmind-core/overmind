@@ -13,7 +13,8 @@ import zlib
 from datetime import UTC, datetime
 from typing import Any
 
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.db import DataError, transaction
 from django.http import HttpResponseBase, JsonResponse
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
@@ -21,6 +22,7 @@ from google.protobuf import json_format
 from opentelemetry.proto.collector.trace.v1 import trace_service_pb2
 from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 
 from overbae.api import overmind_attrs as oc_attrs
@@ -204,7 +206,7 @@ def _classify_span_type(span_name: str, attrs: dict[str, Any]) -> str:
     if oi_kind in _OPENINFERENCE_SPAN_TYPES:
         return _OPENINFERENCE_SPAN_TYPES[oi_kind]
 
-    op = (attrs.get("gen_ai.operation.name") or "").strip().lower()
+    op = str(attrs.get("gen_ai.operation.name") or "").strip().lower()
     if op == "execute_tool" or attrs.get(oc_attrs.TOOL_NAME):
         return Span.SpanType.TOOL_CALL
 
@@ -226,19 +228,17 @@ def _operation_from(span_proto, attrs: dict[str, Any]) -> str:
 
 
 def resolve_project_for_ingest(request, resource_attrs: dict[str, Any]) -> Project | None:
-    """Project-scoped keys pin ingest; account keys and sessions resolve from attrs or membership."""
+    """Project-scoped keys pin ingest; account keys and sessions resolve from attrs or membership.
+    A named project the caller cannot reach raises ``PermissionDenied``: it never falls back."""
     if isinstance(request.auth, APIToken) and not request.auth.is_account_scoped:
         return request.auth.project
 
     explicit_id = _get_attr(resource_attrs, oc_attrs.PROJECT_ID, "overmind.project_id")
     if explicit_id:
         try:
-            project = Project.objects.get(id=explicit_id)
-        except Project.DoesNotExist:
-            project = None
-        else:
-            if ProjectMembership.objects.filter(user=request.user, project=project).exists():
-                return project
+            return Project.objects.get(id=explicit_id, memberships__user=request.user)
+        except (Project.DoesNotExist, ValidationError, ValueError):
+            raise PermissionDenied("Project access denied.") from None
 
     membership = (
         ProjectMembership.objects.filter(user=request.user)
@@ -379,7 +379,7 @@ def _resolve_capability(
     for probe in (span_level_id, resource_id):
         if not probe:
             continue
-        resolved = identity.lookup(project.id, str(probe))
+        resolved = identity.lookup_id(project.id, str(probe))
         if resolved is not None:
             return resolved
     if tagged_id or resource_id:
@@ -507,7 +507,8 @@ def _apply_runtime_summaries(
             capability.usage_stats = existing
             dirty = True
 
-    if span.end_time_ns:
+    # ``last_activity_at`` only moves forward, so one span from a wrong clock would pin it.
+    if span.end_time_ns and span.end_time_ns <= (timezone.now().timestamp() + 300) * 1e9:
         end_dt = datetime.fromtimestamp(span.end_time_ns / 1_000_000_000, tz=UTC)
         if capability.last_activity_at is None or end_dt > capability.last_activity_at:
             capability.last_activity_at = end_dt
@@ -578,7 +579,7 @@ def _build_span(
 ) -> Span:
     start = span_proto.start_time_unix_nano
     end = span_proto.end_time_unix_nano
-    duration = end - start if end and start else 0
+    duration = max(end - start, 0) if end and start else 0
     attrs = _coalesce_genai_attrs(_kv_list_to_dict(span_proto.attributes))
     stamp_span_cost(attrs, start_time_ns=start)
 
@@ -764,11 +765,15 @@ def otlp_traces(request):
             continue
         all_spans.extend(spans)
 
-    rejected = 0
+    # span_id is the primary key: an absent or all-zero id would be one row shared by every sender.
+    identified = [s for s in all_spans if s.span_id.strip("0") and s.trace_id.strip("0")]
+    rejected = len(all_spans) - len(identified)
+    all_spans = identified
     unscored: list[Span] = []
     if all_spans:
         with transaction.atomic():
-            all_spans, unscored, rejected = _persist_owned_spans(all_spans)
+            all_spans, unscored, refused = _persist_storable_spans(all_spans)
+            rejected += refused
 
             for project_id in {span.project_id for span in all_spans}:
                 record(
@@ -797,6 +802,25 @@ def otlp_traces(request):
             "spans_rejected": rejected,
         }
     )
+
+
+def _persist_storable_spans(spans: list[Span]) -> tuple[list[Span], list[Span], int]:
+    """A span PostgreSQL refuses (a NUL byte in its text) is rejected alone, not with its batch."""
+    try:
+        with transaction.atomic():
+            return _persist_owned_spans(spans)
+    except DataError:
+        if len(spans) == 1:
+            return [], [], 1
+    kept: list[Span] = []
+    unscored: list[Span] = []
+    rejected = 0
+    for span in spans:
+        stored, pending, refused = _persist_storable_spans([span])
+        kept += stored
+        unscored += pending
+        rejected += refused
+    return kept, unscored, rejected
 
 
 def _persist_owned_spans(spans: list[Span]) -> tuple[list[Span], list[Span], int]:

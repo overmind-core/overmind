@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
+import type { ChatEvalSetDraft } from './ChatEvalSetDraft';
+import {
+    ChatEvalSetDraftFromJSON,
+    ChatEvalSetDraftFromJSONTyped,
+    ChatEvalSetDraftToJSON,
+    ChatEvalSetDraftToJSONTyped,
+} from './ChatEvalSetDraft';
 import type { WorkshopCellReference } from './WorkshopCellReference';
 import {
     WorkshopCellReferenceFromJSON,
@@ -41,6 +48,20 @@ import {
     WorkshopInteractionToJSON,
     WorkshopInteractionToJSONTyped,
 } from './WorkshopInteraction';
+import type { ChatAccess } from './ChatAccess';
+import {
+    ChatAccessFromJSON,
+    ChatAccessFromJSONTyped,
+    ChatAccessToJSON,
+    ChatAccessToJSONTyped,
+} from './ChatAccess';
+import type { ChatTerminal } from './ChatTerminal';
+import {
+    ChatTerminalFromJSON,
+    ChatTerminalFromJSONTyped,
+    ChatTerminalToJSON,
+    ChatTerminalToJSONTyped,
+} from './ChatTerminal';
 
 /**
  *
@@ -60,6 +81,24 @@ export interface WorkshopMessage {
      * @memberof WorkshopMessage
      */
     question?: string;
+    /**
+     *
+     * @type {ChatAccess}
+     * @memberof WorkshopMessage
+     */
+    access?: ChatAccess;
+    /**
+     *
+     * @type {ChatEvalSetDraft}
+     * @memberof WorkshopMessage
+     */
+    evalSetDraft?: ChatEvalSetDraft;
+    /**
+     *
+     * @type {boolean}
+     * @memberof WorkshopMessage
+     */
+    approved?: boolean | null;
     /**
      *
      * @type {string}
@@ -122,6 +161,18 @@ export interface WorkshopMessage {
     error?: string | null;
     /**
      *
+     * @type {string}
+     * @memberof WorkshopMessage
+     */
+    detail?: string;
+    /**
+     *
+     * @type {ChatTerminal}
+     * @memberof WorkshopMessage
+     */
+    terminal?: ChatTerminal;
+    /**
+     *
      * @type {WorkshopPresentation}
      * @memberof WorkshopMessage
      */
@@ -157,6 +208,9 @@ export function WorkshopMessageFromJSONTyped(json: any, ignoreDiscriminator: boo
 
         'questions': json['questions'] == null ? undefined : ((json['questions'] as Array<any>).map(ChatQuestionFromJSON)),
         'question': json['question'] == null ? undefined : json['question'],
+        'access': json['access'] == null ? undefined : ChatAccessFromJSON(json['access']),
+        'evalSetDraft': json['eval_set_draft'] == null ? undefined : ChatEvalSetDraftFromJSON(json['eval_set_draft']),
+        'approved': json['approved'] == null ? undefined : json['approved'],
         'id': json['id'],
         'role': json['role'],
         'text': json['text'],
@@ -167,6 +221,8 @@ export function WorkshopMessageFromJSONTyped(json: any, ignoreDiscriminator: boo
         'tool': json['tool'] == null ? undefined : json['tool'],
         'code': json['code'] == null ? undefined : json['code'],
         'error': json['error'] == null ? undefined : json['error'],
+        'detail': json['detail'] == null ? undefined : json['detail'],
+        'terminal': json['terminal'] == null ? undefined : ChatTerminalFromJSON(json['terminal']),
         'presentation': json['presentation'] == null ? undefined : WorkshopPresentationFromJSON(json['presentation']),
         'interaction': json['interaction'] == null ? undefined : WorkshopInteractionFromJSON(json['interaction']),
     };
@@ -185,6 +241,9 @@ export function WorkshopMessageToJSONTyped(value?: WorkshopMessage | null, ignor
 
         'questions': value['questions'] == null ? undefined : ((value['questions'] as Array<any>).map(ChatQuestionToJSON)),
         'question': value['question'],
+        'access': ChatAccessToJSON(value['access']),
+        'eval_set_draft': ChatEvalSetDraftToJSON(value['evalSetDraft']),
+        'approved': value['approved'],
         'id': value['id'],
         'role': value['role'],
         'text': value['text'],
@@ -195,6 +254,8 @@ export function WorkshopMessageToJSONTyped(value?: WorkshopMessage | null, ignor
         'tool': value['tool'],
         'code': value['code'],
         'error': value['error'],
+        'detail': value['detail'],
+        'terminal': ChatTerminalToJSON(value['terminal']),
         'presentation': WorkshopPresentationToJSON(value['presentation']),
         'interaction': WorkshopInteractionToJSON(value['interaction']),
     };

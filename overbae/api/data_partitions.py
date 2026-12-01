@@ -10,7 +10,9 @@ from rest_framework.response import Response
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.models import Cell, DataPartitionMember, DataPartitionPlan, Project
+from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.partition_plans import request_plan, retry
+from overbae.services.datasets.workbench import caller_key
 from overbae.tasks.data_partitions import build_plan
 
 logger = logging.getLogger(__name__)
@@ -89,8 +91,9 @@ class DataPartitionViewSet(
             dataset__project=project,
         )
         try:
+            caller_key(data["request_key"])
             plan = request_plan(project, source_cell=cell, **data)
-        except InputValidationError as exc:
+        except (InputValidationError, DatasetError) as exc:
             raise ValidationError(exc.detail) from None
         except ValueError:
             logger.exception("Workflow validation failed")

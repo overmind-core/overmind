@@ -6,10 +6,12 @@ from pydantic import Field, model_validator
 
 from agent_runtime.contracts import Contract
 from agent_runtime.tool_contract import Operation, ToolDefinition
+from overbae.core.errors import InputValidationError
 from overbae.services.evaluation_contract import (
     MAX_EVALUATION_PARTICIPANTS,
     InferenceSettings,
     PromptParticipant,
+    require_selectable,
 )
 from overbae.services.execution_mandates import ExecutionMandate
 from overbae.services.experiment_asset_contract import (
@@ -154,15 +156,40 @@ class Source(Contract):
     )
 
 
+# Workspace operations that start an execution read later with status.
+WORKSPACE_RUNS = ("python", "terminal")
+
+
 class Workspace(Contract):
-    operation: Literal["python", "read", "write", "status", "interrupt", "reset"]
+    operation: Literal["python", "terminal", "read", "write", "status", "interrupt", "reset"]
     code: str = Field(default="", max_length=64000)
-    path: str = Field(default="", max_length=512)
+    command: str = Field(
+        default="",
+        max_length=8000,
+        description="A bash command line for terminal, run in the working directory.",
+    )
+    path: str = Field(
+        default="",
+        max_length=512,
+        description="Relative to the working directory /workspace/work, where python runs: "
+        "report.md, not /workspace/report.md. Task data is read-only under data/.",
+    )
     text: str = Field(default="", max_length=200000)
     execution: UUID | None = None
-    timeout: int = Field(default=120, ge=1, le=900)
+    timeout: int = Field(
+        default=120,
+        ge=1,
+        le=14400,
+        description="Seconds before the run is stopped: at most 900 for python, 14400 for terminal.",
+    )
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=12000, ge=1, le=32000)
+
+    @model_validator(mode="after")
+    def bounded(self):
+        if self.operation != "terminal" and self.timeout > 900:
+            raise ValueError("Only a terminal job may run longer than 900 seconds")
+        return self
 
 
 class EvidenceReference(Contract):
@@ -334,7 +361,12 @@ class Campaign(Contract):
 
 class Benchmark(Contract):
     operation: Literal["catalog", "run", "inspect", "stop"]
-    offset: int = Field(default=0, ge=0, description="Checkpoint catalogue page offset.")
+    offset: int = Field(default=0, ge=0, description="Catalogue page offset.")
+    search: str = Field(
+        default="",
+        max_length=100,
+        description="For catalog: text matched against OpenRouter model ids and names, e.g. openai.",
+    )
     evaluation: UUID | None = None
     detail: bool = Field(
         default=False,
@@ -363,6 +395,10 @@ class Benchmark(Contract):
             and self.baseline not in {participant.key for participant in self.participants}
         ):
             raise ValueError("Choose one of the participants as the baseline")
+        try:
+            require_selectable([{"kind": participant.kind} for participant in self.participants])
+        except InputValidationError as exc:
+            raise ValueError(exc.detail) from None
         return self
 
 
@@ -407,7 +443,6 @@ class Review(Contract):
     operation: Literal["facts", "data", "definition", "report", "inference"]
     artifact: UUID | None = None
     inference: UUID | None = None
-    retry: bool = False
 
 
 class UserQuestion(Contract):
@@ -433,6 +468,81 @@ class AskUser(Contract):
         if len({item.id for item in self.questions}) != len(self.questions):
             raise ValueError("Question IDs must be unique")
         return self
+
+
+class RequestAccess(Contract):
+    purpose: str = Field(min_length=1, max_length=500)
+    hosts: list[str] = Field(min_length=1, max_length=10)
+    credentials: list[Literal["huggingface"]] = Field(default_factory=list, max_length=1)
+
+    @model_validator(mode="after")
+    def named_hosts(self):
+        if any(
+            not value or len(value) > 253 or not value.replace("-", "").replace(".", "").isalnum()
+            for value in self.hosts
+        ) or len(set(self.hosts)) != len(self.hosts):
+            raise ValueError("Hosts must be unique hostnames such as huggingface.co")
+        return self
+
+
+class JudgeOption(Contract):
+    label: str = Field(min_length=1, max_length=100)
+    score: float = Field(ge=0, le=1)
+
+
+class EvalCriterion(Contract):
+    name: str = Field(min_length=1, max_length=255)
+    type: Literal["deterministic", "llm"]
+    source: str = Field(
+        min_length=1,
+        max_length=20000,
+        description="deterministic: a Python script defining evaluate(span). llm: one question the output must meet, at most 1000 characters.",
+    )
+    output: Literal["yes_no", "multiple_choice"] | None = Field(
+        default=None, description="Required for llm. yes_no takes the options Yes and No."
+    )
+    options: list[JudgeOption] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Required for llm: 2 to 20 answers, each with its score from 0 to 1.",
+    )
+
+
+class EvalSetRequest(Contract):
+    operation: Literal["list", "inspect", "draft"]
+    eval_set: UUID | None = Field(
+        default=None,
+        description="inspect: the set to read. draft: an existing set to amend; omit to draft a new set.",
+    )
+    name: str = Field(default="", max_length=255)
+    description: str = Field(default="", max_length=4000)
+    criteria: list[EvalCriterion] = Field(
+        default_factory=list,
+        max_length=50,
+        description="draft: the complete proposed criteria. An amendment replaces the set's criteria with this list.",
+    )
+    rationale: str = Field(
+        default="", max_length=1000, description="draft: why the set or the change is proposed."
+    )
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def complete_draft(self):
+        if self.operation == "draft" and not (
+            self.name.strip() and self.criteria and self.rationale.strip()
+        ):
+            raise ValueError("A draft needs a name, at least one criterion and a rationale")
+        return self
+
+
+class ImportDataset(Contract):
+    path: str = Field(
+        min_length=1,
+        max_length=500,
+        description="A Parquet, JSONL or CSV file relative to the working directory /workspace/work.",
+    )
+    name: str = Field(min_length=1, max_length=255)
 
 
 class Wait(Contract):
@@ -622,7 +732,6 @@ class Finish(Contract):
     artifacts: list[UUID] = Field(default_factory=list, max_length=50)
     evidence: list[str] = Field(default_factory=list, max_length=50)
     limitations: list[str] = Field(default_factory=list, max_length=30)
-    retry: bool = False
     deliverables: list[DeliverableResult] = Field(default_factory=list, max_length=10)
     reviewed_artifacts: list[UUID] = Field(
         default_factory=list,
@@ -745,7 +854,7 @@ TOOLS = {
     ),
     "benchmark": ToolDefinition(
         request=Benchmark,
-        description="Use catalog before selecting native Modal participants; it returns supported foundations ordered by size, independently of the training catalogue. Run a bounded native Modal comparison without fitting a model. Supply an exact eval-format cell, baseline participant key and participants with key/name/kind=foundation|trained/model or a verified project job. Participant keys use lowercase letters, digits and hyphens. Decision participants may carry frozen instructions; labels stay separate. Use phase=development to iterate. phase=final requires an owned sealed final cell and locks further training. Chat generation accepts native foundations or pinned chat checkpoints with generation kind=tool_calls|rouge,max_new_tokens. Inspect returns retained results, errors and measured costs. Stop cancels only this assignment's evaluation.",
+        description="Benchmark participants are OpenRouter models and models trained in this project; the training catalogue is not a source. Use catalog first: it returns OpenRouter models that report token probabilities (filter with search, page with offset) and this project's trained checkpoints. Run a bounded decision comparison without fitting a model. Supply an exact eval-format cell, a baseline participant key and participants as key/name/kind=external/model for an OpenRouter model id from catalog, or key/name/kind=trained/job for a verified project job. When a requested model is not in catalog, ask the user before substituting another. Participant keys use lowercase letters, digits and hyphens. Trained decision participants may carry frozen instructions; labels stay separate. Use phase=development to iterate. phase=final requires a sealed final cell from this experiment (a partition's final member or a campaign's final dataset, whichever run made it) and locks further training. Chat generation (generation kind=tool_calls|rouge,max_new_tokens) accepts pinned chat checkpoints only. Inspect returns retained results, errors and measured costs. Stop cancels only this assignment's evaluation.",
         returns="Supported evaluation participants for catalog; an evaluation identity and state for run; native metrics and failures for inspect. This does not execute a named benchmark suite. To execute one, publish that exact suite and use score.native on each retained participant. Admission is not completion.",
         operations={
             "catalog": Operation(required=(), effect="read"),
@@ -786,8 +895,8 @@ TOOLS = {
     ),
     "review": ToolDefinition(
         request=Review,
-        description="Inspect authoritative facts; data reloads a native JSONL/Parquet export, verifies its checksum and compares every record with its exact source; definition verifies the current flow definition, retaining it as an artifact, and returns the original and current flows with readiness. Both work without a workspace. report independently reviews retained claims; inference assesses real outputs. Data fidelity does not establish task semantics or model quality. Failed or insufficient acceptance blocks completed; remediate and review the new artifact/output.",
-        returns="Authoritative facts or a retained review with verdict, evidence and unmet requirements. A failed verdict must remain visible.",
+        description="Inspect authoritative facts; data reloads a native JSONL/Parquet export, verifies its checksum and compares every record with its exact source; definition verifies the current flow definition, retaining it as an artifact, and returns the original and current flows with readiness. report checks a native execution receipt or data check report against its retained record; inference checks that a deployment answered in full. All work without a workspace and none calls a model. Data fidelity does not establish task semantics or model quality.",
+        returns="Authoritative facts or a deterministic check with its state and scope.",
         operations={
             "facts": Operation(required=(), effect="read"),
             "data": Operation(required=("artifact",), effect="read"),
@@ -848,10 +957,11 @@ TOOLS = {
     ),
     "workspace": ToolDefinition(
         request=Workspace,
-        description="Persistent Python kernel, files and shell via subprocess. python returns the program's output when it settles within 45 seconds; a longer program returns state=running, so wait and read it with status. Read/write are bounded. Network and provider credentials are unavailable; use platform tools for external effects.",
-        returns="Final state, exit code and output for python that settled; a running receipt otherwise. File text and continuation for read; write confirmation for write.",
+        description="Persistent Python kernel, files and a terminal. python runs code in the kernel and is for analysis and short programs. terminal runs a bash command as a background job that outlives the call and runs beside the kernel: use it for a script, a download, an install or anything long-running, and set timeout to the time it needs. The user watches a terminal job's output live in the chat. Both return the output when the run settles within 45 seconds; a longer one returns state=running, so carry on with other work and read it with status. interrupt stops either. Read/write are bounded. The network is closed and provider credentials are absent until the user approves request_access; use platform tools for platform effects and import_dataset to land a downloaded file as a project dataset.",
+        returns="Final state, exit code and output for a python or terminal run that settled; a running receipt otherwise. File text and continuation for read; write confirmation for write.",
         operations={
             "python": Operation(required=("code",), effect="workspace"),
+            "terminal": Operation(required=("command",), effect="workspace"),
             "read": Operation(required=("path",)),
             "write": Operation(required=("path", "text"), effect="workspace"),
             "status": Operation(required=("execution",)),
@@ -937,6 +1047,26 @@ TOOLS = {
         description="Ask one to three concise questions when a user decision or missing fact blocks progress. Offer short options where useful; free text is always available. This pauses the lead until the user replies. Do not use for routine implementation decisions or facts available in the project. Call alone, after completing any independent work.",
         returns="Retained questions and awaiting_answer state. The reply arrives as a user message.",
     ),
+    "request_access": ToolDefinition(
+        request=RequestAccess,
+        description="Ask the user to open the workspace to the internet, for example to download a dataset. State the purpose, the hosts you will reach and any project connection whose credential the download needs (huggingface sets HF_TOKEN). This pauses the lead until the user approves or denies. Call alone, and only when the work needs something the project does not hold.",
+        returns="The retained request and awaiting_answer state. The decision arrives as a user message. After approval the workspace restarts with network access for the rest of this request: files are kept and Python state is fresh.",
+    ),
+    "eval_set": ToolDefinition(
+        request=EvalSetRequest,
+        description="Read the project's offline eval sets and draft one for the user's review. list and inspect return saved sets and their criteria. draft proposes a new set, or an amendment to an existing one when eval_set is given, and pauses the lead until the user decides: the user can edit or drop individual criteria before approving. Nothing is saved before approval, and a rejected draft leaves nothing behind. Call draft alone, after completing other work. Unavailable in a run started by a trigger.",
+        returns="Saved sets with their criteria for list and inspect. For draft, the retained proposal and awaiting_answer state; the decision arrives as a user message naming the saved set and the criteria the user changed or dropped.",
+        operations={
+            "list": Operation(required=(), effect="read"),
+            "inspect": Operation(required=("eval_set",), effect="read"),
+            "draft": Operation(required=("name", "criteria", "rationale")),
+        },
+    ),
+    "import_dataset": ToolDefinition(
+        request=ImportDataset,
+        description="Land one Parquet, JSONL or CSV file from the workspace as a new project dataset, so platform tools, training and evaluation can use it. Landing is asynchronous: call again with the same path and name to read its state. Use a new name to import a changed file.",
+        returns="The dataset identity and landing state. Once state is landed, cell is the readable source cell for inspect_source and platform tools.",
+    ),
     "wait": ToolDefinition(
         request=Wait,
         description="Yield while asynchronous work continues. New observations wake the assignment; no model call is charged merely to poll unchanged work.",
@@ -944,7 +1074,7 @@ TOOLS = {
     ),
     "finish": ToolDefinition(
         request=Finish,
-        description="Deliver retained artifacts and evidence. A completed process alone does not establish task success. Finish refuses pending work; helpers finish only their own task. retry=true can retry an insufficient acceptance review with a separate reserved attempt; a valid failed verdict requires remediation.",
-        returns="Recorded task outcome and acceptance evidence, or a rejection explaining unmet requirements. Completed tool execution does not imply accepted task completion.",
+        description="Deliver retained artifacts and evidence. A completed process alone does not establish task success. Finish refuses pending work; helpers finish only their own task. Report what the platform's records show: read them with review(operation=facts) before stating a measured result.",
+        returns="Recorded task outcome, or accepted=false with the reason the request stays open.",
     ),
 }

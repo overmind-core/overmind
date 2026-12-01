@@ -995,7 +995,8 @@ semantic colours. Failure wording and accessible announcements remain explicit.
 ### Loading and live updates
 
 Agent-attributed work uses the recorded coding agent logo instead of a spinner;
-uncredited work retains its normal status icon.
+uncredited work retains its normal status icon. A tool or integration call uses
+that tool's logo in the thinking header, each thinking step, and the tool-call row.
 
 Initial page loads use the shared `LoadingState` spinner inside the page shell;
 keep the page header and navigation visible. Do not use a generic skeleton page.

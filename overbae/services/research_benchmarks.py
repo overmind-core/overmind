@@ -6,7 +6,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
-from overbae.modal.model_registry import get_model_config_any_backend
+from overbae.core.model_registry import decision_models, openrouter_configured
 from overbae.models import (
     Cell,
     FinetuningJob,
@@ -16,7 +16,6 @@ from overbae.models import (
 )
 from overbae.services import (
     context_graph,
-    generation_evaluation,
     native_evaluation,
     research,
     research_evidence,
@@ -25,7 +24,11 @@ from overbae.services import (
     training_campaigns,
     training_provider,
 )
-from overbae.services.decision_providers import catalog, qualify_participants
+from overbae.services.decision_providers import (
+    catalog,
+    openrouter_models,
+    qualify_participants,
+)
 
 
 def candidate_identity(participant):
@@ -223,6 +226,7 @@ def report_summary(results):
     }
 
 
+CATALOG_PAGE = 40
 _METRIC_FIELDS = ("mean", "interval_95", "decisions", "groups")
 _CARD_FIELDS = (
     "scored",
@@ -467,60 +471,70 @@ def admitted_jobs(assignment):
 def invoke(action, request):
     agent, assignment = action.agent, action.agent.assignment
     if request.operation == "catalog":
-        models, checkpoints = [], []
         jobs = admitted_jobs(assignment)
-        for option in catalog(assignment.project):
-            if option["kind"] == "trained":
-                checkpoints.append(
-                    {
-                        "job": option["id"],
-                        "name": option["name"],
-                        "model": option["model"],
-                        "admission": "eligible"
-                        if option["id"] in jobs
-                        else "requires_verified_published_checkpoint",
-                        "qualification": option["qualification"],
-                        "participants": [
-                            {
-                                "key": "base",
-                                "name": "Unchanged job base",
-                                "kind": "foundation",
-                                "job": option["id"],
-                            },
-                            {
-                                "key": "candidate",
-                                "name": "Trained checkpoint",
-                                "kind": "trained",
-                                "job": option["id"],
-                            },
-                        ],
-                    }
-                )
-            if option["kind"] != "foundation":
-                continue
-            config = get_model_config_any_backend(option["id"])
-            models.append(
-                {
-                    "model": option["id"],
-                    "name": option["name"],
-                    "kind": "foundation",
-                    "parameters_b": config["total_params_b"],
-                    "context_length": config["finetuning"]["context_length"],
-                    "protocols": ["decision", "rouge", "tool_calls"]
-                    if generation_evaluation.qualifiable(option["id"])
-                    else ["decision"],
-                }
-            )
+        checkpoints = [
+            {
+                "job": option["id"],
+                "name": option["name"],
+                "model": option["model"],
+                "admission": "eligible"
+                if option["id"] in jobs
+                else "requires_verified_published_checkpoint",
+                "qualification": option["qualification"],
+                "participant": {
+                    "key": "candidate",
+                    "name": option["name"] or option["model"],
+                    "kind": "trained",
+                    "job": option["id"],
+                },
+            }
+            for option in catalog(assignment.project)
+            if option["kind"] == "trained"
+        ]
+        wanted = request.search.strip().lower()
+        models = [
+            {
+                "model": model.slug,
+                "name": model.name,
+                "kind": "external",
+                "probabilities": "native",
+            }
+            for model in decision_models()
+        ] + [
+            {
+                "model": model["id"],
+                "name": model["name"],
+                "kind": "external",
+                "probabilities": "answer_token",
+                "context_length": model["context_length"],
+                "usd_per_million_tokens": {
+                    "prompt": model["prompt_price"],
+                    "completion": model["completion_price"],
+                },
+            }
+            for model in openrouter_models()
+        ]
+        models = [
+            model
+            for model in models
+            if wanted in model["model"].lower() or wanted in model["name"].lower()
+        ]
+        page = slice(request.offset, request.offset + CATALOG_PAGE)
         return {
-            "provider": "Modal",
-            "models": sorted(models, key=lambda item: (item["parameters_b"], item["model"])),
-            "checkpoints": checkpoints[request.offset : request.offset + 20],
-            "next_offset": request.offset + 20 if len(checkpoints) > request.offset + 20 else None,
-            "baseline_contract": (
-                "Compare a retained trained checkpoint with its unchanged job base using the "
-                "same job id for kind=trained and kind=foundation. A flow's train → qualify "
-                "stages create this paired comparison on its reserved final data. A standalone "
-                "catalogue foundation is a separately selected model, not an inferred baseline."
+            "provider": "OpenRouter",
+            "provider_configured": openrouter_configured(),
+            "models": models[page],
+            "models_total": len(models),
+            "checkpoints": checkpoints[page],
+            "checkpoints_total": len(checkpoints),
+            "next_offset": request.offset + CATALOG_PAGE
+            if max(len(models), len(checkpoints)) > request.offset + CATALOG_PAGE
+            else None,
+            "participant_contract": (
+                "Participants are OpenRouter models (kind=external, model=<id>) and this "
+                "project's trained checkpoints (kind=trained, job=<id>). Only OpenRouter models "
+                "that report token probabilities are listed, because decisions are scored by "
+                "accuracy and cross-entropy. Training catalogue models are not participants."
             ),
         }
     participants = [p.model_dump(mode="json", exclude_none=True) for p in request.participants]
@@ -552,7 +566,7 @@ def invoke(action, request):
 @transaction.atomic
 def create(action, request, participants, generation):
     # Research tools own source admission and import this native service for dispatch.
-    from overbae.services.research_tools import owned_work, source_cell
+    from overbae.services.research_tools import experiment_partitions, source_cell
 
     agent, assignment = action.agent, action.agent.assignment
     research_science.experiment_for(assignment, lock=True)
@@ -564,9 +578,12 @@ def create(action, request, participants, generation):
     research_team.admit_mutation(agent)
     if assignment.result.get("selection_locked") and request.phase == "development":
         raise InputValidationError("Development is closed after final selection")
-    if not participants or any(p.get("kind") == "external" for p in participants):
+    if not participants:
+        raise InputValidationError("Choose OpenRouter models or verified trained checkpoints")
+    if any(p.get("kind") == "external" for p in participants) and not openrouter_configured():
         raise InputValidationError(
-            "Choose native foundation models or verified trained checkpoints"
+            "OpenRouter is not configured on this deployment, so its models cannot run. "
+            "Tell the user; do not substitute another model."
         )
     jobs = admitted_jobs(assignment)
     if any(p.get("job") and str(p["job"]) not in jobs for p in participants):
@@ -576,9 +593,10 @@ def create(action, request, participants, generation):
     if request.phase == "development":
         cell = source_cell(assignment, request.cell)
     else:
-        _, partitions = owned_work(assignment, observe=True)
-        # A later run of the experiment compares the models an earlier run trained.
-        campaigns = owned_campaigns(assignment)
+        # A later run of the experiment compares the models an earlier run trained, on the
+        # final split an earlier run made.
+        partitions = experiment_partitions(assignment)
+        campaigns = research_evidence.experiment_campaigns(assignment)
         finals = (
             {
                 str(c)
@@ -590,10 +608,18 @@ def create(action, request, participants, generation):
             | set(assignment.specification.get("sealed_cells", []))
         )
         if str(request.cell) not in finals or request.cell is None:
-            raise InputValidationError("Final comparison requires an owned sealed final cell")
+            raise InputValidationError(
+                "Final comparison requires a sealed final cell from this experiment: a "
+                "partition's final member, a campaign's final dataset or an admitted sealed cell"
+            )
         if (
-            plans(assignment, observe=True)
-            .filter(final_cell_id=request.cell)
+            NativeEvaluationPlan.objects.filter(
+                project=assignment.project,
+                config__research__assignment__in=[
+                    str(key) for key in research_evidence.investigation(assignment)
+                ],
+                final_cell_id=request.cell,
+            )
             .exclude(config__purpose="development", config__purpose__isnull=False)
             .exists()
         ):
@@ -648,7 +674,7 @@ def create(action, request, participants, generation):
     }
     stages = {
         "prepare": len(native_evaluation.preparation_groups(plan)),
-        "predict": len(plan.config["participants"]),
+        "predict": sum(p["kind"] != "external" for p in plan.config["participants"]),
     }
     allocation.reservation_usd = research.number(
         sum(

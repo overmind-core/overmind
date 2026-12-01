@@ -1,4 +1,14 @@
-import { type ReactNode, useMemo, useState } from "react";
+import {
+  createContext,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef, OnChangeFn, RowSelectionState } from "@tanstack/react-table";
@@ -30,6 +40,7 @@ import {
   intentOf,
   SPLIT_LABEL,
   useDeleteDatasetMutation,
+  useRenameDatasetMutation,
   workText,
 } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
@@ -327,6 +338,72 @@ function NameStatus({ dataset }: { dataset: Dataset }) {
   );
 }
 
+type RenameState = { renamingId: string | null; stop: () => void };
+
+// Context rather than a column option: new columns would reset the table.
+const RenameContext = createContext<RenameState>({ renamingId: null, stop: () => {} });
+
+function DatasetNameEditor({ dataset, onDone }: { dataset: Dataset; onDone: () => void }) {
+  const current = datasetDisplayName(dataset);
+  const [name, setName] = useState(current);
+  const rename = useRenameDatasetMutation();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const openedAt = useRef(performance.now());
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  // The row menu hands focus back to its trigger as it closes, after this input mounts.
+  const handleBlur = (event: FocusEvent<HTMLInputElement>) => {
+    if (performance.now() - openedAt.current < 400 && event.relatedTarget) {
+      event.currentTarget.focus();
+      return;
+    }
+    handleSave();
+  };
+
+  const handleSave = () => {
+    const trimmed = name.trim();
+    if (rename.isPending) return;
+    if (!trimmed || trimmed === current) {
+      onDone();
+      return;
+    }
+    rename.mutate({ id: dataset.id, name: trimmed }, { onSettled: onDone });
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") handleSave();
+    if (event.key === "Escape") onDone();
+  };
+
+  return (
+    <input
+      aria-label={`Rename ${current}`}
+      className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-wash-raised px-2 text-sm text-foreground focus:border-ring focus:outline-none"
+      disabled={rename.isPending}
+      maxLength={255}
+      onBlur={handleBlur}
+      onChange={(event) => setName(event.target.value)}
+      onKeyDown={handleKeyDown}
+      ref={inputRef}
+      value={name}
+    />
+  );
+}
+
+function DatasetName({ dataset }: { dataset: Dataset }) {
+  const { renamingId, stop } = useContext(RenameContext);
+  if (renamingId === dataset.id) return <DatasetNameEditor dataset={dataset} onDone={stop} />;
+  return (
+    <span className="truncate text-sm text-foreground" title={datasetDisplayName(dataset)}>
+      {datasetDisplayName(dataset)}
+    </span>
+  );
+}
+
 function getColumns(opts: {
   nameById: Record<string, string>;
   hideCapabilityColumn?: boolean;
@@ -336,12 +413,7 @@ function getColumns(opts: {
       accessorFn: (row) => datasetDisplayName(row),
       cell: ({ row }) => (
         <span className="flex min-w-0 items-center gap-2">
-          <span
-            className="truncate text-sm text-foreground"
-            title={datasetDisplayName(row.original)}
-          >
-            {datasetDisplayName(row.original)}
-          </span>
+          <DatasetName dataset={row.original} />
           <NameStatus dataset={row.original} />
         </span>
       ),
@@ -534,6 +606,11 @@ export function DatasetsBrowser({
   const guard = useGuestGate();
   const deleteMutation = useDeleteDatasetMutation();
   const [deleteTarget, setDeleteTarget] = useState<Dataset | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const renameState = useMemo(
+    () => ({ renamingId, stop: () => setRenamingId(null) }),
+    [renamingId]
+  );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [ordering, setOrdering] = useState<string | undefined>("-updated");
@@ -575,7 +652,7 @@ export function DatasetsBrowser({
   }, [hideCapabilityColumn, nameById, selectable, selectionDisabled]);
 
   return (
-    <>
+    <RenameContext.Provider value={renameState}>
       <DataTable
         className={cn(fill && "min-h-0 flex-1")}
         columns={columns}
@@ -632,6 +709,11 @@ export function DatasetsBrowser({
         pageSize={pageSize}
         rowActions={(ds) => [
           {
+            icon: <Icon.edit aria-hidden />,
+            label: "Rename",
+            onSelect: guard(() => setRenamingId(ds.id)),
+          },
+          {
             destructive: true,
             disabled: deleteMutation.isPending && deleteMutation.variables === ds.id,
             icon: <Icon.delete aria-hidden />,
@@ -656,6 +738,6 @@ export function DatasetsBrowser({
           title="Delete dataset?"
         />
       )}
-    </>
+    </RenameContext.Provider>
   );
 }

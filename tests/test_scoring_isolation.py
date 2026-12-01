@@ -4,8 +4,9 @@ import pytest
 from asgiref.sync import async_to_sync
 from factories import make_project, make_span
 
-from overbae.innermind import comparison, deterministic, evidence, trajectory
+from overbae.innermind import comparison, deterministic, evals, evidence, trajectory
 from overbae.models import EvalRun, EvalScore, Span
+from overbae.services.transcripts.envelope import MAX_EXPECTATIONS
 
 pytestmark = pytest.mark.covers("metrics-math")
 
@@ -61,3 +62,58 @@ def test_trajectory_scores_only_the_admitted_project():
     other.refresh_from_db()
     assert root.eval_attributes["trajectory"]["score"] == pytest.approx(0.8)
     assert "trajectory" not in other.eval_attributes
+
+
+def test_one_span_cannot_declare_more_judge_calls_than_the_envelope_allows():
+    span = Span(attributes={"overmind.expectations": [f"states fact {n}" for n in range(2000)]})
+
+    assert len(evals.expectation_rows(span)) == MAX_EXPECTATIONS
+
+
+@pytest.mark.parametrize(
+    ("usage", "reported"),
+    [
+        ({"gen_ai.usage.input_tokens": 21, "gen_ai.usage.output_tokens": 9}, "30 tokens"),
+        ({"genai.total_tokens": 12, "genai.cost": 0.5}, "12 tokens, $0.5"),
+        ({}, None),
+    ],
+    ids=["input-and-output", "total-and-cost", "unreported"],
+)
+def test_efficiency_reports_the_usage_spans_carry_and_nothing_for_usage_they_do_not(
+    usage, reported
+):
+    spans = [
+        Span(span_id="root", trace_id="t", name="run", start_time_ns=1, end_time_ns=5),
+        Span(
+            span_id="call",
+            trace_id="t",
+            parent_span_id="root",
+            name="chat",
+            span_type="llm_call",
+            start_time_ns=2,
+            end_time_ns=4,
+            usage=usage or None,
+        ),
+    ]
+
+    reason = async_to_sync(trajectory.EfficiencyEvaluator().score)(spans).reason
+
+    assert ("tokens" in reason, "$" in reason) == (bool(reported), "$" in (reported or ""))
+    assert reported is None or reported in reason
+
+
+@pytest.mark.covers("sandbox")
+@pytest.mark.parametrize(
+    "body",
+    [
+        # a class pattern reads any attribute by keyword
+        "    try:\n        1 / 0\n    except Exception as exc:\n        match exc:\n"
+        "            case Exception(__traceback__=tb):\n                return 0.0\n",
+        # a traceback or a generator leads to the runner's own frame and its builtins
+        "    return span.tb.tb_frame.f_back.f_builtins\n",
+        "    gen = (x for x in [1])\n    return gen.gi_frame.f_back.f_globals\n",
+    ],
+    ids=["match-keyword", "traceback-frame", "generator-frame"],
+)
+def test_an_evaluator_cannot_reach_the_frames_of_the_process_that_runs_it(body):
+    assert deterministic.audit("def evaluate(span):\n" + body) is not None

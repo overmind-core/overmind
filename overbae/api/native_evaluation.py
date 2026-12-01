@@ -17,6 +17,7 @@ from overbae.models import Cell, FinetuningJob, NativeEvaluationPlan, Project
 from overbae.services.datasets import use
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.decision_providers import catalog
+from overbae.services.evaluation_contract import require_selectable
 from overbae.services.native_evaluation import (
     create_plan,
     delete,
@@ -340,6 +341,7 @@ class NativeEvaluationViewSet(
                     get_object_or_404(FinetuningJob, pk=participant["job"], project=project).pk
                 )
         try:
+            require_selectable(data["participants"])
             plan = create_plan(project, triggered_by=request.user, **data)
         except (InputValidationError, DatasetError) as exc:
             raise ValidationError(exc.detail) from None

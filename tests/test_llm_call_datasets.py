@@ -13,7 +13,7 @@ from conftest import read_table
 from django.utils import timezone
 
 from overbae.models import Capability, Dataset, Project, Span
-from overbae.services.datasets import dispatch, paths
+from overbae.services.datasets import dispatch, paths, use
 from overbae.services.datasets.land import LandError
 from overbae.services.datasets.llm_calls import call_record, hash_split, shape
 from overbae.services.finetuning_validator import validate_rows
@@ -228,6 +228,38 @@ def test_landing_settles_idle_without_a_workshop_turn(monkeypatch):
     frame = read_table(paths.cell_path(dataset.id, dataset.source.id))
     assert "trace_id" not in set(frame.columns)
     assert frame.iloc[0]["origin_trace_id"]
+
+
+@pytest.mark.covers("lineage")
+def test_attaching_more_calls_leaves_a_used_version_unchanged():
+    project = _project()
+    capability = Capability.objects.create(project=project, name="Support", slug="support")
+    source = {
+        "llm_calls": {
+            "capability_id": str(capability.id),
+            "since": (timezone.now() - timedelta(hours=1)).isoformat(),
+        }
+    }
+    _call_span(project, capability, uuid.uuid4().hex[:16])
+    dataset = dispatch.create_dataset(
+        project=project,
+        user=None,
+        name="Calls",
+        source=source,
+        intent="eval",
+        capability=capability,
+        infer_capability=False,
+    )
+    dataset.refresh_from_db()
+    used = use.use(dataset, "eval")
+    pinned = (used.fingerprint, used.rows)
+
+    _call_span(project, capability, uuid.uuid4().hex[:16])
+    dispatch.attach_source(dataset, None, source)
+
+    used.refresh_from_db()
+    assert (used.fingerprint, used.rows) == pinned
+    assert len(read_table(paths.cell_path(dataset.id, used.id))) == pinned[1]
 
 
 def test_error_spans_leave_the_dataset_in_error():

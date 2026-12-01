@@ -449,16 +449,47 @@ def test_unread_amendment_stops_new_action_but_preserves_completed_receipt():
     assert experiment.version == 1
 
 
-@pytest.mark.parametrize("invalid", ["role", "order", "cancelled", "text"])
+def test_removed_followup_is_never_delivered_and_blocks_no_tool():
+    client, agent, experiment, user, dataset = session()
+    experiment_conversation.send(experiment, user, text="Translate every row", request_key="queued")
+    message = agent.assignment.user_messages.get()
+    experiment_conversation.control(
+        experiment,
+        message=str(message.pk),
+        command="remove",
+        revision=message.revision,
+        request_key="remove",
+    )
+    heartbeat = client.post("/api/internal/research/heartbeat/", {}, format="json")
+    assert heartbeat.status_code == 200, heartbeat.data
+    assert heartbeat.data["messages"] == []
+    bootstrap = client.post("/api/internal/research/bootstrap/", {}, format="json")
+    assert bootstrap.data["messages"] == []
+    event = publish(
+        client,
+        agent,
+        kind="action",
+        tool="explore_context",
+        arguments={"operation": "read", "reference": f"cell:{dataset.active_cell.pk}"},
+    )
+    assert dispatch(client, event).data["status"] == "completed"
+
+
+@pytest.mark.parametrize("invalid", ["role", "order", "removed", "text"])
 def test_inbox_acknowledgement_requires_ordered_matching_user_event(invalid):
     client, agent, experiment, user, _ = session()
     experiment_conversation.send(experiment, user, text="First amendment", request_key="first")
     experiment_conversation.send(experiment, user, text="Second amendment", request_key="second")
     messages = list(agent.assignment.user_messages.order_by("position", "created_at"))
     message = messages[1] if invalid == "order" else messages[0]
-    if invalid == "cancelled":
-        message.state = "cancelled"
-        message.save(update_fields=["state"])
+    if invalid == "removed":
+        experiment_conversation.control(
+            experiment,
+            message=str(message.pk),
+            command="remove",
+            revision=message.revision,
+            request_key="remove",
+        )
     event = publish(
         client,
         agent,

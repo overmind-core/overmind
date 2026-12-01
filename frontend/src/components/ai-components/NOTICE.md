@@ -1,5 +1,7 @@
 # AI SDK Agents components
 
+- https://www.aisdkagents.com/ai-components/tool-call-approval — source supplied by the project owner on 2026-11-30. Access requests adapt the mark well, title and reason, the clamped key/value preview with its disclosure, Deny with a reason, Approve, and the folded record row that reopens what was asked. Keyboard shortcuts, the countdown and the destructive variant are omitted; surfaces use Overmind tokens and a border in place of the shadow.
+
 - https://www.aisdkagents.com/ai-components/run-receipt — authenticated source inspected on 2026-11-25. Trace receipts adapt the compact total, token categories, usage meters, grouped rows, copy feedback and eased disclosures. The summary always covers the full run; rows group recorded costs by model or call. Missing metrics remain unknown, and category prices or cache savings are not inferred from current rates.
 
 - https://www.aisdkagents.com/ai-components/file-diff — authenticated preview and source inspected on 2026-11-25. Trace source panels adapt the compact disclosure header, sticky gutter, copy feedback and Shiki syntax colours. Unmodified source uses a single line-number gutter; trace inspection has no accept/reject actions. Highlighting shares the Workshop's lazy-loaded engine and original payload bytes remain available for copying.
@@ -50,7 +52,9 @@ Ratings, message branches and model switching are omitted because this conversat
 
 - https://www.aisdkagents.com/ai-components/line-items — authenticated source inspected on 2026-11-24; compact editable variant rows and 200ms height/opacity insertion/removal, with keyboard focus retained across row changes. No invoice semantics.
 
-- https://www.aisdkagents.com/ai-components/terminal-result and https://www.aisdkagents.com/ai-components/test-run-result — authenticated source inspected on 2026-11-24; 24px disclosure headers, 300ms entry, 150ms chevrons, full-output copying and recorded failure disclosure. Only observed events/checks are rendered.
+- https://www.aisdkagents.com/ai-components/terminal-result — source supplied by the project owner on 2026-11-30. Workspace runs and retained training events adapt the disclosure header, status and time, ANSI colours, redrawn progress lines, the folded tail with its earlier-lines bar, pinned scrolling and output copying. AI SDK tool-part mapping and Run again are omitted; time shows only from a recorded start or duration; surfaces use Overmind tokens and a border in place of the shadow.
+
+- https://www.aisdkagents.com/ai-components/test-run-result — authenticated source inspected on 2026-11-24; 24px disclosure headers, 300ms entry, 150ms chevrons and recorded failure disclosure. Only observed checks are rendered.
 
 - https://www.aisdkagents.com/ai-components/change-impact — authenticated source inspected on 2026-11-24; compact summary hierarchy. Experiment comparisons use retained policy outcomes and the existing metric bars; no inferred confidence intervals, significance or automatic deployment controls.
 

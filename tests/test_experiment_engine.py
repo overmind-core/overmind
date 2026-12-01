@@ -227,20 +227,25 @@ def measured_flow():
     document = deepcopy(experiment.revisions.get(number=1).document)
     document["nodes"] += [
         {
-            "id": "model",
-            "kind": "model",
-            "title": "Model",
-            "position": {"x": 0, "y": 300},
-            "config": {"model": "Qwen/Qwen3-0.6B"},
-        },
-        {
             "id": "evaluate",
             "kind": "evaluate",
             "title": "Development",
             "position": {"x": 500, "y": 0},
             "operation": {
                 "tool": "benchmark",
-                "arguments": {"operation": "run", "phase": "development"},
+                "arguments": {
+                    "operation": "run",
+                    "phase": "development",
+                    "baseline": "reference",
+                    "participants": [
+                        {
+                            "key": "reference",
+                            "name": "Reference",
+                            "kind": "external",
+                            "model": "typesafe/jev-1.13",
+                        }
+                    ],
+                },
             },
         },
         {
@@ -253,7 +258,6 @@ def measured_flow():
     ]
     document["edges"] = [
         {"source": "data_0", "target": "evaluate", "output": "data", "input": "data"},
-        {"source": "model", "target": "evaluate", "output": "model", "input": "model"},
         {"source": "evaluate", "target": "select", "output": "scores", "input": "scores"},
     ]
     document["outputs"] = {"selection": {"node": "select", "port": "scores"}}
@@ -409,6 +413,17 @@ def test_comparison_output_can_feed_another_comparison_without_losing_measuremen
     assert chosen["input"]["protocol"] == measured["protocol"]
     assert chosen["input"]["data"] == measured["data"]
     assert not ResearchAction.objects.filter(agent__assignment=run, tool="benchmark").exists()
+
+
+@pytest.mark.parametrize("state", ["cancelled", "exhausted", "blocked"])
+def test_a_run_that_did_not_finish_keeps_its_completed_stages_reusable(state):
+    experiment, user, original = measured_flow()
+    ResearchAssignment.objects.filter(pk=original.pk).update(state=state)
+    run = experiment_engine.start(
+        experiment, user, revision=2, request_key="reuse", budget={}, reuse_run=original.pk
+    )
+    reused = run.execution.nodes.get(node="evaluate")
+    assert reused.reused_from_id == original.execution.nodes.get(node="evaluate").pk
 
 
 @pytest.mark.parametrize("unsettled", ["unknown", "running", "pending", "lease"])
@@ -1610,50 +1625,16 @@ def test_agent_dispatch_resumes_the_same_flow_and_its_lead_completes_on_the_reco
     research_experiments.require_outputs(parent)
     # The lead works alone, and nothing has asked a model anything yet.
     assert parent.agents.count() == 1
-    assert not ResearchAction.objects.filter(tool__in=["model", "review_model"]).exists()
+    assert not ResearchAction.objects.filter(tool="model").exists()
 
-    def assess(request):
-        payload = json.loads(request.messages[-1]["content"])
-        if "reply_results" in payload["questions"]:
-            # The reply is reviewed against the request alone.
-            assert set(payload["evidence"]) == {"request", "summary"}
-            if "were measured" in payload["evidence"]["summary"]:
-                return json.dumps(
-                    {
-                        "answers": {
-                            "reply_results": {"choice": "fail", "reasoning": "No value given"}
-                        }
-                    }
-                )
-        else:
-            # The records are the platform's own: the run, and no report anyone authored.
-            assert payload["evidence"]["reports"] == []
-            assert str(child.pk) in json.dumps(payload["evidence"]["verified_records"])
-        return json.dumps(
-            {
-                "answers": {
-                    key: {"choice": "pass", "reasoning": "Checked against the retained execution"}
-                    for key in payload["questions"]
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), assess)
-    held = invoke(
-        lead, "finish", {"outcome": "completed", "summary": "The partitions were measured"}
-    )
-    # A reply that leaves a result out goes back before the records behind it are reviewed.
-    assert held.state == "completed" and held.result["accepted"] is False
-    assert list(held.result["review"]["criteria"]) == ["reply_results"]
-    assert lead.actions.filter(tool="review_model").count() == 1
-    # Finishing retained the run's receipt: the reconciler had not reached the settled run.
-    receipt = parent.artifacts.get(metadata__flow_run=str(child.pk))
-    assert experiment_dispatch.observations(parent)[0]["receipt"] == str(receipt.pk)
     completed = invoke(
         lead, "finish", {"outcome": "completed", "summary": "Retained the reproducible partitions"}
     )
     assert completed.result["outcome"] == "completed"
-    assert lead.actions.filter(tool="review_model").count() == 3
+    # Finishing retained the run's receipt: the reconciler had not reached the settled run.
+    receipt = parent.artifacts.get(metadata__flow_run=str(child.pk))
+    assert experiment_dispatch.observations(parent)[0]["receipt"] == str(receipt.pk)
+    assert not ResearchAction.objects.filter(tool="model").exists()
     parent.refresh_from_db()
     assert parent.state == "completed"
 
@@ -2368,7 +2349,7 @@ def test_pinned_flow_executes_its_next_node_while_controlling_decisions_are_unav
     )
     assert run.result["outputs"]["checked"]["fingerprint"]
     assert not ResearchAction.objects.filter(
-        agent__assignment__in=[controller, run], tool__in=["model", "review_model"]
+        agent__assignment__in=[controller, run], tool="model"
     ).exists()
     research_agent.reconcile(controller)
     controller.refresh_from_db()
@@ -2493,7 +2474,7 @@ def test_terminal_flow_receipt_settles_after_controller_authority_ends(dispositi
             {**record, "state": "cancelled"},
             effect=child.execution,
         )
-    for tool in ("model", "review_model", "artifact"):
+    for tool in ("model", "artifact"):
         with pytest.raises(InputValidationError):
             research.claim(lead, f"forged-{tool}", tool, record, effect=child.execution)
     assert not parent.artifacts.filter(metadata__flow_run=str(child.pk)).exists()

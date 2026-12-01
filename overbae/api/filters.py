@@ -155,7 +155,6 @@ class SpanFilter(LLMActivityFilterMixin, filters.FilterSet):
     total_cost__gte = filters.NumberFilter(method="filter_total_cost_gte")
     total_cost__lte = filters.NumberFilter(method="filter_total_cost_lte")
     all_spans = filters.BooleanFilter(method="filter_all_spans")
-    project_id = filters.NumberFilter(field_name="project_id", lookup_expr="exact")
     session = filters.UUIDFilter(field_name="conversation_id")
     # The model lives in child-span ``attributes``, so match trace ids first.
     model = filters.CharFilter(method="filter_model")

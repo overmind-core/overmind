@@ -94,7 +94,7 @@ def register_research_tools(catalog):
         (
             "answer_research_question",
             AnswerResearchQuestion,
-            "Answer a pending user_question from inspect_research_assignment events with its exact question ID and the user's response. Wakes the waiting lead within the existing run's authority and deadline. Never invent the user's answer.",
+            "Answer a pending user_question from inspect_research_assignment events with its exact question ID and the user's response. Wakes the waiting lead within the existing run's authority and deadline. A question carrying internet_access is an approval: pass approved=true only when the user approved opening the workspace network. Never invent the user's answer.",
             False,
         ),
         (

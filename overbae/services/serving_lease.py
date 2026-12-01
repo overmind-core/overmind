@@ -93,7 +93,9 @@ def require_inference(request, *, deployed=None):
         return
     deployed = deployed or request.deployment
     lease = require_open(deployed)
-    if (
+    # Research inference on a checkpoint's standard deployment carries no allocation.
+    standard = policy(deployed) is None and not request.payload.get("serving_allocation")
+    if not standard and (
         not lease
         or deployed.status != "ready"
         or request.project_id != deployed.project_id

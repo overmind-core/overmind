@@ -31,6 +31,7 @@ from overbae.models import (
     TrainingTrial,
 )
 from overbae.services import (
+    agent_mcp,
     context_graph,
     context_query,
     execution_mandates,
@@ -69,7 +70,7 @@ from overbae.services.datasets import (
     store,
     workbench,
 )
-from overbae.services.research_contract import TOOLS
+from overbae.services.research_contract import TOOLS, WORKSPACE_RUNS
 from overbae.services.research_errors import ToolStateError
 from overbae.services.training_campaign_contract import (
     CampaignDecision,
@@ -159,6 +160,14 @@ def owned_work(assignment, *, observe=False):
     return pipelines.select_related("output", "dataset"), partitions.prefetch_related(
         "members__cell"
     )
+
+
+def experiment_partitions(assignment):
+    """Partitions made by any run of the assignment's experiment, the Workshop tasks those
+    runs delegated included."""
+    scope = ResearchAssignment.objects.filter(pk__in=research_evidence.investigation(assignment))
+    _, partitions = research_effects.owned_data(scope)
+    return partitions.prefetch_related("members__cell")
 
 
 def flow_cells(assignment):
@@ -526,7 +535,7 @@ def plan_metadata_cells(assignment, args, partitions):
         or str(plan.source_cell_id) != args.get("prepared_cell")
         or plan.source_cell.fingerprint != plan.source_fingerprint
     ):
-        raise InputValidationError("Bind this assignment's completed partition and exact source")
+        raise InputValidationError("Bind a completed partition and its exact source")
     sealed, _ = denied_cells(assignment)
     pending, allowed = [plan.source_cell], set()
     while pending:
@@ -587,6 +596,13 @@ def platform(action, request):
     assignment = action.agent.assignment
     # Work a saved flow ran for this assignment is read the same way as its direct work.
     pipelines, partitions = owned_work(assignment, observe=True)
+    # A completed partition is published project data: every run may name the ones
+    # context.input_partitions lists, whichever run made them.
+    partitions = (
+        DataPartitionPlan.objects.filter(project=assignment.project)
+        .filter(Q(pk__in=partitions.values("pk")) | Q(state="completed"))
+        .prefetch_related("members__cell")
+    )
     campaigns = research_evidence.campaigns(assignment, observe=True)
     jobs = FinetuningJob.objects.filter(trial__campaign__in=campaigns)
     if request.name in {"get_job", "inspect_training_progress"}:
@@ -649,7 +665,9 @@ def platform(action, request):
                     continue
                 source_cell(assignment, identifier)
         if args.get("partition") and not partitions.filter(pk=args["partition"]).exists():
-            raise InputValidationError("Select a partition created by this assignment")
+            raise InputValidationError(
+                "Select a completed partition in this project, or one this assignment started"
+            )
         if args.get("dataset"):
             dataset = research_services.dataset(assignment.project, args["dataset"])
             pinned_destination = (
@@ -727,11 +745,8 @@ def training(action, request):
             raise InputValidationError("Select this assignment's admitted sealed final cell")
         args["request_key"] = f"research:{action.pk}"
         CampaignRequest.model_validate(args)
-        cells = {
-            role: source_cell(assignment, args.get(role))
-            for role in ("train_cell", "development_cell")
-        }
-        research_acceptance.check_training_data(action.agent, args, cells)
+        for role in ("train_cell", "development_cell"):
+            source_cell(assignment, args.get(role))
         with transaction.atomic():
             reservation = research.claim(
                 action.agent,
@@ -763,14 +778,15 @@ def training(action, request):
             )
             research.complete(reservation, {"campaign": str(campaign.pk)})
         return training_campaigns.describe(campaign)
-    campaigns = (
-        TrainingCampaign.objects.filter(project=assignment.project)
-        if request.operation == "inspect"
-        else research_evidence.campaigns(
-            assignment,
-            observe=request.operation in {"inspect", "runtime", "stop", "retry_preparation"},
+    if request.operation == "inspect":
+        campaigns = TrainingCampaign.objects.filter(project=assignment.project)
+    elif request.operation == "qualify":
+        # training_campaigns.qualify admits any campaign a run of this experiment trained.
+        campaigns = research_evidence.experiment_campaigns(assignment)
+    else:
+        campaigns = research_evidence.campaigns(
+            assignment, observe=request.operation in {"runtime", "stop", "retry_preparation"}
         )
-    )
     campaign = campaigns.filter(pk=request.campaign).select_related("context", "evaluation").first()
     # A flow run this assignment started trains on its behalf; a checkpoint pinned from
     # elsewhere grants reading only.
@@ -1047,7 +1063,7 @@ def progress_possible(agent):
     if ResearchAction.objects.filter(
         agent__assignment=assignment,
         tool="workspace",
-        arguments__operation="python",
+        arguments__operation__in=WORKSPACE_RUNS,
         result__state__in=["accepted", "running"],
     ).exists():
         return True
@@ -1115,47 +1131,26 @@ def require_empty_followup_queue(agent, assignment):
         )
 
 
-def returned(reason, review=None):
-    """An answer sent back to its author. This is a result the agent acts on, not a failed
+def returned(reason):
+    """A finish sent back to its author. This is a result the agent acts on, not a failed
     call: the request stays open and the agent finishes again."""
-    return {
-        "accepted": False,
-        "reason": reason,
-        **(
-            {
-                "review": {
-                    key: review[key] for key in ("receipt", "criteria", "error") if key in review
-                }
-            }
-            if review
-            else {}
-        ),
-    }
+    return {"accepted": False, "reason": reason}
 
 
 def finish_answer(action, request, scope):
-    """Settle a request whose reply is its deliverable, after one review of that reply
-    against what the agent read, computed and operated in the request."""
+    """Settle a request whose reply is its deliverable."""
     agent, assignment = action.agent, action.agent.assignment
-    made = agent.actions.filter(created_at__gte=scope["started_at"], state="completed")
-    stopped = (
-        made.filter(tool__in=["serving", "training"], arguments__operation="stop")
-        .order_by("-created_at")
-        .first()
-    )
     if pending_work(assignment, agent):
         return returned(
             "Work this request started is still running. Read its result before answering."
         )
-    kind = (
-        "operate"
-        if stopped is not None
-        else "prepare"
-        if made.filter(tool="workshop", arguments__operation="prepare").exists()
-        else "analyse"
-    )
     record = None
-    if kind == "prepare":
+    if agent.actions.filter(
+        created_at__gte=scope["started_at"],
+        state="completed",
+        tool="workshop",
+        arguments__operation="prepare",
+    ).exists():
         task, publication = research_workshop.settled(assignment)
         if request.outcome == "completed" and task is None:
             return returned(
@@ -1164,20 +1159,6 @@ def finish_answer(action, request, scope):
             )
         published = research_workshop.published(publication) if task else None
         record = {"prepared": published} if published else None
-    evidence = (
-        research_acceptance.operation_evidence(agent, scope)
-        if kind == "operate"
-        else research_acceptance.answer_evidence(agent, scope, approved_inputs(assignment))
-    )
-    if kind == "prepare":
-        evidence["workshop"] = research_workshop.observations(assignment)
-    review = research_acceptance.check_answer(agent, scope, request, evidence, kind)
-    if not review.get("accepted"):
-        return returned(
-            "The review did not accept this answer. Correct the claims it names, or make the "
-            "missing check, and finish again.",
-            review,
-        )
     # A queued follow-up continues in the same workspace.
     if not assignment.user_messages.filter(
         state="pending"
@@ -1185,7 +1166,7 @@ def finish_answer(action, request, scope):
         raise InputValidationError(
             "Workspace termination is still unconfirmed; inspect before finishing"
         )
-    return research_requests.finish(action, request, reviews=[review], record=record)
+    return research_requests.finish(action, request, record=record)
 
 
 def finish(action, request):
@@ -1250,7 +1231,6 @@ def conclude(action, request):
         and assignment.agents.exclude(pk=agent.pk).exclude(state__in=research.TERMINAL).exists()
     ):
         raise NotYetError("Helpers are still active; collect their results before finishing")
-    reviews = []
     delivery_run = None
     if alone and request.outcome == "completed":
         try:
@@ -1272,41 +1252,10 @@ def conclude(action, request):
             research_team.require_verification(assignment, artifacts)
         except InputValidationError as unverified:
             raise NotYetError(unverified.detail) from unverified
-    if not agent.parent_id:
-        try:
-            reply = (
-                research_acceptance.check_reply(agent, request)
-                if request.outcome == "completed" and request.delivery == "outputs"
-                else None
-            )
-            # A reviewer that could not be reached holds nothing back over wording.
-            if reply and reply.get("state") == "reviewed" and not reply["accepted"]:
-                raise NotYetError(
-                    "The summary is the reply the user reads, and the review found a result it "
-                    "leaves out. State the values the review names in the summary and finish "
-                    "again; nothing needs to run for this.",
-                    reply,
-                )
-            reviews = research_acceptance.check_completion(agent, artifacts, request)
-        except InputValidationError as unreviewable:
-            raise NotYetError(unreviewable.detail) from unreviewable
-        if any(not review.get("accepted") for review in reviews):
-            raise NotYetError(
-                "The completion review did not accept this. Correct the claims or outputs it "
-                "names and finish again; a missing deliverable may be reported as unmet, with "
-                "a summary that still matches the records. A finding that asks for more than "
-                "the request did is answered in the summary, not with new work.",
-                {
-                    "criteria": [
-                        review.get("criteria")
-                        or {key: value for key, value in review.items() if key != "accepted"}
-                        for review in reviews
-                        if not review.get("accepted")
-                    ]
-                },
-            )
-        if reply:
-            reviews.append(reply)
+    if not agent.parent_id and request.outcome == "completed":
+        gaps = research_acceptance.serving_gaps(assignment)
+        if gaps:
+            raise NotYetError(" ".join(gaps) + " Then finish again.")
     if not research_workspace.stop(agent, actor=agent):
         raise InputValidationError(
             "Workspace termination is still unconfirmed; inspect before finishing"
@@ -1321,7 +1270,6 @@ def conclude(action, request):
     if not agent.parent_id:
         manifest = research_acceptance.retain_manifest(action)
         result["verified_record"] = research.artifact_record(manifest)
-        result["acceptance_reviews"] = reviews
     with transaction.atomic():
         assignment = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
         require_empty_followup_queue(agent, assignment)
@@ -1333,7 +1281,7 @@ def conclude(action, request):
             assignment.result = {
                 **assignment.result,
                 **agent.result,
-                "qualification": "Verified record bindings and retained acceptance reviews; scope and limitations remain explicit",
+                "qualification": "Verified record bindings; scope and limitations remain explicit",
             }
             assignment.completed_at = timezone.now()
             assignment.save(update_fields=["state", "result", "completed_at"])
@@ -1359,22 +1307,21 @@ def review(agent, request):
         )
         return research_experiments.require_definition(assignment, [artifact])
     if request.operation == "report":
-        return research_acceptance.review_report(
-            agent,
-            research.accessible_artifact(assignment, request.artifact),
-            retry=request.retry,
+        return research_acceptance.verify_report(
+            assignment, research.accessible_artifact(assignment, request.artifact)
         )
     inference = InferenceRequest.objects.filter(pk=request.inference).first()
     if inference is None:
         raise InputValidationError("Select an existing inference")
-    return research_acceptance.review_inference(agent, inference, retry=request.retry)
+    return research_acceptance.verify_inference(assignment, inference)
 
 
 # What each review reads, for a call that named something else.
 REVIEWS = {
     "data": "A native export_data artifact, checked row for row against its source. Data the "
     "Workshop published is verified by its replay; read it with inspect_source.",
-    "report": "A retained report artifact, checked against the verified records.",
+    "report": "A native execution receipt or data check report, checked against its "
+    "retained record.",
     "definition": "The current flow definition; omit artifact to review it.",
     "inference": "An inference request of a deployment in this experiment.",
 }
@@ -1411,7 +1358,9 @@ def unreviewed(assignment, request, reason):
 
 def invoke(action, *, workspace=None):
     action.refresh_from_db()
-    request = TOOLS[action.tool].request.model_validate(action.arguments)
+    remote = agent_mcp.binding(action.agent.assignment.project_id, action.tool)
+    if remote is None:
+        request = TOOLS[action.tool].request.model_validate(action.arguments)
     agent = action.agent
     agent.refresh_from_db()
     research_team.require_turn(agent)
@@ -1433,6 +1382,16 @@ def invoke(action, *, workspace=None):
         raise InputValidationError(
             "Accepted predecessor handoffs are required before dependent work"
         )
+    if research_requests.owed_to_a_stage(action):
+        # Nothing started: the answer says where this work is stated.
+        return {
+            "executed": False,
+            "reason": "An experiment's work runs as stages of its flow. State this as a stage "
+            "with experiment(operation=define) or experiment(operation=stage), then start the "
+            "flow with experiment(operation=run).",
+        }
+    if remote is not None:
+        return agent_mcp.call(remote, action.arguments)
     request = TOOLS[action.tool].parse(action.arguments)
     if action.tool == "experiment_decision":
         return research_science.record(action, request)
@@ -1446,6 +1405,16 @@ def invoke(action, *, workspace=None):
         from overbae.services import research_questions  # Questions share research tool ownership.
 
         return research_questions.ask(action, request)
+    if action.tool == "request_access":
+        from overbae.services import research_questions  # Questions share research tool ownership.
+
+        return research_questions.request_access(action, request)
+    if action.tool == "import_dataset":
+        return research_workspace.import_dataset(action, request)
+    if action.tool == "eval_set":
+        from overbae.services import research_questions  # Questions share research tool ownership.
+
+        return research_questions.eval_set(action, request)
     if action.tool == "experiment":
         return research_experiments.agent_operation(action, request)
     if action.tool == "review_handoff":

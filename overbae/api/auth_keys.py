@@ -22,6 +22,7 @@ class APITokenScopeSerializer(serializers.Serializer):
     permission = serializers.ListField(
         child=serializers.ChoiceField(choices=["read", "write"]),
         required=False,
+        allow_empty=False,
     )
 
     def validate(self, data):
@@ -36,8 +37,6 @@ class APITokenScopeSerializer(serializers.Serializer):
                 {"resourceIds": "Account scope cannot include resourceIds."}
             )
         data["permission"] = list(data.get("permission") or ["read", "write"])
-        if not data["permission"]:
-            raise serializers.ValidationError({"permission": "Must not be empty."})
         data["resourceIds"] = resource_ids
         return data
 
@@ -69,6 +68,11 @@ class APITokenCreateRequestSerializer(serializers.Serializer):
     project = serializers.UUIDField(required=False)
     scope = APITokenScopeSerializer(required=False)
 
+    def validate(self, data):
+        if "project" in data and "scope" in data:
+            raise serializers.ValidationError("Send project or scope, not both.")
+        return data
+
 
 class APITokenCreateResponseSerializer(serializers.Serializer):
     id = serializers.UUIDField()
@@ -82,6 +86,16 @@ class APITokenCreateResponseSerializer(serializers.Serializer):
     created_at = serializers.DateTimeField()
 
 
+def reachable_keys(request):
+    """The caller's keys; a project key manages only keys pinned to its own project."""
+    keys = APIToken.objects.filter(user=request.user)
+    if isinstance(request.auth, APIToken) and not request.auth.is_account_scoped:
+        keys = keys.filter(project_id__in=request.auth.allowed_project_ids()).exclude(
+            scope__scope="account"
+        )
+    return keys
+
+
 class APITokenListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = APITokenMetadataSerializer
@@ -91,7 +105,7 @@ class APITokenListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return APIToken.objects.none()
-        return APIToken.objects.filter(user=self.request.user)
+        return reachable_keys(self.request)
 
     def get_serializer_class(self):
         if self.request.method == "POST":
@@ -219,7 +233,7 @@ class APITokenDestroyView(generics.DestroyAPIView):
     lookup_field = "id"
 
     def get_queryset(self):
-        return APIToken.objects.filter(user=self.request.user)
+        return reachable_keys(self.request)
 
     @extend_schema(summary="Revoke API token", description="Permanently revoke an API token.")
     def delete(self, request, *args, **kwargs):

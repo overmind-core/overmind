@@ -29,6 +29,7 @@ from overbae.models import (
     TrainingExecution,
 )
 from overbae.services import (
+    agent_mcp,
     context_graph,
     execution_mandates,
     experiment_conversation,
@@ -56,7 +57,7 @@ from overbae.services import (
     training_investigations,
 )
 from overbae.services.research_catalogue import definitions
-from overbae.services.research_contract import TOOLS
+from overbae.services.research_contract import TOOLS, WORKSPACE_RUNS
 from overbae.services.research_training_evidence import training_observation
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ def evidence(agent):
         for child in agent.children.order_by("pk")
     ]
     executions = list(
-        agent.actions.filter(tool="workspace", arguments__operation="python")
+        agent.actions.filter(tool="workspace", arguments__operation__in=WORKSPACE_RUNS)
         .order_by("-created_at", "pk")
         .values("id", "result")
     )
@@ -169,7 +170,7 @@ def evidence(agent):
 def review_observations(agent):
     retained, seen = [], set()
     for action in (
-        agent.actions.filter(tool__in={"review", "review_model"})
+        agent.actions.filter(tool="review")
         .only("id", "result")
         .order_by("-created_at")
         .iterator(chunk_size=50)
@@ -347,7 +348,7 @@ def tool_content(action):
         return compact(value, text_limit=3000, items=12) | {"compacted": True}
     tool = (
         "python"
-        if action.tool == "workspace" and action.arguments.get("operation") == "python"
+        if action.tool == "workspace" and action.arguments.get("operation") in WORKSPACE_RUNS
         else "read"
         if action.arguments.get("describe")
         or action.tool == "workspace"
@@ -608,7 +609,9 @@ def lease(agent_id):
 
 def observe(agent):
     for action in agent.actions.filter(
-        tool="workspace", arguments__operation="python", result__state__in=["accepted", "running"]
+        tool="workspace",
+        arguments__operation__in=WORKSPACE_RUNS,
+        result__state__in=["accepted", "running"],
     ):
         sandbox = research_workspace.existing(agent)
         result = (
@@ -900,9 +903,12 @@ def accept_model_response(
                 name,
                 research_identifiers.repair(json.loads(call["function"]["arguments"]), sent),
             )
-            if name not in TOOLS:
+            if agent_mcp.binding(locked.assignment.project_id, name) is None:
+                if name not in TOOLS:
+                    raise ValueError("Unknown tool")
+                TOOLS[name].parse(arguments)
+            elif not isinstance(arguments, dict):
                 raise ValueError("Unknown tool")
-            TOOLS[name].parse(arguments)
             research.claim(locked, call["id"], name, arguments, authored_by=action)
         except (ValueError, ValidationError) as exc:
             invalid = research.claim(
@@ -1235,9 +1241,7 @@ def recovering_assignments(assignments):
         .values("total")
     )
     calls = (
-        ResearchAction.objects.filter(
-            agent__assignment_id=OuterRef("pk"), tool__in=["model", "review_model"]
-        )
+        ResearchAction.objects.filter(agent__assignment_id=OuterRef("pk"), tool="model")
         .exclude(state="denied")
         .order_by()
         .values("agent__assignment_id")

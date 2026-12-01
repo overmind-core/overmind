@@ -10,13 +10,13 @@ import { workspaceTabDestination, workspaceTabId } from "@/lib/workspace-navigat
 export { workspaceTabId } from "@/lib/workspace-navigation";
 
 import { useAuthContext } from "@/contexts/auth-context";
+import { useRenameDatasetMutation } from "@/hooks/use-datasets";
+import { useGuestGate } from "@/hooks/use-guest-gate";
 import { acknowledgeLaunchedTab, useLaunchedTabs, withLaunchedTabs } from "@/lib/launched-tabs";
 import { nextSessionTab, orderSessionTabs, type SessionTab, SessionTabs } from "./session-tabs";
 
 function workspaceIcon(href: string) {
   const pathname = href.split("?")[0];
-  if (pathname === "/observability/integrations")
-    return <Icon.integrations aria-hidden className="size-4 shrink-0" />;
   const section = pathname.split("/")[1];
   const marks: Record<string, typeof Icon.finetuning> = {
     evaluations: Icon.evaluations,
@@ -29,6 +29,7 @@ function workspaceIcon(href: string) {
     capabilities: Icon.capability,
     datasets: Icon.dataset,
     experiments: Icon.ai,
+    integrations: Icon.integrations,
     projects: Icon.project,
     settings: Icon.settings,
   };
@@ -95,6 +96,8 @@ export function WorkspaceTabs({
   const { user } = useAuthContext();
   const navigate = useNavigate();
   const { toggleSidebar } = useSidebar();
+  const guard = useGuestGate();
+  const renameDataset = useRenameDatasetMutation();
   const search = location.search as Record<string, unknown>;
   const projectId = typeof search.projectId === "string" ? search.projectId : undefined;
   const homeHref = projectId ? `/?projectId=${encodeURIComponent(projectId)}` : "/";
@@ -162,15 +165,31 @@ export function WorkspaceTabs({
           }}
           onReorder={(ids) => setTabs(orderSessionTabs(visible, ids))}
           onSelect={select}
-          sessions={visible.map(
-            (tab) =>
-              ({
-                ...tab,
-                icon: workspaceIcon(tab.href),
-                unseen:
-                  launched.some((item) => item.id === tab.id && item.unseen) && tab.id !== active,
-              }) satisfies SessionTab
-          )}
+          sessions={visible.map((tab) => {
+            const datasetId = /^\/datasets\/([^/?#]+)/.exec(tab.href)?.[1];
+            return {
+              ...tab,
+              icon: workspaceIcon(tab.href),
+              onRename: datasetId
+                ? guard((name: string) =>
+                    renameDataset.mutate(
+                      { id: datasetId, name },
+                      {
+                        // A background tab keeps its stored title until it is visited.
+                        onSuccess: () =>
+                          setTabs((old) =>
+                            old.map((item) =>
+                              item.id === tab.id ? { ...item, title: name } : item
+                            )
+                          ),
+                      }
+                    )
+                  )
+                : undefined,
+              unseen:
+                launched.some((item) => item.id === tab.id && item.unseen) && tab.id !== active,
+            } satisfies SessionTab;
+          })}
         />
       </div>
     </div>

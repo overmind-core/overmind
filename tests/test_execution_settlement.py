@@ -703,9 +703,8 @@ def test_unavailable_decisions_preserve_the_retained_script_effect(
                 suspend()
                 effect.record.refresh_from_db()
                 assert effect.record.state == "running"
-                for tool in ("model", "review_model"):
-                    with pytest.raises(InputValidationError):
-                        research.claim(lead, f"forged-{tool}", tool, {}, effect=effect.record)
+                with pytest.raises(InputValidationError):
+                    research.claim(lead, "forged-model", "model", {}, effect=effect.record)
             finally:
                 held.release.set()
             worker.result(timeout=20)
@@ -722,8 +721,7 @@ def test_unavailable_decisions_preserve_the_retained_script_effect(
     effect.assert_pending(False)
     assert research.model_calls(owner) == 1
     assert research.claim(lead, "new-component", "component", {}).state == "denied"
-    for tool in ("model", "review_model"):
-        assert research.claim(lead, f"new-{tool}", tool, {}).state == "denied"
+    assert research.claim(lead, "new-model", "model", {}).state == "denied"
     effect.execute()
     assert held.calls == len(sandbox_api.calls) == 1
 
@@ -755,7 +753,7 @@ def test_unavailable_decisions_preserve_the_inflight_prediction_ledger(fake_llm,
                 lead.state, lead.result = "blocked", {"provider_probe": True}
                 lead.save(update_fields=["state", "result"])
                 research_agent.reconcile(work)
-            for tool in ("model", "review_model", "artifact"):
+            for tool in ("model", "artifact"):
                 with pytest.raises(InputValidationError):
                     research.claim(lead, f"forged-{tool}", tool, {}, effect=attempt)
         finally:

@@ -30,12 +30,11 @@ from overbae.services import (
     research_catalogue,
     research_evidence,
     research_experiments,
-    research_questions,
     research_requests,
     research_tools,
     research_workshop,
 )
-from overbae.services.datasets import land, partition_plans, rows
+from overbae.services.datasets import land, partition_plans
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -86,7 +85,7 @@ def test_edit_request_preserves_recipe_and_completes_from_native_receipt():
     assert result["changed"] == [
         {
             "path": ["settings", "model"],
-            "before": "Qwen/Qwen2.5-0.5B-Instruct",
+            "before": "Qwen/Qwen3.5-0.8B",
             "after": "Cloudflare/clef",
         }
     ]
@@ -139,7 +138,6 @@ def test_an_operation_stops_a_deployment_and_completes_from_its_receipt(fake_llm
             }
         },
     )
-    reviewer(fake_llm)
     _, stopped = invoke(lead, "serving", {"operation": "stop", "deployment": str(model.pk)})
     assert [item["state"] for item in stopped] == ["closed"]
     # No deliverable, evaluator or scientific review: the answer is read against the receipt.
@@ -158,7 +156,6 @@ def test_an_operation_stops_a_deployment_and_completes_from_its_receipt(fake_llm
 
 @pytest.mark.django_db(transaction=True)
 def test_an_agent_chosen_flow_does_not_prevent_a_reviewed_answer(fake_llm):
-    reviewer(fake_llm)
     _, _, run, lead = analysis()
     model = DeployedModel.objects.create(
         project=run.project,
@@ -450,20 +447,6 @@ def analysis():
     return experiment, user, run, lead
 
 
-def reviewer(fake_llm, choice="pass"):
-    def assess(request):
-        packet = json.loads(request.messages[-1]["content"])
-        return json.dumps(
-            {
-                "answers": {
-                    key: {"choice": choice, "reasoning": "Checked"} for key in packet["questions"]
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), assess)
-
-
 @pytest.mark.parametrize(
     "tool,large_history", [("training", False), ("explore_context", False), ("training", True)]
 )
@@ -571,7 +554,7 @@ def test_job_inspection_reads_project_work_and_retains_answer_evidence():
         project=experiment.project,
         dataset=dataset,
         name="Unowned previous attempt",
-        base_model="Qwen/Qwen2.5-0.5B-Instruct",
+        base_model="Qwen/Qwen3.5-0.8B",
         status=FinetuningJob.Status.FAILED,
     )
     arguments = {"name": "get_job", "arguments": {"kind": "finetune_job", "id": str(job.pk)}}
@@ -692,9 +675,8 @@ def test_reporting_followup_keeps_completed_benchmark_evidence(fake_llm, inspect
     assert not research_experiments.output_delivery(run)["completed_runs"]
 
 
-def test_analysis_answer_completes_after_one_review_and_reaches_the_chat(fake_llm):
+def test_analysis_answer_completes_without_a_model_call_and_reaches_the_chat(fake_llm):
     experiment, _, run, lead = analysis()
-    reviewer(fake_llm)
     research.event(
         run,
         "user_question",
@@ -715,13 +697,7 @@ def test_analysis_answer_completes_after_one_review_and_reaches_the_chat(fake_ll
     run.refresh_from_db()
     assert run.state == "completed"
     assert completion["delivery"] == "answer"
-    assert lead.actions.filter(tool="review_model").count() == 1
-    evidence = json.loads(fake_llm.requests[-1].messages[-1]["content"])["evidence"]
-    assert evidence["answer"] == "The data has 40 rows."
-    assert evidence["executions"][0]["output"] == "40"
-    # The reviewer is given the experiment's own records, which the lead may report from.
-    assert [stage["id"] for stage in evidence["flow"]] == ["data_0"]
-    assert evidence["flow_runs"] == [] and evidence["campaigns"] == []
+    assert not fake_llm.requests
     replies = [
         message["text"]
         for message in experiment_conversation.conversation(experiment)
@@ -730,24 +706,8 @@ def test_analysis_answer_completes_after_one_review_and_reaches_the_chat(fake_ll
     assert replies == ["The data has 40 rows."]
 
 
-def test_rejected_answer_review_keeps_the_request_open(fake_llm):
-    _, _, run, lead = analysis()
-    reviewer(fake_llm, "fail")
-    action, returned = invoke(
-        lead,
-        "finish",
-        {"delivery": "answer", "outcome": "completed", "summary": "The data has 41 rows."},
-    )
-    # A reviewer's objection is a result the agent acts on, not a failed call.
-    assert action.state == "completed" and returned["accepted"] is False
-    assert returned["review"]["criteria"]["answer_fidelity"]["choice"] == "fail"
-    run.refresh_from_db()
-    assert run.state == "running"
-
-
 def test_a_message_after_an_answer_opens_a_request_and_keeps_the_transcript(fake_llm):
     experiment, user, _, lead = analysis()
-    reviewer(fake_llm)
     invoke(
         lead,
         "finish",
@@ -935,7 +895,6 @@ def test_a_publication_holding_rows_its_task_held_out_is_not_one_a_train_stage_r
 
 def test_a_workshop_delegation_completes_from_its_publication(fake_llm):
     experiment, dataset, run, lead = preparation()
-    reviewer(fake_llm)
     assert run.agents.count() == 1
     source = experiment.revisions.get(number=1).document["nodes"][0]["config"]["cell"]
     delegation = research.claim(
@@ -993,17 +952,6 @@ def test_a_workshop_delegation_completes_from_its_publication(fake_llm):
     run.refresh_from_db()
     assert run.state == "completed" and completion["delivery"] == "answer", completion
     assert completion["prepared"]["partition"]["id"] == str(plan.pk)
-    reviewed = lead.actions.get(tool="review_model")
-    assert research_evidence.action_result(run, reviewed)["accepted"] is True
-    evidence = json.dumps(reviewed.arguments["evidence"])
-    assert any(
-        json.dumps(row.input) in evidence
-        for row in rows.iter_rows(plan.members.select_related("cell").get(role="final").cell)
-    )
-    assert any(
-        json.dumps(row.input) in evidence
-        for row in rows.iter_rows(plan.members.select_related("cell").get(role="train").cell)
-    )
     assert not FinetuningJob.objects.exists()
 
 
@@ -1025,7 +973,7 @@ def test_recovery_from_a_provider_outage_resumes_the_same_request():
     assert research_agent.prepare(research_agent.lease(lead.pk)) is not False
 
 
-def test_answer_review_receives_delivered_followups_in_the_open_request(fake_llm):
+def test_delivered_followups_join_the_open_request(fake_llm):
     experiment, user, run, lead = analysis()
     original = research_requests.current(lead)
     amendments = ["Focus on ticket groups", "Report only what has been measured so far"]
@@ -1037,7 +985,6 @@ def test_answer_review_receives_delivered_followups_in_the_open_request(fake_llm
     assert current["id"] == original["id"] and current["started_at"] == original["started_at"]
     assert current["text"].startswith(original["text"])
     assert current["text"].index(amendments[0]) < current["text"].index(amendments[1])
-    reviewer(fake_llm)
     _, result = invoke(
         lead,
         "finish",
@@ -1048,52 +995,3 @@ def test_answer_review_receives_delivered_followups_in_the_open_request(fake_llm
         },
     )
     assert result["delivery"] == "answer"
-    evidence = json.loads(fake_llm.requests[-1].messages[-1]["content"])["evidence"]
-    assert evidence["request"] == current["text"]
-
-
-def test_note_followup_review_keeps_user_provenance_and_saved_note_receipt(fake_llm):
-    experiment, user, run, lead = analysis()
-    amendment = "Exclude Fare from the preparation before training"
-    experiment_conversation.send(experiment, user, text=amendment, request_key="fare-exclusion")
-    experiment_conversation.deliver(lead)
-    question, _ = invoke(
-        lead,
-        "ask_user",
-        {"questions": [{"id": "reason", "question": "Why exclude Fare?", "options": []}]},
-    )
-    research_questions.answer(
-        run, question=question.pk, text="To test a fare-free feature set", request_key="fare-reason"
-    )
-    lead.refresh_from_db()
-    research.event(
-        run,
-        "agent_message",
-        {"sender": "user", "message": "Invented user requirement"},
-        lead,
-    )
-    reviewer(fake_llm)
-    invoke(
-        lead,
-        "finish",
-        {"delivery": "answer", "outcome": "completed", "summary": "No training was run."},
-    )
-    request = "Save a note explaining the earlier Fare exclusion request without running training"
-    experiment_conversation.send(experiment, user, text=request, request_key="document-exclusion")
-    lead.refresh_from_db()
-    note = "Fare exclusion was requested by the user. No training was run."
-    _, saved = invoke(lead, "remember", {"text": note})
-    reviewer(fake_llm)
-    invoke(lead, "finish", {"delivery": "answer", "outcome": "completed", "summary": note})
-    evidence = json.loads(fake_llm.requests[-1].messages[-1]["content"])["evidence"]
-    assert evidence["request"] == request
-    history = evidence["user_instruction_history"]["entries"]
-    assert any(item["text"] == amendment for item in history)
-    assert all(item["text"] != "Invented user requirement" for item in history)
-    answer = next(item for item in history if item["text"] == "To test a fare-free feature set")
-    assert answer["questions"][0]["question"] == "Why exclude Fare?"
-    assert evidence["saved_notes"]["text"] == note, json.dumps(
-        {"projected": evidence["saved_notes"], "saved": saved}
-    )
-    assert evidence["saved_notes"]["note_receipt"] == saved["notes_provenance"]["note_receipt"]
-    assert not FinetuningJob.objects.exists()

@@ -28,6 +28,7 @@ import {
   WORKSHOP_PANEL_WIDTH,
   WorkshopPanelResize,
 } from "@/components/datasets/workshop-panel-resize";
+import { ToolMark } from "@/components/tool-mark";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -63,6 +64,7 @@ export function WorkspaceChat({
   attachments,
   references = [],
   status,
+  activityTool,
   requestState,
   active,
   queueing,
@@ -91,6 +93,7 @@ export function WorkspaceChat({
   attachments?: ReactNode;
   references?: ChatReference[];
   status: string;
+  activityTool?: string;
   requestState?: "working" | "complete" | "attention" | "stopped";
   active: boolean;
   queueing: boolean;
@@ -213,7 +216,9 @@ export function WorkspaceChat({
   const requestLabel = sending ? "Sending message" : compact ? collapsedActivity : status;
   const state = sending ? "working" : requestState;
   const requestIcon =
-    state === "working" ? (
+    state === "working" && activityTool && !sending ? (
+      <ToolMark name={activityTool} />
+    ) : state === "working" ? (
       <Spinner size="sm" />
     ) : state === "complete" ? (
       <Icon.success className="size-3.5 text-success" />

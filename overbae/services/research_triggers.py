@@ -272,6 +272,7 @@ def replay(experiment, operation, raw, trigger_id):
 def configure(experiment, user, *, operation, payload, trigger_id=None):
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
     authorize(experiment, user)
+    context_graph.require_storable(payload)
     previous = replay(experiment, operation, payload, trigger_id)
     if previous is not None:
         return previous
@@ -422,6 +423,7 @@ def dispatch():
 @transaction.atomic
 def receive(experiment, user, payload):
     authorize(experiment, user)
+    context_graph.require_storable(payload)
     try:
         request = ExternalEvent.model_validate(payload)
     except ValidationError as error:
@@ -1046,7 +1048,7 @@ def admit_locked(identifier, comparison):
 
 
 def wake_pending(experiment_id, *, enqueue=True):
-    ResearchTriggerFire.objects.filter(
+    admitted = ResearchTriggerFire.objects.filter(
         trigger__experiment_id=experiment_id, state="admitted"
     ).update(next_attempt_at=timezone.now())
     fire = (
@@ -1058,8 +1060,8 @@ def wake_pending(experiment_id, *, enqueue=True):
         ResearchTriggerFire.objects.filter(pk=fire.pk, state="pending").update(
             next_attempt_at=timezone.now()
         )
-        if enqueue:
-            dispatch()
+    if enqueue and (fire or admitted):
+        dispatch()
 
 
 @transaction.atomic

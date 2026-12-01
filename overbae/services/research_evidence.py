@@ -110,6 +110,15 @@ def campaigns(assignment, *, observe=False):
     )
 
 
+def experiment_campaigns(assignment):
+    """Campaigns whose trained models this assignment may qualify, deploy and compare: what
+    it reads already, and what any run of its experiment trained."""
+    return TrainingCampaign.objects.filter(project=assignment.project).filter(
+        Q(research_assignment_id__in=investigation(assignment))
+        | Q(pk__in=campaigns(assignment, observe=True).values("pk"))
+    )
+
+
 def published_model(project, job):
     job = FinetuningJob.objects.filter(project=project, pk=job).first()
     if job is None:
@@ -814,15 +823,7 @@ def action_dependencies(assignment, action, *, seen=None):
             return {"unresolved_evidence"}
     if action.tool == "review" and action.arguments.get("operation") == "facts":
         return report_sources(assignment, action.result, seen=seen)
-    if action.tool == "review_model" and isinstance(
-        action.arguments.get("evidence_source_cells"), list
-    ):
-        # The projected packet can retain sealed identities without their source bytes.
-        # Its saved subject still resolves independently, including historical empty hints.
-        return set(action.arguments["evidence_source_cells"]) | review_sources(
-            assignment, action.arguments.get("subject", {}), seen=seen
-        )
-    if action.tool in {"review", "review_model"}:
+    if action.tool == "review":
         return set(action.arguments.get("source_cells", [])) | review_sources(
             assignment, {"arguments": action.arguments, "result": action.result}, seen=seen
         )
@@ -1137,7 +1138,6 @@ def action_result(assignment, action, *, boundary=None):
         "remember",
         "manage_agent",
         "review",
-        "review_model",
         "delegate",
         "artifact",
         "component",
@@ -1196,7 +1196,7 @@ def action_result(assignment, action, *, boundary=None):
             result.update(
                 {key: stored[key] for key in ("execution", "component", "state") if key in stored}
             )
-        elif action.tool in {"review", "review_model"}:
+        elif action.tool == "review":
             result.update(accepted=False, state="insufficient", error="source_access_changed")
         elif action.tool == "workspace":
             result.update(
@@ -1402,7 +1402,7 @@ def visible(assignment, value, *, boundary=None):
                         review = (
                             ResearchAction.objects.filter(
                                 pk=identifier,
-                                tool__in={"review", "review_model"},
+                                tool="review",
                                 agent__assignment__project=assignment.project,
                             )
                             .select_related("agent__assignment")

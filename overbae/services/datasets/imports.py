@@ -18,12 +18,20 @@ from django.db.models.functions import Least
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
-from overbae.models import ConnectorSyncRun, Dataset, DatasetImport, ResearchAction, User
+from overbae.models import Cell, ConnectorSyncRun, Dataset, DatasetImport, ResearchAction, User
 from overbae.services.activity import asset, record, source_ready, update_task
-from overbae.services.datasets import events, files, heartbeat, llm_calls, operations, paths
+from overbae.services.datasets import (
+    events,
+    files,
+    heartbeat,
+    llm_calls,
+    operations,
+    paths,
+)
 from overbae.services.datasets import land as landing
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.progress import ProgressThrottle
+from overbae.services.datasets.rows import verify
 
 logger = logging.getLogger(__name__)
 
@@ -637,6 +645,62 @@ def _landing_progress(run, targets):
     return ProgressThrottle(progress)
 
 
+def _separate_source(run, index, group, user):
+    """A source the selection could not stack into the working one, as a dataset. A
+    retried import finds the dataset it landed before."""
+    if group.reference:
+        dataset = group.reference.dataset
+    else:
+        dataset, _ = Dataset.objects.get_or_create(
+            pk=uuid.uuid5(run.dataset_id, f"source:{index}"),
+            defaults={
+                "project_id": run.dataset.project_id,
+                "name": group.name,
+                "created_by": user,
+            },
+        )
+        if dataset.source is None:
+            try:
+                landing.commit(
+                    dataset,
+                    group.landing(),
+                    user=user,
+                    infer_capability=run.inputs.get("infer_capability", True),
+                )
+            except BaseException:
+                Dataset.objects.filter(pk=dataset.pk, cells__isnull=True).delete()
+                raise
+    return {"dataset": str(dataset.pk), "name": dataset.name}
+
+
+def _read_selection(run, source, progress, extraction):
+    cells = []
+    for pin in source.get("datasets") or []:
+        cell = (
+            Cell.objects.select_related("dataset")
+            .filter(
+                pk=pin["cell"],
+                fingerprint=pin["fingerprint"],
+                state=Cell.State.OK,
+                dataset__project_id=run.dataset.project_id,
+            )
+            .first()
+        )
+        if cell is None:
+            raise landing.LandError("A selected dataset changed. Select it again.")
+        verify(cell)
+        cells.append(cell)
+    working, *others = landing.read_sources(
+        source.get("uploads") or [], cells, on_progress=progress, **extraction
+    )
+    read = working.landing()
+    if not others:
+        return read
+    user = User.objects.filter(pk=run.inputs.get("user_id") or None).first()
+    separate = [_separate_source(run, index, group, user) for index, group in enumerate(others)]
+    return replace(read, spec={**read.spec, "separate_sources": separate})
+
+
 def _read_parts(run, targets, progress):
     source = run.inputs["source"]
     split = run.inputs.get("split")
@@ -644,10 +708,15 @@ def _read_parts(run, targets, progress):
         "project_id": run.dataset.project_id,
         "ocr_languages": source.get("ocr_languages", []),
     }
-    if source.get("uploads"):
+    if source.get("pasted"):
+        read = replace(
+            landing.read_uploads(source["uploads"], on_progress=progress, **extraction),
+            spec={"pasted": True},
+        )
+    elif source.get("uploads") and split:
         read = landing.read_uploads(source["uploads"], on_progress=progress, **extraction)
-        if source.get("pasted"):
-            read = replace(read, spec={"pasted": True})
+    elif source.get("uploads") or source.get("datasets"):
+        read = _read_selection(run, source, progress, extraction)
     elif source.get("upload_id"):
         read = landing.read_file(
             files.upload_data_path(source["upload_id"]),

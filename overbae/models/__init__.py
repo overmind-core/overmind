@@ -76,6 +76,7 @@ from .innermind import (
     SignalEvent,
     SignalSubscription,
 )
+from .mcp_connection import McpAuthorization, McpConnection
 from .mcp_oauth import MCPOAuthClient, MCPOAuthGrant, MCPOAuthToken
 from .mcp_operations import EvalMatrixRevision, MCPMutation
 from .operations import InferenceRequest, OperationalEvent, OperationalRun
@@ -119,6 +120,8 @@ from .training_plan import TrainingPlan
 from .workshop_agent import WorkshopAction, WorkshopChatEvent, WorkshopTask
 
 __all__ = [
+    "McpAuthorization",
+    "McpConnection",
     "SlackAuthorization",
     "SlackConnection",
     "SlackDelivery",

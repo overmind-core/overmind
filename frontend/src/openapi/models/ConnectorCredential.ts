@@ -180,7 +180,7 @@ export interface ConnectorCredential {
      * @type {any}
      * @memberof ConnectorCredential
      */
-    capabilityMapping?: any | null;
+    readonly capabilityMapping: any | null;
     /**
      *
      * @type {ConnectorActiveConfig}
@@ -224,6 +224,7 @@ export function instanceOfConnectorCredential(value: object): value is Connector
     if (!('totalSpansImported' in value) || value['totalSpansImported'] === undefined) return false;
     if (!('totalTracesImported' in value) || value['totalTracesImported'] === undefined) return false;
     if (!('nextPollAt' in value) || value['nextPollAt'] === undefined) return false;
+    if (!('capabilityMapping' in value) || value['capabilityMapping'] === undefined) return false;
     if (!('activeConfig' in value) || value['activeConfig'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     if (!('updatedAt' in value) || value['updatedAt'] === undefined) return false;
@@ -260,7 +261,7 @@ export function ConnectorCredentialFromJSONTyped(json: any, ignoreDiscriminator:
         'totalSpansImported': json['total_spans_imported'],
         'totalTracesImported': json['total_traces_imported'],
         'nextPollAt': (json['next_poll_at'] == null ? null : new Date(json['next_poll_at'])),
-        'capabilityMapping': json['capability_mapping'] == null ? undefined : json['capability_mapping'],
+        'capabilityMapping': json['capability_mapping'],
         'activeConfig': ConnectorActiveConfigFromJSON(json['active_config']),
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
@@ -271,7 +272,7 @@ export function ConnectorCredentialToJSON(json: any): ConnectorCredential {
     return ConnectorCredentialToJSONTyped(json, false);
 }
 
-export function ConnectorCredentialToJSONTyped(value?: Omit<ConnectorCredential, 'id'|'api_key_hint'|'is_active'|'last_synced_at'|'sync_status'|'backfill_imported'|'backfill_total'|'sync_progress'|'sync_error'|'api_version'|'verified_at'|'total_spans_imported'|'total_traces_imported'|'next_poll_at'|'active_config'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function ConnectorCredentialToJSONTyped(value?: Omit<ConnectorCredential, 'id'|'api_key_hint'|'is_active'|'last_synced_at'|'sync_status'|'backfill_imported'|'backfill_total'|'sync_progress'|'sync_error'|'api_version'|'verified_at'|'total_spans_imported'|'total_traces_imported'|'next_poll_at'|'capability_mapping'|'active_config'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
@@ -284,6 +285,5 @@ export function ConnectorCredentialToJSONTyped(value?: Omit<ConnectorCredential,
         'base_url': value['baseUrl'],
         'auto_sync_enabled': value['autoSyncEnabled'],
         'poll_interval_seconds': value['pollIntervalSeconds'],
-        'capability_mapping': value['capabilityMapping'],
     };
 }

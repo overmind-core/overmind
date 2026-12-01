@@ -15,13 +15,12 @@ from overbae.core import decisions
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import decision_models
 from overbae.modal.model_registry import (
-    get_all_models_by_backend,
     get_hf_base,
     get_model_config_any_backend,
     get_unsloth_image,
 )
 from overbae.models import BillingService, DecisionProviderRequest, FinetuningJob
-from overbae.services import evaluation_inputs
+from overbae.services import evaluation_inputs, model_catalog
 from overbae.services.billing_ledger import charge_llm_usage
 from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS, PromptParticipant
 
@@ -49,18 +48,23 @@ def recover_request(record):
         record.save()
 
 
+# Option labels must each be one token, and a provider returns at most 20 alternatives.
+OPTION_LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+TOP_LOGPROBS = 20
+
+
+def openrouter_models():
+    """OpenRouter chat models that report per-token probabilities, which decision scoring needs."""
+    models, _ = model_catalog.fetch_model_catalog()
+    return [
+        model
+        for model in models
+        if {"logprobs", "top_logprobs"} <= set(model["supported_parameters"])
+    ]
+
+
 def catalog(project):
     options = [
-        {
-            "id": model,
-            "name": config.get("display", model),
-            "kind": "foundation",
-            "qualification": "catalog_eligible",
-        }
-        for model, config in get_all_models_by_backend("modal", include_disabled=False).items()
-        if get_unsloth_image(model) in NATIVE_FOUNDATION_STACKS
-    ]
-    options.extend(
         {
             "id": model.slug,
             "name": model.name,
@@ -68,6 +72,15 @@ def catalog(project):
             "qualification": "catalog_eligible",
         }
         for model in decision_models()
+    ]
+    options.extend(
+        {
+            "id": model["id"],
+            "name": model["name"],
+            "kind": "external",
+            "qualification": "catalog_eligible",
+        }
+        for model in openrouter_models()
     )
     for job in FinetuningJob.objects.filter(project=project, status="succeeded").order_by(
         "-created_at", "-pk"
@@ -116,17 +129,20 @@ def qualify_participants(project, selected, *, tool_calls=False):
         if kind == "external":
             model = participant.get("model")
             served = participant.get("served_model", "")
-            known = {item.slug for item in decision_models()}
+            chat = model not in {item.slug for item in decision_models()}
             if (
                 participant.get("job")
-                or model not in known
+                or (chat and model not in {item["id"] for item in openrouter_models()})
                 or not isinstance(served, str)
                 or (served and served != model and not served.startswith(model + "-"))
             ):
                 raise InputValidationError(
-                    "External native evaluation requires a catalog System One model and a compatible served version"
+                    "An external participant requires an OpenRouter model from the benchmark "
+                    "catalogue and a compatible served version"
                 )
             reference.update(model=model, served_model=served)
+            if chat:
+                reference["adapter"] = "chat"
         elif participant.get("job"):
             job = FinetuningJob.objects.filter(pk=participant["job"], project=project).first()
             if (
@@ -180,6 +196,94 @@ def question(request):
     else:
         result["criteria"] = {str(i): value for i, value in enumerate(options)}
     return result
+
+
+def chat_request(model, request):
+    decision_request(request)
+    options = request["options"]
+    if len(options) > len(OPTION_LABELS):
+        raise ValueError(
+            f"An OpenRouter chat model answers decisions with at most {len(OPTION_LABELS)} options"
+        )
+    listing = "\n".join(f"{OPTION_LABELS[i]}. {option}" for i, option in enumerate(options))
+    return {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Answer the question about the supplied state. Reply with the "
+                "letter of exactly one option and nothing else.",
+            },
+            {
+                "role": "user",
+                "content": f"State:\n{request['state']}\n\nQuestion:\n{request['question']}"
+                f"\n\nOptions:\n{listing}",
+            },
+        ],
+        "max_tokens": 1,
+        "temperature": 0,
+        "logprobs": True,
+        "top_logprobs": TOP_LOGPROBS,
+        "usage": {"include": True},
+    }
+
+
+def interpret_chat(request, payload, participant):
+    expected = participant.get("served_model")
+    served = payload.get("model")
+    if (
+        not isinstance(served, str)
+        or (expected and served != expected)
+        or (
+            not expected
+            and served != participant["model"]
+            and not served.startswith(participant["model"] + "-")
+        )
+    ):
+        raise InputValidationError("The provider served a different model identity")
+    try:
+        alternatives = payload["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+        tokens = [(item["token"], float(item["logprob"])) for item in alternatives]
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise InputValidationError("The provider returned no token probabilities") from None
+    n = len(request["options"])
+    observed, listed = {}, 0.0
+    for token, logprob in tokens:
+        if not math.isfinite(logprob) or logprob > 1e-6:
+            raise InputValidationError("Provider token probabilities are invalid")
+        mass = math.exp(min(logprob, 0.0))
+        listed += mass
+        label = token.strip()
+        index = OPTION_LABELS.find(label) if len(label) == 1 else -1
+        if 0 <= index < n:
+            observed[index] = observed.get(index, 0.0) + mass
+    if not observed:
+        raise InputValidationError("No option label is among the returned tokens")
+    # An option absent from the listed alternatives holds at most the unlisted mass.
+    unobserved = n - len(observed)
+    share = max(0.0, 1 - listed) / unobserved if unobserved else 0.0
+    raw = [observed.get(i, share) for i in range(n)]
+    total = math.fsum(raw)
+    p = [v / total for v in raw]
+    return {
+        "input_sha256": input_digest(request),
+        "kind": request["kind"],
+        "model_identity": served,
+        "probabilities": p,
+        "log_probabilities": [math.log(max(v, 1e-12)) for v in p],
+        "provider_response_id": payload.get("id"),
+    }, {
+        "served_identity": served,
+        "identity_evidence": "provider_reported_alias"
+        if served == participant["model"]
+        else "provider_reported_version",
+        "identity_limit": "Provider identity is recorded, not independently verified against weights",
+        "probability_basis": "first answer token log-probabilities over option letters",
+        "option_token_mass": math.fsum(observed.values()),
+        "listed_token_mass": listed,
+        "unobserved_options": unobserved,
+        "logarithm_floor": 1e-12,
+    }
 
 
 def interpret_response(request, payload, participant):
@@ -271,7 +375,8 @@ def interpret_response(request, payload, participant):
 
 
 def complete_response(record, request, participant):
-    vector, diagnostics = interpret_response(request, record.response, participant)
+    interpret = interpret_chat if participant.get("adapter") == "chat" else interpret_response
+    vector, diagnostics = interpret(request, record.response, participant)
     record.prediction, record.diagnostics, record.state, record.error = (
         vector,
         diagnostics,
@@ -327,6 +432,7 @@ def external_step(plan, role, participant):
     )
 
     participant = dict(participant)
+    chat = participant.get("adapter") == "chat"
     previous = (
         DecisionProviderRequest.objects.filter(
             plan=plan, participant=participant["key"], state="completed", response__isnull=False
@@ -365,7 +471,10 @@ def external_step(plan, role, participant):
             complete_response(record, row["decision"], participant)
         elif record.state not in {"completed", "failed", "incompatible"}:
             try:
-                question(row["decision"])
+                if chat:
+                    chat_request(participant["model"], row["decision"])
+                else:
+                    question(row["decision"])
             except ValueError as exc:
                 record.state, record.error = "incompatible", str(exc)
                 record.save()
@@ -402,12 +511,24 @@ def external_step(plan, role, participant):
                 ]
                 locked.save()
             record.refresh_from_db()
-            body = {
-                "model": participant.get("served_model") or participant["model"],
-                "state": request["state"],
-                "questions": {"decision": question(request)},
-            }
-            futures[executor.submit(decisions.request_once, body)] = (record, request)
+            model = participant.get("served_model") or participant["model"]
+            if chat:
+                # OpenRouter routes by catalogue id; the dated identity is what it reports back.
+                submission = executor.submit(
+                    decisions.request_once,
+                    chat_request(participant["model"], request),
+                    endpoint="chat/completions",
+                )
+            else:
+                submission = executor.submit(
+                    decisions.request_once,
+                    {
+                        "model": model,
+                        "state": request["state"],
+                        "questions": {"decision": question(request)},
+                    },
+                )
+            futures[submission] = (record, request)
             return True
 
         for _ in range(plan.config["inference"]["concurrency"]):

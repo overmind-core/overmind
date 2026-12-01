@@ -32,7 +32,7 @@ def lookup(project_id, value: str, *, include_leftover: bool = False) -> Capabil
     Returns only current capabilities unless ``include_leftover`` is set; a
     soft-deleted row never resolves. Never creates one. Case-insensitive; also
     tries the slugified form so a typed name and a scan slug meet. Ingest
-    passes ids only; name and slug resolution serve the API and Console."""
+    resolves through ``lookup_id``; name and slug resolution serve the API and Console."""
     probe = (value or "").strip()
     if not probe:
         return None
@@ -55,6 +55,14 @@ def lookup(project_id, value: str, *, include_leftover: bool = False) -> Capabil
     if alias is None:
         return None
     return _settle(alias.capability, include_leftover)
+
+
+def lookup_id(project_id, value: str) -> Capability | None:
+    """Ingest's resolver: the current capability with this UUID. A name or slug sent as the
+    id never binds a span."""
+    if not _is_uuid(value):
+        return None
+    return Capability.objects.filter(project_id=project_id, id=value).current().first()
 
 
 def _settle(capability: Capability, include_leftover: bool) -> Capability | None:

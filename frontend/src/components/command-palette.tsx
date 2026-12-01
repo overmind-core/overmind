@@ -96,8 +96,7 @@ const NAV_KEYWORDS: Record<string, string[]> = {
     "remove deployment",
     "model ref",
   ],
-  "/observability": ["observability", "traces", "tracing", "spans", "logs"],
-  "/observability/integrations": [
+  "/integrations": [
     "integrations",
     "connectors",
     "langsmith",
@@ -108,6 +107,7 @@ const NAV_KEYWORDS: Record<string, string[]> = {
     "delete connector",
     "remove connector",
   ],
+  "/observability": ["observability", "traces", "tracing", "spans", "logs"],
   "/projects": ["projects", "create project", "new project", "delete project", "remove project"],
   "/settings": [
     "settings",
@@ -243,7 +243,7 @@ const ACTIONS: ActionDef[] = [
     ],
     label: "Disconnect connector",
     projectScoped: true,
-    to: "/observability/integrations",
+    to: "/integrations",
   },
   {
     icon: Icon.delete,

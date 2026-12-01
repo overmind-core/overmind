@@ -12,7 +12,7 @@ def observation_state(campaign):
         execution = trial.job.executions.order_by("generation").last()
         finalizing = (
             execution
-            and trial.job.status not in {"succeeded", "failed", "cancelled"}
+            and trial.job.status not in {"succeeded", "deploying", "failed", "cancelled"}
             and (
                 execution.state == "succeeded"
                 or execution.state == "running"
