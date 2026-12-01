@@ -191,6 +191,8 @@ def test_patch_sets_capability_intent_and_active_cell():
     assert res.data["active_version"] == "1.0"
     dataset.refresh_from_db()
     assert dataset.active_cell == dataset.source
+    listed = client.get(f"/api/datasets/?project={project.id}").data["results"]
+    assert [(row["active_cell"], row["cells"]) for row in listed] == [(str(dataset.source.id), [])]
     keep.refresh_from_db()
     assert keep.capability_report == {
         "ok": True,

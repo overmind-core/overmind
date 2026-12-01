@@ -109,6 +109,11 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
   }, [detail.version, detail.document, dirty, history, base]);
 
   const assistant = useAssistantThread({ thread: detail.thread });
+  const pinned = detail.datasets;
+  const datasetFor = useCallback(
+    (cell: unknown) => pinned.find((item) => item.cell === cell),
+    [pinned]
+  );
   const handleAssistant = assistant.handle;
   useEventStream<AssistantStreamEvent>(`/api/experiments/${detail.id}/stream/`, (event) => {
     if (event.type === "experiment" || event.type === "connected")
@@ -123,6 +128,14 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
     (!dirty && history === null && latestRun?.revision === base ? latestRun : undefined);
   const runQuery = useExperimentRunQuery(shownRun?.id, isActive(shownRun));
   const run = runQuery.data?.id === shownRun?.id ? runQuery.data : undefined;
+  // Every logged change moves the experiment's `updatedAt`: the run is read again with it, so
+  // a burst of stage changes ends on the run's newest state.
+  const refetchRun = runQuery.refetch;
+  const changedAt = String(detail.updatedAt);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changedAt is the signal to read again
+  useEffect(() => {
+    if (shownRun?.id) void refetchRun();
+  }, [shownRun?.id, changedAt, refetchRun]);
   const steps = useMemo(() => latestSteps(run), [run]);
   const locked = !!selectedRun || history !== null;
 
@@ -207,7 +220,9 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
       return (
         <StageCard
           catalog={catalog}
+          dataset={datasetFor(node.settings.cell)}
           flow={draft}
+          inRun={!!run}
           locked={locked}
           node={node}
           onResults={() => setFocus(`result:${id}`)}
@@ -219,7 +234,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
         />
       );
     },
-    [draft, catalog, locked, steps, run, focusedId, select, setFocus]
+    [draft, catalog, locked, steps, run, focusedId, select, setFocus, datasetFor]
   );
   const renderBelow = useCallback(
     (id: string) => {
@@ -291,7 +306,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                 <Icon.settings />
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="flex w-80 flex-col gap-3">
+            <PopoverContent align="end" className="flex w-80 flex-col gap-3 p-3">
               {locked && (
                 <p className="text-xs text-muted-foreground">
                   {selectedRun
@@ -461,6 +476,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
               ) : (
                 <StageSettings
                   catalog={catalog}
+                  datasets={pinned}
                   error={error}
                   flow={draft}
                   locked={locked}

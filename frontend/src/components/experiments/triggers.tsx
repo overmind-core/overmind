@@ -74,7 +74,11 @@ export function ExperimentTriggers({
           {triggers.length > 0 && <span className="text-muted-foreground">{triggers.length}</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="flex w-96 flex-col gap-3 text-xs">
+      <PopoverContent
+        align="start"
+        className="flex max-h-[70vh] w-96 flex-col gap-3 overflow-y-auto p-3 text-xs"
+        side="left"
+      >
         {triggers.length ? (
           <ul className="space-y-2">
             {triggers.map((trigger) => (

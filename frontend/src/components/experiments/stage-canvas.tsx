@@ -75,7 +75,7 @@ function Canvas({
   const [nodes, setNodes, onNodesChange] = useNodesState<StageNode>([]);
   const instance = useReactFlow<StageNode>();
   const initialized = useNodesInitialized();
-  const placed = useRef(false);
+  const placed = useRef<string | null>(null);
   const edges = useMemo<Edge[]>(
     () =>
       flow.nodes.flatMap((node) =>
@@ -98,12 +98,15 @@ function Canvas({
     setNodes((existing) =>
       flow.nodes.map((node, index) => {
         const previous = existing.find((item) => item.id === node.id);
+        // The previous node keeps its measured size: xyflow measures a node once, so a node
+        // rebuilt without it stays hidden until its size happens to change.
         return {
+          ...previous,
           ariaLabel: node.title,
           data: { below: below(node.id), content: render(node.id) },
           id: node.id,
           position: previous?.position ?? { x: index * 420, y: 0 },
-          type: "stage",
+          type: "stage" as const,
         };
       })
     );
@@ -147,10 +150,16 @@ function Canvas({
             return at ? { ...node, position: { x: at.x ?? 0, y: at.y ?? 0 } } : node;
           })
         );
-        if (!placed.current) {
-          placed.current = true;
-          void instance.setViewport(view ?? { x: 32, y: 32, zoom: 0.9 });
-        }
+        // The first layout opens at the top left; a stage added or removed later brings the
+        // whole flow into view.
+        const ids = current.map((node) => node.id).join(",");
+        if (placed.current === null) void instance.setViewport(view ?? { x: 32, y: 32, zoom: 0.9 });
+        else if (placed.current !== ids)
+          // After the moved positions render, so the view fits where the stages now are.
+          requestAnimationFrame(
+            () => void instance.fitView({ duration: 200, maxZoom: 0.9, padding: 0.15 })
+          );
+        placed.current = ids;
       })
       .catch((error) => {
         if (!cancelled) notify.error(error, "Stage layout unavailable");

@@ -8,7 +8,7 @@ import { Icon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { formatDuration } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
-import type { ExperimentStep, StageKind } from "@/openapi";
+import type { ExperimentStep, PinnedDataset, StageKind } from "@/openapi";
 import {
   asScores,
   binding,
@@ -33,7 +33,15 @@ function facts(node: FlowNode, kind: StageKind | undefined) {
   });
 }
 
-function StatusText({ status, step }: { status: StageStatus; step?: ExperimentStep }) {
+function StatusText({
+  status,
+  step,
+  inRun,
+}: {
+  status: StageStatus;
+  step?: ExperimentStep;
+  inRun: boolean;
+}) {
   const took =
     status === "done" && step?.reusedFrom
       ? "Reused"
@@ -48,7 +56,7 @@ function StatusText({ status, step }: { status: StageStatus; step?: ExperimentSt
       )}
     >
       {status === "running" && <Spinner size="sm" />}
-      {took ?? STATUS_TEXT[status]}
+      {took ?? (status === "idle" && inRun ? "Not run" : STATUS_TEXT[status])}
     </span>
   );
 }
@@ -64,10 +72,12 @@ export function StageIcon({ node, kind }: { node: FlowNode; kind?: StageKind }) 
 
 export function StageCard({
   node,
+  dataset,
   flow,
   catalog,
   step,
   tries,
+  inRun,
   selected,
   locked,
   onSelect,
@@ -75,10 +85,14 @@ export function StageCard({
   onResults,
 }: {
   node: FlowNode;
+  /** The dataset of the version a Data stage pins. */
+  dataset?: PinnedDataset;
   flow: FlowDocument;
   catalog: Map<string, StageKind>;
   step?: ExperimentStep;
   tries: number;
+  /** A run is shown: a stage without an attempt did not run. */
+  inRun: boolean;
   selected: boolean;
   locked: boolean;
   onSelect: (id: string) => void;
@@ -104,7 +118,7 @@ export function StageCard({
       className={cn(
         "relative flex w-[340px] max-w-full flex-col rounded-md border border-border bg-card p-2.5 text-card-foreground outline-2 outline-offset-1 outline-transparent transition-[outline-color] duration-200",
         selected && "outline-ring",
-        status === "skipped" && "opacity-60"
+        (status === "skipped" || status === "stopped") && "opacity-60"
       )}
       data-status={status}
       role="group"
@@ -126,7 +140,7 @@ export function StageCard({
             </span>
           </span>
         </button>
-        <StatusText status={status} step={step} />
+        <StatusText inRun={inRun} status={status} step={step} />
       </div>
       <div className="nodrag nopan pt-2">
         <div className="flex min-w-0 flex-col gap-3 rounded-md bg-muted px-2 py-1.5 text-xs leading-4">
@@ -193,21 +207,33 @@ export function StageCard({
           )}
           {splitRoles.length > 0 && (
             <dl aria-label="Partition outputs" className="space-y-1 rounded-md bg-background p-2">
-              {splitRoles.map(([role]) => (
-                <div className="flex min-h-6 items-center justify-between gap-2" key={role}>
-                  <dt className="flex items-center gap-1.5">
-                    <Icon.dataset className="size-3 text-cat-1" />
-                    {role === "final" ? "Final holdout" : portLabel(role)}
-                  </dt>
-                  <dd className="flex items-center gap-1 text-muted-foreground">
-                    {role === "final" ? "Sealed" : "Retained"}
-                    {role === "final" && <Icon.lock className="size-3" />}
-                  </dd>
-                </div>
-              ))}
+              {splitRoles.map(([role, value]) => {
+                const rows = (value as { rows?: number } | null)?.rows;
+                return (
+                  <div className="flex min-h-6 items-center justify-between gap-2" key={role}>
+                    <dt className="flex items-center gap-1.5">
+                      <Icon.dataset className="size-3 text-cat-1" />
+                      {role === "final" ? "Final holdout" : portLabel(role)}
+                    </dt>
+                    <dd className="flex items-center gap-1 text-muted-foreground">
+                      {typeof rows === "number" ? `${rows.toLocaleString()} rows` : "Retained"}
+                      {role === "final" && <Icon.lock aria-label="Sealed" className="size-3" />}
+                    </dd>
+                  </div>
+                );
+              })}
             </dl>
           )}
-          {!models.length && !others.length && !shown.length && !ownModel && (
+          {dataset && (
+            <p className="flex min-w-0 items-center gap-1.5">
+              <Icon.dataset className="size-3 shrink-0 text-cat-2" />
+              <span className="min-w-0 flex-1 truncate">{dataset.name}</span>
+              <span className="shrink-0 text-muted-foreground tabular-nums">
+                {dataset.rows.toLocaleString()} rows
+              </span>
+            </p>
+          )}
+          {!models.length && !others.length && !shown.length && !ownModel && !dataset && (
             <p className="text-muted-foreground">{kind?.description}</p>
           )}
           {node.notes && <Notes text={node.notes} />}

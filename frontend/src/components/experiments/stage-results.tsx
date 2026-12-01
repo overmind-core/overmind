@@ -103,7 +103,21 @@ function OutputValue({
     return (
       <p className="flex items-center gap-1.5 text-xs">
         <Icon.dataset className="size-3.5 text-cat-2" />
-        Dataset version {record.cell.slice(0, 8)}
+        {typeof record.dataset === "string" ? (
+          <Link
+            className="underline-offset-2 hover:underline"
+            params={{ datasetId: record.dataset }}
+            search={{ cell: record.cell, projectId }}
+            to="/datasets/$datasetId"
+          >
+            {String(record.name ?? "Dataset")}
+          </Link>
+        ) : (
+          <span>Dataset version {record.cell.slice(0, 8)}</span>
+        )}
+        {typeof record.rows === "number" && (
+          <span className="text-muted-foreground">{record.rows.toLocaleString()} rows</span>
+        )}
         {port === "final" && <Icon.lock className="size-3 text-muted-foreground" />}
       </p>
     );

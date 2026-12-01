@@ -9,10 +9,10 @@ import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { activeCellOf, datasetDisplayName, useProjectDatasetsQuery } from "@/hooks/use-datasets";
+import { datasetDisplayName, useDatasetQuery, useProjectDatasetsQuery } from "@/hooks/use-datasets";
 import { useModelCatalogQuery } from "@/hooks/use-finetuning";
 import { cn } from "@/lib/utils";
-import type { StageKind } from "@/openapi";
+import type { PinnedDataset, StageKind } from "@/openapi";
 import { bind, type FlowDocument, type FlowNode, inputOptions, portLabel } from "./flow";
 import { StageIcon } from "./stage-card";
 
@@ -101,7 +101,10 @@ function SettingInput({
   disabled: boolean;
   onChange: (value: unknown) => void;
 }) {
-  const [text, setText] = useState(() => JSON.stringify(value ?? schema.default ?? null, null, 2));
+  const [text, setText] = useState(() => {
+    const shown = value ?? schema.default;
+    return shown === undefined ? "" : JSON.stringify(shown, null, 2);
+  });
   const [invalid, setInvalid] = useState(false);
   if (isParameter(value))
     return (
@@ -166,7 +169,7 @@ function SettingInput({
         onChange={(event) => {
           setText(event.target.value);
           try {
-            onChange(JSON.parse(event.target.value));
+            onChange(event.target.value.trim() ? JSON.parse(event.target.value) : undefined);
             setInvalid(false);
           } catch {
             setInvalid(true);
@@ -268,30 +271,39 @@ function ModelField({
 function DataField({
   projectId,
   value,
+  pinned,
   disabled,
   onChange,
 }: {
   projectId: string;
   value: string;
+  /** The saved version, which may no longer be its dataset's active one. */
+  pinned?: PinnedDataset;
   disabled: boolean;
   onChange: (cell: string) => void;
 }) {
   const datasets = useProjectDatasetsQuery(projectId);
-  const options = (datasets.data ?? []).flatMap((dataset) => {
-    const cell = activeCellOf(dataset);
-    return cell
+  const options = (datasets.data ?? []).flatMap((dataset) =>
+    dataset.activeCell
       ? [
           {
             label: datasetDisplayName(dataset),
             tag: `${dataset.rows.toLocaleString()} rows`,
-            value: cell.id,
+            value: dataset.activeCell,
           },
         ]
-      : [];
-  });
-  const current = (datasets.data ?? [])
-    .flatMap((dataset) => dataset.cells ?? [])
-    .find((cell) => cell.id === value);
+      : []
+  );
+  if (pinned && !options.some((option) => option.value === pinned.cell))
+    options.unshift({
+      label: pinned.name,
+      tag: `${pinned.rows.toLocaleString()} rows`,
+      value: pinned.cell,
+    });
+  const owner =
+    datasets.data?.find((dataset) => dataset.activeCell === value)?.id ??
+    (pinned?.cell === value ? pinned.dataset : undefined);
+  const current = useDatasetQuery(owner).data?.cells?.find((cell) => cell.id === value);
   return (
     <>
       <Field label="Dataset version">
@@ -328,6 +340,7 @@ export function StageSettings({
   node,
   flow,
   catalog,
+  datasets,
   projectId,
   locked,
   saved,
@@ -341,6 +354,8 @@ export function StageSettings({
   node: FlowNode;
   flow: FlowDocument;
   catalog: Map<string, StageKind>;
+  /** The dataset versions the saved flow pins. */
+  datasets: PinnedDataset[];
   projectId: string;
   locked: boolean;
   saved: boolean;
@@ -464,6 +479,7 @@ export function StageSettings({
           <DataField
             disabled={locked}
             onChange={(cell) => setSettings({ ...node.settings, cell })}
+            pinned={datasets.find((item) => item.cell === node.settings.cell)}
             projectId={projectId}
             value={String(node.settings.cell ?? "")}
           />

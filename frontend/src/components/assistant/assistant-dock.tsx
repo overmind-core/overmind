@@ -70,7 +70,7 @@ function statusOf(
   }
   if (last?.kind === "status")
     return {
-      failed: "Run failed",
+      failed: "Reply failed",
       interrupted: "Interrupted",
       resumed: "Complete",
       stopped: "Stopped",

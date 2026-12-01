@@ -114,6 +114,10 @@ export function inputOptions(
     .flatMap((item) =>
       (catalog.get(item.kind)?.outputs ?? [])
         .filter((output) => output.type === type)
+        // Only a Qualify stage reads the final holdout; the API refuses any other reader.
+        .filter(
+          (output) => !(item.kind === "split" && output.name === "final" && node.kind !== "qualify")
+        )
         .map((output) => ({
           label: `${item.title} · ${portLabel(output.name)}`,
           value: `${item.id}.${output.name}`,
@@ -187,7 +191,7 @@ export const isActive = (run: Pick<ExperimentRunSummary, "state"> | undefined) =
   run?.state === "running" || run?.state === "stopping";
 
 /** A stage's status as the canvas shows it. */
-export type StageStatus = "idle" | "running" | "done" | "error" | "skipped";
+export type StageStatus = "idle" | "running" | "done" | "error" | "skipped" | "stopped";
 export function stageStatus(step: ExperimentStep | undefined): StageStatus {
   switch (step?.state) {
     case "running":
@@ -198,8 +202,9 @@ export function stageStatus(step: ExperimentStep | undefined): StageStatus {
     case "failed":
       return "error";
     case "skipped":
-    case "cancelled":
       return "skipped";
+    case "cancelled":
+      return "stopped";
     default:
       return "idle";
   }
@@ -210,6 +215,7 @@ export const STATUS_TEXT: Record<StageStatus, string> = {
   idle: "Draft",
   running: "Running",
   skipped: "Skipped",
+  stopped: "Stopped",
 };
 
 /** A short id for a new stage of a kind, unique in the flow. */

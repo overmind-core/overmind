@@ -228,6 +228,7 @@ class DatasetSerializer(serializers.ModelSerializer):
     capability_name = serializers.CharField(source="capability.name", read_only=True, default=None)
     cells = serializers.SerializerMethodField()
     active_version = serializers.SerializerMethodField()
+    active_cell = serializers.SerializerMethodField()
     rows = serializers.SerializerMethodField()
 
     class Meta:
@@ -251,6 +252,7 @@ class DatasetSerializer(serializers.ModelSerializer):
             "train_format",
             "active",
             "active_version",
+            "active_cell",
             "rows",
             "operation",
             "state",
@@ -334,6 +336,12 @@ class DatasetSerializer(serializers.ModelSerializer):
     def get_active_version(self, obj) -> str:
         cell = self._active(obj)
         return obj.versions(chain=obj.prefetched_chain()).get(cell.id, "") if cell else ""
+
+    @extend_schema_field(serializers.UUIDField(allow_null=True))
+    def get_active_cell(self, obj):
+        """The version readers get, also in the list where ``cells`` is left out."""
+        cell = self._active(obj)
+        return str(cell.pk) if cell else None
 
     def get_rows(self, obj) -> int:
         cell = self._active(obj)

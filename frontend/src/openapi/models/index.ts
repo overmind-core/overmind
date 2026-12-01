@@ -324,6 +324,7 @@ export * from './PerformanceRequestRequest';
 export * from './PerformanceWorkloadRequest';
 export * from './PermissionEnum';
 export * from './PhaseEnum';
+export * from './PinnedDataset';
 export * from './Pipeline';
 export * from './PipelineRun';
 export * from './PositionEnum';

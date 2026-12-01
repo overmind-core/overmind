@@ -367,6 +367,7 @@ models/PerformanceRequestRequest.ts
 models/PerformanceWorkloadRequest.ts
 models/PermissionEnum.ts
 models/PhaseEnum.ts
+models/PinnedDataset.ts
 models/Pipeline.ts
 models/PipelineRun.ts
 models/PositionEnum.ts

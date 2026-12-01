@@ -137,7 +137,7 @@ function AttachMenu({
                   <button
                     aria-pressed={attached}
                     className={row}
-                    disabled={disabled || !activeCellOf(dataset)}
+                    disabled={disabled || !dataset.activeCell}
                     key={dataset.id}
                     onClick={() => onToggle(dataset)}
                     type="button"

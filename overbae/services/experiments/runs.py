@@ -283,12 +283,19 @@ def _latest(run) -> dict[str, ExperimentStep]:
 
 def advance(run_id) -> None:
     """Move the run as far as it can go now. A second advance of the same run while one
-    holds it returns at once."""
-    key = f"experiment-run:{run_id}"
+    holds it asks the holder to go round once more, and returns."""
+    key, again = f"experiment-run:{run_id}", f"experiment-run:{run_id}:again"
     if not cache.add(key, 1, LOCK_SECONDS):
+        # The holder advances once more before it lets go: a child run that ended, or a
+        # stop, during its advance is not left for the reconciler.
+        cache.set(again, 1, LOCK_SECONDS)
         return
     try:
-        _advance(run_id)
+        while True:
+            cache.delete(again)
+            _advance(run_id)
+            if not cache.get(again):
+                break
     finally:
         cache.delete(key)
 
@@ -470,6 +477,7 @@ def _begin(run, step, node, inputs, context) -> None:
         settings=settings,
         inputs=inputs,
         invoke=_invoker(context, step, calls),
+        label=f"{run.experiment.name} · {node['title']}",
     )
     try:
         outcome = stages.START[node["kind"]](stage)
@@ -543,6 +551,7 @@ def _observe(run, step, node, context) -> bool:
         settings=flow.resolve(node["settings"], run.parameters),
         inputs=step.inputs,
         invoke=invoke,
+        label=f"{run.experiment.name} · {node['title']}",
     )
     try:
         outcome = stages.FINISH[node["kind"]](stage, jobs)

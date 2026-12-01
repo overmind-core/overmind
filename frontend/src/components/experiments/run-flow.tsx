@@ -112,7 +112,11 @@ export function RunFlow({
           {start.isPending ? "Starting…" : "Run"}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="flex max-h-[70vh] w-96 flex-col gap-3 overflow-y-auto">
+      <PopoverContent
+        align="start"
+        className="flex max-h-[70vh] w-96 flex-col gap-3 overflow-y-auto p-3"
+        side="left"
+      >
         {error && <Alert variant="destructive">{error}</Alert>}
         {plan ? (
           <>

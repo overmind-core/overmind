@@ -166,6 +166,12 @@ export interface Dataset {
     readonly activeVersion: string;
     /**
      *
+     * @type {string}
+     * @memberof Dataset
+     */
+    readonly activeCell: string | null;
+    /**
+     *
      * @type {number}
      * @memberof Dataset
      */
@@ -242,6 +248,7 @@ export function instanceOfDataset(value: object): value is Dataset {
     if (!('capabilityName' in value) || value['capabilityName'] === undefined) return false;
     if (!('capabilityRank' in value) || value['capabilityRank'] === undefined) return false;
     if (!('activeVersion' in value) || value['activeVersion'] === undefined) return false;
+    if (!('activeCell' in value) || value['activeCell'] === undefined) return false;
     if (!('rows' in value) || value['rows'] === undefined) return false;
     if (!('operation' in value) || value['operation'] === undefined) return false;
     if (!('state' in value) || value['state'] === undefined) return false;
@@ -280,6 +287,7 @@ export function DatasetFromJSONTyped(json: any, ignoreDiscriminator: boolean): D
         'trainFormat': json['train_format'] == null ? undefined : json['train_format'],
         'active': json['active'] == null ? undefined : json['active'],
         'activeVersion': json['active_version'],
+        'activeCell': json['active_cell'],
         'rows': json['rows'],
         'operation': json['operation'],
         'state': DatasetStateEnumFromJSON(json['state']),
@@ -295,7 +303,7 @@ export function DatasetToJSON(json: any): Dataset {
     return DatasetToJSONTyped(json, false);
 }
 
-export function DatasetToJSONTyped(value?: Omit<Dataset, 'work'|'roles'|'workspace_id'|'id'|'project'|'brief'|'source_kind'|'source_spec'|'capability_name'|'capability_rank'|'active_version'|'rows'|'operation'|'state'|'error'|'cells'|'created_by'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function DatasetToJSONTyped(value?: Omit<Dataset, 'work'|'roles'|'workspace_id'|'id'|'project'|'brief'|'source_kind'|'source_spec'|'capability_name'|'capability_rank'|'active_version'|'active_cell'|'rows'|'operation'|'state'|'error'|'cells'|'created_by'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

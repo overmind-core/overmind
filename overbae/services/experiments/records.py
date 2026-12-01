@@ -1,5 +1,7 @@
 """Experiments as records: create, rename, delete, save a revision, and the event log."""
 
+import uuid
+
 from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.utils import timezone
@@ -7,6 +9,7 @@ from django.utils import timezone
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     AssistantThread,
+    Cell,
     Experiment,
     ExperimentEvent,
     ExperimentRevision,
@@ -14,6 +17,7 @@ from overbae.models import (
 )
 from overbae.services.datasets import events
 from overbae.services.experiments import document as flow
+from overbae.services.experiments.stages import data_value
 
 NAME_CHARS = 255
 
@@ -38,6 +42,40 @@ def log(experiment: Experiment, kind: str, payload: dict, *, run=None) -> Experi
         Experiment.objects.filter(pk=experiment.pk).update(updated_at=timezone.now())
         changed(experiment.pk, "experiment")
     return event
+
+
+def data_stages(project, cells) -> dict:
+    """A first flow with a Data stage for each attached dataset version."""
+    found = {
+        str(cell.pk): cell
+        for cell in Cell.objects.select_related("dataset").filter(
+            dataset__project=project, pk__in=cells
+        )
+    }
+    if len(found) != len(set(map(str, cells))):
+        raise InputValidationError("A referenced dataset version is not in this project.")
+    nodes = [
+        {
+            "id": f"data_{index}",
+            "kind": "data",
+            "title": found[str(cell)].dataset.name[:120],
+            "settings": {"cell": str(cell)},
+        }
+        for index, cell in enumerate(dict.fromkeys(map(str, cells)), 1)
+    ]
+    return {"nodes": nodes}
+
+
+def pinned_datasets(project, document: dict) -> list[dict]:
+    """The dataset versions the flow's stages pin, as a data port carries them."""
+    ids = set()
+    for node in document.get("nodes") or []:
+        try:
+            ids.add(uuid.UUID(str((node.get("settings") or {}).get("cell"))))
+        except ValueError:
+            continue
+    cells = Cell.objects.select_related("dataset").filter(dataset__project=project, pk__in=ids)
+    return [data_value(cell) for cell in cells]
 
 
 def create(project, user, *, name="", objective="", request_key="", document=None) -> Experiment:

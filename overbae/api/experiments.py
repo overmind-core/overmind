@@ -66,10 +66,18 @@ class ExperimentTriggerSerializer(serializers.Serializer):
     last_sent_at = serializers.DateTimeField(allow_null=True)
 
 
+class PinnedDatasetSerializer(serializers.Serializer):
+    cell = serializers.UUIDField()
+    dataset = serializers.UUIDField()
+    name = serializers.CharField()
+    rows = serializers.IntegerField()
+
+
 class ExperimentDetailSerializer(ExperimentSerializer):
     revision = serializers.IntegerField(help_text="The revision shown; 0 before the first save.")
     document = serializers.JSONField()
     problems = ExperimentProblemSerializer(many=True)
+    datasets = PinnedDatasetSerializer(many=True, help_text="The dataset versions stages pin.")
     run_list = ExperimentRunSummarySerializer(many=True)
     triggers = ExperimentTriggerSerializer(many=True)
     thread = serializers.UUIDField()
@@ -242,6 +250,7 @@ class ExperimentViewSet(ProjectPipelineViewSet):
                 "revision": saved.number if saved else 0,
                 "document": document,
                 "problems": flow.problems(document),
+                "datasets": records.pinned_datasets(found.project, document),
                 "run_list": [describe.summary(run) for run in listed[:PAGE]],
                 "triggers": describe.triggers(found),
                 "thread": found.assistant_thread.pk,
@@ -280,6 +289,10 @@ class ExperimentViewSet(ProjectPipelineViewSet):
                     name=values["name"],
                     objective=values["objective"] or values["message"],
                     request_key=values["request_key"],
+                    # Attached data starts the flow, so the canvas shows what the agent reads.
+                    document=records.data_stages(project, values["cells"])
+                    if values["cells"]
+                    else None,
                 )
                 if values["message"].strip() or values["cells"]:
                     threads.send(

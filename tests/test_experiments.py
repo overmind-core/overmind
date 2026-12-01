@@ -276,3 +276,287 @@ def test_mcp_creates_edits_plans_runs_and_reads_an_experiment(setup):
         "experiment",
         "experiment_run",
     }
+
+
+def test_the_api_keeps_experiments_to_members_and_drives_the_whole_lifecycle(setup):
+    from factories import auth_client, make_user
+
+    context, cell = setup
+    client = auth_client(context.user)
+    project = str(context.project.pk)
+    created = client.post(
+        "/api/experiments/",
+        {
+            "project": project,
+            "message": "Check the replies",
+            "cells": [str(cell.pk)],
+            "request_key": "k",
+        },
+        format="json",
+    )
+    assert created.status_code == 201, created.data
+    experiment = created.data["id"]
+    assert created.data["name"] == "Check the replies"
+    assert created.data["version"] == 1
+    assert created.data["document"]["nodes"][0]["settings"] == {"cell": str(cell.pk)}
+    assert created.data["datasets"] == [
+        {
+            "cell": str(cell.pk),
+            "dataset": str(cell.dataset_id),
+            "name": cell.dataset.name,
+            "rows": cell.rows,
+        }
+    ]
+    thread = experiment_thread(experiment)
+    assert [(m.text, m.cells) for m in thread.inputs.all()] == [
+        ("Check the replies", [str(cell.pk)])
+    ]
+    assert auth_client(make_user()).get(f"/api/experiments/{experiment}/").status_code == 404
+
+    stale = client.post(
+        f"/api/experiments/{experiment}/revise/",
+        {"document": flow(cell.pk), "expected_version": 3, "request_key": "r0"},
+        format="json",
+    )
+    assert stale.status_code == 400
+    saved = client.post(
+        f"/api/experiments/{experiment}/revise/",
+        {"document": flow(cell.pk), "expected_version": 1, "request_key": "r1"},
+        format="json",
+    )
+    assert saved.data["version"] == 2 and saved.data["problems"] == []
+    plan = client.post(f"/api/experiments/{experiment}/plan/", {}, format="json").data
+    run = client.post(
+        f"/api/experiments/{experiment}/run/",
+        {"plan": plan["fingerprint"], "request_key": "run"},
+        format="json",
+    )
+    assert run.status_code == 201 and run.data["state"] == "running"
+    detail = client.get(f"/api/experiment-runs/{run.data['id']}/").data
+    assert detail["state"] == "completed"
+    assert {step["node"]: step["state"] for step in detail["steps"]} == {
+        "data": "completed",
+        "check": "completed",
+    }
+    runs_listed = client.get("/api/experiment-runs/", {"experiment": experiment}).data
+    assert [item["number"] for item in runs_listed] == [1]
+    retried = client.post(f"/api/experiment-runs/{run.data['id']}/retry/")
+    assert retried.status_code == 400
+
+    trigger = client.post(
+        f"/api/experiments/{experiment}/triggers/",
+        {"kind": "schedule", "instruction": "Look again.", "hours": 6, "max_sends": 2},
+        format="json",
+    )
+    assert trigger.status_code == 201
+    removed = client.delete(f"/api/experiments/{experiment}/triggers/{trigger.data[0]['id']}/")
+    assert removed.status_code == 204
+
+    renamed = client.patch(f"/api/experiments/{experiment}/", {"name": "Replies"}, format="json")
+    assert renamed.data["name"] == "Replies"
+    assert [
+        item["name"]
+        for item in client.get("/api/experiments/", {"project": project, "search": "repl"}).data
+    ] == ["Replies"]
+    assert client.delete(f"/api/experiments/{experiment}/").status_code == 204
+    assert client.get("/api/experiments/", {"project": project}).data == []
+    assert client.get(f"/api/experiments/{experiment}/").status_code == 404
+
+
+def experiment_thread(experiment_id):
+    from overbae.models import AssistantThread
+
+    return AssistantThread.objects.get(experiment_id=experiment_id)
+
+
+def test_a_condition_skips_the_branch_it_did_not_take_and_join_continues(setup):
+    context, cell = setup
+    child = records.create(context.project, context.user, name="Scores")
+    records.revise(
+        child,
+        context.user,
+        document={
+            "parameters": [{"name": "data", "type": "data"}],
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": {"$parameter": "data"}}},
+                {
+                    "id": "check",
+                    "kind": "check_data",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {"schema": {"type": "object"}},
+                },
+            ],
+            "outputs": [{"node": "data", "port": "data"}],
+        },
+        expected_version=0,
+    )
+    parent = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {
+                    "id": "flow",
+                    "kind": "subflow",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {"experiment": str(child.pk)},
+                },
+                {
+                    "id": "variants",
+                    "kind": "map",
+                    "inputs": {"data": ["flow.data"]},
+                    "settings": {
+                        "experiment": str(child.pk),
+                        "concurrency": 1,
+                        "candidates": [{"name": "A"}, {"name": "B"}],
+                    },
+                },
+            ],
+        },
+    )
+    run = runs.start(parent, context.user, origin="console")
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.COMPLETED, run.result
+    variants = run.steps.get(node="variants")
+    assert [item["name"] for item in variants.outputs["variants"]["variants"]] == ["A", "B"]
+    assert variants.outputs["variants"]["complete"] is True
+    assert run.steps.get(node="flow").outputs["data"]["cell"] == str(cell.pk)
+    assert child.runs.filter(origin=ExperimentRun.Origin.STAGE).count() == 3
+
+    scores = {"candidates": [{"label": "a", "metrics": {"accuracy": 0.4}}]}
+    routed = stages._condition(
+        stages.Stage(
+            context.project,
+            "s",
+            {"id": "c"},
+            {"metric": "accuracy", "op": ">=", "value": 0.5},
+            {"scores": scores},
+            invoke=None,
+        )
+    )
+    assert routed.outputs == {"otherwise": scores}
+    gathered = runs._gather(
+        {"id": "after", "kind": "join", "inputs": {"scores": ["c.passed", "c.otherwise"]}},
+        {"c": ExperimentStep(outputs=routed.outputs)},
+        {"c": ExperimentStep.State.COMPLETED},
+    )
+    assert gathered == {"scores": [scores]}
+    skipped = runs._gather(
+        {"id": "after", "kind": "compare", "inputs": {"scores": ["c.passed"]}},
+        {"c": ExperimentStep(outputs=routed.outputs)},
+        {"c": ExperimentStep.State.COMPLETED},
+    )
+    assert skipped == "skipped"
+
+
+def test_a_run_past_its_deadline_and_a_deleted_experiment_stop_their_work(setup):
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    run = runs.start(experiment, context.user, origin="console")
+    ExperimentRun.objects.filter(pk=run.pk).update(
+        state=ExperimentRun.State.RUNNING,
+        ended_at=None,
+        deadline=timezone.now() - timedelta(minutes=1),
+    )
+    runs.advance(run.pk)
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.STOPPED
+    assert run.result["reason"].startswith("Reached its time limit")
+
+    ExperimentRun.objects.filter(pk=run.pk).update(state=ExperimentRun.State.RUNNING)
+    records.delete(experiment)
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.STOPPED
+
+
+def test_the_experiment_agent_edits_and_runs_the_flow_with_the_mcp_tools(setup, fake_llm):
+    from fakes.llm import tool_call
+
+    from overbae.services.assistant import threads, turn
+
+    context, cell = setup
+    experiment = records.create(context.project, context.user, name="Agent built")
+    thread = experiment.assistant_thread
+    nodes = flow(cell.pk)["nodes"]
+    fake_llm.stream_rounds(
+        [
+            (
+                [
+                    tool_call(
+                        "revise_experiment",
+                        {
+                            "summary": "Building the flow",
+                            "experiment": str(experiment.pk),
+                            "expected_version": 0,
+                            "changes": [{"set": node} for node in nodes],
+                        },
+                    )
+                ],
+                "",
+            ),
+            (
+                [
+                    tool_call(
+                        "start_experiment_run",
+                        {"summary": "Starting a run", "experiment": str(experiment.pk)},
+                    )
+                ],
+                "",
+            ),
+            ([], "The run started."),
+        ]
+    )
+    threads.send(
+        thread, context.user, request_key="ask", text="Check every row has an input, then run it."
+    )
+    turn.run(thread.pk)
+    experiment.refresh_from_db()
+    assert experiment.version == 1
+    (run,) = experiment.runs.all()
+    assert (run.origin, run.state) == (
+        ExperimentRun.Origin.ASSISTANT,
+        ExperimentRun.State.COMPLETED,
+    )
+    first = fake_llm.streamed()[0]
+    assert "The conversation is about the experiment 'Agent built'" in first.system
+    assert '"problems": [{"node": null, "message": "Add a stage."}]' in first.text
+    notice = thread.inputs.get(origin=AssistantInput.Origin.RUN)
+    assert notice.text == "Run 1 completed."
+
+
+def test_a_partition_stage_runs_the_platform_partition_and_seals_the_final_holdout(setup):
+    context, _ = setup
+    rows = [{"input": f"q{i}", "expected_output": f"a{i}"} for i in range(40)]
+    cell = frozen_dataset(context.project, rows, name="many").active_cell
+    experiment = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {
+                    "id": "split",
+                    "kind": "split",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {"train": 0.7, "development": 0.15, "final": 0.15, "seed": 7},
+                },
+                {
+                    "id": "check",
+                    "kind": "check_data",
+                    "inputs": {"data": ["split.train"]},
+                    "settings": {"schema": {"type": "object", "required": ["input"]}},
+                },
+            ]
+        },
+    )
+    run = runs.start(experiment, context.user, origin="console")
+    runs.advance(run.pk)
+    run.refresh_from_db()
+    split = run.steps.get(node="split")
+    assert split.state == ExperimentStep.State.COMPLETED, split.error
+    assert set(split.outputs) == {"train", "development", "final"}
+    assert split.receipts[0]["kind"] == "data_partition"
+    assert [call["tool"] for call in split.calls] == ["create_data_partition"]
+    assert run.steps.get(node="check").outputs["report"]["rows"] < 40
+    assert run.state == ExperimentRun.State.COMPLETED

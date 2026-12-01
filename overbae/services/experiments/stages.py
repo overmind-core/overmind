@@ -66,6 +66,12 @@ class Stage:
     # Calls a catalog tool for the run's starter and returns its structured result.
     invoke: Callable[[str, dict], dict]
     calls: list = field(default_factory=list)
+    # The name of the records the stage creates: its experiment and its own title.
+    label: str = ""
+
+    @property
+    def name(self) -> str:
+        return (self.label or self.node.get("title", ""))[:255]
 
 
 @dataclass
@@ -79,6 +85,16 @@ class Waiting:
 @dataclass
 class Done:
     outputs: dict
+
+
+def data_value(cell: Cell) -> dict:
+    """A dataset version as a data port carries it: the version, and what a reader shows."""
+    return {
+        "cell": str(cell.pk),
+        "dataset": str(cell.dataset_id),
+        "name": cell.dataset.name,
+        "rows": cell.rows,
+    }
 
 
 def _one(value):
@@ -114,15 +130,13 @@ def _receipt(content: dict, key="job") -> dict:
 
 def _data(stage: Stage):
     cell = (
-        Cell.objects.filter(
-            pk=stage.settings.get("cell"), dataset__project=stage.project, state=Cell.State.OK
-        )
-        .only("pk")
+        Cell.objects.select_related("dataset")
+        .filter(pk=stage.settings.get("cell"), dataset__project=stage.project, state=Cell.State.OK)
         .first()
     )
     if cell is None:
         raise StageFailedError("The dataset version is not a ready version of this project.")
-    return Done({"data": {"cell": str(cell.pk)}})
+    return Done({"data": data_value(cell)})
 
 
 def _model_stage(stage: Stage):
@@ -199,7 +213,7 @@ def _check_data(stage: Stage):
     allowed = stage.settings.get("max_invalid") or 0
     if invalid > allowed:
         raise StageFailedError(f"{invalid:,} of {cell.rows:,} rows break the schema.")
-    return Done({"data": {"cell": str(cell.pk)}, "report": report})
+    return Done({"data": data_value(cell), "report": report})
 
 
 def _transform(stage: Stage):
@@ -241,7 +255,7 @@ def _split(stage: Stage):
         recipe["stratify_by"] = stage.settings["stratify_by"]
     content = stage.invoke(
         "create_data_partition",
-        {"name": stage.node["title"], "source_cell": str(cell.pk), "recipe": recipe},
+        {"name": stage.name, "source_cell": str(cell.pk), "recipe": recipe},
     )
     return Waiting([_receipt(content, "workflow") | {"kind": "data_partition"}])
 
@@ -261,7 +275,7 @@ def _train(stage: Stage):
         "dataset": str(cell.dataset_id),
         "cell": str(cell.pk),
         "base_model": base,
-        "name": stage.settings.get("name") or stage.node["title"],
+        "name": stage.settings.get("name") or stage.name,
     }
     if stage.inputs.get("development"):
         development = _cell(stage, "development")
@@ -301,7 +315,7 @@ def _evaluate(stage: Stage):
     arguments = {
         "dataset": str(cell.dataset_id),
         "cell": str(cell.pk),
-        "name": stage.node["title"],
+        "name": stage.name,
         "targets": targets,
         "max_items": stage.settings.get("max_items") or 100,
     }
@@ -342,7 +356,7 @@ def _qualify(stage: Stage):
     created = stage.invoke(
         "create_native_evaluation",
         {
-            "name": stage.node["title"],
+            "name": stage.name,
             "final_cell": str(cell.pk),
             "participants": participants,
             "baseline": "baseline",
@@ -402,7 +416,7 @@ def _performance(stage: Stage):
     }
     content = stage.invoke(
         "measure_decision_performance",
-        {"evaluation": source["id"], "name": stage.node["title"], "workload": workload},
+        {"evaluation": source["id"], "name": stage.name, "workload": workload},
     )
     return Waiting([_receipt(content, "workflow") | {"kind": "decision_performance"}])
 
@@ -441,7 +455,9 @@ def _condition(stage: Stage):
     scores = _one(stage.inputs["scores"])
     measured = [holds(c, stage.settings) for c in candidates(scores)]
     if not measured or None in measured:
-        raise StageFailedError(f"The scores do not report {stage.settings.get('metric')}.")
+        raise StageFailedError(
+            f"{stage.settings.get('metric')} was not measured for every candidate."
+        )
     return Done({"passed": scores} if all(measured) else {"otherwise": scores})
 
 
@@ -530,22 +546,26 @@ def _finished_dataset(stage: Stage, jobs):
     cell = dataset.active_cell if dataset else None
     if cell is None:
         raise StageFailedError("The dataset ended without a ready version.")
-    return Done({"data": {"cell": str(cell.pk)}})
+    return Done({"data": data_value(cell)})
 
 
 def _finished_transform(stage: Stage, jobs):
-    run = DatasetPipelineRun.objects.filter(pk=jobs[0]["id"]).only("output_id").first()
-    if run is None or run.output_id is None:
+    run = (
+        DatasetPipelineRun.objects.filter(pk=jobs[0]["id"])
+        .select_related("output__dataset")
+        .first()
+    )
+    if run is None or run.output is None:
         raise StageFailedError("The transformation ended without an output version.")
-    return Done({"data": {"cell": str(run.output_id)}})
+    return Done({"data": data_value(run.output)})
 
 
 def _finished_split(stage: Stage, jobs):
     plan = DataPartitionPlan.objects.get(pk=jobs[0]["id"])
     return Done(
         {
-            member.role: {"cell": str(member.cell_id)}
-            for member in plan.members.all()
+            member.role: data_value(member.cell)
+            for member in plan.members.select_related("cell__dataset")
             if member.role in ("train", "development", "final")
         }
     )

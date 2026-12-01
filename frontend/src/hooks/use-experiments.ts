@@ -55,7 +55,7 @@ export function useExperimentRunQuery(id: string | undefined, active: boolean) {
     queryFn: () => apiClient.experimentRuns.experimentRunsRetrieve({ id: id! }),
     queryKey: runKey(id),
     // The stream announces changes; this covers a dropped connection while it runs.
-    refetchInterval: active ? 15_000 : false,
+    refetchInterval: active ? 5_000 : false,
   });
 }
 

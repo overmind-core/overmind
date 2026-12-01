@@ -15,7 +15,7 @@ from rest_framework.response import Response
 from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import ProjectPipelineViewSet
 from overbae.core.errors import InputValidationError
-from overbae.models import AssistantEvent, AssistantInput, AssistantThread, Dataset
+from overbae.models import AssistantEvent, AssistantInput, AssistantThread, Cell, Dataset
 from overbae.services.assistant import log, threads, tools, turn
 from overbae.services.datasets import events
 
@@ -128,7 +128,18 @@ class AssistantEventSerializer(serializers.ModelSerializer):
         payload = event.payload
         if event.kind == AssistantEvent.Kind.USER:
             keep = ("text", "cells", "interaction", "user")
-            return {key: payload.get(key) for key in keep}
+            shown = {key: payload.get(key) for key in keep}
+            # A run's or a trigger's notice is the platform's, not the sender's words.
+            shown["origin"] = payload.get("origin") or AssistantInput.Origin.USER
+            # The datasets a message names, for a page that does not hold their versions.
+            shown["datasets"] = {
+                str(cell): {"dataset": str(dataset), "name": name}
+                # A message's versions were checked as the project's when it was sent.
+                for cell, dataset, name in Cell.objects.filter(
+                    pk__in=payload.get("cells") or []
+                ).values_list("pk", "dataset_id", "dataset__name")
+            }
+            return shown
         if event.kind == AssistantEvent.Kind.ASSISTANT:
             return {
                 "text": payload["text"],

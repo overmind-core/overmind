@@ -20,6 +20,13 @@ import {
     ExperimentRunSummaryToJSON,
     ExperimentRunSummaryToJSONTyped,
 } from './ExperimentRunSummary';
+import type { PinnedDataset } from './PinnedDataset';
+import {
+    PinnedDatasetFromJSON,
+    PinnedDatasetFromJSONTyped,
+    PinnedDatasetToJSON,
+    PinnedDatasetToJSONTyped,
+} from './PinnedDataset';
 import type { ExperimentTrigger } from './ExperimentTrigger';
 import {
     ExperimentTriggerFromJSON,
@@ -120,6 +127,12 @@ export interface ExperimentDetail {
      */
     problems: Array<ExperimentProblem>;
     /**
+     * The dataset versions stages pin.
+     * @type {Array<PinnedDataset>}
+     * @memberof ExperimentDetail
+     */
+    datasets: Array<PinnedDataset>;
+    /**
      *
      * @type {Array<ExperimentRunSummary>}
      * @memberof ExperimentDetail
@@ -156,6 +169,7 @@ export function instanceOfExperimentDetail(value: object): value is ExperimentDe
     if (!('revision' in value) || value['revision'] === undefined) return false;
     if (!('document' in value) || value['document'] === undefined) return false;
     if (!('problems' in value) || value['problems'] === undefined) return false;
+    if (!('datasets' in value) || value['datasets'] === undefined) return false;
     if (!('runList' in value) || value['runList'] === undefined) return false;
     if (!('triggers' in value) || value['triggers'] === undefined) return false;
     if (!('thread' in value) || value['thread'] === undefined) return false;
@@ -185,6 +199,7 @@ export function ExperimentDetailFromJSONTyped(json: any, ignoreDiscriminator: bo
         'revision': json['revision'],
         'document': json['document'],
         'problems': ((json['problems'] as Array<any>).map(ExperimentProblemFromJSON)),
+        'datasets': ((json['datasets'] as Array<any>).map(PinnedDatasetFromJSON)),
         'runList': ((json['run_list'] as Array<any>).map(ExperimentRunSummaryFromJSON)),
         'triggers': ((json['triggers'] as Array<any>).map(ExperimentTriggerFromJSON)),
         'thread': json['thread'],
@@ -215,6 +230,7 @@ export function ExperimentDetailToJSONTyped(value?: ExperimentDetail | null, ign
         'revision': value['revision'],
         'document': value['document'],
         'problems': ((value['problems'] as Array<any>).map(ExperimentProblemToJSON)),
+        'datasets': ((value['datasets'] as Array<any>).map(PinnedDatasetToJSON)),
         'run_list': ((value['runList'] as Array<any>).map(ExperimentRunSummaryToJSON)),
         'triggers': ((value['triggers'] as Array<any>).map(ExperimentTriggerToJSON)),
         'thread': value['thread'],
