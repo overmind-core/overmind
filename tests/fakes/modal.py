@@ -6,11 +6,13 @@ import io
 import itertools
 import json
 import math
+import re
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +22,9 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import modal
 from asgiref.sync import sync_to_async
-from modal.exception import ConflictError, NotFoundError
+from django.utils import timezone
+from modal.exception import AlreadyExistsError, ConflictError, NotFoundError
+from modal.volume import FileEntry, FileEntryType
 from modal_proto import api_pb2
 
 from modal_shared.decisions import DECISION_OBJECTIVES
@@ -247,6 +251,99 @@ class _FakeCls:
         return _FakeInstance(self.cloud, self.app, self.cls)
 
 
+WORKSPACE_VOLUMES = "overmind-ws-"
+# Modal's sandbox price in the fake: what a sandbox costs for each second it runs.
+SANDBOX_COST_PER_SECOND = Decimal("0.0001")
+
+
+@dataclass
+class FakeProcess:
+    code: int
+    out: str
+    err: str
+
+    def __post_init__(self):
+        self.stdout = SimpleNamespace(read=lambda: self.out)
+        self.stderr = SimpleNamespace(read=lambda: self.err)
+        self.stdin = SimpleNamespace(
+            write=lambda _data: None, write_eof=lambda: None, drain=lambda: None
+        )
+
+    def wait(self) -> int:
+        return self.code
+
+
+@dataclass
+class FakeSandbox:
+    """A Modal sandbox: its mounts, the files it holds and the commands it ran. A ``mv``
+    into a mount lands in that Volume; every other command answers ``cloud.exec_answer``."""
+
+    cloud: FakeModal
+    name: str | None
+    tags: dict[str, str]
+    region: list[str] | None
+    mounts: dict[str, str]
+    object_id: str = field(default_factory=lambda: f"sb-fake-{next(_ids)}")
+    created_at: datetime = field(default_factory=timezone.now)
+    ended_at: datetime | None = None
+    files: dict[str, bytes] = field(default_factory=dict)
+    commands: list[tuple[str, ...]] = field(default_factory=list)
+
+    def get_tags(self) -> dict[str, str]:
+        return dict(self.tags)
+
+    def poll(self) -> int | None:
+        return None if self.ended_at is None else 0
+
+    def terminate(self, *, wait: bool = False) -> None:
+        self.ended_at = self.ended_at or timezone.now()
+
+    def wait(self, raise_on_termination: bool = True) -> None:
+        self.terminate()
+
+    def wait_until_ready(self, *, timeout: int = 300) -> None:
+        if set(self.region or ()) & self.cloud.full_regions:
+            raise modal.exception.TimeoutError("not ready")
+
+    def exec(self, *args, timeout=None, **_) -> FakeProcess:
+        self.commands.append(args)
+        command = args[-1]
+        moved = re.search(r"mv (\S+) (\S+)", command)
+        if moved:
+            source, target = moved.groups()
+            volume, path = self._mount(target.strip("'"))
+            volume[path] = self.files.pop(source)
+        return FakeProcess(*self.cloud.exec_answer)
+
+    def _mount(self, path: str) -> tuple[dict[str, bytes], str]:
+        for root, name in self.mounts.items():
+            if path.startswith(root + "/"):
+                return self.cloud.volumes[name], path[len(root) :]
+        raise AssertionError(f"{path} is on no mount")
+
+    @property
+    def filesystem(self):
+        def copy_from_local(local, remote):
+            if self.cloud.copy_fails:
+                raise modal.exception.ConnectionError("reset")
+            self.files[remote] = Path(local).read_bytes()
+
+        return SimpleNamespace(copy_from_local=copy_from_local, read_bytes=self.files.__getitem__)
+
+    def _experimental_stats(self, *, since: datetime, until: datetime):
+        end = min(until, self.ended_at or until)
+        ran = max(timedelta(0), end - max(since, self.created_at))
+        measured = self.object_id not in self.cloud.unmeasured
+        cost = SANDBOX_COST_PER_SECOND * int(ran.total_seconds()) if measured and ran else None
+        return SimpleNamespace(
+            duration=ran,
+            cost=cost,
+            cost_by_resource={"CPU": cost} if cost else {},
+            billed_cpu_core_seconds=ran.total_seconds() * 0.25,
+            billed_memory_gib_seconds=ran.total_seconds(),
+        )
+
+
 @dataclass
 class FakeModal:
     handlers: dict[tuple[str, str], tuple[Callable[..., Any], bool]] = field(default_factory=dict)
@@ -267,7 +364,20 @@ class FakeModal:
     sandbox_expire_after_poll: bool = False
     app_logs: list[Any] = field(default_factory=list)
     worker_stats: dict[str, Any] | BaseException | None = None
+    # Files of each workspace Volume, by path in the Volume.
+    volumes: dict[str, dict[str, bytes]] = field(default_factory=dict)
+    full_regions: set[str] = field(default_factory=set)
+    unmeasured: set[str] = field(default_factory=set)
+    exec_answer: tuple[int, str, str] = (0, "", "")
+    copy_fails: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def running(self, name: str) -> list[FakeSandbox]:
+        return [
+            s
+            for s in self.sandboxes.values()
+            if isinstance(s, FakeSandbox) and s.name == name and s.ended_at is None
+        ]
 
     def deploy(
         self, app: str, name: str, handler: Callable[..., Any], *, held: bool = False
@@ -320,7 +430,7 @@ class FakeModal:
             "lookup",
             _Method(
                 lambda *args, **kwargs: SimpleNamespace(
-                    logs=SimpleNamespace(fetch=_IteratorMethod(fetch_logs))
+                    app_id="ap-fake", logs=SimpleNamespace(fetch=_IteratorMethod(fetch_logs))
                 )
             ),
         )
@@ -380,6 +490,9 @@ class FakeModal:
 
             @staticmethod
             def create(*args, **kwargs):
+                # The assistant's workspaces and the task sandboxes are two fakes behind one name.
+                if str(kwargs.get("name") or "").startswith(WORKSPACE_VOLUMES):
+                    return WorkspaceSandbox.create(*args, **kwargs)
                 volumes = [volume.name for volume in kwargs.get("volumes", {}).values()]
                 if len(volumes) != len(set(volumes)):
                     raise modal.exception.InvalidError("A Volume cannot be mounted twice")
@@ -395,11 +508,21 @@ class FakeModal:
                 return cloud.sandboxes[identity]
 
             @staticmethod
+            def list(**kwargs):
+                return WorkspaceSandbox.list(**kwargs)
+
+            @staticmethod
             def from_name(app, name, **kwargs):
+                if name.startswith(WORKSPACE_VOLUMES):
+                    return WorkspaceSandbox.from_name(app, name, **kwargs)
                 if cloud.sandbox_lookup_error:
                     raise cloud.sandbox_lookup_error
                 for sandbox in cloud.sandboxes.values():
-                    if sandbox.options["name"] == name and sandbox.exit_code is None:
+                    if (
+                        isinstance(sandbox, Sandbox)
+                        and sandbox.options["name"] == name
+                        and sandbox.exit_code is None
+                    ):
                         return sandbox
                 raise NotFoundError(name)
 
@@ -446,6 +569,11 @@ class FakeModal:
                 )
 
         class Volume:
+            objects = SimpleNamespace(
+                list=lambda **_: [SimpleNamespace(name=name) for name in cloud.volumes],
+                delete=lambda name, **_: cloud.volumes.pop(name, None),
+            )
+
             def __init__(self, name=""):
                 self.name = name
                 self.prefix = (
@@ -455,8 +583,12 @@ class FakeModal:
                 )
 
             @staticmethod
-            def from_name(name, **kwargs):
-                return Volume(name)
+            def from_name(name="", *args, create_if_missing=False, **kwargs):
+                if not name.startswith(WORKSPACE_VOLUMES):
+                    return Volume(name)
+                if create_if_missing:
+                    cloud.volumes.setdefault(name, {})
+                return WorkspaceVolume(name)
 
             def with_mount_options(self, **options):
                 return SimpleNamespace(name=self.name, **options)
@@ -481,6 +613,66 @@ class FakeModal:
             @property
             def read_file(self):
                 return _IteratorMethod(self._read_file)
+
+        class WorkspaceVolume:
+            def __init__(self, name):
+                self.name = name
+
+            def read_only(self):
+                return self
+
+            def hydrate(self):
+                if self.name not in cloud.volumes:
+                    raise NotFoundError(self.name)
+                return self
+
+            def listdir(self, path, **_):
+                folder = path.rstrip("/") + "/"
+                return [
+                    FileEntry(path=key, type=FileEntryType.FILE, mtime=0, size=len(content))
+                    for key, content in cloud.volumes[self.name].items()
+                    if key.startswith(folder) and "/" not in key[len(folder) :]
+                ]
+
+            def read_file(self, path):
+                yield cloud.volumes[self.name][path]
+
+            def remove_file(self, path, recursive=False):
+                files = cloud.volumes[self.name]
+                for key in [k for k in files if k == path or k.startswith(path + "/")]:
+                    del files[key]
+
+        class WorkspaceSandbox:
+            @staticmethod
+            def create(*args, name=None, tags=None, region=None, volumes=None, **_):
+                with cloud._lock:
+                    if name and cloud.running(name):
+                        raise AlreadyExistsError(name)
+                    mounts = {root: volume.name for root, volume in (volumes or {}).items()}
+                    sandbox = FakeSandbox(cloud, name, tags or {}, region, mounts)
+                    cloud.sandboxes[sandbox.object_id] = sandbox
+                return sandbox
+
+            @staticmethod
+            def from_name(app_name, name, **_):
+                found = cloud.running(name)
+                if not found:
+                    raise NotFoundError(name)
+                return found[0]
+
+            @staticmethod
+            def from_id(sandbox_id, **_):
+                return cloud.sandboxes[sandbox_id]
+
+            @staticmethod
+            def list(*, app_id=None, tags=None, **_):
+                return [
+                    s
+                    for s in cloud.sandboxes.values()
+                    if isinstance(s, FakeSandbox)
+                    and s.ended_at is None
+                    and (tags or {}).items() <= s.tags.items()
+                ]
 
         monkeypatch.setattr(modal, "Sandbox", Sandbox)
         monkeypatch.setattr(
@@ -850,7 +1042,9 @@ class DecisionBackend:
             "artifact_identity": artifact_identity,
         }
 
-    def _pre_warm(self, *, weights_path, artifact_identity, max_model_len, gpu_type) -> dict:
+    def _pre_warm(
+        self, *, weights_path, artifact_identity, max_model_len, gpu_type, base_model_id=""
+    ) -> dict:
         return {"verified": True, "artifact_identity": artifact_identity}
 
     def _serve(self, requests: list[dict]) -> dict:

@@ -13,7 +13,7 @@ from factories import make_matrix_row
 from rest_framework.test import APIClient
 
 from overbae.api.serializers import FinetuningJobSerializer
-from overbae.modal.model_registry import baseten_finetuning_catalog
+from overbae.modal.model_registry import finetuning_catalog
 from overbae.models import (
     Capability,
     Cell,
@@ -23,7 +23,6 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.models.optimizer import optimizer_dataset_error
 from overbae.services.datasets import lifecycle, use
 from overbae.tasks import datasets as dataset_tasks
 from tests.workshop_script_fixtures import retained_package, select_script
@@ -54,7 +53,7 @@ def _job(project, capability, user, train, evaluation, **fields):
             "eval_dataset": str(evaluation.id),
             "eval_set": str(eval_set.id),
             "base_model": next(
-                m["id"] for tier in baseten_finetuning_catalog().values() for m in tier
+                m["id"] for tier in finetuning_catalog("modal").values() for m in tier
             ),
             "hyperparameters": {"training_type": {"type": "Lora"}},
             **fields,
@@ -68,9 +67,8 @@ def _used(*datasets: Dataset) -> list[bool]:
 
 
 def test_a_check_changes_nothing_and_a_use_freezes_once():
-    _project, capability, _user, train, evaluation = _setup()
+    _project, _capability, _user, train, evaluation = _setup()
     assert use.check(train, "train") == train.active_cell
-    assert optimizer_dataset_error(capability, evaluation) is None
     assert _used(train, evaluation) == [False, False]
     cell = use.use(train, "train")
     first = cell.used_at

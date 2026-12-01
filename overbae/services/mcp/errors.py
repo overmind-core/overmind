@@ -67,10 +67,6 @@ ErrorCode = Literal[
     "finetune_invalid",
     "finetune_not_ready",
     "finetune_dispatch_failed",
-    "optimizer_not_found",
-    "optimizer_not_ready",
-    "optimizer_invalid",
-    "optimizer_pr_not_ready",
     "deployment_not_found",
     "deployment_invalid",
     "deployment_not_ready",
@@ -96,6 +92,7 @@ ErrorCode = Literal[
     "staged_change_conflict",
     "invalid_filter",
     "embedding_unavailable",
+    "rate_limited",
     "internal_error",
 ]
 

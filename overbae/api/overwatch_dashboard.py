@@ -19,6 +19,8 @@ from rest_framework.views import APIView
 
 from overbae.api.config import PageNumberPagination
 from overbae.api.ordering import TableOrderingFilter
+from overbae.models import Feedback
+from overbae.services import feedback as feedback_service
 from overbae.services import overwatch_insights, user_insights
 
 ACTIVE_DAYS = 7
@@ -68,12 +70,9 @@ class OverviewSerializer(serializers.Serializer):
     top_base_models = BaseModelUsageSerializer(many=True)
     live_deployments = serializers.IntegerField()
     inference_calls = DailyCountSerializer(many=True)
-    subscriptions = serializers.DictField(child=serializers.IntegerField())
     paying_users = serializers.IntegerField()
-    cancelling_users = serializers.IntegerField()
-    free_users = serializers.IntegerField()
     low_balance_users = serializers.IntegerField()
-    topups_usd = DailyUsdSerializer(many=True)
+    purchases_usd = DailyUsdSerializer(many=True)
     spend_usd = DailyUsdSerializer(many=True)
     spend_by_service = serializers.DictField(
         child=serializers.DecimalField(max_digits=14, decimal_places=7)
@@ -111,15 +110,14 @@ class UserSerializer(serializers.Serializer):
     date_joined = serializers.DateTimeField()
     sign_on_method = serializers.CharField()
     projects = serializers.IntegerField()
-    seats = serializers.IntegerField()
+    members = serializers.IntegerField()
     last_span_at = serializers.DateTimeField(allow_null=True)
     spans = serializers.IntegerField()
     training_jobs = serializers.IntegerField()
     live_deployments = serializers.IntegerField()
     stage = serializers.SerializerMethodField()
-    subscription_status = serializers.CharField(allow_null=True)
     spend_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
-    topups_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
+    purchases_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
     balance_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
 
     def get_stage(self, account) -> str:
@@ -179,12 +177,11 @@ class WorkflowActivitySerializer(serializers.Serializer):
 
 
 class BillingActivitySerializer(serializers.Serializer):
-    subscription_status = serializers.CharField(allow_null=True)
     spend_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
-    topups_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
+    purchases_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
     balance_usd = serializers.DecimalField(max_digits=14, decimal_places=7)
     spend_daily = DailyUsdSerializer(many=True)
-    topups_daily = DailyUsdSerializer(many=True)
+    purchases_daily = DailyUsdSerializer(many=True)
 
 
 class UserActivitySerializer(serializers.Serializer):
@@ -194,7 +191,6 @@ class UserActivitySerializer(serializers.Serializer):
     traces = TraceActivitySerializer()
     inference = InferenceActivitySerializer()
     datasets = DatasetActivitySerializer()
-    optimizer = WorkflowActivitySerializer()
     evaluations = WorkflowActivitySerializer()
 
 
@@ -210,7 +206,7 @@ def _cached(request, compute, *, database: bool = True) -> Response:
     fingerprint = hashlib.sha256(
         f"{request.path}?{urlencode(sorted(request.query_params.items()))}".encode()
     ).hexdigest()
-    key = f"overwatch:v2:{fingerprint}"
+    key = f"overwatch:v3:{fingerprint}"
     payload = cache.get(key)
     if payload is None:
         computed_at = timezone.now()
@@ -290,14 +286,13 @@ class UsersView(OverwatchView, generics.ListAPIView):
         "date_joined",
         "email",
         "projects",
-        "seats",
+        "members",
         "last_span_at",
         "spans",
         "training_jobs",
         "live_deployments",
-        "subscription_status",
         "spend_usd",
-        "topups_usd",
+        "purchases_usd",
         "balance_usd",
     ]
     ordering = ["-date_joined"]
@@ -307,3 +302,77 @@ class UsersView(OverwatchView, generics.ListAPIView):
 
     def list(self, request, *args, **kwargs):
         return _cached(request, lambda: super(UsersView, self).list(request).data)
+
+
+class FeedbackRowSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    created_at = serializers.DateTimeField()
+    source = serializers.CharField()
+    kind = serializers.CharField()
+    area = serializers.CharField()
+    severity = serializers.CharField()
+    outcome = serializers.CharField()
+    title = serializers.CharField()
+    user_id = serializers.IntegerField(allow_null=True)
+    user_email = serializers.EmailField(source="user.email", allow_null=True, default=None)
+    project_id = serializers.UUIDField(allow_null=True)
+    client = serializers.SerializerMethodField()
+    seen = serializers.IntegerField()
+
+    def get_client(self, feedback) -> str:
+        environment = feedback.environment or {}
+        return (
+            environment.get("reported", {}).get("harness")
+            or environment.get("observed", {}).get("client")
+            or ""
+        )
+
+
+class FeedbackDetailSerializer(FeedbackRowSerializer):
+    message = serializers.CharField()
+    detail = serializers.DictField()
+    environment = serializers.DictField()
+    server_trail = serializers.DictField()
+
+
+class FeedbackFilterSerializer(serializers.Serializer):
+    source = serializers.ChoiceField(choices=Feedback.Source.choices, required=False)
+    kind = serializers.ChoiceField(choices=Feedback.Kind.choices, required=False)
+
+
+def _fresh(response: Response) -> Response:
+    response["Cache-Control"] = "private, no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@extend_schema(exclude=True)
+class FeedbackListView(OverwatchView, generics.ListAPIView):
+    serializer_class = FeedbackRowSerializer
+    pagination_class = PageNumberPagination
+
+    def get_queryset(self):
+        filters = FeedbackFilterSerializer(data=self.request.query_params)
+        filters.is_valid(raise_exception=True)
+        return (
+            feedback_service.reports_with_seen()
+            .filter(created_at__gte=_since(self.request), **filters.validated_data)
+            .order_by("-created_at")
+        )
+
+    def list(self, request, *args, **kwargs):
+        return _fresh(super().list(request, *args, **kwargs))
+
+
+@extend_schema(exclude=True)
+class FeedbackDetailView(OverwatchView, APIView):
+    def get(self, request, pk):
+        feedback = get_object_or_404(feedback_service.reports_with_seen(), pk=pk)
+        feedback.server_trail = (
+            overwatch_insights.mcp_calls_before(
+                feedback.user.clerk_user_id if feedback.user else "", feedback.created_at
+            )
+            if feedback.source == Feedback.Source.AGENT
+            else {"available": False, "reason": "Console feedback has no tool calls."}
+        )
+        return _fresh(Response(FeedbackDetailSerializer(feedback).data))

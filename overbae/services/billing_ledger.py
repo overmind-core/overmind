@@ -8,17 +8,21 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+import httpx
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, Count, Q, Sum, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
+from overbae.core.model_registry import OPENROUTER_BASE_URL
 from overbae.models import BillingService, BillingTelemetry, FinetuningJob, User
 from overbae.services import model_catalog
+from overbae.services.billing_provider import get_billing
 
 logger = logging.getLogger(__name__)
 
-FREE_CREDITS_USD = Decimal("50")
+SIGNUP_CREDITS_USD = Decimal("50")
 
 # Display/purchase denomination: the ledger stores USD, users buy and see credits.
 CREDITS_PER_USD = 100
@@ -116,36 +120,30 @@ def append_entry(
         return None
 
 
-def grant_free_credits(user: User) -> BillingTelemetry | None:
-    from overbae.services.billing_provider import get_billing
-
-    return get_billing().grant_free_credits(user)
-
-
-def grant_stripe_topup(user: User, amount: Decimal, invoice_id: str) -> BillingTelemetry | None:
-    if amount <= 0:
-        return None
-    return append_entry(
-        user=user,
-        amount=amount,
-        service=BillingService.STRIPE_TOPUP,
-        idempotency_key=invoice_id,
-    )
+def grant_signup_credits(user: User) -> BillingTelemetry | None:
+    return get_billing().grant_signup_credits(user)
 
 
 def grant_credit_purchase(user: User, amount: Decimal, session_id: str) -> BillingTelemetry | None:
-    """One-time credit purchase. The ``topup:`` key namespace is distinct from
-    ``grant_stripe_topup``'s bare invoice id so the two Stripe paths cannot collide.
-    """
+    """Keyed on the Checkout Session, so the return confirmation and the webhook grant once."""
     if amount <= 0:
         return None
     return append_entry(
         user=user,
         amount=amount,
-        service=BillingService.STRIPE_TOPUP,
+        service=BillingService.PURCHASE,
         idempotency_key=f"topup:{session_id}",
         metadata={"checkout_session_id": session_id},
     )
+
+
+def account_payload(user: User) -> dict[str, Any]:
+    return {
+        "billing_enabled": get_billing().enabled,
+        "credits_usd": balance_usd(user),
+        "credits_granted_usd": granted_usd(user),
+        "credits_spent_usd": spent_usd(user),
+    }
 
 
 def charge_credits(
@@ -171,8 +169,6 @@ def charge_credits(
 
 
 def ensure_credits(user: User) -> None:
-    from overbae.services.billing_provider import get_billing
-
     get_billing().ensure_credits(user)
 
 
@@ -228,6 +224,54 @@ def charge_llm_usage(
             getattr(user, "pk", None),
         )
         return None
+
+
+def charge_assistant_call(
+    user: User, project_id: UUID | str, stats: dict[str, Any], *, idempotency_key: str
+) -> BillingTelemetry | None:
+    """Charge one model call of the assistant at what the provider billed. A failure
+    raises: the call's event and its charge are kept together or not at all. A call whose
+    usage carried no cost is charged once the provider prices its generation."""
+    cost = stats.get("response_cost")
+    if cost is None:
+        generation = stats.get("provider_request_id")
+        if generation:
+            charge_generation_later(user, project_id, generation)
+        else:
+            logger.warning("assistant call has no cost and no generation id: %s", idempotency_key)
+        return None
+    return charge_credits(
+        user,
+        Decimal(str(cost)),
+        BillingService.ASSISTANT,
+        project_id=project_id,
+        idempotency_key=idempotency_key,
+        metadata={"llm_usage": stats},
+    )
+
+
+def charge_generation_later(user: User, project_id: UUID | str, generation: str) -> None:
+    # Lazy: tasks import services.
+    from overbae.tasks.assistant import charge_generation
+
+    transaction.on_commit(
+        lambda: charge_generation.delay(str(user.pk), str(project_id), generation)
+    )
+
+
+def generation_cost(generation: str) -> Decimal | None:
+    """What OpenRouter billed for a generation; None while it has not priced it yet."""
+    response = httpx.get(
+        f"{OPENROUTER_BASE_URL}/generation",
+        params={"id": generation},
+        headers={"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"},
+        timeout=30,
+    )
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    cost = response.json()["data"].get("total_cost")
+    return None if cost is None else Decimal(str(cost))
 
 
 def project_credit_report(

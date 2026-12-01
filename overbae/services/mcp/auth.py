@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from overbae.api.authentication import APITokenBackend
+from overbae.core import telemetry
 from overbae.models import APIToken, Project
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.errors import MCPError, error_payload
@@ -38,6 +39,13 @@ def _auth_error(detail: str) -> MCPError:
     return MCPError("authentication_failed", "The API key is invalid.")
 
 
+def _client_headers(request) -> dict[str, str]:
+    return {
+        "user_agent": request.headers.get("User-Agent", "")[:200],
+        "protocol_version": request.headers.get("MCP-Protocol-Version", "")[:32],
+    }
+
+
 def _authenticate_sync(scope: Scope) -> MCPContext:
     request = _request_for_scope(scope)
     authorization = request.headers.get("Authorization", "").split(None, 1)
@@ -58,6 +66,7 @@ def _authenticate_sync(scope: Scope) -> MCPContext:
             inference_base_url=str(
                 URL(scope=scope).replace(scheme=request.scheme, path="/api/v1", query="")
             ),
+            **_client_headers(request),
         )
     try:
         result = APITokenBackend().resolve(request)
@@ -116,6 +125,7 @@ def _authenticate_sync(scope: Scope) -> MCPContext:
         inference_base_url=str(
             URL(scope=scope).replace(scheme=request.scheme, path="/api/v1", query="")
         ),
+        **_client_headers(request),
     )
 
 
@@ -147,5 +157,10 @@ class MCPAuthMiddleware:
             )
             await response(scope, receive, send)
             return
-        with bind_context(context):
+        with telemetry.scope(), bind_context(context):
+            telemetry.annotate(
+                user_id=context.user.pk,
+                project_id=context.project.pk if context.project else None,
+                auth_kind=type(context.token).__name__,
+            )
             await self.app(scope, receive, send)

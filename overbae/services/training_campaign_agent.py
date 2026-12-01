@@ -732,7 +732,7 @@ def claim(campaign):
         "training_data": data_evidence(campaign),
         "development_data": data_evidence(campaign, "development"),
         "executions": execution_evidence(campaign),
-        "context_policy": get_training_context_policy("baseten"),
+        "context_policy": get_training_context_policy("modal"),
         "recipe_contract": TrainingRecipe.model_json_schema(),
         "monitoring_contract": {
             "fields_and_defaults": DEFAULT_POLICY,
@@ -740,7 +740,7 @@ def claim(campaign):
         },
         "catalogue": {
             key: value
-            for key, value in {**get_all_models_by_backend("baseten"), **decision_models()}.items()
+            for key, value in {**get_all_models_by_backend("modal"), **decision_models()}.items()
             if key in campaign.specification["allowed_models"]
         },
         "previous_decisions": list(

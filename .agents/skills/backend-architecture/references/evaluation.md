@@ -2,13 +2,13 @@
 
 ## Runs
 
-An `EvalRun` scores one target (`mode` `recorded`, `generate` or `provided`) over one pinned dataset cell with a frozen `matrix` (`runs.freeze_matrix`: the eval set's rows, else every enabled row for the capability). Creating several `targets` makes one run per target under a shared `group`; REST creation allows at most one `is_baseline`. Training groups can mark several baselines, and `baseline_of` takes the newest completed one. Startup commits the running state and the complete row inventory atomically before admission; model warm-up stays outside that transaction.
+An `EvalRun` scores one target (`mode` `recorded` or `generate`) over one pinned dataset cell with a frozen `matrix` (`runs.freeze_matrix`: the eval set's rows, else every enabled row for the capability). Creating several `targets` makes one run per target under a shared `group`; REST creation allows at most one `is_baseline`. Training groups can mark several baselines, and `baseline_of` takes the newest completed one. Startup commits the running state and the complete row inventory atomically before admission; model warm-up stays outside that transaction.
 
 - `innermind/runs.py` owns the lifecycle (create, launch, generate, score, aggregate, finish, cancel, relaunch, reap). `generation.py` and `replay.py` produce outputs. A `provided` run cannot relaunch.
-- `dataset.DatasetRowProcessor` scores rows with the live span evaluators and appends `EvalScore(source_type=dataset_row)`.
+- `dataset.DatasetRowProcessor` scores rows with the live span evaluators. `scoring.settle` saves each `EvalScore(source_type=dataset_row)` and the row's `score_state` as it is written, only while the scorer's token holds the run's scoring lease (`scoring_expires_at`, renewed every 30 s). `reap_stalled` hands a run whose scorer went silent to a new scorer, which skips settled rows, and fails it after three lost scorers; a pending run whose start message was lost is sent again, then failed.
 - Supplied predictions bind the exact cell, dataset and project. Posting identical finite JSON outputs and trace identities is idempotent across PostgreSQL numeric normalization; changed predictions or additions after startup conflict. Missing selected predictions remain degraded rows in the denominator. Aggregate trust requires complete scored-row coverage without row or scorer errors. Scoring persists after the gather; durable per-row scorer resume is not implemented.
 - A row stands for the capability's answer: it takes every frozen row whose `span_type` is blank or `llm_call`, whatever its `span_name`. `tool_call`, `retrieval` and `workflow` rows stay live-only.
-- An optimiser experiment reuses its first run's matrix for later candidates; a training job does the same for its evaluations.
+- A training job reuses its first run's matrix for its later evaluations.
 - `comparison.compare` pairs the latest score per row that both runs scored into wins, losses and ties (`EPSILON` 0.005), and labels per-metric and overall means improved, regressed or unchanged; added and removed mark a metric present in only one run. It also reports trust.
 - Replayed rows snapshot the runner's initial request (`replay.RunResult.request`). A token-limited generation keeps its partial answer and usage, is marked degraded, and is excluded from trusted scores rather than scored as zero.
 

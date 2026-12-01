@@ -21,6 +21,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuthContext } from "@/contexts/auth-context";
 import { notify } from "@/lib/notify";
+import { localStore } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import type { ExperimentList } from "@/openapi";
@@ -55,7 +56,7 @@ function groupSessions(rows: ExperimentList[], pins: string[], search: string) {
 
 function readPins(key: string): string[] {
   try {
-    const pins: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const pins: unknown = JSON.parse(localStore.get(key) ?? "[]");
     return Array.isArray(pins) ? pins.filter((pin): pin is string => typeof pin === "string") : [];
   } catch {
     return [];
@@ -91,11 +92,8 @@ export function ExperimentSessions({ projectId, onNew }: { projectId: string; on
   });
   const updatePins = (next: string[]) => {
     setPins(next);
-    try {
-      localStorage.setItem(pinKey, JSON.stringify(next));
-    } catch {
-      // Storage may be disabled. Pinning still works until the page is closed.
-    }
+    // A refused write keeps the pins until the page is closed.
+    localStore.set(pinKey, JSON.stringify(next));
   };
   const rename = useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) =>

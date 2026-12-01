@@ -1,3 +1,3 @@
 """MCP protocol and catalog services."""
 
-CONTRACT_VERSION = "10.5.1"
+CONTRACT_VERSION = "12.1.0"

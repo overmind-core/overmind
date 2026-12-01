@@ -22,7 +22,6 @@ function workspaceIcon(href: string) {
     evaluations: Icon.evaluations,
     inference: Icon.inferenceTitle,
     observability: Icon.observabilityTitle,
-    optimiser: Icon.optimiserTitle,
     training: Icon.finetuning,
   };
   const glyphs: Record<string, typeof Icon.home> = {

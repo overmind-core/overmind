@@ -16,14 +16,15 @@ from modal_shared.context_budget import (
     DEFAULT_OUTPUT_TOKENS,
     INCOMPLETE_FINISH_REASONS,
 )
+from modal_shared.modelfam import serve_image_key
 from modal_shared.operational_events import STORE
 from overbae.core.errors import InputValidationError
 from overbae.modal.model_registry import get_hf_base
 from overbae.models import DeployedModel, InferenceCall, InferenceRequest, Project
-from overbae.services import operational_progress, serving_lease
+from overbae.services import dedicated, operational_progress, serving_lease
 from overbae.services.decision_serving import validate_requests
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
-from overbae.services.deployment import modal_environment, poll_operation
+from overbae.services.deployment import modal_environment, poll_operation, serving_gpu
 from overbae.services.provider_progress import collect
 
 logger = logging.getLogger(__name__)
@@ -94,7 +95,8 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
         "model_id": deployment.model_id,
         "base_model_id": get_hf_base(deployment.base_model_id),
         "weights_path": deployment.weights_path,
-        "gpu_type": deployment.gpu_type,
+        "gpu_type": serving_gpu(deployment),
+        "serve_image": serve_image_key(deployment.base_model_id, deployment.model_id),
         "max_model_len": deployment.max_model_len,
         "lora_rank": deployment.lora_rank,
         "adapter_path": deployment.adapter_path,
@@ -154,7 +156,7 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
         return request
 
 
-async def bounded_call(operation, *args, **kwargs):
+async def bounded_call(operation, /, *args, **kwargs):
     return await asyncio.wait_for(operation(*args, **kwargs), timeout=10)
 
 
@@ -175,6 +177,9 @@ def prepare(request):
             },
         )
         return fn, (), kwargs
+    if request.payload.get("dedicated_id"):
+        instance, arguments = dedicated.request_call(request.payload)
+        return instance.infer, (), arguments
     function = modal.Function.from_name(
         request.payload.get("serving_app", "overmind-inference"),
         "inference_request",
@@ -256,37 +261,6 @@ def advance(request_id):
                 "state": "unresolved",
                 "error_code": "observation_deadline",
             }
-        elif request.state == "queued" and request.payload.get("dedicated_id"):
-            from overbae.services.dedicated import complete_request
-
-            # Persist the intent before HTTP. Its acknowledgement cannot be recovered
-            # from the Modal request store, so an expired owner must never replay it.
-            owned.update(state="submitting", claim_until=request.deadline, updated_at=now)
-            try:
-                result = complete_request(request.payload)
-                result = {
-                    key: result.get(key)
-                    for key in (
-                        "content",
-                        "usage",
-                        "finish_reason",
-                        "latency_ms",
-                        "predictions",
-                        "model_identity",
-                    )
-                }
-                changes = {
-                    "state": "succeeded",
-                    "result": result,
-                    "completed_at": now,
-                    "error_code": "",
-                }
-            except Exception:
-                logger.warning("Dedicated inference failed for %s", request.pk, exc_info=False)
-                changes = {
-                    "state": "submission_unknown",
-                    "error_code": "acknowledgement_unknown",
-                }
         elif request.state == "queued":
             try:
                 prepared = prepare(request)
@@ -314,8 +288,9 @@ def advance(request_id):
                     }
                     return
                 owned.update(state="submitting", updated_at=now)
-            request.is_cold = is_cold_start(request.deployment)
-            owned.update(is_cold=request.is_cold)
+            if not request.payload.get("dedicated_id"):
+                request.is_cold = is_cold_start(request.deployment)
+                owned.update(is_cold=request.is_cold)
             try:
                 handle = spawn(prepared)
                 changes = {"remote_id": handle, "state": "running"}
@@ -332,6 +307,12 @@ def advance(request_id):
             )
         else:
             state, result = poll(request.remote_id)
+            if (
+                state == "complete"
+                and request.payload.get("dedicated_id")
+                and isinstance(result, dict)
+            ):
+                result = dedicated.request_result(request.payload, result)
             if state == "complete":
                 if request.payload.get("serving_allocation"):
                     try:

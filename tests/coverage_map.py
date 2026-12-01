@@ -60,7 +60,7 @@ COVERAGE_MAP: dict[str, Entry] = {
         S1,
         INVARIANT,
         "Each surface admits only its own credentials, with their permissions: API key "
-        "scopes, MCP OAuth, sessions, the guest gate, invites and seats, Overwatch tokens.",
+        "scopes, MCP OAuth, sessions, the guest gate, invites, Overwatch tokens.",
     ),
     "privacy": Entry(
         S1,
@@ -72,7 +72,7 @@ COVERAGE_MAP: dict[str, Entry] = {
         S1,
         INVARIANT,
         "Each charge is metered once from measured usage at the current price; the hosted "
-        "cap stops spend at zero; a top-up, renewal or webhook applies once.",
+        "cap stops spend at zero; a purchase applies once, from the return or the webhook.",
     ),
     "work-once": Entry(
         S1,
@@ -113,9 +113,8 @@ COVERAGE_MAP: dict[str, Entry] = {
     "evaluate": Entry(
         S2,
         PROMISE,
-        "An eval set runs every candidate and backtests it against the recorded baseline.",
+        "An eval set runs every candidate and compares it with the recorded baseline.",
     ),
-    "optimise": Entry(S2, PROMISE, "Failing traces become a measured winning diff."),
     "train": Entry(
         S2,
         PROMISE,
@@ -243,8 +242,9 @@ COVERAGE_MAP: dict[str, Entry] = {
     "assistant-turn": Entry(
         S2,
         INVARIANT,
-        "A turn runs from a message to the reply and saves every step: a turn that stopped "
-        "moving is marked interrupted and writes nothing more, a stop ends it at the next "
+        "A turn runs from a message to the reply and saves every step: a turn whose worker "
+        "was lost continues its reply on another without running a call again, one lost too "
+        "often is marked interrupted and writes nothing more, a stop ends it at the next "
         "step, a question ends it, and a dataset's deletion removes its copies from the "
         "workspace. A publish runs its package on a sample first and publishes nothing when "
         "the sample fails; the first message carries each version's fit and profile; a "
@@ -268,6 +268,13 @@ COVERAGE_MAP: dict[str, Entry] = {
         CONTRACT,
         "API responses are gzip-compressed for a client that accepts it, and an event "
         "stream is never compressed, so each event reaches the page when it is sent.",
+    ),
+    "operator-telemetry": Entry(
+        S3,
+        CONTRACT,
+        "New Relic receives each request's and task's IDs and release, every caught failure "
+        "and error log as an error grouped by its message, failures from outside a "
+        "transaction, and no health-check transactions.",
     ),
     "workspaces": Entry(
         S3,
@@ -302,7 +309,7 @@ COVERAGE_MAP: dict[str, Entry] = {
     "state-machines": Entry(
         S3,
         LOGIC,
-        "Job lifecycle, the optimiser, the native evaluation plan and model activation.",
+        "Job lifecycle, the native evaluation plan and model activation.",
     ),
     "recommendations": Entry(
         S4,

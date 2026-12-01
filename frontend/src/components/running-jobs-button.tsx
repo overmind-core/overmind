@@ -18,7 +18,7 @@ import { navigateToJob, useRunningJobs } from "@/hooks/use-running-jobs";
 import { displayJobStatus, type RunningJobItem } from "@/lib/running-jobs";
 import type { Activity } from "@/openapi";
 
-const linkedTasks = new Set(["dataset_run", "finetune_job", "eval_run", "optimizer_experiment"]);
+const linkedTasks = new Set(["dataset_run", "finetune_job", "eval_run"]);
 
 function dayLabel(date: Date) {
   if (isToday(date)) return "Today";
@@ -139,9 +139,7 @@ function ActivityNotification({
 }
 
 function JobNotification({ job, onSelect }: { job: RunningJobItem; onSelect: () => void }) {
-  const Glyph = { eval: Icon.evaluations, finetuning: Icon.training, optimizer: Icon.optimiser }[
-    job.kind
-  ];
+  const Glyph = { eval: Icon.evaluations, finetuning: Icon.training }[job.kind];
   return (
     <li>
       <NotificationRow

@@ -99,7 +99,7 @@ class ProjectSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = "__all__"
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "owner", "created_at", "updated_at"]
         # ``_unique_project_slug`` resolves collisions; the auto
         # ``UniqueTogetherValidator`` would hard-400 them first.
         validators = []
@@ -259,14 +259,10 @@ class CapabilityListSerializer(serializers.ModelSerializer):
             "model",
             "active_model",
             "benchmark_model",
-            "structure_weight",
-            "total_points",
-            "tool_usage_weight",
             "status",
             "observed",
             "suggested_name",
             "entrypoint_fn",
-            "analyzer_model",
             "dataset_size",
             "dataset_has_expected_output",
             "dataset_input_keys",
@@ -473,17 +469,13 @@ class CapabilityFlowSerializer(serializers.Serializer):
 class CapabilitySerializer(serializers.ModelSerializer):
     activation = ModelActivationSerializer(read_only=True, allow_null=True)
     tool_config = serializers.JSONField(required=False, allow_null=True)
-    consistency_rules = serializers.JSONField(required=False, allow_null=True)
-    optimizable_elements = serializers.JSONField(required=False, allow_null=True)
-    fixed_elements = serializers.JSONField(required=False, allow_null=True)
     dataset_size = serializers.SerializerMethodField()
     flow = serializers.SerializerMethodField()
 
     class Meta:
         model = Capability
         fields = "__all__"
-        # ``slug`` stays immutable: OTLP ingest, optimizer runs and external
-        # references resolve by it.
+        # ``slug`` stays immutable: OTLP ingest and external references resolve by it.
         read_only_fields = [
             "id",
             "slug",
@@ -567,17 +559,8 @@ class CapabilitySerializer(serializers.ModelSerializer):
         attrs = super().validate(attrs)
         # Back-filling defaults on a partial update would clobber JSONB columns
         # (a PATCH of ``policy_markdown`` alone would wipe ``tool_config``).
-        if self.partial:
-            return attrs
-        defaults = {
-            "tool_config": {},
-            "consistency_rules": [],
-            "optimizable_elements": [],
-            "fixed_elements": [],
-        }
-        for key, default in defaults.items():
-            if attrs.get(key) is None:
-                attrs[key] = default.copy() if isinstance(default, (dict, list)) else default
+        if not self.partial and attrs.get("tool_config") is None:
+            attrs["tool_config"] = {}
         return attrs
 
 
@@ -871,9 +854,13 @@ class TraceDetailSerializer(serializers.Serializer):
 
 
 class FeedbackCreateSerializer(serializers.ModelSerializer):
+    project = serializers.UUIDField(required=False, allow_null=True, write_only=True)
+    page = serializers.CharField(required=False, allow_blank=True, max_length=200, write_only=True)
+    message = serializers.CharField(max_length=5000)
+
     class Meta:
         model = Feedback
-        fields = ["id", "category", "feedback", "created_at"]
+        fields = ["id", "kind", "area", "message", "project", "page", "created_at"]
         read_only_fields = ["id", "created_at"]
 
 
@@ -1145,7 +1132,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
     def validate_hyperparameters(self, value):
         if not isinstance(value, dict):
             raise serializers.ValidationError("Use a JSON object for hyperparameters.")
-        if settings.FINETUNING_BACKEND in {"modal", "baseten"}:
+        if settings.FINETUNING_BACKEND == "modal":
             try:
                 validate_effective_batch(value)
             except ValueError as exc:
@@ -1664,54 +1651,6 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
         if eval_set and not eval_set.matrix_snapshot():
             raise serializers.ValidationError({"eval_set": "This eval set has no enabled rows."})
 
-        # Baseten/Modal: rows over the *selected training kind's* max fine-tuning
-        # context are rejected outright — MAX_LENGTH truncation would corrupt
-        # training targets. Check train + validation; require headroom.
-        if getattr(settings, "FINETUNING_BACKEND", "") == "baseten" and entry:
-            from overbae.modal.model_registry import context_headroom
-            from overbae.modal.training_type import training_context_length, training_enabled
-
-            model_max = training_context_length(entry, training_kind_field)
-            headroom = context_headroom("baseten")
-            other_kind = "full" if training_kind_field == "lora" else "lora"
-            other_max = training_context_length(entry, other_kind)
-            other_supported = training_enabled(entry, other_kind)
-            for field_name, product in (
-                ("dataset", attrs.get("cell") or getattr(self.instance, "cell", None)),
-                ("validation_dataset", attrs.get("validation_cell")),
-            ):
-                if product is None or model_max is None:
-                    continue
-                stats = dict(product.stats or {})
-                try:
-                    max_tokens = int(stats.get("max_token_length") or 0)
-                except (TypeError, ValueError):
-                    max_tokens = 0
-                if max_tokens and int(model_max) < max_tokens + headroom:
-                    kind_label = "LoRA" if training_kind_field == "lora" else "full"
-                    suggestion = ". Shorten or split the long rows, or pick a longer-context model."
-                    if (
-                        other_supported
-                        and other_max is not None
-                        and other_max >= max_tokens + headroom
-                    ):
-                        other_label = "full" if other_kind == "full" else "LoRA"
-                        suggestion = f". Switch to {other_label} fine-tuning, which supports {other_max:,} tokens for this model."
-                    raise serializers.ValidationError(
-                        {
-                            field_name: (
-                                f"Longest dataset row is ≈{max_tokens:,} tokens but this model's "
-                                f"{kind_label} fine-tuning context is {int(model_max):,} tokens"
-                                + (
-                                    f" (need {max_tokens + headroom:,} with headroom)"
-                                    if headroom
-                                    else ""
-                                )
-                                + suggestion
-                            )
-                        }
-                    )
-
         return attrs
 
 
@@ -1726,10 +1665,7 @@ class FinetuningGpuConfigSerializer(serializers.Serializer):
 
 class FinetuningCostEstimateSerializer(serializers.Serializer):
     usd = serializers.FloatField()
-    # Null on the self-hosted backends: they bill GPU-minutes, not tokens.
-    price_per_million_usd = serializers.FloatField(allow_null=True)
     trained_tokens = serializers.IntegerField()
-    minimum_applied = serializers.BooleanField()
 
 
 class FinetuningTimeEstimateSerializer(serializers.Serializer):
@@ -1916,11 +1852,10 @@ class FinetuningModelCatalogEntrySerializer(serializers.Serializer):
 class FinetuningModelCatalogResponseSerializer(serializers.Serializer):
     """Response of ``GET /api/finetuning-jobs/models/``."""
 
-    backend = serializers.ChoiceField(choices=["together", "baseten", "modal"])
+    backend = serializers.ChoiceField(choices=["modal"])
     tiers = serializers.ListField(child=serializers.ChoiceField(choices=FinetuningJob.Tier.choices))
     models = serializers.DictField(child=FinetuningModelCatalogEntrySerializer(many=True))
     has_tool_calling = serializers.BooleanField()
-    max_context = serializers.IntegerField(allow_null=True)
     monitoring = serializers.JSONField()
 
 
@@ -2373,7 +2308,6 @@ class CatalogModelSerializer(serializers.Serializer):
 class ModelDefaultsSerializer(serializers.Serializer):
     judge_model = serializers.CharField()
     judge_models = serializers.ListField(child=serializers.CharField())
-    backtest_models = serializers.ListField(child=serializers.CharField())
 
 
 class ModelCatalogResponseSerializer(serializers.Serializer):
@@ -2459,34 +2393,28 @@ class CheckoutSessionResponseSerializer(serializers.Serializer):
     checkout_url = serializers.URLField()
 
 
-class PlanUsageUnitSerializer(serializers.Serializer):
-    limit = serializers.IntegerField(allow_null=True)
-
-
-class PlanUsageSerializer(serializers.Serializer):
-    seats = PlanUsageUnitSerializer()
-
-
 class CreditTopUpRequestSerializer(serializers.Serializer):
     """One-time credit purchase in whole dollars. 1 USD = 100 credits."""
 
     amount_usd = serializers.IntegerField(min_value=MIN_TOPUP_USD, max_value=MAX_TOPUP_USD)
 
 
-class SubscriptionSerializer(serializers.Serializer):
-    """Current plan / subscription state for the authenticated user."""
+class CreditTopUpConfirmRequestSerializer(serializers.Serializer):
+    session_id = serializers.RegexField(r"^cs_(live|test)_[A-Za-z0-9]{1,240}$")
+
+
+class BillingAccountSerializer(serializers.Serializer):
+    """Credits balance for the authenticated user."""
 
     billing_enabled = serializers.BooleanField()
-    plan = serializers.ChoiceField(choices=["free", "pro"])
-    status = serializers.CharField(allow_null=True)
     credits_usd = serializers.DecimalField(max_digits=12, decimal_places=4)
     credits_granted_usd = serializers.DecimalField(max_digits=12, decimal_places=4)
     credits_spent_usd = serializers.DecimalField(max_digits=12, decimal_places=4)
-    start_date = serializers.DateTimeField(allow_null=True)
-    end_date = serializers.DateTimeField(allow_null=True)
-    cancel_at_period_end = serializers.BooleanField()
-    can_manage_renewal = serializers.BooleanField()
-    usage = PlanUsageSerializer()
+
+
+class CreditTopUpConfirmationSerializer(serializers.Serializer):
+    paid = serializers.BooleanField()
+    account = BillingAccountSerializer()
 
 
 class BillingTelemetrySerializer(serializers.ModelSerializer):

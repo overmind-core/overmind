@@ -107,6 +107,8 @@ def test_claim_moves_workspace_to_clerk_account(clerk):
     assert body["user"]["is_guest"] is False
     assert ProjectMembership.objects.filter(user=owner, project=project).exists()
     assert not ProjectMembership.objects.filter(user=guest).exists()
+    project.refresh_from_db()
+    assert project.owner == owner
     guest.refresh_from_db()
     assert guest.is_active is False
     assert guest.is_guest is True

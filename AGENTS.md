@@ -29,6 +29,7 @@ Agent rules live here; subsystem procedures live in `.agents/skills/`. Limit: 16
 - Platform model IDs (judges, generation, Jev) live in `overbae/core/model_registry.py`; the training and serving catalog lives in `overbae/modal/models.json`. Jev decisions use `overbae/core/decisions.py`.
 - Tenancy is project-scoped with no org layer. A view that accepts guest writes opts in with `guest_allowed = True`, never with a permission class or middleware.
 - OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone.
+- Operator alerts come from New Relic: every `overbae.*` ERROR log becomes a New Relic error grouped by its unformatted message, so pass IDs as log args, never in an f-string. A caught failure with no log calls `telemetry.report_failure` (`overbae/core/telemetry.py`).
 - Celery routing must agree across `CELERY_TASK_ROUTES`, `make worker`, docker-compose and `docker/worker-topology.json`. Only prefork pools enforce `time_limit`. `tests/test_celery_topology.py` checks compose and `make worker` against the routes.
 - Workshop executes per-task Modal sandboxes and publishes replay-verified packages; decision transforms use checked specs. Training owns scripts, GPU execution and monitoring. Both read immutable project-context snapshots. Console, native tools and MCP share source editing and bounded previews. Leads delegate preparation to Workshop. Campaigns choose recipes before preparation, have one scientific decision owner, retain hypotheses and measured interventions, and select the best eligible checkpoint (including verified initial state) before sealed qualification. Experiment leads work alone, define a flow in one call and finish with outputs, a definition or an answer. Split roles persist across partitions. Agents may read all published project data, including final splits. Held finishes, unready flows and direct flow-owned calls are answers, not failures; completion rests on platform records and reviews. Research nodes keep a lead and independent evaluator: exact candidate verification and accepted handoffs gate dependent work; only the lead admits shared mutations. Runtime health guards stay independent. Research has no monetary admission caps; cost accounting, deadlines, call limits and concurrency remain separate. Defaults are not explicit constraints.
 - Work-starting operations take a project-scoped request key: an identical retry returns the same record, and a changed payload conflicts. Their unknown provider acknowledgement is reconciled from its saved call ID, never resubmitted.
@@ -36,7 +37,7 @@ Agent rules live here; subsystem procedures live in `.agents/skills/`. Limit: 16
 - Child mandates only narrow permissions; observe permits read/author. Final qualification freezes later experiment triggers. Campaigns reconcile on `io`, decide on prefork `interactive` (backend-architecture skill).
 - Missing usage, progress, scores and telemetry remain unknown; never invent percentages, zeros, ETAs or elapsed time.
 - Code under `overbae/modal/`, `modal_shared/` and `overbae/services/sft_assets/` reaches Modal only after `modal deploy`; training and serving pin immutable releases.
-- Naming: UI "Optimiser" is backend `optimizer`; UI "Training" is backend `finetuning`; UI "Capability" is the `Capability` model, and the sidebar's "Agent" is the project graph.
+- Naming: UI "Training" is backend `finetuning`; UI "Capability" is the `Capability` model, and the sidebar's "Agent" is the project graph.
 - Overwatch (`/api/internal/overwatch/*`, app in `sales-dashboard/`) only reads product records and runs no user authentication. Its tokens, caches and Slack boundary are in backend-architecture `references/auth-and-billing.md`.
 - `DESIGN.md` carries a fixed YAML frontmatter schema that tooling reads. Extend the values; don't restructure the document.
 
@@ -62,6 +63,7 @@ Ruff enforces formatting and line length. What it can't:
 - The Console is dark-only, including first paint, authentication, charts and flow canvases. Use semantic tokens, with no `dark:` variants: `border-success/40 bg-success/10 text-success`.
 - Flat surfaces: `shadow-*` utilities are disabled. Depth is surface layering plus 1px borders.
 - Icons come only from `import { Icon } from "@/components/ui/icons"`; `check:design` fails on `lucide-react` or the vendored glyph table.
+- Browser storage goes through `localStore` / `sessionStore` in `lib/storage.ts`. Chrome throws on the `window.localStorage` read itself when a user blocks site data.
 - Tokens, primitives, the border-contrast floor and the two table implementations: frontend-design skill.
 
 ### UI copy

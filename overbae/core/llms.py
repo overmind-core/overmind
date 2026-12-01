@@ -49,8 +49,6 @@ from overbae.models import DeployedModel
 
 logger = logging.getLogger(__name__)
 
-_TOGETHER_BASE_URL = "https://api.together.xyz/v1"
-
 # Seconds per completion. The SDK default of 600s lets one hung socket read pin
 # a `--pool=threads` worker thread long enough to starve the queue, so this stays
 # well above a healthy completion but far below the default. Total retry time is
@@ -81,7 +79,7 @@ class ModelSpec:
     fine-tunes and custom OpenAI-compatible endpoints — built from a ``ModelRef``.
     """
 
-    provider: str  # openai | anthropic | gemini | together | custom
+    provider: str  # openai | anthropic | gemini | custom
     model_id: str
     base_url: str = ""
     # Env var name; secrets are never persisted.
@@ -183,13 +181,6 @@ def _split_base_url(url: str) -> tuple[str, tuple[tuple[str, str], ...]]:
 
 def _model_spec_client_and_name(spec: ModelSpec) -> tuple[AsyncOpenAI, str, str]:
     provider = (spec.provider or "").lower()
-    if provider == "together":
-        key_env = spec.api_key_env or "TOGETHER_API_KEY"
-        api_key = os.environ.get(key_env)
-        if not api_key:
-            raise RuntimeError(f"{key_env} is required for Together model '{spec.model_id}'")
-        return _openai_compatible_client(_TOGETHER_BASE_URL, api_key), spec.model_id, provider
-
     if provider == "custom":
         if not spec.base_url:
             raise RuntimeError(f"Custom model '{spec.model_id}' requires base_url")
@@ -898,8 +889,12 @@ def _tool_completion_kwargs(
     return completion_kwargs, selected
 
 
-def _tool_call_stats(usage: Any, served_model: Any, selected: str, response_ms: Any) -> dict:
+def _tool_call_stats(
+    usage: Any, served_model: Any, selected: str, response_ms: Any, generation: Any
+) -> dict:
     return {
+        # OpenRouter's generation id: what the call cost, once usage did not say.
+        "provider_request_id": generation,
         "prompt_tokens": _usage_value(usage, "prompt_tokens"),
         "completion_tokens": _usage_value(usage, "completion_tokens"),
         "response_ms": response_ms or 0,
@@ -984,6 +979,7 @@ def call_llm_tools(
         getattr(response, "model", None),
         selected,
         getattr(response, "_response_ms", 0),
+        getattr(response, "id", None),
     )
     stats["finish_reason"] = getattr(response.choices[0], "finish_reason", None)
     stats["provider_id"] = getattr(response, "id", None)
@@ -1030,6 +1026,7 @@ def stream_llm_tools(
     model: str | None = None,
     fallback_models: list[str] | None = None,
     on_progress: Callable[[str, list[dict]], None] | None = None,
+    on_generation: Callable[[str], None] | None = None,
     *,
     max_tokens: int = STREAM_MAX_TOKENS,
     tool_choice: Literal["auto", "required"] | None = None,
@@ -1039,6 +1036,8 @@ def stream_llm_tools(
     """:func:`call_llm_tools`, streamed. ``on_progress`` receives the text so far and the
     tool calls as far as they are written; ``on_reasoning`` the text and the reasoning the
     provider shows so far. An exception either raises ends the stream and propagates.
+    ``on_generation`` receives the provider's generation id once the stream starts: the
+    provider bills a stream that started, also one cut off later.
 
     Never retried: a stream that started may already be billed.
     """
@@ -1048,7 +1047,7 @@ def stream_llm_tools(
     completion_kwargs |= {"stream": True, "stream_options": {"include_usage": True}}
     if tools and tool_choice:
         completion_kwargs["tool_choice"] = tool_choice
-    text, calls, usage, served, finish = "", {}, None, None, None
+    text, calls, usage, served, finish, generation = "", {}, None, None, None, None
     reasoning: dict[tuple, dict] = {}
     started = time.monotonic()
     expired = threading.Event()
@@ -1062,6 +1061,10 @@ def stream_llm_tools(
             try:
                 for chunk in stream:
                     usage, served = chunk.usage or usage, chunk.model or served
+                    if generation is None and chunk.id:
+                        generation = chunk.id
+                        if on_generation is not None:
+                            on_generation(generation)
                     for choice in chunk.choices:
                         finish = choice.finish_reason or finish
                         text += choice.delta.content or ""
@@ -1106,7 +1109,9 @@ def stream_llm_tools(
     except openai.OpenAIError as exc:
         raise RuntimeError(f"Error calling LLM: {exc}") from exc
     text, tool_calls = text.strip(), [calls[index] for index in sorted(calls)]
-    stats = _tool_call_stats(usage, served, selected, (time.monotonic() - started) * 1000)
+    stats = _tool_call_stats(
+        usage, served, selected, (time.monotonic() - started) * 1000, generation
+    )
     stats["finish_reason"] = finish
     # The provider needs these back unchanged with the reply's tool results.
     stats["reasoning_details"] = list(reasoning.values())

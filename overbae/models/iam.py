@@ -21,10 +21,10 @@ class UserManager(BaseUserManager):
         user.set_password(password)
         user.save(using=self._db)
         # Lazy import: billing_ledger imports User.
-        from overbae.services.billing_ledger import grant_free_credits
+        from overbae.services.billing_ledger import grant_signup_credits
 
         if not user.is_guest:
-            grant_free_credits(user)
+            grant_signup_credits(user)
         return user
 
     def create_user(self, email, password=None, **extra_fields):
@@ -68,6 +68,9 @@ class User(AbstractUser):
         db_index=True,
         help_text="Stable Stripe customer id; one per user.",
     )
+    # Null until the person chooses; their coding agents report friction only when True.
+    agent_feedback = models.BooleanField(null=True, blank=True, default=None)
+    agent_feedback_at = models.DateTimeField(null=True, blank=True)
 
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []
@@ -96,6 +99,13 @@ class Project(models.Model):
     )
     is_active = models.BooleanField(default=True)
     settings = models.JSONField(default=dict, blank=True)
+    # Pays for what the project's work costs. Empty only once the owner's account is gone.
+    owner = models.ForeignKey(
+        "overbae.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="owned_projects",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

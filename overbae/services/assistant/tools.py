@@ -199,6 +199,8 @@ def call(turn: Turn, name: str, arguments: dict) -> Outcome:
         return Outcome(False, {"error": getattr(exc, "detail", str(exc))})
     except workspaces.WorkspaceUnavailableError as exc:
         return Outcome(False, {"error": f"The workspace is not available now: {exc}"})
+    except workspaces.DataTooLargeError as exc:
+        return Outcome(False, {"error": f"{exc} Filter or sample it into a smaller version first."})
     return Outcome(False, {"error": f"There is no tool named {name}."})
 
 

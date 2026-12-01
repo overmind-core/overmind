@@ -12,8 +12,6 @@ os.environ.setdefault("INFERENCE_API_URL", "http://inference.test")
 os.environ.setdefault("INFERENCE_API_KEY", "testing")
 os.environ.setdefault("FINETUNING_BACKEND", "modal")
 os.environ.setdefault("HF_TOKEN", "testing")
-os.environ.setdefault("BASETEN_API_KEY", "testing")
-os.environ.setdefault("TOGETHER_API_KEY", "testing")
 os.environ.setdefault("MODAL_ENVIRONMENT", "overmind-dev")
 os.environ.setdefault("MODAL_TOKEN_ID", "testing")
 os.environ.setdefault("MODAL_TOKEN_SECRET", "testing")
@@ -26,6 +24,10 @@ os.environ["AWS_STATIC_BUCKET_NAME"] = ""
 os.environ["AWS_S3_CUSTOM_DOMAIN"] = ""
 
 from overbae.settings import *  # noqa: E402, F403
+
+# The suite runs workspaces on the native sandbox server it starts; the Modal provider runs
+# against tests/fakes here and against Modal itself in the Workspaces workflow.
+WORKSPACE_PROVIDER = "native"
 
 DATABASES = {
     "default": {

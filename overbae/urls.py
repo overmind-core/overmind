@@ -16,13 +16,11 @@ from overbae.api.auth_keys import APITokenCurrentView, APITokenDestroyView, APIT
 from overbae.api.auth_registration import LocalSessionView, OnboardingView, UserMeView
 from overbae.api.auth_token_views import PublicTokenObtainPairView, PublicTokenRefreshView
 from overbae.api.billing import (
+    BillingAccountView,
     BillingLedgerView,
-    CancelSubscriptionView,
-    CheckoutSessionView,
+    CreditTopUpConfirmView,
     CreditTopUpView,
-    RenewSubscriptionView,
     StripeWebhookView,
-    SubscriptionView,
 )
 from overbae.api.capabilities import AgentGraphView, CapabilityViewSet
 from overbae.api.completions import chat_completions, model_detail, models_list
@@ -57,7 +55,6 @@ from overbae.api.inference_requests import (
 )
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
-from overbae.api.optimizer import OptimizerCandidateViewSet, OptimizerExperimentViewSet
 from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
@@ -155,10 +152,6 @@ router.register(r"feedback", FeedbackViewSet, basename="feedback")
 router.register(
     r"connector-credentials", ConnectorCredentialViewSet, basename="connectorcredential"
 )
-router.register(
-    r"optimizer-experiments", OptimizerExperimentViewSet, basename="optimizer-experiment"
-)
-router.register(r"optimizer-candidates", OptimizerCandidateViewSet, basename="optimizer-candidate")
 router.register(r"finetuning-jobs", FinetuningJobViewSet, basename="finetuningjob")
 router.register(r"deployed-models", DeployedModelViewSet, basename="deployedmodel")
 router.register(r"eval-matrix", EvalMatrixViewSet, basename="evalmatrix")
@@ -182,6 +175,8 @@ urlpatterns = [
 if settings.SALES_DASHBOARD_TOKEN:
     from overbae.api.overwatch_dashboard import (
         ActivationView,
+        FeedbackDetailView,
+        FeedbackListView,
         OverviewView,
         ProductUsageView,
         UserActivityView,
@@ -205,6 +200,16 @@ if settings.SALES_DASHBOARD_TOKEN:
             "api/internal/overwatch/users/<int:pk>/",
             UserActivityView.as_view(),
             name="overwatch-user-activity",
+        ),
+        path(
+            "api/internal/overwatch/feedback/",
+            FeedbackListView.as_view(),
+            name="overwatch-feedback",
+        ),
+        path(
+            "api/internal/overwatch/feedback/<uuid:pk>/",
+            FeedbackDetailView.as_view(),
+            name="overwatch-feedback-detail",
         ),
     ]
 
@@ -281,12 +286,14 @@ urlpatterns += [
     path("api/auth/onboarding/", OnboardingView.as_view(), name="user-onboarding"),
     path("api/auth/token/", PublicTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/auth/token/refresh/", PublicTokenRefreshView.as_view(), name="token_refresh"),
-    path("api/billing/subscription/", SubscriptionView.as_view(), name="billing-subscription"),
+    path("api/billing/account/", BillingAccountView.as_view(), name="billing-account"),
     path("api/billing/ledger/", BillingLedgerView.as_view(), name="billing-ledger"),
-    path("api/billing/checkout/", CheckoutSessionView.as_view(), name="billing-checkout"),
     path("api/billing/topup/", CreditTopUpView.as_view(), name="billing-topup"),
-    path("api/billing/cancel/", CancelSubscriptionView.as_view(), name="billing-cancel"),
-    path("api/billing/renew/", RenewSubscriptionView.as_view(), name="billing-renew"),
+    path(
+        "api/billing/topup/confirm/",
+        CreditTopUpConfirmView.as_view(),
+        name="billing-topup-confirm",
+    ),
     path("api/billing/webhook/", StripeWebhookView.as_view(), name="billing-webhook"),
     path("api/schema/", SpectacularAPIView.as_view(permission_classes=[AllowAny]), name="schema"),
     path(

@@ -8,8 +8,9 @@ import pytest
 import time_machine
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
-from factories import make_connector, make_project, sync_until_live
+from factories import make_connector, make_project, member_client, sync_until_live
 from fakes.vendors import LangfuseAPI, Step
 
 from overbae.api.serializers import ConnectorCredentialSerializer
@@ -19,8 +20,11 @@ from overbae.services.connectors.progress import checkpoint_progress, sync_progr
 from overbae.services.connectors.sync import (
     boundary_import_key,
     enqueue_connector_sync,
+    prepare_connector_sync,
     reset_connector_import,
+    will_recarve,
 )
+from overbae.services.datasets import heartbeat
 from overbae.services.mcp.resources import connector_resource_payload
 from overbae.tasks import connector_sync
 
@@ -192,13 +196,13 @@ def test_the_poller_queues_only_due_active_auto_syncing_connectors(credential, c
     assert continuations == [str(credential.id)]
 
 
-def test_the_poller_leaves_a_running_chunk_alone_until_its_time_limit_has_passed(
+def test_the_poller_leaves_a_running_chunk_alone_while_its_lease_lasts(
     credential, langfuse, continuations, monkeypatch
 ):
     _traces(langfuse, 1)
     ConnectorCredential.objects.filter(id=credential.id).update(auto_sync_enabled=True)
     langfuse.status = 429
-    still_running = timedelta(seconds=connector_sync.sync_connector_chunk.time_limit - 60)
+    still_running = timedelta(seconds=heartbeat.STALE_SECONDS - 60)
     polled: list[int] = []
 
     def vendor_backoff(_seconds):
@@ -279,6 +283,51 @@ def test_a_sync_request_restarts_the_backfill_when_the_boundaries_changed(creden
     credential.refresh_from_db()
     assert credential.sync_status == ConnectorCredential.SyncStatus.BACKFILLING
     assert credential.sync_cursor == {}
+
+
+def test_saving_settings_in_the_console_keeps_imported_traces(credential, langfuse):
+    _traces(langfuse, 2)
+    sync_until_live(credential)
+
+    response = member_client(credential.project).post(
+        reverse("connectorcredential-config", args=[credential.id]),
+        {"lookback_days": 7},
+        format="json",
+    )
+
+    assert response.status_code == 201
+    credential.refresh_from_db()
+    assert _spans(credential) == 2
+    assert credential.sync_cursor == {}
+
+
+def test_switching_the_source_project_replaces_its_imported_traces(credential, langfuse):
+    _traces(langfuse, 2)
+    sync_until_live(credential)
+    langfuse.traces.clear()
+    _traces(langfuse, 1, first=10)
+
+    member_client(credential.project).post(
+        reverse("connectorcredential-config", args=[credential.id]),
+        {"source_project_id": "another-project"},
+        format="json",
+    )
+    sync_until_live(credential)
+
+    assert _spans(credential) == 1
+
+
+def test_a_source_change_saved_during_a_recarve_still_recarves(credential, langfuse):
+    _traces(langfuse, 1)
+    sync_until_live(credential)
+    save_sync_config(credential, source_project_id="second")
+    credential.refresh_from_db()
+    save_sync_config(credential, source_project_id="third")
+
+    prepare_connector_sync(credential)
+
+    credential.refresh_from_db()
+    assert will_recarve(credential)
 
 
 def test_split_trace_pages_and_retries_do_not_inflate_import_counts(credential, langfuse):

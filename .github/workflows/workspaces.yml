@@ -1,0 +1,74 @@
+name: Workspaces
+
+# The test suite runs the workspace contract on the native sandbox and on Modal fakes. This
+# job runs it on Modal itself, after a merge and each night, in overmind-dev with the token
+# the Modal deploy uses there.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - overbae/services/workspaces/**
+      - sandbox/kernel.py
+      - sandbox/workspaces.py
+      - uv.lock
+      - .github/workflows/workspaces.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workspaces
+  cancel-in-progress: false
+
+jobs:
+  modal:
+    runs-on: ubuntu-latest
+    environment: development
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: overbae
+          POSTGRES_USER: overbae
+          POSTGRES_PASSWORD: overbae
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U overbae"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DJANGO_DEBUG: "True"
+      POSTGRES_HOST: localhost
+      WORKSPACE_PROVIDER: modal
+      MODAL_ENVIRONMENT: overmind-dev
+      MODAL_WORKSPACE_REGION: eu
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      # Required by settings; this job reaches only Modal and Postgres.
+      SANDBOX_URL: http://unused
+      SANDBOX_TOKEN: unused
+      OPENROUTER_API_KEY: unused
+      INFERENCE_API_URL: http://unused
+      INFERENCE_API_KEY: unused
+      AWS_ACCESS_KEY_ID: unused
+      AWS_SECRET_ACCESS_KEY: unused
+      AWS_BUCKET_NAME: unused
+      HF_TOKEN: unused
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.0"
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv sync --frozen
+      - run: touch .env
+      - run: uv run python manage.py migrate --noinput
+      - name: Run the workspace contract on Modal
+        run: uv run python manage.py check_workspaces

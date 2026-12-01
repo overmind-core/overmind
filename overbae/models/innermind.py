@@ -12,6 +12,7 @@ from copy import deepcopy
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Now
 
 
 class ModelRef(models.Model):
@@ -22,7 +23,6 @@ class ModelRef(models.Model):
         OPENAI = "openai"
         ANTHROPIC = "anthropic"
         GEMINI = "gemini"
-        TOGETHER = "together"
         CUSTOM = "custom"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -36,7 +36,7 @@ class ModelRef(models.Model):
     model_id = models.CharField(max_length=512)
     # Empty => the provider default.
     base_url = models.CharField(max_length=1024, blank=True, default="")
-    # Env var name holding the API key, e.g. "TOGETHER_API_KEY" — secrets are
+    # Env var name holding the API key, e.g. "INFERENCE_API_KEY" — secrets are
     # never stored in the DB.
     api_key_ref = models.CharField(max_length=128, blank=True, default="")
     # Extra completion kwargs forwarded to LiteLLM (temperature, max_tokens…).
@@ -143,7 +143,7 @@ class EvalMatrix(models.Model):
 
 
 class EvalSet(models.Model):
-    """``Capability.active_eval_set`` drives the optimizer, backtest and training defaults."""
+    """``Capability.active_eval_set`` drives the live scoring, eval run and training defaults."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(
@@ -275,6 +275,7 @@ class EvalRun(models.Model):
     scoring_started_at = models.DateTimeField(null=True, blank=True)
     scoring_expires_at = models.DateTimeField(null=True, blank=True)
     evaluation_context = models.JSONField(null=True, blank=True)
+    scoring_attempts = models.SmallIntegerField(db_default=0)
 
     triggered_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -347,6 +348,7 @@ class EvalRunRow(models.Model):
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.SmallIntegerField(db_default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -524,6 +526,8 @@ class LiveScoringWork(models.Model):
     state = models.CharField(max_length=16, default="waiting")
     task_id = models.CharField(max_length=36, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
+    # A finished row is recycled to waiting; its wait starts again then.
+    waiting_since = models.DateTimeField(db_default=Now())
     queued_at = models.DateTimeField(null=True)
     started_at = models.DateTimeField(null=True)
     expires_at = models.DateTimeField(null=True)

@@ -17,8 +17,8 @@ import {
   GUEST_UPGRADE_CODE,
   GuestUpgradeError,
 } from "./lib/guest";
-import { emitPlanLimitToast, PlanLimitError, planLimitFromBody } from "./lib/plan-limits";
 import { dismissSessionRecovery, requireSessionRecovery } from "./lib/session-recovery";
+import { localStore } from "./lib/storage";
 import type { ModelSwapPrompt } from "./openapi";
 import {
   ActivityApi,
@@ -53,7 +53,6 @@ import {
   McpOauthApi,
   ModelsApi,
   NativeEvaluationsApi,
-  OptimizerExperimentsApi,
   ProjectsApi,
   ResearchAssignmentsApi,
   ResearchExperimentsApi,
@@ -106,14 +105,14 @@ export function setAsyncTokenGetter(
 
 export async function resolveToken(): Promise<string | null> {
   if (_asyncTokenGetter) return _asyncTokenGetter();
-  return localStorage.getItem(TOKEN_KEY);
+  return localStore.get(TOKEN_KEY);
 }
 
 export function getAccessToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return localStore.get(TOKEN_KEY);
 }
 export function getRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_KEY);
+  return localStore.get(REFRESH_KEY);
 }
 // Token claims only bind cached UI identity; the API still verifies every credential.
 export function getLocalAccountId(token = getAccessToken()): string | null {
@@ -129,12 +128,12 @@ export function getLocalAccountId(token = getAccessToken()): string | null {
 }
 
 export function rememberLocalIdentity(user: { id: string | number; email: string }) {
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify({ email: user.email, id: String(user.id) }));
+  localStore.set(IDENTITY_KEY, JSON.stringify({ email: user.email, id: String(user.id) }));
 }
 
 export function getLocalIdentity(): { id: string; email: string } | null {
   try {
-    const user = JSON.parse(localStorage.getItem(IDENTITY_KEY) ?? "null");
+    const user = JSON.parse(localStore.get(IDENTITY_KEY) ?? "null");
     return user &&
       typeof user.id === "string" &&
       typeof user.email === "string" &&
@@ -154,19 +153,19 @@ export function setTokens(
   changeSession();
   storeTokens(access, refresh);
   if (user) rememberLocalIdentity(user);
-  else localStorage.removeItem(IDENTITY_KEY);
+  else localStore.remove(IDENTITY_KEY);
 }
 
 function storeTokens(access: string, refresh: string) {
-  localStorage.setItem(TOKEN_KEY, access);
-  localStorage.setItem(REFRESH_KEY, refresh);
+  localStore.set(TOKEN_KEY, access);
+  localStore.set(REFRESH_KEY, refresh);
 }
 export function clearTokens() {
   changeSession();
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_KEY);
-  localStorage.removeItem(EMAIL_KEY);
-  localStorage.removeItem(IDENTITY_KEY);
+  localStore.remove(TOKEN_KEY);
+  localStore.remove(REFRESH_KEY);
+  localStore.remove(EMAIL_KEY);
+  localStore.remove(IDENTITY_KEY);
   clearGuestSession();
 }
 if (typeof window !== "undefined") {
@@ -263,8 +262,7 @@ async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit):
 
 /**
  * Raising the dialog here rather than at call sites means a caller that only
- * logs errors still gets the right UI. Plan-limit 403s get a one-shot upgrade
- * toast instead of the credits dialog.
+ * logs errors still gets the right UI.
  */
 const paymentRequiredMiddleware: Middleware = {
   async post(context) {
@@ -279,11 +277,6 @@ const paymentRequiredMiddleware: Middleware = {
       if (extractErrorCode(body) === GUEST_UPGRADE_CODE) {
         emitGuestUpgrade();
         throw new GuestUpgradeError();
-      }
-      const plan = planLimitFromBody(body);
-      if (plan) {
-        emitPlanLimitToast(plan.message);
-        throw new PlanLimitError(plan.message, plan.code);
       }
     }
   },
@@ -333,20 +326,13 @@ const PRESERVE_VALUE_KEYS = new Set([
   "outputData",
   "evaluationCriteria",
   "improvementMetadata",
-  "capabilityDescription",
-  "backtestModelSuggestions",
   "scores",
   "feedbackScores",
   "feedbackScore",
   "inputSchema",
   "outputFields",
   "toolConfig",
-  "dimensionScores",
-  "backtestResults",
   "settings",
-  "consistencyRules",
-  "optimizableElements",
-  "fixedElements",
   "input",
   "expectedOutput",
   "manifest",
@@ -427,11 +413,6 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
         emitGuestUpgrade();
         throw new GuestUpgradeError();
       }
-      const plan = planLimitFromBody(body);
-      if (plan) {
-        emitPlanLimitToast(plan.message);
-        throw new PlanLimitError(plan.message, plan.code);
-      }
     }
     const detail = extractErrorDetail(body);
     throw new ApiError(
@@ -480,7 +461,6 @@ export class API {
   decisionJobs: DecisionJobsApi;
   decisionModels: DecisionModelsApi;
   decisionPerformance: DecisionPerformanceApi;
-  optimizerExperiments: OptimizerExperimentsApi;
   /** OTLP trace ingestion (`POST /api/v1/traces`). */
   projects: ProjectsApi;
   /** Traces grouped by `conversation.id`. */
@@ -536,7 +516,6 @@ export class API {
     this.decisionJobs = new DecisionJobsApi(this.cfg);
     this.decisionModels = new DecisionModelsApi(this.cfg);
     this.decisionPerformance = new DecisionPerformanceApi(this.cfg);
-    this.optimizerExperiments = new OptimizerExperimentsApi(this.cfg);
     this.projects = new ProjectsApi(this.cfg);
     this.sessions = new SessionsApi(this.cfg);
     this.traces = new TracesApi(this.cfg);

@@ -9,7 +9,6 @@ from datetime import timedelta
 
 import modal
 from asgiref.sync import async_to_sync
-from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
@@ -18,6 +17,7 @@ from modal.call_graph import InputStatus
 
 from modal_shared.decision_artifact import verify_report
 from modal_shared.decisions import DECISION_OBJECTIVES
+from modal_shared.modelfam import resolve
 from modal_shared.serving.args import snap_lora_rank
 from overbae.core.errors import InputValidationError
 from overbae.modal.gpu_selector import gpu_vram_gb, select_gpu
@@ -522,10 +522,8 @@ def _remote_operation(deployed: DeployedModel):
             "remote_job_id": published_run_reference(job),
             "model_id": deployed.model_id,
             "provider": job.provider,
-            "baseten_api_key": getattr(settings, "BASETEN_API_KEY", "") or "",
             "user_id": str(job.triggered_by_id) if job.triggered_by_id else "",
             "job_id": str(job.id),
-            "job_result": job.result if isinstance(job.result, dict) else {},
             "quantize": cfg.get("fp8_supported", True),
             "merge_base_model": base,
             "params_b": float(cfg.get("total_params_b") or 0),
@@ -572,14 +570,19 @@ def verification_operation(deployed: DeployedModel):
         )
     if deployed.inference_contract == "decision":
         runtime = deployed.serving_runtime
-        return modal.Function.from_name(
-            runtime["app"], "pre_warm", environment_name=runtime["environment"]
-        ), {
+        base = get_hf_base(deployed.base_model_id)
+        arguments = {
             "weights_path": deployed.weights_path,
             "artifact_identity": deployed.checkpoint_hash,
             "max_model_len": deployed.max_model_len,
             "gpu_type": deployed.gpu_type,
         }
+        # Saved Clef apps take the four arguments above. Kev routing needs the base.
+        if resolve(base).key == "kev":
+            arguments["base_model_id"] = base
+        return modal.Function.from_name(
+            runtime["app"], "pre_warm", environment_name=runtime["environment"]
+        ), arguments
     return modal.Function.from_name(
         "overmind-inference", "pre_warm", environment_name=modal_environment()
     ), {

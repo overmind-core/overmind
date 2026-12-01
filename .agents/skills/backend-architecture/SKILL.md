@@ -9,13 +9,13 @@ Single Django app `overbae`, project-scoped tenancy.
 
 ## Layout
 
-- `api/` — DRF views and serializers, one module per surface (`eval_views.py`, `datasets.py`, `optimizer.py`, `otlp.py`, `billing.py`, `mcp.py`, …). `views.py` and `serializers.py` are legacy monoliths; a new surface gets its own module. The global exception handler (`api/exception_handler.py`) flattens list errors to `{detail}`, adds `code`, maps `IntegrityError` to 409 `conflict`, and returns `{detail, code: internal_error, error_id}` for unhandled errors.
+- `api/` — DRF views and serializers, one module per surface (`eval_views.py`, `datasets.py`, `otlp.py`, `billing.py`, `mcp.py`, …). `views.py` and `serializers.py` are legacy monoliths; a new surface gets its own module. The global exception handler (`api/exception_handler.py`) flattens list errors to `{detail}`, adds `code`, maps `IntegrityError` to 409 `conflict`, and returns `{detail, code: internal_error, error_id}` for unhandled errors.
 - `models/` — split by domain (`iam.py`, `capabilities.py`, `traces.py`, `innermind.py`, `finetuning.py`, `datasets.py`, `dataset_pipeline.py`, `operations.py`, `billing.py`, …).
 - `innermind/` — the eval matrix evaluators, live span and trajectory scoring, deterministic checks, evaluation runs, the Default eval set, health and signals.
 - `services/` — business logic. Largest subtrees: `datasets/` (Data Workshop; data-workshop skill), `mcp/` (mcp skill), `connectors/`, `sft_assets/` (training code baked into the Modal image), `codebase/`.
 - `tasks/` — Celery tasks, roughly one module per feature; `utils/task_lock.py` for locking.
 - `modal/` — Modal app entrypoints (vLLM serving, SFT, native decision evaluation and serving) and `models.json`. Code shared by those workers and the API lives in the root `modal_shared/` package.
-- `management/commands/` — `seed_demo` (seed-demo-data skill), `grant_credits`, `sync_baseten_finetuning_costs`.
+- `management/commands/` — `seed_demo` (seed-demo-data skill), `grant_credits`.
 
 ## Patterns every subsystem follows
 
@@ -26,6 +26,7 @@ Single Django app `overbae`, project-scoped tenancy.
 - **Measured, not invented.** Missing usage, progress, scores or telemetry stay unknown or null. Never fill a percentage, a zero score, an ETA or a cost from elapsed time or a guess.
 - **Status writes use `.filter().update()`.** No Django signals fire; reload the row and wire side effects at the call site.
 - **Model IDs**: platform models (judges, generation, Jev) live in `core/model_registry.py`; the training and serving catalog lives in `modal/models.json`, read through `modal/model_registry.py`. Jev decisions go through `core/decisions.py`.
+- **Operator telemetry goes to New Relic.** `core/telemetry.py` annotates each request (`RequestTelemetry` middleware, MCP auth) and each Celery task (the `Task` base in `celery.py`) with its IDs and release, and its `LogContext` filter puts the same IDs and the New Relic trace on every JSON log line. A caught failure is an ERROR log or `report_failure`; a Celery hard time-limit kill is reported from the parent (`TaskRequest`). Health checks are left out. `tests/test_operator_telemetry.py` runs the agent against a fake collector.
 - **Modal code ships separately.** Changes under `overbae/modal/`, `modal_shared/` or `services/sft_assets/` reach running jobs only after `modal deploy`; training and serving pin immutable releases.
 
 ## Reference files

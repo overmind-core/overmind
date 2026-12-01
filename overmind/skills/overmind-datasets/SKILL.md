@@ -47,7 +47,7 @@ create (`create_dataset_from_traces` / `_failures`), or later with
 a train dataset and an eval dataset with disjoint rows. There is no reingest tool and
 no dual-intent dataset.
 
-Eval runs (`run_evaluation`) and optimizer experiments (`start_optimizer`) use an
+Eval runs (`run_evaluation`) use an
 **eval** version; `train` and `pending` are refused. Fine-tuning (`start_finetune`)
 needs a **train** version and, for a chat model, a user-confirmed eval set; a separate
 **eval** dataset is needed only when chat judge evaluations are requested. Native
@@ -138,9 +138,10 @@ completed landing. Dataset-run `progress.admission` and dataset-operation
 `landing_admission` show fair-queue waiting, admission, execution and terminal
 state with measured timestamps. A waiting import consumes no execution attempt;
 follow polling guidance rather than resubmitting. One project's imports execute
-serially so another project can use available workers. Failed or lost started
-attempts retain their source and require explicit recovery through
-`resume_dataset_import`; no automatic replay is implied. For a JSON wrapper use `--json-rows-field FIELD` after inspecting
+serially so another project can use available workers. A started import whose
+worker or document parser stopped is retried automatically, up to 3 attempts in
+total, and keeps its source. Other failures, and imports at the limit, stop;
+`resume_dataset_import` retries a stopped import that has attempts left. For a JSON wrapper use `--json-rows-field FIELD` after inspecting
 the file's structure. Original wrapper bytes remain retained; the selected field
 is recorded as extraction provenance.
 The CLI marks a saved upload state as `state_scope=at_publication`; it is not

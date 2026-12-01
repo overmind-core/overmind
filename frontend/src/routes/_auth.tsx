@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-router";
 
 import apiClient from "@/client";
+import { AgentFeedbackNotice } from "@/components/agent-feedback";
 import { OutOfCreditsDialog } from "@/components/billing/out-of-credits-dialog";
 import { ConnectionScene } from "@/components/connection-scene";
 import { WorkshopSidebar } from "@/components/datasets/workshop-sidebar";
@@ -58,7 +59,6 @@ const DYNAMIC_PARENTS = new Set([
   "jobs",
   "observability",
   "datasets",
-  "optimiser",
   "experiments",
   "inference",
 ]);
@@ -117,14 +117,6 @@ function useCachedName(
     select: (experiment) => experiment.name,
   });
 
-  const experimentNameQuery = useQuery({
-    enabled: kind === "optimiser" && !!slug,
-    queryFn: () => apiClient.optimizerExperiments.optimizerExperimentsRetrieve({ id: slug ?? "" }),
-    // Same key as the run page so the label rides the existing cache.
-    queryKey: ["optimizer-experiment", slug],
-    select: (experiment) => `${experiment.capabilityName || "Run"} · ${experiment.id.slice(0, 8)}`,
-  });
-
   const deployedModelNameQuery = useQuery({
     enabled: kind === "inference" && !!slug,
     queryFn: () => apiClient.deployedModels.deployedModelsRetrieve({ id: slug ?? "" }),
@@ -156,7 +148,6 @@ function useCachedName(
   if (kind === "capabilities") return capabilityNameQuery.data;
   if (kind === "projects") return projectNameQuery.data;
   if (kind === "datasets") return datasetNameQuery.data;
-  if (kind === "optimiser") return experimentNameQuery.data;
   if (kind === "experiments") return researchNameQuery.data;
   if (kind === "inference") return deployedModelNameQuery.data;
   return undefined;
@@ -332,6 +323,7 @@ function RootLayout() {
                 )}
                 inert={mobile && workshopOpen}
               >
+                {flowFull ? null : <AgentFeedbackNotice />}
                 {/* relative: absolute descendants (e.g. sr-only spans in pagination
                   buttons) must resolve their containing block inside this clipper —
                   otherwise they escape to the ICB, extend the hidden-overflow body,

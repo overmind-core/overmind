@@ -74,7 +74,7 @@ function AccountPage() {
 }
 
 function AccountBody({ data, days }: { data: UserActivity; days: number }) {
-  const { training, traces, inference, datasets, optimizer, evaluations, billing } = data;
+  const { training, traces, inference, datasets, evaluations, billing } = data;
   const trainingByDay = new Map(training.daily.map((point) => [point.day.slice(0, 10), point]));
   const trainingDaily = fillDays([], days, data.computed_at).map(({ day }) => {
     const values = trainingByDay.get(day)?.values ?? {};
@@ -92,11 +92,7 @@ function AccountBody({ data, days }: { data: UserActivity; days: number }) {
   return (
     <>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
-        <Stat
-          label="Subscription"
-          value={billing.subscription_status ? humanize(billing.subscription_status) : "Free"}
-        />
-        <Stat label="Stripe top-ups" value={formatUsd(billing.topups_usd)} />
+        <Stat label="Credit purchases" value={formatUsd(billing.purchases_usd)} />
         <Stat label="Product spend" value={formatUsd(billing.spend_usd)} />
         <Stat label="Credit balance" value={formatUsd(billing.balance_usd)} />
         <Stat
@@ -112,7 +108,6 @@ function AccountBody({ data, days }: { data: UserActivity; days: number }) {
           value={formatInt(inference.models)}
         />
         <Stat label="Datasets" value={formatInt(datasets.total)} />
-        <Stat label="Optimiser runs" value={formatInt(optimizer.total)} />
         <Stat label="Evaluations" value={formatInt(evaluations.total)} />
         <Stat label="Projects" value={formatInt(data.user.projects)} />
       </div>
@@ -125,11 +120,11 @@ function AccountBody({ data, days }: { data: UserActivity; days: number }) {
           total={formatUsd(sum(billing.spend_daily))}
         />
         <DailyChart
-          data={fillDays(billing.topups_daily, days, data.computed_at)}
+          data={fillDays(billing.purchases_daily, days, data.computed_at)}
           format={formatUsd}
-          series={[{ color: "var(--chart-2)", key: "value", label: "Stripe top-ups" }]}
-          title="Payments and top-ups"
-          total={formatUsd(sum(billing.topups_daily))}
+          series={[{ color: "var(--chart-2)", key: "value", label: "Purchases" }]}
+          title="Credit purchases"
+          total={formatUsd(sum(billing.purchases_daily))}
         />
         <DailyChart
           data={trainingDaily}
@@ -159,14 +154,9 @@ function AccountBody({ data, days }: { data: UserActivity; days: number }) {
           values={inference.by_model}
         />
       </div>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-3">
         <Breakdown format={formatInt} title="Datasets by source" values={datasets.by_source} />
         <Breakdown format={formatInt} title="Datasets by intent" values={datasets.by_intent} />
-        <Breakdown
-          format={formatInt}
-          title="Optimiser runs by status"
-          values={optimizer.by_status}
-        />
         <Breakdown
           format={formatInt}
           title="Evaluations by status"

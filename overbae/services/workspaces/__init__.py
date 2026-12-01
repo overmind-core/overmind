@@ -1,14 +1,16 @@
 """Where the assistant runs Python: one workspace for each project, one kernel for each
-conversation in it, on the sandbox service.
+conversation in it. A provider is one module in this package and one entry in
+``PROVIDERS``; nothing outside this package names a provider.
 
-A kernel's working directory is its own and outlives it, and ``data/<name>`` holds the
-project's versions, read-only. A kernel is disposable: the provider may end it at any time,
-and the next cell starts a new one.
+Every provider gives a kernel the same layout: its working directory is its own, closed
+to the project's other kernels, and outlives it, and ``data/<name>`` holds the project's
+versions, read-only. A kernel is disposable: a provider may end it at any time, and the next cell starts a new one.
 """
 
 from dataclasses import dataclass
 from typing import BinaryIO, Protocol
 
+from django.conf import settings
 from django.utils.module_loading import import_string
 
 DEFAULT_SECONDS = 120
@@ -33,7 +35,21 @@ class WorkspaceUnavailableError(Exception):
     """The provider cannot serve the call now. Nothing ran."""
 
 
+class DataTooLargeError(Exception):
+    """A version is larger than the provider's workspace takes. Nothing was copied."""
+
+
 class Provider(Protocol):
+    def warm(self, project: str) -> None:
+        """Prepare the workspace for a cell that may follow soon. Optional to wait for."""
+
+    def projects(self) -> list[str]:
+        """The projects that have a workspace."""
+
+    def bill(self) -> int:
+        """Charge project owners for the provider's compute measured since it was last
+        charged; how many charges were made."""
+
     def put_data(self, project: str, name: str, source: BinaryIO) -> None:
         """Copy a version into the project's ``data``, once: a name already there is kept."""
 
@@ -58,6 +74,11 @@ class Provider(Protocol):
         """Delete the whole workspace: its project was deleted. Idempotent."""
 
 
+PROVIDERS = {
+    "modal": "overbae.services.workspaces.modal_sandbox.ModalProvider",
+    "native": "overbae.services.workspaces.native.NativeProvider",
+}
+
+
 def provider() -> Provider:
-    # The provider imports this module's contract.
-    return import_string("overbae.services.workspaces.native.NativeProvider")()
+    return import_string(PROVIDERS[settings.WORKSPACE_PROVIDER])()

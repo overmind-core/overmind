@@ -109,7 +109,7 @@ SOURCES = (
         "Capability",
         "capability",
         "project",
-        "name description source_path entrypoint_fn model status input_schema output_schema output_fields tool_config policy_markdown tools_summary decision_logic consistency_rules",
+        "name description source_path entrypoint_fn model status input_schema output_schema output_fields tool_config policy_markdown tools_summary decision_logic",
     ),
     Source(
         "Prompt",
@@ -318,15 +318,6 @@ SOURCES = (
         "inference",
         "project",
         "prompt_tokens completion_tokens cost tokens_per_second latency_ms end_to_end_ms is_cold outcome requested_model created_at",
-    ),
-    Source(
-        "OptimizerExperiment", "optimization", "project", "entrypoint mode model_ids status scores"
-    ),
-    Source(
-        "OptimizerCandidate",
-        "optimization_candidate",
-        "experiment__project",
-        "candidate_index target_model is_baseline score scores status",
     ),
 )
 BY_KIND = {source.kind: source for source in SOURCES}

@@ -108,28 +108,14 @@ const NAV_KEYWORDS: Record<string, string[]> = {
     "delete connector",
     "remove connector",
   ],
-  "/optimiser": [
-    "optimiser",
-    "optimizer",
-    "optimize",
-    "optimisation",
-    "model comparison",
-    "delete experiment",
-    "remove experiment",
-  ],
   "/projects": ["projects", "create project", "new project", "delete project", "remove project"],
   "/settings": [
     "settings",
     "billing",
-    "plan",
     "credits",
-    "upgrade",
     "top up",
     "ledger",
     "spend",
-    "subscription",
-    "cancel plan",
-    "renew",
     "buy credits",
     "invoice",
     "usage",
@@ -272,19 +258,6 @@ const ACTIONS: ActionDef[] = [
     label: "Delete finetune job",
     projectScoped: true,
     to: "/training",
-  },
-  {
-    icon: Icon.optimiser,
-    id: "action:delete-experiment",
-    keywords: [
-      "delete experiment",
-      "remove experiment",
-      "delete optimizer experiment",
-      "delete optimisation",
-    ],
-    label: "Delete experiment",
-    projectScoped: true,
-    to: "/optimiser",
   },
 ];
 
@@ -514,15 +487,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                   <CommandItem
                     keywords={[
                       "billing",
-                      "plan",
                       "credits",
-                      "subscription",
                       "top up",
                       "topup",
                       "ledger",
-                      "upgrade",
-                      "cancel plan",
-                      "renew",
                       "buy credits",
                       "spend",
                       "invoice",
@@ -531,7 +499,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     value="resource:billing"
                   >
                     <Icon.credits className="size-[15px] shrink-0 text-muted-foreground" />
-                    <span className="flex-1">Plan & billing</span>
+                    <span className="flex-1">Credits & usage</span>
                   </CommandItem>
                 )}
                 {resources.map((r) => {

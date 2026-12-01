@@ -19,9 +19,10 @@ x-env-common: &env-common
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  WORKSPACE_PROVIDER: ${WORKSPACE_PROVIDER:-modal}
+  MODAL_WORKSPACE_REGION: ${MODAL_WORKSPACE_REGION:-eu}
   JEV_REQUESTS_PER_MINUTE: ${JEV_REQUESTS_PER_MINUTE:-1200}
   JEV_TOKENS_PER_SECOND: ${JEV_TOKENS_PER_SECOND:-250000}
-  TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
   HF_TOKEN: ${HF_TOKEN:-}
   INFERENCE_API_URL: ${INFERENCE_API_URL:-}
   INFERENCE_API_KEY: ${INFERENCE_API_KEY:-}
@@ -198,7 +199,7 @@ services:
   celery-control-worker:
     <<: *build-common
     entrypoint: ["/usr/local/bin/worker-entrypoint.sh"]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 -Q control
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 --prefetch-multiplier=1 --disable-prefetch -Q control
     restart: unless-stopped
     environment:
       <<: *env-common

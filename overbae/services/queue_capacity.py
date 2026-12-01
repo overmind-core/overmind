@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import timedelta
 
 from django.conf import settings
@@ -10,9 +11,12 @@ from django.db.models import Count, Exists, Min, OuterRef, Q
 from django.utils import timezone
 
 from overbae.models import (
+    AssistantInput,
+    AssistantThread,
     DatasetImport,
     DatasetLandingWork,
     DatasetPipelineRun,
+    EvalRun,
     EvalRunRow,
     LiveScoringWork,
 )
@@ -23,6 +27,7 @@ WORKER_SERVICES = {
     "landing": "celery-landing-worker",
     "batch": "celery-batch-worker",
     "interactive": "celery-interactive-worker",
+    "assistant": "celery-assistant-worker",
 }
 SYSTEM_BLOCKS = ("queue_timeout", "worker_timeout", "dispatch_failed", "attempts_exhausted")
 NEWLY_BLOCKED_SECONDS = 5 * 60
@@ -82,6 +87,26 @@ def read_workloads():
     )
     ages = [evaluation.pop(key) for key in ("oldest_waiting", "oldest_queued")]
     evaluation["oldest"] = min((stamp for stamp in ages if stamp is not None), default=None)
+    # Generation admits at most EVAL_MAX_IN_FLIGHT rows, per run and per project; each
+    # run being scored holds one more slot.
+    per_run = max(1, settings.EVAL_MAX_IN_FLIGHT_PER_RUN)
+    by_project = defaultdict(int)
+    for row in (
+        EvalRunRow.objects.filter(
+            run__status="running",
+            run__scoring_task_id="",
+            state__in=["waiting", "queued", "running"],
+        )
+        .values("run_id", "run__project_id")
+        .annotate(total=Count("pk"))
+    ):
+        by_project[row["run__project_id"]] += min(row["total"], per_run)
+    per_project = max(1, settings.EVAL_MAX_IN_FLIGHT_PER_PROJECT)
+    generating = sum(min(total, per_project) for total in by_project.values())
+    evaluation["scaling_demand"] = (
+        min(max(1, settings.EVAL_MAX_IN_FLIGHT), generating)
+        + EvalRun.objects.filter(status="running").exclude(scoring_task_id="").count()
+    )
     workshop = DatasetPipelineRun.objects.filter(state__in=["queued", "running"]).aggregate(
         waiting=Count("pk", filter=Q(state="queued")),
         running=Count("pk", filter=Q(state="running")),
@@ -98,7 +123,7 @@ def read_workloads():
         waiting=Count("pk", filter=Q(state__in=["waiting", "queued"])),
         running=Count("pk", filter=Q(state="running")),
         blocked=Count("pk", filter=recent_expiry),
-        oldest=Min("created_at", filter=Q(state__in=["waiting", "queued"])),
+        oldest=Min("waiting_since", filter=Q(state__in=["waiting", "queued"])),
     )
     project_demand = (
         LiveScoringWork.objects.filter(state__in=["waiting", "queued", "running"])
@@ -112,11 +137,26 @@ def read_workloads():
             for row in project_demand
         ),
     )
+    # A reply holds a thread while it waits on a model, so CPU cannot show a full worker.
+    asked = AssistantInput.objects.filter(state=AssistantInput.State.QUEUED)
+    assistant = (
+        AssistantThread.objects.annotate(asked=Exists(asked.filter(thread=OuterRef("pk"))))
+        .filter(Q(state=AssistantThread.State.RUNNING) | Q(asked=True))
+        .aggregate(
+            waiting=Count("pk", filter=Q(state=AssistantThread.State.IDLE)),
+            running=Count("pk", filter=Q(state=AssistantThread.State.RUNNING)),
+        )
+    )
+    assistant["oldest"] = asked.filter(thread__state=AssistantThread.State.IDLE).aggregate(
+        oldest=Min("created_at")
+    )["oldest"]
+    assistant["blocked"] = 0
     return {
         "io_traces": scoring,
         "landing": imports,
         "batch": evaluation,
         "interactive": workshop,
+        "assistant": assistant,
     }
 
 

@@ -182,7 +182,7 @@ def test_publisher_uses_refreshing_task_role_instead_of_archive_keys(settings, m
     settings.QUEUE_METRICS_CLUSTER = "test-cluster"
     settings.AWS_REGION = "eu-west-1"
     try:
-        assert publish() == {"metrics": 33}
+        assert publish() == {"metrics": 41}
         assert len(credential_reads) >= 2
         assert len(requests) == 2
         for _, headers in requests:
@@ -273,3 +273,72 @@ def test_landing_metrics_distinguish_user_data_failures_and_current_retry_age():
     measured = read_workloads()["landing"]
     assert measured["blocked"] == 0
     assert measured["oldest"] == now
+
+
+@pytest.mark.django_db
+def test_a_recycled_scoring_row_waits_from_its_recycle_not_its_creation():
+    from overbae.innermind import admission
+    from overbae.models import LiveScoringWork, Project
+
+    project = Project.objects.create(name="recycled", slug="recycled-age")
+    admission.enqueue(project.pk, "span", ["a"])
+    month_ago = timezone.now() - timedelta(days=30)
+    LiveScoringWork.objects.update(state="done", created_at=month_ago, waiting_since=month_ago)
+    admission.enqueue(project.pk, "span", ["a"])
+    oldest = read_workloads()["io_traces"]["oldest"]
+    assert timezone.now() - oldest < timedelta(minutes=1)
+
+
+@pytest.mark.django_db
+def test_eval_demand_counts_only_rows_admission_can_start(settings):
+    import uuid
+
+    from overbae.models import EvalRun, EvalRunRow, Project
+
+    settings.EVAL_MAX_IN_FLIGHT = 12
+    settings.EVAL_MAX_IN_FLIGHT_PER_RUN = 2
+    settings.EVAL_MAX_IN_FLIGHT_PER_PROJECT = 4
+
+    def run(project, rows, scoring=""):
+        made = EvalRun.objects.create(
+            project=project,
+            name="run",
+            status=EvalRun.Status.RUNNING,
+            mode=EvalRun.Mode.GENERATE,
+            model_name="openai/gpt-5-mini",
+            scoring_task_id=scoring,
+        )
+        EvalRunRow.objects.bulk_create(
+            [EvalRunRow(run=made, row_index=index) for index in range(rows)]
+        )
+
+    big = Project.objects.create(name="big", slug=uuid.uuid4().hex)
+    for _ in range(3):
+        run(big, 5000)
+    run(Project.objects.create(name="small", slug=uuid.uuid4().hex), 1)
+    run(big, 0, scoring=str(uuid.uuid4()))
+    workload = read_workloads()["batch"]
+    assert workload["waiting"] == 15001
+    assert workload["scaling_demand"] == 4 + 1 + 1
+
+
+@pytest.mark.django_db
+def test_assistant_demand_counts_replies_waiting_and_running():
+    from overbae.models import AssistantInput, AssistantThread, Dataset, Project, User
+
+    project = Project.objects.create(name="Assistant queues", slug="assistant-queues")
+    user = User.objects.create_user(email="assistant-queues@example.test")
+    asked, replying, quiet = (
+        AssistantThread.objects.create(
+            project=project, dataset=Dataset.objects.create(project=project, name=name), state=state
+        )
+        for name, state in (("asked", "idle"), ("replying", "running"), ("quiet", "idle"))
+    )
+    for thread in (asked, replying):
+        AssistantInput.objects.create(
+            thread=thread, created_by=user, request_key="k", text="hi", position=0
+        )
+
+    demand = read_workloads()["assistant"]
+    assert (demand["waiting"], demand["running"]) == (1, 1)
+    assert demand["oldest"] is not None

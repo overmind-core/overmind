@@ -22,6 +22,10 @@ class RuntimeUnavailableError(ValueError):
     pass
 
 
+class SandboxLostError(RuntimeUnavailableError):
+    """The sandbox stopped mid-step; a pipeline run goes back in the queue."""
+
+
 def _refusal(response) -> str:
     """Why the sandbox took no run, in its own words when it gave any: a runtime that a
     package no longer matches is repaired by saving the package again."""
@@ -183,9 +187,7 @@ def _submit(header, parts, output, phase, receipt, progress) -> dict:
                     stream.write(pending)
                 return reader.finish()
         except (httpx.TransportError, FramingError) as exc:
-            raise RuntimeUnavailableError(
-                "The sandbox result is unconfirmed. No script was replayed."
-            ) from exc
+            raise SandboxLostError("The sandbox stopped during the step.") from exc
 
 
 def _checked(row):

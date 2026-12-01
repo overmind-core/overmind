@@ -40,7 +40,8 @@ def test_train(
     def served(prefix):
         return lambda r: "inference.test" in r.url and r.model.startswith(prefix)
 
-    fake_llm.on(lambda r: r.model == "qwen/qwen3-8b", BAD_REPLY)
+    fake_llm.extra_models.append("qwen/qwen3.5-9b")
+    fake_llm.on(lambda r: r.model == "qwen/qwen3.5-9b", BAD_REPLY)
     fake_llm.on(served("ft-"), trained_turn)
     fake_llm.on("You triage customer support tickets.", "refund")
     answer = workshop.capability("answer")
@@ -122,7 +123,7 @@ def test_train(
             "dataset": train,
             "eval_dataset": evals,
             "eval_set": eval_set,
-            "base_model": "Qwen/Qwen3-8B",
+            "base_model": "Qwen/Qwen3.5-9B",
             "capability": "answer",
         },
     )["finetune"]["id"]
@@ -202,12 +203,8 @@ def test_train(
     base_url = re.search(r"Overmind inference base URL: (\S+)", prompt)[1]
     agent = sample_agent.repo / "support_desk" / "agent.py"
     source = agent.read_text()
-    agent.write_text(
-        source.replace(
-            "model=MODEL, messages=messages, tools=[LOOKUP_ORDER]",
-            f'model="{alias}", messages=messages, tools=[LOOKUP_ORDER]',
-        )
-    )
+    # One OpenAI base URL serves the process, so triage uses the deployed alias.
+    agent.write_text(source.replace("model=MODEL", f'model="{alias}"'))
 
     replies = sample_agent.run(
         "Refund order 42 please",

@@ -107,17 +107,5 @@ export function ActivityTaskLink({
         Evaluation task
       </Link>
     );
-  if (kind === "optimizer_experiment")
-    return (
-      <Link
-        className={rowLinkClass}
-        onClick={onClick}
-        params={{ experimentId: id }}
-        search={{ projectId }}
-        to="/optimiser/$experimentId"
-      >
-        Optimiser task
-      </Link>
-    );
   return null;
 }

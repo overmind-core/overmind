@@ -1,34 +1,44 @@
 """A turn: from a user's message to the assistant's reply, in one task. The event log is
-saved at every step, so a turn that stops halfway leaves an exact record, and the next
-message starts a new turn from it. A turn is never resumed by itself.
+saved at every step, so a turn that stops halfway leaves an exact record.
 
-A turn holds the thread by its number and writes only while it is the newest. A turn that
-stopped moving for ``STALE`` is taken for interrupted, and from then on it can write
-nothing."""
+A turn holds the thread by its number and writes only while it is the newest, and a
+heartbeat moves the thread while its worker lives. When the worker is lost, another task
+takes the thread over under a new number and continues the reply from the log; a call that
+may have been running is answered as abandoned, never run again. After ``RESUMES`` such
+take-overs for one message, or once nothing resumed it for ``STALE``, the turn is marked
+interrupted."""
 
 import json
 import logging
 import time
 import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core import telemetry
 from overbae.core.llms import IncompleteCompletionError, call_llm_tools, stream_llm_tools
 from overbae.core.model_registry import TaskType, model_chain
 from overbae.models import (
     AssistantEvent,
     AssistantInput,
     AssistantThread,
-    BillingService,
     Cell,
     Dataset,
 )
 from overbae.models.assistant import STALE
-from overbae.services.assistant import log, prompt, threads, tools
-from overbae.services.billing_ledger import InsufficientCredits, charge_llm_usage, ensure_credits
+from overbae.services import workspaces
+from overbae.services.assistant import log, presentation, prompt, threads, tools
+from overbae.services.billing_ledger import (
+    InsufficientCredits,
+    charge_assistant_call,
+    charge_generation_later,
+    ensure_credits,
+)
+from overbae.services.datasets import heartbeat
 
 logger = logging.getLogger(__name__)
 Kind, State = AssistantEvent.Kind, AssistantThread.State
@@ -36,6 +46,9 @@ Queued = AssistantInput.State.QUEUED
 
 # Longer than any one step: a model reply, a cell at its limit, or one poll of a job.
 TURN_SECONDS = 30 * 60
+# A turn whose heartbeat is this old lost its worker and may be taken over.
+LEASE = timedelta(minutes=2)
+RESUMES = 2
 DRAFT_INTERVAL_SECONDS = 0.1
 ABANDONED = {
     "error": "This call has no recorded result: the turn stopped or was interrupted. It may "
@@ -83,36 +96,56 @@ def wake_dataset(dataset_id) -> None:
 
 def settle(thread: AssistantThread) -> AssistantThread:
     """Mark a turn that stopped moving as interrupted. A page that reads the thread and a
-    user who writes to it call this; no process watches for it."""
+    user who writes to it call this, for when nothing resumed it."""
     if thread.state != State.RUNNING or thread.updated_at > timezone.now() - STALE:
         return thread
     with transaction.atomic():
         held = AssistantThread.objects.select_for_update().get(pk=thread.pk)
         if held.state == State.RUNNING and held.updated_at <= timezone.now() - STALE:
-            # A newer number fences the lost turn out of every later write.
-            held.turn += 1
-            held.state = State.IDLE
-            held.save(update_fields=["turn", "state", "updated_at"])
-            log.append(
-                held,
-                Kind.STATUS,
-                {
-                    "state": "interrupted",
-                    "detail": "The turn was interrupted. Send a message to continue.",
-                },
-            )
-            if ready(held).exists():
-                wake(held)
+            _interrupt(held)
     thread.refresh_from_db()
     return thread
 
 
+def _interrupt(held) -> None:
+    """The caller holds the thread's row lock."""
+    # A newer number fences the lost turn out of every later write.
+    held.turn += 1
+    held.state = State.IDLE
+    held.save(update_fields=["turn", "state", "updated_at"])
+    log.append(
+        held,
+        Kind.STATUS,
+        {"state": "interrupted", "detail": "The turn was interrupted. Send a message to continue."},
+    )
+    if ready(held).exists():
+        wake(held)
+
+
+def resume_lost() -> int:
+    """Wake every turn whose worker stopped beating; ``run`` takes each over."""
+    from overbae.tasks.assistant import run_turn  # lazy: tasks import the API serializers
+
+    lost = AssistantThread.objects.filter(
+        state=State.RUNNING, updated_at__lt=timezone.now() - LEASE
+    ).values_list("pk", flat=True)
+    for thread_id in lost:
+        telemetry.report_failure("Assistant turn lost its worker", thread_id=thread_id)
+        run_turn.delay(str(thread_id))
+    return len(lost)
+
+
 def run(thread_id) -> None:
     """The task: one turn, and the next one when messages arrived as it ended."""
-    thread = _begin(thread_id)
+    thread, resumed = _begin(thread_id)
     if thread is None:
         return
+    beat = heartbeat.start(
+        lambda: _held(thread).update(updated_at=timezone.now()), owner=f"assistant {thread_id}"
+    )
     try:
+        if resumed:
+            _resume(thread)
         _turn(thread)
     except log.LostTurnError:
         logger.warning("assistant turn on %s was taken over", thread_id)
@@ -122,14 +155,17 @@ def run(thread_id) -> None:
     except Exception:
         logger.exception("assistant turn failed on %s", thread_id)
         _status(thread, "failed", "The turn failed. Send a message to continue.")
+    finally:
+        beat.set()
     if _held(thread).update(state=State.IDLE, stop_requested=False):
         log.changed(thread)
         if ready(thread).exists():
             wake(thread)
 
 
-def _begin(thread_id) -> AssistantThread | None:
-    """Take the thread for a turn, when a message waits and nothing holds it."""
+def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
+    """Take the thread for a turn, when a message waits and nothing holds it, or take over
+    a turn whose worker was lost. True with a take-over."""
     thread = settle(AssistantThread.objects.select_related("project", "dataset").get(pk=thread_id))
     with transaction.atomic():
         thread = (
@@ -137,16 +173,65 @@ def _begin(thread_id) -> AssistantThread | None:
             .select_related("project", "dataset")
             .get(pk=thread_id)
         )
-        if thread.state == State.RUNNING or not ready(thread).exists():
-            return None
-        # A first message on a new dataset waits for its source; landing wakes the thread.
-        if thread.dataset.state == Dataset.State.LANDING:
-            return None
-        thread.state, thread.stop_requested = State.RUNNING, False
-        thread.turn += 1
-        thread.save(update_fields=["state", "stop_requested", "turn", "updated_at"])
+        resumed = thread.state == State.RUNNING
+        if resumed:
+            if thread.updated_at >= timezone.now() - LEASE:
+                return None, False
+            if _resumes(thread) >= RESUMES:
+                _interrupt(thread)
+                return None, False
+            # The new number fences the lost worker out of every later write.
+            thread.turn += 1
+            thread.save(update_fields=["turn", "updated_at"])
+            _status(thread, "resumed", "The reply continues after its worker stopped.")
+        else:
+            if not ready(thread).exists():
+                return None, False
+            # A first message on a new dataset waits for its source; landing wakes the thread.
+            if thread.dataset.state == Dataset.State.LANDING:
+                return None, False
+            thread.state, thread.stop_requested = State.RUNNING, False
+            thread.turn += 1
+            thread.save(update_fields=["state", "stop_requested", "turn", "updated_at"])
     log.changed(thread)
-    return thread
+    return thread, resumed
+
+
+def _resumes(thread) -> int:
+    """Take-overs since the newest message."""
+    since = (
+        thread.events.filter(kind=Kind.USER)
+        .order_by("-sequence")
+        .values_list("sequence", flat=True)
+        .first()
+    )
+    return thread.events.filter(
+        kind=Kind.STATUS, sequence__gt=since or 0, payload__state="resumed"
+    ).count()
+
+
+def _resume(thread) -> None:
+    """Continue the reply the lost worker was writing. Calls without a result are read as
+    abandoned (``messages``); a reply that ended, failed or asked the user is left."""
+    last = (
+        thread.events.exclude(kind=Kind.STATUS, payload__state="resumed")
+        .order_by("-sequence")
+        .only("kind", "payload", "presentation")
+        .first()
+    )
+    if last is None or last.kind == Kind.STATUS:
+        return
+    if last.kind == Kind.ASSISTANT and not last.payload["calls"]:
+        return
+    if last.kind == Kind.TOOL_RESULT:
+        # Any call of the newest reply that asked the user ends the answer, as in ``_answer``.
+        reply = thread.events.filter(kind=Kind.ASSISTANT).order_by("-sequence").first()
+        results = thread.events.filter(kind=Kind.TOOL_RESULT, sequence__gt=reply.sequence).exclude(
+            presentation=None
+        )
+        if any(presentation.asks(r.presentation) for r in results.only("presentation")):
+            return
+    _answer(thread, time.monotonic() + TURN_SECONDS)
 
 
 def _held(thread):
@@ -184,6 +269,7 @@ def _turn(thread) -> None:
 
 def _answer(thread, deadline: float) -> None:
     """Model calls and tool calls until the model replies without calls or asks a question."""
+    warmed = False
     while True:
         if not _alive(thread):
             raise _StoppedError
@@ -199,13 +285,21 @@ def _answer(thread, deadline: float) -> None:
         if user is None:
             _status(thread, "failed", "The sender of the last message is not a project member.")
             return
+        payer = get_user_model().objects.filter(owned_projects__id=thread.project_id).first()
+        if payer is None:
+            _status(thread, "failed", "The project has no owner to charge.")
+            return
         try:
-            ensure_credits(user)
+            ensure_credits(payer)
         except InsufficientCredits:
             _status(thread, "failed", "Credits are needed to continue.")
             return
-        _compact(thread, user)
-        reply = _model_call(thread, user)
+        if not warmed:
+            # Ready by the time the model asks for a cell.
+            workspaces.provider().warm(str(thread.project_id))
+            warmed = True
+        _compact(thread, payer)
+        reply = _model_call(thread, payer)
         if reply is None or not reply.payload["calls"]:
             return
         asked = False
@@ -219,7 +313,7 @@ def _answer(thread, deadline: float) -> None:
 
 def _actor(thread):
     """The sender of the newest message, while still a member of the project: the turn acts
-    with their access and credits."""
+    with their access. The project's owner pays for it."""
     sender = (
         thread.events.filter(kind=Kind.USER)
         .order_by("-sequence")
@@ -290,25 +384,34 @@ def _window(thread) -> list[AssistantEvent]:
     return list(thread.events.filter(sequence__gt=covered or 0).defer("presentation"))
 
 
-def _charge(thread, user, stats, sequence) -> None:
-    charge_llm_usage(
-        user,
+def _charge(thread, payer, stats, sequence) -> None:
+    generation = stats.get("provider_request_id")
+    charge_assistant_call(
+        payer,
+        thread.project_id,
         stats,
-        service=BillingService.DATA_WORKSHOP,
-        project_id=thread.project_id,
-        idempotency_key=f"assistant:{thread.pk}:{sequence}",
+        idempotency_key=f"openrouter:{generation}"
+        if generation
+        else f"assistant:{thread.pk}:{sequence}",
     )
 
 
-def _record(thread, user, kind, payload) -> AssistantEvent:
-    """Save what a model call produced and charge it, both or neither."""
-    with transaction.atomic():
-        event = log.append(thread, kind, payload, turn=thread.turn)
-        _charge(thread, user, payload["usage"], event.sequence)
+def _record(thread, payer, kind, payload) -> AssistantEvent:
+    """Save what a model call produced and charge it, both or neither. A reply that cannot
+    be saved, as when a newer turn took the thread, is still charged: the provider billed it."""
+    try:
+        with transaction.atomic():
+            event = log.append(thread, kind, payload, turn=thread.turn)
+            _charge(thread, payer, payload["usage"], event.sequence)
+    except BaseException:
+        generation = payload["usage"].get("provider_request_id")
+        if generation:
+            charge_generation_later(payer, thread.project_id, generation)
+        raise
     return event
 
 
-def _compact(thread, user) -> None:
+def _compact(thread, payer) -> None:
     """Summarize the older conversation once the last reply's prompt grew too large. The
     cut falls before a user message or a reply, so no tool call loses its result."""
     window = _window(thread)
@@ -342,7 +445,7 @@ def _compact(thread, user) -> None:
         logger.warning("assistant summary failed for thread %s: %s", thread.pk, exc)
         return
     _record(
-        thread, user, Kind.SUMMARY, {"text": text, "through": older[-1].sequence, "usage": stats}
+        thread, payer, Kind.SUMMARY, {"text": text, "through": older[-1].sequence, "usage": stats}
     )
 
 
@@ -422,9 +525,14 @@ def messages(thread, events) -> list[dict]:
     return out
 
 
-def _model_call(thread, user) -> AssistantEvent | None:
+def _model_call(thread, payer) -> AssistantEvent | None:
     published = time.monotonic()
     shown = None
+    generation = None
+
+    def started(value):
+        nonlocal generation
+        generation = value
 
     def progress(text, calls):
         nonlocal published, shown
@@ -445,28 +553,39 @@ def _model_call(thread, user) -> AssistantEvent | None:
             model=chain[0],
             fallback_models=chain[1:],
             on_progress=progress,
+            on_generation=started,
         )
     except IncompleteCompletionError as exc:
         # The provider charged for the reply it cut off.
-        with transaction.atomic():
-            event = log.append(
-                thread,
-                Kind.STATUS,
-                {
-                    "state": "failed",
-                    "detail": "The model reached its output limit before it finished.",
-                },
-                turn=thread.turn,
-            )
-            _charge(thread, user, exc.stats, event.sequence)
+        try:
+            with transaction.atomic():
+                event = log.append(
+                    thread,
+                    Kind.STATUS,
+                    {
+                        "state": "failed",
+                        "detail": "The model reached its output limit before it finished.",
+                    },
+                    turn=thread.turn,
+                )
+                _charge(thread, payer, exc.stats, event.sequence)
+        except BaseException:
+            if generation is not None:
+                charge_generation_later(payer, thread.project_id, generation)
+            raise
         return None
-    except (RuntimeError, TimeoutError) as exc:
+    except BaseException as exc:
+        # The provider bills a stream that started, also one cut off by a stop or a failure.
+        if generation is not None:
+            charge_generation_later(payer, thread.project_id, generation)
+        if not isinstance(exc, RuntimeError | TimeoutError):
+            raise
         logger.warning("assistant model call failed for thread %s: %s", thread.pk, exc)
         _status(thread, "failed", "The model did not answer. Send a message to continue.")
         return None
     return _record(
         thread,
-        user,
+        payer,
         Kind.ASSISTANT,
         {
             "text": text,

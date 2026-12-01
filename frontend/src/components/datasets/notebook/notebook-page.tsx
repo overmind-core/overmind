@@ -155,15 +155,10 @@ export function DatasetNotebook({
           search: { capabilityId, datasetId: owner, projectId, train: true },
           to: "/training",
         });
-      } else if (purpose === "train_eval") {
+      } else {
         void navigate({
           search: { capabilityId, evalDatasetId: owner, projectId, train: true },
           to: "/training",
-        });
-      } else {
-        void navigate({
-          search: { capabilityId, datasetId: owner, optimize: true, projectId },
-          to: "/optimiser",
         });
       }
     },

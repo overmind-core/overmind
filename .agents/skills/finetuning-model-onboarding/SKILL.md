@@ -1,11 +1,11 @@
 ---
 name: finetuning-model-onboarding
-description: Rules for adding a new model or model family to the finetuning pipeline, or changing finetuning behavior for an existing one — engine-agnostic customization via family hooks instead of if/else in the shared script, TRL-compatible chat templates ({% generation %} / pretok_trl), H100-before-H200 GPU probing, populating real_max_context_length/validated_context_length in models.json, setting finetuning cost/pricing, and measuring dedicated inference (thinking off, vLLM vs SGLang, MTP/DFlash, GPU tokens/s). Use when onboarding a model to Modal+Unsloth finetuning, adding a ModelFamily, pretok_trl falls back with a training-compatible chat template error, a model fails on its assigned GPU/context length, pricing a new model's training cost, or choosing a dedicated serving engine.
+description: Rules for adding a new model or model family to the finetuning pipeline, or changing finetuning behavior for an existing one — engine-agnostic customization via family hooks instead of if/else in the shared script, TRL-compatible chat templates ({% generation %} / pretok_trl), H100-before-H200 GPU probing, populating real_max_context_length/validated_context_length in models.json, setting finetuning cost/pricing, and measuring dedicated inference (thinking off, vLLM vs SGLang, MTP/DFlash, GPU tokens/s). Use when onboarding a model to Modal+Unsloth finetuning, adding a ModelFamily, pretok_trl falls back with a training-compatible chat template error, a model fails on its assigned GPU/context length, pricing a new model's training cost, choosing a dedicated serving engine, or retiring a catalog row from finetuning and inference because a successor in a similar size range scores higher.
 ---
 
 # Finetuning model onboarding
 
-All finetuning runs on Modal with Unsloth (`overbae/services/sft_assets/engine_unsloth.py`). Every chat model and family goes through the same engine — the rules below exist to keep it that way. Decision families (Clef, D3, D1) run `sft_assets/decision_engine.py` instead.
+All finetuning runs on Modal with Unsloth (`overbae/services/sft_assets/engine_unsloth.py`). Every chat model and family goes through the same engine — the rules below exist to keep it that way. Clef, D3 and D1 run `sft_assets/decision_engine.py`. Kev runs `sft_assets/kev_engine.py`.
 
 ## 1. Never branch on model/family in the shared script
 
@@ -66,7 +66,7 @@ For every new model, before it's usable for finetuning:
    - `validated_context_length: true` once probed — this flag means "this number came from an actual training run on H100/H200," not an assumption.
 1. Set `finetuning.real_max_context_length` to the max across validated training types, and keep every `training_type.*.context_length <= real_max_context_length`.
 
-`tests/test_modelfam.py::test_baseten_real_max_context_length` enforces this shape for every `backend: "baseten"` entry — run it before considering onboarding done.
+`tests/test_modelfam.py::test_modal_real_max_context_length` enforces this shape for every `backend: "modal"` entry — run it before considering onboarding done.
 
 ## 5. Everything model-specific goes in `models.json`
 
@@ -76,12 +76,11 @@ Model configuration — context lengths, batch sizes, training type enablement, 
 
 Actual training cost is **computed, not stored per model** — `overbae/services/finetuning_pricing.py` derives it from fields already in `models.json`:
 
-- Modal (the only backend settings allow): `estimate_training_cost()` picks GPU count from `_BASETEN_GPU_COUNT_TIERS` keyed on `total_params_b`, estimates duration from FLOPs (`6·N·D` full / `4·N·D` LoRA at 35% assumed MFU) plus a fixed 10-minute overhead, and bills GPU count × seconds × `_MODAL_H100_USD_PER_SECOND`.
-- The Baseten (per-minute) and Together (`training_price_per_million()`, `_TOGETHER_SFT_TIERS`) branches remain for catalog entries on those backends.
+- Modal (the only backend settings allow): `estimate_training_cost()` picks GPU count from `_GPU_COUNT_TIERS` keyed on `total_params_b`, estimates duration from FLOPs (`6·N·D` full / `4·N·D` LoRA at 35% assumed MFU) plus a fixed 10-minute overhead, and bills GPU count × seconds × `_MODAL_H100_USD_PER_SECOND`.
 
-So as long as the new model's `total_params_b` is set correctly in `models.json`, cost estimation works automatically — don't add a new pricing branch or per-model rate to `finetuning_pricing.py`. It returns `None` for an unpriced backend, for zero trained tokens, and for a >100B-param Together model, which needs an individually negotiated rate.
+So as long as the new model's `total_params_b` is set correctly in `models.json`, cost estimation works automatically — don't add a new pricing branch or per-model rate to `finetuning_pricing.py`. It returns `None` for an unpriced backend and for zero trained tokens.
 
-The one thing to add by hand is the **marketing "from" floor**: `models.json`'s `pricing.train_from_usd` (paired with `pricing.run_from_usd_per_1m_output` — `model_library.py`'s `_pricing()` drops the whole block from the API response unless both are set). This is a display-only number for the model library UI, not read by the cost estimator. Set it by calling `estimate_training_run()`/`estimate_training_cost()` for a small representative dataset on the new model and rounding to a customer-facing number consistent with similarly-sized peer models already in the catalog (e.g. dense ~1-4B models cluster around `0.5–0.7`, larger dense/MoE tiers step up to `1.0–2.5`, frontier-scale up to `4.5–5.0`).
+The one thing to add by hand is the **"from" price**: `models.json`'s `pricing.train_from_usd` (paired with `pricing.run_from_usd_per_1m_output` — `model_library.py`'s `_pricing()` drops the whole block from the API response unless both are set). This is a display-only number for the model library UI, not read by the cost estimator. It is at cost, with no markup: set it from `estimate_training_cost()` for a small representative LoRA run on the new model, to two decimals, consistent with similarly-sized peer models already in the catalog (e.g. dense ~1-4B models sit around `0.30–0.43`, larger dense/MoE tiers `0.61–1.52`, frontier-scale `2.73–3.04`).
 
 ## 7. New `ModelFamily` needs a frontend icon
 
@@ -96,10 +95,18 @@ If the family has no existing icon mapping, it falls through to a generic simple
 A catalog row that only trains is unfinished. Serving is measured on Modal `--env overmind-dev`. Independent GPU jobs run at the same time.
 
 1. **Thinking has to turn off.** `is_always_on_thinking_template` must be false for the live `hf_model_id` chat template. Then one completion with `chat_template_kwargs.enable_thinking=false` (dedicated serving sets this on every request). `content` has to be the answer. An open `<think>`, or an empty `content` whose answer sits only in `reasoning_content`, is the LFM2.5-2.6B failure: leave the row `disabled` and do not train it.
-1. **Engine.** First boot the pinned dedicated vLLM image and the pinned SGLang image on L4. If both refuse the architecture, try the vendor image and record which image actually loaded. A new serve stack is a new image key (`modal_shared/stacks.py`), not a pin edit on an existing key. `engine_for` gets the winner from measured tokens/s, not from the vendor's preference.
+1. **Engine.** First boot the pinned dedicated vLLM image and the pinned SGLang image on L4. If both refuse the architecture, try the vendor image and record which image actually loaded. A new serve stack is a new image key (`modal_shared/stacks.py`), not a pin edit on an existing key. Record the winner on the catalog row as `inference.dedicated_engine` and `inference.serverless_engine`. Omit a key to use the family `serve_image`. `engine_for` and `serverless_engine` read that row, then the family. Do not add the id to a Python set.
 1. **Speculative decoding.** Native MTP only when the checkpoint config has the MTP head (`mtp_for`). DFlash or DFlash2 only when a draft repo exists (`draft_for`). EAGLE with no draft is a refusal. No draft means the server stays on the base.
 1. **GPUs.** After one engine loads, repeat on every dedicated GPU that fits: L4, L40S, A100-80GB, H100, H200. Record tokens/s. A missing cell in `serving_benchmarks.json` stays unmeasured in the Console.
 1. **Order.** Catalog row first. Then a `MAX_STEPS=2` LoRA through Docker Compose (the Training API, not a side Modal app), which also checks pretok Path A. Then serverless completions of the base and of that adapter. Then dedicated speed on that same adapter (`lora_bf16`, and `merged_fp8` only when `fp8_supported` is true), including H100 when the weights fit in 80 GB. A longer training run can overlap the serving sweep. Context-length probes still follow §4 and are what flips `validated_context_length`.
+
+## 9. Retiring a model
+
+A row leaves finetuning, serverless inference, and dedicated inference together by deleting it from `models.json`. Do not leave it `disabled`. `disabled` is for a row that stays in the catalog but cannot be offered yet, such as a checkpoint whose thinking cannot be turned off.
+
+Retire a row when a newer model in a similar parameter range already scores higher on shared benchmark percentiles, and the older size is not worth keeping. A family with no in-family successor stays (Llama stays, even where a smaller Qwen scores higher). A near-tie on a short overlap stays (`Qwen3-0.6B`). A different serving shape stays (a MoE whose active-parameter cost is the point of the row).
+
+Current successor removals: every Qwen 2.5 row, Qwen 3 except `Qwen3-0.6B`, `Qwen3-Coder-30B-A3B-Instruct`, and `Qwen3.5-27B` (successor `Qwen3.6-27B`). Each had a newer model in a similar size range with stronger benchmarks.
 
 ## Checklist for onboarding a new model
 
@@ -110,13 +117,13 @@ A catalog row that only trains is unfinished. Serving is measured on Modal `--en
 - [ ] Context probed per training type, H100 before H200, with real Modal runs
 - [ ] `training_type.{full,lora}.context_length` + `validated_context_length` set from actual probe results
 - [ ] `real_max_context_length` set and consistent with validated training types
-- [ ] `tests/test_modelfam.py` passes, including `test_baseten_real_max_context_length`
+- [ ] `tests/test_modelfam.py` passes, including `test_modal_real_max_context_length`
 - [ ] `total_params_b` set correctly (drives auto-computed training cost — no manual rate needed)
 - [ ] `pricing.train_from_usd` + `pricing.run_from_usd_per_1m_output` set for the model library display
 - [ ] Frontend icon mapped if the family is new
 - [ ] Benchmark artifact (`overbae/services/benchmarks/data/benchmark_results.json`) refreshed by a maintainer once the model is in `models.json`, so its benchmark results feed model recommendations; the sync runs outside this repo
 - [ ] Thinking can be disabled: template gate plus one live completion whose `content` is the answer with `enable_thinking=false`
-- [ ] Dedicated engine chosen from a pinned-image bake-off (vLLM, SGLang, then a vendor image only if both refuse). `engine_for` matches the measured winner
+- [ ] Dedicated engine chosen from a pinned-image bake-off (vLLM, SGLang, then a vendor image only if both refuse). `inference.dedicated_engine` and `inference.serverless_engine` match the measured winners
 - [ ] Speculative decoding recorded: native MTP, DFlash, or DFlash2 when a head or draft exists; otherwise left off
 - [ ] `overbae/modal/serving_benchmarks.json` has a row per eligible GPU and serving shape (`lora_bf16`, `merged_fp8`, and `decision` where that contract exists), including H100 when the model fits in 80 GB. Leave a GPU out and the Console shows that speed as unmeasured. Nothing benches from the API process
 - [ ] Quick LoRA (`MAX_STEPS=2`) and a longer run went through Docker Compose, then serverless base and LoRA completions, then dedicated tokens/s on that adapter

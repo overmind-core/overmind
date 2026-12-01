@@ -9,7 +9,9 @@ import modal
 
 from modal_shared.images import attach_modelfam, attach_sft_assets
 from modal_shared.stacks import (
+    KEV_REV,
     TRAIN_DECISION,
+    TRAIN_KEV,
     TRAIN_U2026_7,
     TRAIN_U2026_8_18,
     TRAIN_U2026_8_GPOS,
@@ -17,6 +19,7 @@ from modal_shared.stacks import (
     TRAIN_U2026_8_TF515,
     TRAIN_U2026_9_2,
     TRAIN_U2026_10_7,
+    TRAIN_U2026_11_9,
 )
 
 _SFT_ENV = {
@@ -58,13 +61,25 @@ def _clone_trl(image: modal.Image, *, branch: str | None = "v1.10.0") -> modal.I
     return image.run_commands(cmd)
 
 
-def _assert_versions(label: str, *, torch_prefix: str, tf_min: tuple[int, int] | None) -> str:
+def _assert_versions(
+    label: str,
+    *,
+    torch_prefix: str,
+    tf_min: tuple[int, int] | None,
+    tf_max: tuple[int, int] | None = None,
+) -> str:
     tf_check = ""
     if tf_min:
         maj, minor = tf_min
-        tf_check = (
+        tf_check += (
             f"assert tuple(int(x) for x in transformers.__version__.split('.')[:2]) "
             f">= ({maj}, {minor}), transformers.__version__; "
+        )
+    if tf_max:
+        maj, minor = tf_max
+        tf_check += (
+            f"assert tuple(int(x) for x in transformers.__version__.split('.')[:2]) "
+            f"< ({maj}, {minor}), transformers.__version__; "
         )
     return (
         'python -c "import torch, transformers; from torch.nn.functional import ScalingType; '
@@ -209,6 +224,34 @@ def _unsloth_torch210_107() -> modal.Image:
     )
 
 
+def _unsloth_torch210_119() -> modal.Image:
+    # Gemma 4. transformers 5.15+ raises AmbiguousGlobalPerLayerAttributeError on head_dim.
+    return _base_cuda.pip_install(
+        "torch==2.10.0",
+        index_url="https://download.pytorch.org/whl/cu128",
+    ).pip_install(
+        "unsloth[cu128-torch2100]==2026.11.9",
+        "unsloth_zoo==2026.11.9",
+        "transformers>=5.10.2,<5.15",
+        "datasets>=3.0.0",
+        "huggingface_hub>=0.34.0",
+        "sentencepiece",
+        "protobuf",
+    )
+
+
+_u2026_11_9 = _finish(
+    _clone_trl(_unsloth_torch210_119()).run_commands(
+        _assert_versions("u2026_11_9-ok", torch_prefix="2.10", tf_min=(5, 10), tf_max=(5, 15)),
+    ),
+    {
+        **_SFT_ENV,
+        "TRL_SRC": "/opt/trl_src",
+        "UNSLOTH_IMAGE": TRAIN_U2026_11_9,
+    },
+)
+
+
 _u2026_10_7 = _finish(
     _clone_trl(_unsloth_torch210_107()).run_commands(
         _assert_versions("u2026_10_7-ok", torch_prefix="2.10", tf_min=(5, 17)),
@@ -285,8 +328,39 @@ _decision = _finish(
     },
 )
 
+_kev = _finish(
+    _base_cuda.pip_install(
+        "torch==2.8.0",
+        index_url="https://download.pytorch.org/whl/cu128",
+    )
+    .pip_install(
+        "transformers==5.17.0",
+        "peft==0.22.0",
+        "accelerate==1.16.0",
+        "datasets==5.2.0",
+        "pydantic==2.14.4",
+        "safetensors==0.8.0",
+        "sentencepiece==0.2.3",
+        "protobuf==7.36.2",
+        "huggingface_hub==1.33.0",
+        "einops==0.8.2",
+        # The image is Python 3.11. NumPy 2.5 requires 3.12.
+        "numpy==2.4.6",
+    )
+    .run_commands(
+        "git clone https://github.com/jaredpalmer/kev.git /opt/kev"
+        f" && git -C /opt/kev checkout {KEV_REV}"
+    ),
+    {
+        **_SFT_ENV,
+        "UNSLOTH_IMAGE": TRAIN_KEV,
+        "PYTHONPATH": "/opt/kev",
+    },
+)
+
 TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_DECISION: _decision,
+    TRAIN_KEV: _kev,
     TRAIN_U2026_7: _u2026_7,
     TRAIN_U2026_8_TF510: _u2026_8_tf510,
     TRAIN_U2026_8_TF515: _u2026_8_tf515,
@@ -294,4 +368,5 @@ TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_U2026_8_18: _u2026_8_18,
     TRAIN_U2026_9_2: _u2026_9_2,
     TRAIN_U2026_10_7: _u2026_10_7,
+    TRAIN_U2026_11_9: _u2026_11_9,
 }

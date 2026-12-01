@@ -13,7 +13,9 @@ from asgiref.sync import sync_to_async
 from mcp import types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from overbae.core import telemetry
 from overbae.services.activity import mcp_succeeded
+from overbae.services.feedback import agent_reports_allowed
 from overbae.services.mcp import mutations
 from overbae.services.mcp.annotations import annotations_for
 from overbae.services.mcp.context import MCPContext, project_context
@@ -38,6 +40,22 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
     }
 )
 _DESTRUCTIVE_TOOLS = frozenset({"cancel_dataset", "delete_eval_matrix_row"})
+# A friction report changes no project state, so read-only connections may send one.
+_READ_CREDENTIAL_WRITES = frozenset({"submit_feedback"})
+# Listed only for a person who allowed their coding agents to report friction.
+_AGENT_FEEDBACK_TOOLS = frozenset({"submit_feedback"})
+_REPORTABLE_ERRORS = frozenset({"internal_error", "invalid_output"})
+
+
+def _server_failure(error: MCPError, context: MCPContext) -> types.CallToolResult:
+    """A server failure points a caller who allowed agent reports at submit_feedback."""
+    if error.data.code in _REPORTABLE_ERRORS and agent_reports_allowed(context.user):
+        error.data = error.data.model_copy(
+            update={"next_actions": [*error.data.next_actions, "submit_feedback"]}
+        )
+    return error_result(error)
+
+
 _SCHEMA_NOISE_KEYS = frozenset({"default", "discriminator", "title"})
 _KNOWN_SCOPES = frozenset(
     {
@@ -47,7 +65,6 @@ _KNOWN_SCOPES = frozenset(
         "overmind:evaluate",
         "overmind:train",
         "overmind:deploy",
-        "overmind:optimize",
         "overmind:connectors",
         "overmind:account:write",
     }
@@ -222,6 +239,13 @@ class ToolCatalog:
     def definitions(self) -> tuple[ToolDefinition, ...]:
         return tuple(entry.definition for entry in self._entries.values())
 
+    def visible_to(self, context: MCPContext) -> list[types.Tool]:
+        scope = context.token.scope if isinstance(context.token.scope, dict) else {}
+        tools = self.tools(frozenset(scope.get("permission", [])))
+        if agent_reports_allowed(context.user):
+            return tools
+        return [tool for tool in tools if tool.name not in _AGENT_FEEDBACK_TOOLS]
+
     def tools(self, permissions: frozenset[str]) -> list[types.Tool]:
         return [
             entry.definition.as_mcp_tool()
@@ -262,6 +286,7 @@ class ToolCatalog:
                 context = await sync_to_async(project_context, thread_sensitive=True)(
                     context, arguments.pop("project_id", None)
                 )
+                telemetry.annotate(project_id=context.project.pk, mcp_tool=name)
             request_key = (
                 arguments.pop("request_key", None) if entry.definition.receipt_supported else None
             )
@@ -301,7 +326,7 @@ class ToolCatalog:
                 result = await result
             output = entry.definition.output_model.model_validate(result)
         except MCPError as error:
-            failure = error_result(error)
+            failure = _server_failure(error, context)
             if receipt and error.data.retryable:
                 await sync_to_async(mutations.release, thread_sensitive=True)(receipt)
             elif receipt:
@@ -312,14 +337,16 @@ class ToolCatalog:
         except ValidationError:
             if receipt:
                 await sync_to_async(mutations.mark_unknown, thread_sensitive=True)(receipt)
-            return error_result(MCPError("invalid_output", "The tool returned an invalid result."))
+            return _server_failure(
+                MCPError("invalid_output", "The tool returned an invalid result."), context
+            )
         except Exception:
             if receipt:
                 await sync_to_async(mutations.mark_unknown, thread_sensitive=True)(receipt)
             logger.exception(
                 "MCP tool %s failed for project %s", name, getattr(context.project, "id", None)
             )
-            return error_result(internal_error())
+            return _server_failure(internal_error(), context)
 
         structured = output.model_dump(mode="json", by_alias=True)
 
@@ -340,7 +367,8 @@ class ToolCatalog:
 
     @staticmethod
     def _visible(definition: ToolDefinition, permissions: frozenset[str]) -> bool:
-        permission = "read" if definition.read_only else "write"
+        read = definition.read_only or definition.name in _READ_CREDENTIAL_WRITES
+        permission = "read" if read else "write"
         return permission in permissions
 
 
@@ -379,10 +407,6 @@ from overbae.services.mcp.tools_model_catalog import (  # noqa: E402
 )
 
 register_model_catalog_tools(CATALOG)
-
-from overbae.services.mcp.tools_optimizer import register_optimizer_tools  # noqa: E402
-
-register_optimizer_tools(CATALOG)
 
 from overbae.services.mcp.tools_connectors import register_connector_tools  # noqa: E402
 
@@ -429,3 +453,7 @@ register_research_tools(CATALOG)
 from overbae.services.mcp.tools_experiments import register_experiment_tools  # noqa: E402
 
 register_experiment_tools(CATALOG)
+
+from overbae.services.mcp.tools_feedback import register_feedback_tools  # noqa: E402
+
+register_feedback_tools(CATALOG)

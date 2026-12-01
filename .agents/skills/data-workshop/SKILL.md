@@ -42,7 +42,7 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 | `services/datasets/versions.py`, `use.py`                                                                          | Version resolution; consumer checks and pinning                                                                           |
 | `services/datasets/preparation.py`                                                                                 | The source-to-output graph shared by the Console and MCP                                                                  |
 | `sandbox/documents/`                                                                                               | Document parsing and OCR in the isolated `sandbox` service                                                                |
-| `tasks/datasets.py`                                                                                                | Landing and pipeline execution; the reaper fails expired runs without replay                                              |
+| `tasks/datasets.py`                                                                                                | Landing and pipeline execution; the reaper hands lost runs back to the queue                                       |
 
 ## Sources and landing
 
@@ -51,7 +51,7 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 - CLI uploads use `DatasetTransfer`: a project request key binds SHA-256, byte count and destination. Up to 100 ordered files and 2 GiB per transfer; file order is part of identity; one batch becomes one source cell or one version. Repeat the identical command after an interruption. `get_job(kind=dataset_transfer)` reads byte and publication state; `dataset_run` reports landing. An explicit `--json-rows-field` selects a top-level JSON row array and is recorded.
 - Local upload, export and checkpoint download authenticate separately from MCP. Without an explicit or repository key they use the address-bound account connection at `$XDG_CONFIG_HOME/overmind/connection.toml` (mode `0600`); repository keys are endpoint-bound too. `overmind connection check --project-id PROJECT --json` verifies MCP and transfer access from the invoking environment; MCP connectivity alone is not readiness. Verify the installed CLI from the workspace and from a repository-free directory.
 - Confirmed permission denial uses the host's scoped approval. Missing credentials and transfer errors never authorize a browser fallback or an automatic sandbox-policy change.
-- Landing admission is one import per project, least-recent-project first, up to the observed landing capacity (backend-architecture `references/celery.md`). A lost started import needs explicit `resume_dataset_import`.
+- Landing admission is one import per project, least-recent-project first, up to the observed landing capacity (backend-architecture `references/celery.md`). A started import whose worker or document parser stopped is retried by `admission.reconcile` under a new owner, up to `imports.MAX_ATTEMPTS` in total; other failures need explicit `resume_dataset_import`.
 - Trace sources pin `preferred_capability_id`. A unique matching invocation scopes I/O, transcript, usage and score; repeated invocations fail before publication; unmatched traces keep whole-trace evidence. Missing wrapper I/O stays missing and never borrows tool arguments.
 
 ## Documents and OCR
@@ -77,7 +77,7 @@ A task ends `completed` (a publication, or an answer), `blocked` (it asked the u
 
 - Retained packages carry server-owned, checksum-bound authorship from the exact Research or Workshop action, including its source footprint. Content deduplication preserves the first proof; absent historical proof stays unknown. This provenance describes creation and does not restrict project data reads. Original data and published train/development/final splits remain readable. Project isolation, completed publication and checksum validation still apply.
 
-- Recovery is lease expiry: the `reap_stuck_runs` beat task calls `workbench.expire_runs`, which fails runs past their lease without publishing partial output or replaying scripts.
+- Recovery is lease expiry: a heartbeat renews a running run's five-minute lease and its project slot while the worker lives, and the `reap_stuck_runs` beat task calls `workbench.expire_runs`, which hands a run past its lease back to the queue under a new attempt (`workbench.hand_off`; a sandbox lost mid-step does the same), at most twice, then fails it. Scripts change nothing outside the run and only the attempt holding the run publishes, so a run never publishes twice or partially.
 
 - Failure or cancellation leaves source and consumer versions unchanged. Cancellation prevents publication; it does not claim to stop a running calculation.
 

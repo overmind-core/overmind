@@ -21,7 +21,7 @@ def decision_models():
 
 def discover(request):
     decisions = decision_catalog.models()
-    entries = {**get_all_models_by_backend("baseten"), **decisions}
+    entries = {**get_all_models_by_backend("modal"), **decisions}
     models = []
     for identity, entry in entries.items():
         family = "decision" if identity in decisions else "chat"

@@ -46,7 +46,6 @@ beforeEach(() => {
   } as never);
   vi.spyOn(api.finetuningJobs, "finetuningJobsList").mockImplementation(async () => page(jobs));
   vi.spyOn(api.evalRuns, "evalRunsList").mockResolvedValue(page([]));
-  vi.spyOn(api.optimizerExperiments, "optimizerExperimentsList").mockResolvedValue(page([]));
   vi.spyOn(api.nativeEvaluations, "nativeEvaluationsList").mockResolvedValue(page([]));
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });

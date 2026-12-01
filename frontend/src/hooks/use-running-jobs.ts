@@ -8,7 +8,6 @@ import { showJobCompletionToast } from "@/components/job-completion-toast";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
-import { useOptimizerExperimentsQuery } from "@/hooks/use-optimizer";
 import { launchJobTab, launchRecordedTab, runningNativeEvaluations } from "@/lib/launched-tabs";
 import {
   buildRunningJobs,
@@ -40,14 +39,6 @@ export function navigateToJob(
     });
     return;
   }
-  if (job.kind === "optimizer") {
-    void navigate({
-      params: { experimentId: job.id },
-      search: (prev) => ({ ...prev, projectId }),
-      to: "/optimiser/$experimentId",
-    });
-    return;
-  }
   void navigate({
     params: { runId: job.id },
     search: (prev) => ({ ...prev, projectId }),
@@ -60,7 +51,6 @@ export function useRunningJobs(projectId: string | undefined) {
   const navigate = useNavigate();
   const ftQuery = useFinetuningJobsQuery(projectId, 15_000);
   const evalQuery = useAllEvalRunsQuery(projectId, 15_000);
-  const optimizerQuery = useOptimizerExperimentsQuery(projectId, 15_000);
 
   const nativeQuery = useQuery({
     enabled: !!projectId,
@@ -89,22 +79,19 @@ export function useRunningJobs(projectId: string | undefined) {
 
   const ftResults = ftQuery.data?.results;
   const evalResults = evalQuery.data?.results;
-  const optimizerResults = optimizerQuery.data?.results;
 
   useEffect(() => {
     if (!projectId || !user?.id) return;
     for (const job of buildRunningJobs({
       evalRuns: evalResults,
       finetuning: ftResults,
-      optimizerExperiments: optimizerResults,
     }))
       launchJobTab(job, projectId, user.id);
-  }, [projectId, user?.id, ftResults, evalResults, optimizerResults]);
+  }, [projectId, user?.id, ftResults, evalResults]);
 
   const running = buildRunningJobs({
     evalRuns: evalResults,
     finetuning: ftResults,
-    optimizerExperiments: optimizerResults,
   });
 
   const unseenCompletions = useUnseenCompletions();
@@ -119,19 +106,15 @@ export function useRunningJobs(projectId: string | undefined) {
     }
 
     if (!projectId) return;
-    if (!ftQuery.isFetched || !evalQuery.isFetched || !optimizerQuery.isFetched) {
-      return;
-    }
+    if (!ftQuery.isFetched || !evalQuery.isFetched) return;
 
     const current = buildRunningJobs({
       evalRuns: evalResults,
       finetuning: ftResults,
-      optimizerExperiments: optimizerResults,
     });
     const latest = {
       evalRuns: evalResults,
       finetuning: ftResults,
-      optimizerExperiments: optimizerResults,
     };
 
     if (hydratedForProject.current !== projectId) {
@@ -152,10 +135,8 @@ export function useRunningJobs(projectId: string | undefined) {
     projectId,
     ftResults,
     evalResults,
-    optimizerResults,
     ftQuery.isFetched,
     evalQuery.isFetched,
-    optimizerQuery.isFetched,
     navigate,
   ]);
 

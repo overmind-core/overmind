@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from modal_shared.modelfam import resolve
 from modal_shared.serving.args import (
     CUDAGRAPH_CAPTURE_SIZES,
     MAX_LORA_SLOTS,
@@ -133,6 +134,7 @@ def test_base_keeps_its_name_without_adapters(tmp_path: Path) -> None:
 
 def test_sglang_dflash_argv_and_engine_choice() -> None:
     from modal_shared.serving.engine import engine_for, serverless_engine
+    from modal_shared.serving.lfm3_lora import SGLANG_TARGETS
     from modal_shared.serving.sglang import build_sglang_args, sglang_tool_parser
 
     cmd = build_sglang_args(
@@ -195,13 +197,16 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
     assert engine_for("unsloth/Muse-Glimmer-30B") == "vllm"
     assert engine_for("Qwen/Qwen3-Coder-30B-A3B-Instruct") == "vllm"
     assert engine_for("meta-llama/Llama-3.1-8B-Instruct") == "vllm"
-    assert engine_for("Qwen/Qwen3-14B") == "vllm"
+    assert engine_for("Qwen/Qwen3-0.6B") == "vllm"
     assert engine_for("LiquidAI/LFM3-1.7B") == "sglang_lfm3"
-    assert serverless_engine("Qwen/Qwen3-14B") == "sglang"
+    assert serverless_engine("Qwen/Qwen3-0.6B") == "sglang"
     assert serverless_engine("unsloth/Llama-3.2-1B-Instruct") == "sglang"
     assert serverless_engine("Qwen/Qwen3-Coder-30B-A3B-Instruct") == "vllm"
     assert serverless_engine("LiquidAI/LFM3-1.7B") == "sglang_lfm3"
     assert serverless_engine("openai/gpt-oss-20b") == "vllm"
+    lfm = resolve("LiquidAI/LFM3-1.7B")
+    assert lfm.sglang_adapter_targets == SGLANG_TARGETS
+    assert lfm.sglang_serve_lora_targets == "all"
     gemma = build_sglang_args(
         model_path="/tmp/folded",
         served_name="dedicated/ft",
@@ -419,8 +424,13 @@ def test_systemone_probabilities_follow_the_option_order() -> None:
     assert body["model"] == "decision"
     assert body["questions"]["0"]["criteria"] == {"low": "low", "high": "high"}
     assert probabilities_for(request, {"probabilities": {"low": 0.2, "high": 0.8}}) == [0.2, 0.8]
-    noul = {**request, "kind": "noul"}
+    noul = {**request, "kind": "noul", "options": ["No", "Yes"]}
     assert probabilities_for(noul, {"noul": 0.75}) == [0.25, 0.75]
+    assert probabilities_for(noul, {"noul": 0.98, "probabilities": {"yes": 0.98, "no": 0.02}}) == [
+        0.02,
+        0.98,
+    ]
+    assert probabilities_for(noul, {"probabilities": {"no": 0.2, "yes": 0.8}}) == [0.2, 0.8]
 
 
 def test_binary_serving_keeps_custom_false_and_true_criteria():

@@ -4,7 +4,7 @@ from .assistant import (
     AssistantInput,
     AssistantThread,
 )
-from .billing import BillingService, BillingTelemetry, Subscription, SubscriptionStatus
+from .billing import BillingService, BillingTelemetry, WorkspaceSandbox
 from .capabilities import Capability, IdentityAlias, Prompt
 from .connectors import ConnectorCredential, ConnectorSyncConfig, ConnectorSyncRun
 from .context_graph import ContextEdge, ContextGraph, ContextNode, ContextSnapshot
@@ -79,12 +79,6 @@ from .innermind import (
 from .mcp_oauth import MCPOAuthClient, MCPOAuthGrant, MCPOAuthToken
 from .mcp_operations import EvalMatrixRevision, MCPMutation
 from .operations import InferenceRequest, OperationalEvent, OperationalRun
-from .optimizer import (
-    OptimizerCandidate,
-    OptimizerCommand,
-    OptimizerExperiment,
-    OptimizerIteration,
-)
 from .research import (
     ExperimentExecution,
     ExperimentNodeExecution,
@@ -207,8 +201,7 @@ __all__ = [
     "IdentityAlias",
     "BillingService",
     "BillingTelemetry",
-    "Subscription",
-    "SubscriptionStatus",
+    "WorkspaceSandbox",
     "ConnectorCredential",
     "ConnectorSyncConfig",
     "ConnectorSyncRun",
@@ -227,10 +220,6 @@ __all__ = [
     "DatasetContext",
     "Conversation",
     "Span",
-    "OptimizerExperiment",
-    "OptimizerIteration",
-    "OptimizerCandidate",
-    "OptimizerCommand",
     "Prompt",
     "Feedback",
     "FinetuningJob",

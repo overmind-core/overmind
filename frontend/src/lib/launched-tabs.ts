@@ -108,7 +108,7 @@ export function launchRecordedTab(input: {
   userId: string | undefined;
   jobKey: string;
   title: string;
-  section: "/training" | "/evaluations" | "/optimiser";
+  section: "/training" | "/evaluations";
   path: string;
   search: Record<string, string | undefined>;
 }) {
@@ -158,17 +158,6 @@ export function launchJobTab(job: RunningJobItem, projectId: string, userId: str
         projectId,
       },
       section: "/training",
-      title: job.title,
-      userId,
-    });
-    return;
-  }
-  if (job.kind === "optimizer") {
-    launchRecordedTab({
-      jobKey: job.key,
-      path: `/optimiser/${job.id}`,
-      search: { projectId },
-      section: "/optimiser",
       title: job.title,
       userId,
     });

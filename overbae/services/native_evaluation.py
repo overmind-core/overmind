@@ -39,7 +39,7 @@ from overbae.models import (
 from overbae.services import generation_evaluation, provider_calls, text_evaluation, tool_evaluation
 from overbae.services.compute_costs import estimate_usage
 from overbae.services.context_graph import fingerprint
-from overbae.services.datasets import paths, rows, use
+from overbae.services.datasets import heartbeat, paths, rows, use
 from overbae.services.datasets.examples import prepare_native_record
 from overbae.services.decision_benchmark_scoring import compare_suite, records
 from overbae.services.decision_calibration import fit_decision_calibration
@@ -51,7 +51,7 @@ from overbae.services.decision_providers import (
     recover_request,
 )
 from overbae.services.evaluation_contract import InferenceSettings
-from overbae.services.evaluation_inputs import artifact_lock
+from overbae.services.evaluation_inputs import artifact_lock, replacing
 from overbae.services.training_release import current
 
 logger = logging.getLogger(__name__)
@@ -876,13 +876,12 @@ def collect(plan, stage, receipt):
     volume = modal.Volume.from_name(
         "overmind-sft", environment_name=plan.config["runtime"]["environment"]
     )
-    partial = target.with_suffix(".partial")
-    with partial.open("wb") as output:
-        for chunk in volume.read_file(f"/decision-evaluations/{evaluation_id}/{filename}"):
-            output.write(chunk)
-    if digest_file(partial) != checksum:
-        raise InputValidationError("Native prediction artifact checksum differs.")
-    partial.replace(target)
+    with replacing(target) as partial:
+        with partial.open("wb") as output:
+            for chunk in volume.read_file(f"/decision-evaluations/{evaluation_id}/{filename}"):
+                output.write(chunk)
+        if digest_file(partial) != checksum:
+            raise InputValidationError("Native prediction artifact checksum differs.")
     if preparing:
         for arm in participants(plan):
             if (
@@ -890,9 +889,8 @@ def collect(plan, stage, receipt):
                 and arm["key"] not in plan.config.get("reuse", {})
                 and preparation_groups(plan)[preparation_identity(arm)][0] == group
             ):
-                (directory(plan, role) / f"{arm['key']}.failures.jsonl").write_bytes(
-                    target.read_bytes()
-                )
+                with replacing(directory(plan, role) / f"{arm['key']}.failures.jsonl") as copy:
+                    shutil.copyfile(target, copy)
     else:
         expected_runtime = plan.config["runtime"].get("training")
         if expected_runtime and receipt.get("runtime_fingerprint") != expected_runtime:
@@ -904,7 +902,10 @@ def collect(plan, stage, receipt):
             "input_sha256"
         ) != prepared.get("input_sha256"):
             raise InputValidationError("Prepared and predicted native identities differ")
-        with (directory(plan, role) / f"{participant['key']}.jsonl").open("w") as output:
+        with (
+            replacing(directory(plan, role) / f"{participant['key']}.jsonl") as written,
+            written.open("w") as output,
+        ):
             for prediction in records(target):
                 output.write(
                     json.dumps(
@@ -950,14 +951,15 @@ def comparison(plan, role, arm, calibrated_output):
         path = source / f"{key}.jsonl"
         if calibrated_output:
             adjusted = source / f"{key}-calibrated.jsonl"
-            with adjusted.open("w") as output:
+            with replacing(adjusted) as written, written.open("w") as output:
                 for prediction in records(path):
                     output.write(
                         json.dumps(calibrated(prediction, plan.calibration["arms"][key])) + "\n"
                     )
             failures = path.with_suffix(".failures.jsonl")
             if failures.exists():
-                adjusted.with_suffix(".failures.jsonl").write_bytes(failures.read_bytes())
+                with replacing(adjusted.with_suffix(".failures.jsonl")) as copy:
+                    shutil.copyfile(failures, copy)
             path = adjusted
         prediction_paths[key] = path
     if (destination / "summary.json").exists():
@@ -1163,7 +1165,8 @@ def score(plan):
             "Calibration results in results.json are in-sample; fitted temperatures were frozen before final scoring.",
             "",
         ]
-    (directory(plan, "report") / "results.md").write_text("\n".join(report_lines))
+    with replacing(directory(plan, "report") / "results.md") as written:
+        written.write_text("\n".join(report_lines))
     summary = _report_metrics(result)
     summary.pop("calls", None)
     summary["report"] = {
@@ -1373,7 +1376,7 @@ def resume(plan, *, stage=None, call_id=None, user=None):
         requests.filter(state="failed", response__isnull=False).update(state="received", error="")
     call.pop("observe_started_at", None)
     call.pop("lease", None)
-    call.pop("lease_started_at", None)
+    call.pop("lease_until", None)
     if local or external:
         plan.calls = {k: v for k, v in plan.calls.items() if k != pending}
     else:
@@ -1500,7 +1503,8 @@ def collect_reused(plan, role, participant):
         if checksum is not None:
             if digest_file(previous) != checksum:
                 raise InputValidationError("Saved prediction evidence changed")
-            shutil.copyfile(previous, destination)
+            with replacing(destination) as copy:
+                shutil.copyfile(previous, copy)
     return {
         **pinned["receipt"],
         "reused_from": str(source.pk),
@@ -1868,13 +1872,8 @@ def advance(plan_id, *, stage=None):
             )
         call = dict(plan.calls.get(stage, {}))
         call.pop("retry_at", None)
-        since = call.get("lease_started_at") or call.get("intent_at")
         if call.get("lease") or call.get("state") == "submitting":
-            if (
-                since
-                and (timezone.now() - datetime.fromisoformat(since)).total_seconds()
-                < COLLECTOR_LEASE_SECONDS
-            ):
+            if stage_held(call):
                 return
             if not local and not external and not reused and not call.get("id"):
                 plan.calls = {**plan.calls, stage: {**call, "state": "submission_unknown"}}
@@ -1894,6 +1893,7 @@ def advance(plan_id, *, stage=None):
             "state": "submitting" if starting else "running",
             "lease": lease,
             "lease_started_at": timezone.now().isoformat(),
+            "lease_until": heartbeat.lease_end().isoformat(),
             "local": local or reused or preparation_unavailable,
             "last_queue_wait_seconds": queue_wait,
         }
@@ -1915,172 +1915,201 @@ def advance(plan_id, *, stage=None):
         if not preparing_only:
             plan.state = "running"
         plan.save()
-    observed_at = time.perf_counter()
-    receipt = None
+    beat = heartbeat.start(
+        lambda: renew_stage(plan.pk, stage, lease), owner=f"native evaluation {plan.pk} {stage}"
+    )
     try:
-        if stage == "verify_inputs":
-            receipt = verify_inputs(plan)
-        elif stage == "fit_calibration":
-            receipt = fit_calibration(plan)
-        elif stage == "score":
-            receipt = score(plan)
-        elif reused:
-            role, participant, _, _ = provider_stage(plan, stage)
-            receipt = collect_reused(plan, role, participant)
-        elif external:
-            role, participant, _, _ = provider_stage(plan, stage)
-            receipt = external_step(plan, role, participant)
-        elif preparation_unavailable:
-            receipt = retain_partial(plan, stage)
-            receipt["issues"] = [{"error": "Required input preparation could not be collected."}]
-        elif starting:
-            call["id"] = submit(plan, stage)
-            receipt = None
-        elif call.get("cancel_requested_at"):
-            remote = modal.FunctionCall.from_id(call["id"])
-            try:
-                remote.cancel(terminate_containers=True)
-            except Exception as exc:
-                call["cancellation_error"] = str(exc)[:1000]
-            if provider_calls.finished(remote):
-                call["exit_confirmed_at"] = timezone.now().isoformat()
-                receipt = call.get("receipt")
-                if receipt is None:
-                    receipt = retain_partial(plan, stage)
-                    call.pop("partial_error", None)
-            else:
-                receipt = None
-        else:
-            remote = modal.FunctionCall.from_id(call["id"])
-            receipt = remote.get(timeout=0)
-            if provider_calls.finished(remote):
-                collect(plan, stage, receipt)
-                call["exit_confirmed_at"] = timezone.now().isoformat()
-                call.pop("progress_error", None)
-            else:
-                call["receipt"] = receipt
-                receipt = None
-        call.update(
-            state="completed"
-            if receipt is not None and (not external or reused or receipt["completed"])
-            else "running",
-            receipt=receipt["report"]
-            if stage == "score" and receipt is not None
-            else receipt
-            if receipt is not None
-            else call.get("receipt"),
-        )
-        if not call.get("cancel_requested_at"):
-            call.pop("error", None)
-            call.pop("consecutive_failures", None)
-    except NativeSubmissionRejectedError as exc:
-        call.update(state="failed", submission_rejected=True, error=str(exc))
-        call["recovery"] = [
-            *call.get("recovery", []),
-            {"at": timezone.now().isoformat(), "outcome": "not_submitted", "reason": str(exc)},
-        ]
-    except TimeoutError as exc:
-        if local or external or reused or starting or receipt is not None:
-            record_failure(call, exc, can_retry=local or external or reused or bool(call.get("id")))
-        else:
-            call["state"] = "running"
-            call.pop("error", None)
-            call.pop("consecutive_failures", None)
-        if not starting and not local and not external and not reused:
-            try:
-                collect_progress(plan, stage, call)
-            except Exception:
-                logger.warning("Native progress unavailable: %s %s", plan_id, stage, exc_info=True)
-                call["progress_error"] = (
-                    "Live worker progress is unavailable; retained results remain available."
-                )
-    except (Exception, modal.exception.InputCancellation) as exc:
-        logger.exception("Native evaluation stage failed: %s %s", plan_id, stage)
-        record_failure(call, exc, can_retry=local or external or reused or bool(call.get("id")))
-    if call["state"] == "failed" and not local and not call.get("submission_rejected"):
-        if not external and not reused and call.get("id"):
-            try:
-                collect_progress(plan, stage, call)
-            except Exception:
-                logger.warning(
-                    "Final progress unavailable; retaining verified local results: %s %s",
-                    plan_id,
-                    stage,
-                    exc_info=True,
-                )
+        observed_at = time.perf_counter()
+        receipt = None
         try:
-            call["receipt"] = retain_partial(plan, stage)
-            call.pop("partial_error", None)
-        except Exception:
-            call["partial_error"] = "Partial evaluation results could not be retained."
-            logger.exception(
-                "Partial evaluation results could not be retained: %s %s", plan_id, stage
+            if stage == "verify_inputs":
+                receipt = verify_inputs(plan)
+            elif stage == "fit_calibration":
+                receipt = fit_calibration(plan)
+            elif stage == "score":
+                receipt = score(plan)
+            elif reused:
+                role, participant, _, _ = provider_stage(plan, stage)
+                receipt = collect_reused(plan, role, participant)
+            elif external:
+                role, participant, _, _ = provider_stage(plan, stage)
+                receipt = external_step(plan, role, participant)
+            elif preparation_unavailable:
+                receipt = retain_partial(plan, stage)
+                receipt["issues"] = [
+                    {"error": "Required input preparation could not be collected."}
+                ]
+            elif starting:
+                call["id"] = submit(plan, stage)
+                receipt = None
+            elif call.get("cancel_requested_at"):
+                remote = modal.FunctionCall.from_id(call["id"])
+                try:
+                    remote.cancel(terminate_containers=True)
+                except Exception as exc:
+                    call["cancellation_error"] = str(exc)[:1000]
+                if provider_calls.finished(remote):
+                    call["exit_confirmed_at"] = timezone.now().isoformat()
+                    receipt = call.get("receipt")
+                    if receipt is None:
+                        receipt = retain_partial(plan, stage)
+                        call.pop("partial_error", None)
+                else:
+                    receipt = None
+            else:
+                remote = modal.FunctionCall.from_id(call["id"])
+                receipt = remote.get(timeout=0)
+                if provider_calls.finished(remote):
+                    collect(plan, stage, receipt)
+                    call["exit_confirmed_at"] = timezone.now().isoformat()
+                    call.pop("progress_error", None)
+                else:
+                    call["receipt"] = receipt
+                    receipt = None
+            call.update(
+                state="completed"
+                if receipt is not None and (not external or reused or receipt["completed"])
+                else "running",
+                receipt=receipt["report"]
+                if stage == "score" and receipt is not None
+                else receipt
+                if receipt is not None
+                else call.get("receipt"),
             )
-        if not external and not reused and call.get("id"):
-            # Evidence export cannot release ownership of an unconfirmed provider call.
-            call.setdefault("cancel_requested_at", timezone.now().isoformat())
-            try:
-                finished = provider_calls.finished(modal.FunctionCall.from_id(call["id"]))
-            except Exception:
-                finished = False
-            if finished:
-                call["exit_confirmed_at"] = timezone.now().isoformat()
-                call["state"] = "failed" if call.get("partial_error") else "completed"
+            if not call.get("cancel_requested_at"):
+                call.pop("error", None)
+                call.pop("consecutive_failures", None)
+        except NativeSubmissionRejectedError as exc:
+            call.update(state="failed", submission_rejected=True, error=str(exc))
+            call["recovery"] = [
+                *call.get("recovery", []),
+                {"at": timezone.now().isoformat(), "outcome": "not_submitted", "reason": str(exc)},
+            ]
+        except TimeoutError as exc:
+            if local or external or reused or starting or receipt is not None:
+                record_failure(
+                    call, exc, can_retry=local or external or reused or bool(call.get("id"))
+                )
             else:
                 call["state"] = "running"
-        else:
-            call["state"] = "failed" if call.get("partial_error") else "completed"
-    elif call["state"] == "failed" and stage == "fit_calibration":
-        calibration = {
-            "arms": {},
-            "unavailable": {p["key"]: call["error"] for p in participants(plan)},
-            "fitted_on": "calibration",
-            "decisions": 0,
-        }
-        NativeEvaluationPlan.objects.filter(pk=plan.pk, calibration={}).update(
-            calibration=calibration
-        )
-        call.update(state="completed", receipt={"partial": True})
-    with transaction.atomic():
-        locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-        if locked.calls.get(stage, {}).get("lease") != lease:
-            return
-        call["observation_active_seconds"] = (
-            call.get("observation_active_seconds", 0) + time.perf_counter() - observed_at
-        )
-        call["observed_at"] = timezone.now().isoformat()
-        call["timing_scope"] = (
-            "local stage execution and provider observation; native provider compute duration is separate"
-        )
-        call.pop("enqueued_at", None)
-        call.pop("lease", None)
-        call.pop("lease_started_at", None)
-        if locked.calls.get(stage, {}).get("state") == "cancelled":
-            call = {
-                **call,
-                "state": "cancelled",
-                "cancelled_at": locked.calls[stage]["cancelled_at"],
+                call.pop("error", None)
+                call.pop("consecutive_failures", None)
+            if not starting and not local and not external and not reused:
+                try:
+                    collect_progress(plan, stage, call)
+                except Exception:
+                    logger.warning(
+                        "Native progress unavailable: %s %s", plan_id, stage, exc_info=True
+                    )
+                    call["progress_error"] = (
+                        "Live worker progress is unavailable; retained results remain available."
+                    )
+        except (Exception, modal.exception.InputCancellation) as exc:
+            logger.exception("Native evaluation stage failed: %s %s", plan_id, stage)
+            record_failure(call, exc, can_retry=local or external or reused or bool(call.get("id")))
+        if call["state"] == "failed" and not local and not call.get("submission_rejected"):
+            if not external and not reused and call.get("id"):
+                try:
+                    collect_progress(plan, stage, call)
+                except Exception:
+                    logger.warning(
+                        "Final progress unavailable; retaining verified local results: %s %s",
+                        plan_id,
+                        stage,
+                        exc_info=True,
+                    )
+            try:
+                call["receipt"] = retain_partial(plan, stage)
+                call.pop("partial_error", None)
+            except Exception:
+                call["partial_error"] = "Partial evaluation results could not be retained."
+                logger.exception(
+                    "Partial evaluation results could not be retained: %s %s", plan_id, stage
+                )
+            if not external and not reused and call.get("id"):
+                # Evidence export cannot release ownership of an unconfirmed provider call.
+                call.setdefault("cancel_requested_at", timezone.now().isoformat())
+                try:
+                    finished = provider_calls.finished(modal.FunctionCall.from_id(call["id"]))
+                except Exception:
+                    finished = False
+                if finished:
+                    call["exit_confirmed_at"] = timezone.now().isoformat()
+                    call["state"] = "failed" if call.get("partial_error") else "completed"
+                else:
+                    call["state"] = "running"
+            else:
+                call["state"] = "failed" if call.get("partial_error") else "completed"
+        elif call["state"] == "failed" and stage == "fit_calibration":
+            calibration = {
+                "arms": {},
+                "unavailable": {p["key"]: call["error"] for p in participants(plan)},
+                "fitted_on": "calibration",
+                "decisions": 0,
             }
-        locked.calls = {**locked.calls, stage: call}
-        if (
-            stage == "verify_inputs"
-            and preparing_only
-            and call["state"] == "completed"
-            and locked.state != "paused"
-        ):
-            locked.state = "prepared"
-        elif (
-            stage == "score"
-            and call["state"] == "completed"
-            and not locked.config.get("cancellation")
-        ):
-            locked.state, locked.results = "completed", receipt
-        else:
-            settle(locked)
-        locked.save()
+            NativeEvaluationPlan.objects.filter(pk=plan.pk, calibration={}).update(
+                calibration=calibration
+            )
+            call.update(state="completed", receipt={"partial": True})
+        with transaction.atomic():
+            locked = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
+            if locked.calls.get(stage, {}).get("lease") != lease:
+                return
+            call["observation_active_seconds"] = (
+                call.get("observation_active_seconds", 0) + time.perf_counter() - observed_at
+            )
+            call["observed_at"] = timezone.now().isoformat()
+            call["timing_scope"] = (
+                "local stage execution and provider observation; native provider compute duration is separate"
+            )
+            call.pop("enqueued_at", None)
+            call.pop("lease", None)
+            call.pop("lease_started_at", None)
+            call.pop("lease_until", None)
+            if locked.calls.get(stage, {}).get("state") == "cancelled":
+                call = {
+                    **call,
+                    "state": "cancelled",
+                    "cancelled_at": locked.calls[stage]["cancelled_at"],
+                }
+            locked.calls = {**locked.calls, stage: call}
+            if (
+                stage == "verify_inputs"
+                and preparing_only
+                and call["state"] == "completed"
+                and locked.state != "paused"
+            ):
+                locked.state = "prepared"
+            elif (
+                stage == "score"
+                and call["state"] == "completed"
+                and not locked.config.get("cancellation")
+            ):
+                locked.state, locked.results = "completed", receipt
+            else:
+                settle(locked)
+            locked.save()
+    finally:
+        beat.set()
     if locked.config.get("cancellation"):
         cancel(locked)
     refresh_safely(locked)
+
+
+def stage_held(call):
+    lease_until = call.get("lease_until")
+    return bool(lease_until) and datetime.fromisoformat(lease_until) > timezone.now()
+
+
+def renew_stage(plan_id, stage, lease):
+    with transaction.atomic():
+        plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan_id)
+        call = plan.calls.get(stage) or {}
+        if call.get("lease") != lease:
+            return
+        call = {**call, "lease_until": heartbeat.lease_end().isoformat()}
+        plan.calls = {**plan.calls, stage: call}
+        plan.save(update_fields=["calls"])
 
 
 def describe(plan):

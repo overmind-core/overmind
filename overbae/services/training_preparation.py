@@ -25,9 +25,10 @@ from modal.exception import (
 )
 
 from modal_shared.decisions import DECISION_OBJECTIVES
+from modal_shared.modelfam import resolve
 from modal_shared.preparation import processor_fingerprint as asset_fingerprint
 from modal_shared.preparation import validate_preparation_report
-from modal_shared.stacks import TRAIN_DECISION, train_function_name
+from modal_shared.stacks import train_function_name
 from modal_shared.training_data import file_digest
 from overbae.core.errors import InputValidationError
 from overbae.modal.decision_catalog import get as decision_catalog_model
@@ -52,11 +53,12 @@ from overbae.services import (
     training_sources,
 )
 from overbae.services.context_graph import canonical, fingerprint
+from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import use as dataset_use
 from overbae.services.finetuning_policy import (
-    baseten_context_length,
     estimated_training_context_length,
+    snap_context_length,
     validate_requested_context_length,
 )
 from overbae.services.finetuning_validator import row_to_finetuning_line
@@ -124,7 +126,11 @@ def request_preparation(
         "validation_fingerprint": validation_cell.fingerprint if validation_cell else None,
         "processor": runtime["processor"] if runtime else processor_fingerprint(),
         "data_format": runtime["data_format"],
-        "stack": TRAIN_DECISION if objective in DECISION_OBJECTIVES else get_unsloth_image(model),
+        "stack": (
+            resolve(get_hf_base(model) or model).train_image
+            if objective in DECISION_OBJECTIVES
+            else get_unsloth_image(model)
+        ),
     }
     signature = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     preparation, _ = TrainingPreparation.objects.get_or_create(
@@ -435,7 +441,7 @@ def _adopt_measured_context(prep):
         return prep
     if not _matches_estimate(context, _estimated_tokens(prep.cell, prep.validation_cell), maximum):
         return prep
-    raised = baseten_context_length(model_max=maximum, requested=exact)
+    raised = snap_context_length(model_max=maximum, requested=exact)
     if raised == context:
         return prep
     measured = request_preparation(
@@ -660,19 +666,39 @@ def advance(preparation_id):
         elif prep.state == "starting" and not prep.submission.get("intent_at"):
             if parse_datetime(
                 prep.submission.get("preflight_touched_at", prep.submission["claimed_at"])
-            ) < now - timedelta(minutes=30):
-                prep.state, prep.error, prep.report = (
-                    "failed",
-                    "Preprocessing preflight was interrupted.",
-                    {"retryable": True},
-                )
-            prep.save(update_fields=["state", "error", "report", "submission", "touched_at"])
-            return
+            ) >= now - timedelta(seconds=heartbeat.STALE_SECONDS):
+                return
+            # The worker stopped before it asked Modal for anything, so it starts again
+            # under a new attempt; the old one can no longer write.
+            starting = True
+            prep.submission.pop("preflight_touched_at", None)
+            prep.submission.update(
+                attempt=str(uuid.uuid4()), claimed_at=now.isoformat(), consumers=consumers
+            )
         prep.save(update_fields=["state", "error", "submission", "touched_at"])
     if not starting:
         if prep.remote_id:
             inspect_call(prep)
         return
+
+    def touch():
+        with transaction.atomic():
+            current = (
+                TrainingPreparation.objects.select_for_update()
+                .filter(
+                    pk=prep.pk,
+                    state="starting",
+                    submission__attempt=prep.submission["attempt"],
+                    submission__intent_at__isnull=True,
+                )
+                .first()
+            )
+            if current is not None:
+                current.submission["preflight_touched_at"] = timezone.now().isoformat()
+                current.save(update_fields=["submission", "touched_at"])
+
+    # The export, the volume slot and the upload can each take minutes.
+    beat = heartbeat.start(touch, owner=f"training preparation {prep.pk}")
     try:
         if starting:
             training_release.verify(prep.config["runtime"])
@@ -867,6 +893,8 @@ def advance(preparation_id):
             current.error = "" if volume_busy else str(exc)[:1000]
             current.report = {} if volume_busy else {"retryable": isinstance(exc, NotFoundError)}
             current.save(update_fields=["state", "error", "report", "touched_at"])
+    finally:
+        beat.set()
 
 
 def ready_for_job(job, context_length):
@@ -930,7 +958,7 @@ def for_job(job):
         and (maximum is None or exact_tokens <= maximum)
     ):
         # Recheck every row at the measured size; length can coexist with other errors.
-        context = baseten_context_length(model_max=maximum, requested=exact_tokens)
+        context = snap_context_length(model_max=maximum, requested=exact_tokens)
         prep = request_preparation(
             job.cell,
             job.base_model,

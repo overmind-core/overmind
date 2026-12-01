@@ -16,8 +16,6 @@ import { SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
 import { config } from "@/config";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useGuestGate } from "@/hooks/use-guest-gate";
-import { useOnboardingStatus } from "@/hooks/use-query";
-import { PUBLIC_PRICING_URL } from "@/lib/marketing";
 
 function ClerkManageAccountItem() {
   const clerk = useClerk();
@@ -31,7 +29,6 @@ function ClerkManageAccountItem() {
 export function AccountMenu({ onFeedback }: { onFeedback: () => void }) {
   const { user, signOut, isSignedIn } = useAuthContext();
   const { state, isMobile, setOpenMobile } = useSidebar();
-  const { data: me } = useOnboardingStatus(isSignedIn);
   const guard = useGuestGate();
   const [open, setOpen] = useState(false);
   const name = user?.name || user?.email || "Help & settings";
@@ -88,17 +85,6 @@ export function AccountMenu({ onFeedback }: { onFeedback: () => void }) {
             Settings & billing
           </Link>
         </DropdownMenuItem>
-        {me?.billingEnabled && (
-          <DropdownMenuItem asChild>
-            <a href={PUBLIC_PRICING_URL} rel="noreferrer" target="_blank">
-              <Icon.credits />
-              View plans
-              <span className="ml-auto text-xs text-muted-foreground">
-                {me.plan === "pro" ? "Pro" : "Free"}
-              </span>
-            </a>
-          </DropdownMenuItem>
-        )}
         <DropdownMenuItem asChild>
           <Link
             onClick={guard(closeMobile)}

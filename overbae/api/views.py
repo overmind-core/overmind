@@ -121,6 +121,7 @@ from overbae.models import (
     Span,
     User,
 )
+from overbae.services import feedback as feedback_service
 from overbae.services import native_evaluation as native_evaluation_service
 from overbae.services import training_monitoring
 from overbae.services.datasets.lifecycle import DatasetError
@@ -192,7 +193,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 ),
                 code="account_key_required",
             )
-        project = serializer.save()
+        project = serializer.save(owner=self.request.user)
         ProjectMembership.objects.create(user=self.request.user, project=project)
 
     def perform_destroy(self, instance):
@@ -256,10 +257,6 @@ class ProjectMembershipViewSet(
         serializer = ProjectMembershipCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.get_user()
-        if not ProjectMembership.objects.filter(project=project, user=user).exists():
-            from overbae.services.plan_limits import require_seat_for_invite
-
-            require_seat_for_invite(request.user, project)
         membership, _ = ProjectMembership.objects.get_or_create(project=project, user=user)
         return Response(
             ProjectMemberSerializer(membership).data,
@@ -271,6 +268,8 @@ class ProjectMembershipViewSet(
             raise PermissionDenied(
                 "You cannot remove yourself from a project. Delete the project instead."
             )
+        if instance.user_id == instance.project.owner_id:
+            raise PermissionDenied("The project's owner cannot be removed.")
         instance.delete()
 
 
@@ -321,7 +320,6 @@ class ProjectInviteViewSet(
 
     def create(self, request, *args, **kwargs):
         from overbae.auth import clerk_enabled
-        from overbae.services.plan_limits import require_seat_for_invite
         from overbae.services.project_invites import create_clerk_invitation
 
         project = self._project()
@@ -341,7 +339,6 @@ class ProjectInviteViewSet(
         if existing:
             return Response(ProjectInviteSerializer(existing).data, status=status.HTTP_201_CREATED)
 
-        require_seat_for_invite(request.user, project)
         clerk_invitation_id = ""
         if clerk_enabled():
             try:
@@ -1214,15 +1211,6 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
                     "When true, only models that support function-calling fine-tuning are returned."
                 ),
             ),
-            OpenApiParameter(
-                "max_context",
-                int,
-                required=False,
-                description=(
-                    "Only return models whose context window is at least this many tokens. "
-                    "Non-numeric values are ignored. Together only; ignored for Baseten."
-                ),
-            ),
         ],
         responses={200: FinetuningModelCatalogResponseSerializer},
     )
@@ -1230,26 +1218,20 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
     def models(self, request):
         """Return the curated model catalog organised by tier.
 
-        When ``FINETUNING_BACKEND`` is ``baseten``, the Baseten catalog from
-        models.json is returned. Pass ``?has_tool_calling=true`` to receive
-        only models that support function-calling fine-tuning. Tiers that
-        contain no eligible models are omitted from the response.
+        The catalog is the ``FINETUNING_BACKEND`` rows of models.json. Pass
+        ``?has_tool_calling=true`` to receive only models that support
+        function-calling fine-tuning. Tiers that contain no eligible models are
+        omitted from the response.
         """
         raw = request.query_params.get("has_tool_calling", "").lower()
         has_tool_calling = raw in {"true", "1", "yes"}
 
-        max_context: int | None = None
-        raw_ctx = request.query_params.get("max_context", "")
-        if raw_ctx.isdigit():
-            max_context = int(raw_ctx)
-
         from overbae.services.finetuning_catalog import fetch_finetuning_model_catalog
 
         return Response(
-            fetch_finetuning_model_catalog(
-                has_tool_calling=has_tool_calling,
-                max_context=max_context,
-            )
+            FinetuningModelCatalogResponseSerializer(
+                fetch_finetuning_model_catalog(has_tool_calling=has_tool_calling)
+            ).data
         )
 
     @extend_schema(
@@ -1259,7 +1241,7 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
     )
     @action(detail=False, methods=["post"], url_path="validate-dataset")
     def validate_dataset(self, request):
-        """Check whether a dataset's datapoints conform to Together AI's format."""
+        """Check whether a dataset's datapoints conform to the fine-tuning format."""
         from overbae.services.finetuning_validator import validate_dataset
 
         body = DatasetValidateRequestSerializer(data=request.data)
@@ -1502,8 +1484,23 @@ class FeedbackViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
     queryset = Feedback.objects.none()
 
     def perform_create(self, serializer):
-        user = self.request.user if self.request.user.is_authenticated else None
-        serializer.save(user=user)
+        data = serializer.validated_data
+        project_id = data.get("project")
+        project = (
+            Project.objects.filter(
+                pk=project_id, pk__in=project_ids_for(self.request.user, self.request.auth)
+            ).first()
+            if project_id
+            else None
+        )
+        serializer.instance = feedback_service.record_console_feedback(
+            user=self.request.user,
+            project=project,
+            kind=data["kind"],
+            area=data.get("area", Feedback.Area.OTHER),
+            message=data["message"].strip(),
+            page=data.get("page", ""),
+        )
 
 
 @extend_schema_view(
@@ -1745,9 +1742,6 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             credential,
             **config_kwargs,
         )
-        from overbae.services.connectors.sync import reset_connector_import
-
-        reset_connector_import(credential)
         return Response(
             {
                 "version": config.version,

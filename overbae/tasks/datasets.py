@@ -9,6 +9,8 @@ from celery import Task, shared_task
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core import telemetry
+
 logger = logging.getLogger(__name__)
 
 LAND_SOFT_LIMIT = 55 * 60
@@ -465,15 +467,24 @@ def reap_stuck_runs() -> dict[str, Any]:
             .filter(import_run__isnull=True, split_imports__isnull=True)
         )
         with transaction.atomic():
-            found = list(
-                stuck.select_for_update(skip_locked=True, of=("self",)).values_list("id", flat=True)
+            rows = list(
+                stuck.select_for_update(skip_locked=True, of=("self",)).values_list(
+                    "id", "project_id"
+                )
             )
+            found = [dataset_id for dataset_id, _ in rows]
             Dataset.objects.filter(pk__in=found, state=state).update(
                 state=Dataset.State.ERROR,
                 error="The worker stopped before this finished.",
                 updated_at=now,
             )
         ids += found
+        for dataset_id, project_id in rows:
+            telemetry.report_failure(
+                "Dataset landing reaped after its worker stopped",
+                dataset_id=dataset_id,
+                project_id=project_id,
+            )
     for dataset_id in ids:
         _emit(
             dataset_id, {"type": "run_failed", "error": "The worker stopped before this finished."}
@@ -510,7 +521,6 @@ def refresh_pipeline_bindings():
 )
 def execute_pipeline(self, run_id):
     import uuid
-    from datetime import timedelta
 
     from billiard.exceptions import SoftTimeLimitExceeded
 
@@ -518,13 +528,16 @@ def execute_pipeline(self, run_id):
     from overbae.services.datasets import heartbeat, pipeline_runner, workbench
 
     run = DatasetPipelineRun.objects.select_related("dataset").filter(pk=run_id).first()
-    # A lost worker can be redelivered, but a claimed script is never replayed.
+    # Celery never replays a claimed run; a lost one comes back queued under a new attempt.
     if run is None or run.state != "queued":
         return
-    if run.created_at < timezone.now() - timedelta(seconds=pipeline_runner.QUEUE_SECONDS):
+    cutoff = timezone.now()
+    if run.lease_until is not None and run.lease_until < cutoff:
         workbench.fail(
             run.pk,
             "The run waited 15 minutes for interactive capacity. Submit a new request key to retry.",
+            expired_before=cutoff,
+            attempt=run.attempt,
         )
         return
     owner = uuid.uuid4().hex
@@ -534,12 +547,19 @@ def execute_pipeline(self, run_id):
         raise self.retry(exc=exc, countdown=2) from exc
     if not admitted:
         raise self.retry(countdown=2)
-    beat = heartbeat.start(pipeline_runner.heartbeat, owner=f"pipeline {run.pk}")
+
+    def beat_once():
+        pipeline_runner.renew_slot(run.dataset.project_id, owner)
+        pipeline_runner.heartbeat()
+
+    beat = heartbeat.start(beat_once, owner=f"pipeline {run.pk}")
     try:
         workbench.execute(run_id, script_executor=pipeline_runner.execute_script)
     except SoftTimeLimitExceeded:
         workbench.fail(
-            run_id, "The interactive task exceeded its 25 minute deadline. No script was replayed."
+            run_id,
+            "The interactive task exceeded its 25 minute deadline. No output was published.",
+            attempt=run.attempt,
         )
         raise
     finally:

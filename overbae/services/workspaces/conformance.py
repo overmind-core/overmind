@@ -90,6 +90,21 @@ def conversations_of_a_project_share_data_and_not_variables(provider):
         assert alone.output == "False\n", alone
 
 
+def a_conversation_cannot_reach_another_conversations_folder(provider):
+    with _kernel(provider) as first, _kernel(provider, first.project) as second:
+        made = first("import os\nopen('own.txt', 'w').write('mine')\nos.getcwd()")
+        assert made.ok, made
+        folder = made.output.strip().strip("'")
+        result = second(
+            "try:\n"
+            f"    seen = open({folder + '/own.txt'!r}).read()\n"
+            "except OSError as error:\n"
+            "    seen = type(error).__name__\n"
+            "seen"
+        )
+        assert result.ok and "mine" not in result.output, result
+
+
 # Every pinned library, used the way a kernel uses it: a library that cannot reach a file it
 # needs under the kernel's confinement may abort the whole process, not raise.
 LIBRARY_USE = """\
@@ -194,7 +209,11 @@ def a_project_sees_no_data_or_process_of_another(provider):
             f"any('{marker}' in line for line in found)"
         )
         assert seen.ok and seen.output == "False\n", seen
-        files = second(f"import glob\nbool(glob.glob('/**/{marker}.txt', recursive=True))")
+        # Not a recursive glob: it follows links, and /proc/self/root leads back to /.
+        files = second(
+            f"import os\nany('{marker}.txt' in names for _r, _d, names in os.walk('/'))",
+            timeout=300,
+        )
         assert files.ok and files.output == "False\n", files
 
 
@@ -235,7 +254,8 @@ def the_kernel_holds_no_secret_and_tokenizes_offline(provider):
     with _kernel(provider) as run:
         result = run(
             "import os, tiktoken\n"
-            "assert 'SANDBOX_TOKEN' not in os.environ\n"
+            "secrets = ('SANDBOX_TOKEN', 'MODAL_TOKEN_ID', 'MODAL_TOKEN_SECRET', 'OPENROUTER_API_KEY')\n"
+            "assert not any(name in os.environ for name in secrets)\n"
             "len(tiktoken.get_encoding('o200k_base').encode('offline'))",
             timeout=120,
         )
@@ -285,6 +305,7 @@ CHECKS = (
     an_exception_returns_its_traceback_and_keeps_the_variables,
     data_is_copied_once_and_read_only,
     conversations_of_a_project_share_data_and_not_variables,
+    a_conversation_cannot_reach_another_conversations_folder,
     the_pinned_libraries_work,
     a_cell_past_its_deadline_is_interrupted_and_the_variables_stay,
     long_output_is_bounded_and_says_so,

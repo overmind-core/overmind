@@ -32,7 +32,11 @@ def forget_workspaces(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [("overbae", "0085_preserve_native_preparation")]
+    dependencies = [
+        ("overbae", "0085_preserve_native_preparation"),
+        # main's migrations after 0059 run before the branch's later ones.
+        ("overbae", "0069_project_owner_and_assistant_billing"),
+    ]
     operations = [
         migrations.RunPython(end_open_tasks, migrations.RunPython.noop),
         migrations.RenameField(

@@ -27,12 +27,12 @@ _MODELS_JSON = Path(__file__).resolve().parents[1] / "overbae" / "modal" / "mode
 
 def test_normalize_train_stack_aliases() -> None:
     assert normalize_train_stack("default") == "u2026_8_18"
-    assert normalize_train_stack("gemma4") == "u2026_8_tf510"
+    assert normalize_train_stack("gemma4") == "u2026_11_9"
     assert normalize_train_stack("nemotron35") == "u2026_8_tf510"
     assert normalize_train_stack("muse") == "u2026_8_tf515"
     assert normalize_train_stack("gpt_oss") == "u2026_8_gptoss"
     assert normalize_train_stack("u2026_8_tf510") == "u2026_8_tf510"
-    assert train_function_name("gemma4") == "sft_u2026_8_tf510"
+    assert train_function_name("gemma4") == "sft_u2026_11_9"
     assert train_function_name("nemotron35") == "sft_u2026_8_tf510"
 
 
@@ -43,9 +43,28 @@ def test_every_family_train_image_is_a_known_stack() -> None:
 
 
 def test_canaries_cover_unsloth_stacks() -> None:
+    from modal_shared.stacks import TRAIN_STACK_PINS
+
     covered = {c.stack for c in TRAIN_CANARIES}
-    missing = set(TRAIN_STACKS) - covered
+    unsloth = {stack for stack, pin in TRAIN_STACK_PINS.items() if "unsloth" in pin}
+    missing = unsloth - covered
     assert not missing, f"unsloth stacks with no canary: {missing}"
+
+
+def test_catalog_engines_are_known_stacks() -> None:
+    from modal_shared.images import CATALOG_REMOTE
+    from modal_shared.serving.engine import _CATALOG_CANDIDATES
+
+    assert Path(CATALOG_REMOTE) in _CATALOG_CANDIDATES
+    data = json.loads(_MODELS_JSON.read_text())
+    bad = []
+    for entry in data["models"]:
+        inference = entry.get("inference") or {}
+        for key in ("dedicated_engine", "serverless_engine"):
+            engine = inference.get(key)
+            if engine and engine not in SERVE_STACKS:
+                bad.append((entry["id"], key, engine))
+    assert not bad, bad
 
 
 def test_catalog_unsloth_image_matches_family() -> None:

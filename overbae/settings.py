@@ -81,6 +81,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "overbae.core.telemetry.RequestTelemetry",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -302,7 +303,6 @@ TRACE_SETTLE_SECONDS = int(os.environ.get("TRACE_SETTLE_SECONDS", "600"))
 
 STRIPE_SECRET_KEY = os.environ.get("STRIPE_SECRET_KEY")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET")
-STRIPE_PRO_PRICE_ID = os.environ.get("STRIPE_PRO_PRICE_ID")
 # One-time price of a single Overmind Credit ($0.01); top-up quantity = credits bought.
 STRIPE_CREDIT_PRICE_ID = os.environ.get("STRIPE_CREDIT_PRICE_ID")
 
@@ -356,7 +356,7 @@ SPECTACULAR_SETTINGS = {
     "COMPONENT_SPLIT_REQUEST": True,
     "SCHEMA_PATH_PREFIX": r"/api/",
     "ENUM_NAME_OVERRIDES": {
-        "BackendEnum": [("together", "together"), ("baseten", "baseten"), ("modal", "modal")],
+        "BackendEnum": [("modal", "modal")],
         "IntentEnum": "overbae.models.datasets.Dataset.Intent",
         "CellStateEnum": "overbae.models.datasets.Cell.State",
         # Lane provenance shares the field name with finetuning evidence; pinned so
@@ -371,6 +371,9 @@ SPECTACULAR_SETTINGS = {
         "SpanTypeEnum": "overbae.models.traces.Span.SpanType",
         "FinetuningJobStatusEnum": "overbae.models.finetuning.FinetuningJob.Status",
         "SignOnMethodEnum": "overbae.models.iam.SignOnMethod",
+        "FeedbackKindEnum": "overbae.models.feedback.Feedback.Kind",
+        "FeedbackAreaEnum": "overbae.models.feedback.Feedback.Area",
+        "PublicModelCategoryEnum": [("open-weight", "open-weight"), ("frontier", "frontier")],
         "ModelRefProviderEnum": "overbae.models.innermind.ModelRef.Provider",
         # EvalRun.Status is absent on purpose: its members match another status
         # enum and it reuses that component.
@@ -460,6 +463,7 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.finetuning.settle_training_publication": {"queue": "io"},
     # A streamed model reply holds a worker slot for its whole length, so steps have their
     # own queue. The reconciler only reads and enqueues: it must run when that queue is full.
+    "overbae.tasks.assistant.resume_lost_turns": {"queue": "control"},
     "overbae.tasks.assistant.run_turn": {"queue": "assistant"},
     "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
     "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
@@ -467,6 +471,9 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.training_agent.run_episode": {"queue": "interactive"},
     "overbae.tasks.training_campaigns.advance": {"queue": "io"},
     "overbae.tasks.training_campaigns.decide": {"queue": "interactive"},
+    "overbae.tasks.assistant.charge_generation": {"queue": "assistant"},
+    "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
+    "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
     # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
@@ -573,12 +580,7 @@ CELERY_BEAT_SCHEDULE = {
         "task": "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs",
         "schedule": 15.0,
     },
-    # Hourly because Baseten's billing lags the job.
-    "sync-baseten-finetuning-costs": {
-        "task": "overbae.tasks.baseten_billing_sync.sync_baseten_finetuning_costs",
-        "schedule": 3600.0,
-    },
-    # Fails runs stuck in RUNNING with no row progress and no healthy generation wait.
+    # Hands a silent scorer to a new worker, resends a lost run start and fails stalled runs.
     "reap-stalled-eval-runs": {
         "task": "overbae.tasks.innermind.reap_stalled_runs",
         "schedule": 300.0,
@@ -605,13 +607,22 @@ CELERY_BEAT_SCHEDULE = {
         "task": "overbae.tasks.guest_cleanup.sweep_guest_workspaces",
         "schedule": 86400.0,
     },
-    "reconcile-optimizer-experiments": {
-        "task": "overbae.tasks.optimizer_reconciler.reconcile_optimizer_experiments",
-        "schedule": 10.0,
+    "bill-workspaces": {
+        "task": "overbae.tasks.assistant.bill_workspaces",
+        "schedule": 900.0,
+    },
+    "sweep-idle-workspaces": {
+        "task": "overbae.tasks.assistant.sweep_idle_workspaces",
+        "schedule": 86400.0,
     },
     "reconcile-deployments": {
         "task": "overbae.tasks.inference_controller.reconcile_deployments",
         "schedule": 15.0,
+    },
+    "resume-lost-assistant-turns": {
+        "task": "overbae.tasks.assistant.resume_lost_turns",
+        "schedule": 60.0,
+        "options": {"expires": 55.0},
     },
     # Re-drives spans still waiting for an ancestor, stale claims and lost enqueues.
     "admit-live-scoring": {
@@ -651,9 +662,14 @@ OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+# Chat-completions proxy only. Judges, evals and scoring ignore this and keep
+# using OPENROUTER_API_KEY. "1" lists frontier models and forwards them upstream.
+OPENROUTER_PROXY_ENABLED = os.environ.get("OPENROUTER_PROXY_ENABLED", "0") == "1"
 
 # Feedback-channel incoming webhook; blank disables the notification.
 SLACK_FEEDBACK_WEBHOOK_URL = os.environ.get("SLACK_FEEDBACK_WEBHOOK_URL", "")
+# Overwatch base URL for links in feedback messages; blank leaves the link out.
+OVERWATCH_URL = os.environ.get("OVERWATCH_URL", "")
 # Dedicated read-only analytics service credential, never shared with the dashboard.
 OVERWATCH_SERVICE_TOKEN = os.environ.get("OVERWATCH_SERVICE_TOKEN", "")
 
@@ -720,6 +736,7 @@ LOGGING = {
         },
     },
     "filters": {
+        "telemetry": {"()": "overbae.core.telemetry.LogContext"},
         "skip_health": {
             "()": "django.utils.log.CallbackFilter",
             "callback": lambda record: "GET /health" not in record.getMessage(),
@@ -729,6 +746,11 @@ LOGGING = {
         "console": {
             "class": "logging.StreamHandler",
             "formatter": "verbose" if DEBUG else "json",
+            "filters": ["telemetry"],
+        },
+        "newrelic_errors": {
+            "class": "overbae.core.telemetry.NewRelicErrors",
+            "level": "ERROR",
         },
     },
     "root": {
@@ -753,7 +775,7 @@ LOGGING = {
             "propagate": False,
         },
         "overbae": {
-            "handlers": ["console"],
+            "handlers": ["console", "newrelic_errors"],
             "level": os.environ.get("OVERBAE_LOG_LEVEL", "INFO"),
             "propagate": False,
         },
@@ -770,11 +792,6 @@ LOGGING = {
         },
     },
 }
-
-TOGETHER_API_KEY = os.environ.get("TOGETHER_API_KEY", "")
-
-BASETEN_API_KEY = os.environ.get("BASETEN_API_KEY", "")
-BASETEN_PROJECT = os.environ.get("BASETEN_PROJECT", "")
 
 HF_TOKEN = os.environ.get("HF_TOKEN", "")
 
@@ -800,6 +817,12 @@ INFERENCE_API_KEY: str = os.environ.get("INFERENCE_API_KEY", "")
 
 SANDBOX_URL = os.environ.get("SANDBOX_URL", "").rstrip("/")
 SANDBOX_TOKEN = os.environ.get("SANDBOX_TOKEN", "")
+# Where the assistant runs Python: modal, or native (the sandbox service, one server) for
+# installs that run offline.
+WORKSPACE_PROVIDER = os.environ.get("WORKSPACE_PROVIDER", "modal")
+# A Modal region name such as "eu": workspaces start there and fall back to any region
+# when it has no room. Empty lets Modal place them.
+MODAL_WORKSPACE_REGION = os.environ.get("MODAL_WORKSPACE_REGION", "")
 # Prompt tokens of one assistant reply above which the older conversation is summarized.
 ASSISTANT_COMPACT_TOKENS = int(os.environ.get("ASSISTANT_COMPACT_TOKENS", "120000"))
 
@@ -818,6 +841,10 @@ _REQUIRED_KEYS = {
     "AWS_BUCKET_NAME": "the fine-tuning checkpoint archive",
     "HF_TOKEN": "gated Hugging Face base models",
 }
+if WORKSPACE_PROVIDER == "modal":
+    _REQUIRED_KEYS["MODAL_ENVIRONMENT"] = "the assistant's Modal workspaces"
+elif WORKSPACE_PROVIDER != "native":
+    raise ImproperlyConfigured("WORKSPACE_PROVIDER must be modal or native.")
 _missing_keys = [
     f"{name} ({purpose})"
     for name, purpose in _REQUIRED_KEYS.items()

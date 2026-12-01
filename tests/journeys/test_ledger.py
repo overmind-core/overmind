@@ -17,6 +17,7 @@ MODEL = "openai/gpt-4.1-mini"
 
 @pytest.fixture
 def billed(settings, cli, sample_agent, fake_llm, worker, request):
+    settings.OPENROUTER_PROXY_ENABLED = True
     settings.STRIPE_WEBHOOK_SECRET = WEBHOOK_SECRET
     if request.param == "self_host":
         settings.STRIPE_SECRET_KEY = ""
@@ -47,6 +48,7 @@ def top_up(live_api, user, usd) -> int:
                 "metadata": {"purpose": "credit-topup", "user_id": str(user.pk)},
                 "payment_status": "paid",
                 "amount_total": usd * 100,
+                "currency": "usd",
                 "customer": "cus_journey",
             }
         },

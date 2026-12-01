@@ -1,7 +1,6 @@
 import json
 import tempfile
 import uuid
-from datetime import timedelta
 from pathlib import Path
 
 from django.db import transaction
@@ -20,6 +19,7 @@ from overbae.models import (
 )
 from overbae.services import research_wakes
 from overbae.services.datasets import (
+    heartbeat,
     land,
     lineage,
     partition_assignment,
@@ -258,12 +258,21 @@ def build(plan_id, *, assignment_file=None):
             .select_related("source_cell__dataset", "project")
             .get(pk=plan_id)
         )
-        if plan.state in {"completed", "cancelled"} or (
-            plan.state == "running" and plan.updated_at > timezone.now() - timedelta(seconds=1260)
-        ):
+        if plan.state in {"completed", "cancelled"}:
+            return
+        taken = heartbeat.take(plan, running=plan.state == "running")
+        if taken == "held":
+            return
+        if taken == "exhausted":
+            plan.state, plan.error = "failed", heartbeat.STOPPED
+            plan.save(update_fields=["state", "error", "attempt", "lease_until", "updated_at"])
             return
         plan.state, plan.error = "running", ""
-        plan.save(update_fields=["state", "error", "updated_at"])
+        plan.save(
+            update_fields=["state", "error", "attempt", "attempts", "lease_until", "updated_at"]
+        )
+    owned = DataPartitionPlan.objects.filter(pk=plan.pk, attempt=plan.attempt)
+    beat = heartbeat.hold(owned, owner=f"partition plan {plan.pk}")
 
     def progress(stage, completed, total, **extra):
         if not DataPartitionPlan.objects.filter(pk=plan.pk, state="running").exists():
@@ -276,9 +285,7 @@ def build(plan_id, *, assignment_file=None):
             **extra,
             "updated_at": timezone.now().isoformat(),
         }
-        DataPartitionPlan.objects.filter(pk=plan.pk, state="running").update(
-            report={"progress": value}, updated_at=timezone.now()
-        )
+        owned.filter(state="running").update(report={"progress": value}, updated_at=timezone.now())
         return value
 
     try:
@@ -409,16 +416,16 @@ def build(plan_id, *, assignment_file=None):
                     "updated_at": timezone.now().isoformat(),
                 }
                 require_owner(plan)
-                if not DataPartitionPlan.objects.filter(pk=plan.pk, state="running").update(
+                if not owned.filter(state="running").update(
                     state="completed", report=report, error="", updated_at=timezone.now()
                 ):
                     raise InputValidationError("Partition construction was stopped")
     except Exception as exc:
-        DataPartitionPlan.objects.filter(pk=plan.pk).exclude(state="cancelled").update(
+        owned.exclude(state="cancelled").update(
             state="failed", error=str(exc)[:1000], updated_at=timezone.now()
         )
-
     finally:
+        beat.set()
         research_wakes.native_request(plan.request_key)
 
 

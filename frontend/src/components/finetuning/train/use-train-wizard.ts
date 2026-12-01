@@ -15,6 +15,7 @@ import {
   TIER_ORDER,
 } from "@/components/finetuning/train/model-config";
 import { findCatalogModel } from "@/components/finetuning/train/model-picker";
+import { useCredits } from "@/hooks/use-billing-account";
 import { useCapabilityEvalPreload } from "@/hooks/use-capability-eval-preload";
 import {
   useEvalSetsQuery,
@@ -34,7 +35,6 @@ import {
   useTrainingBenchmarksQuery,
   useValidateDatasetMutation,
 } from "@/hooks/use-finetuning";
-import { useCredits } from "@/hooks/use-subscription";
 import { isPaymentRequired } from "@/lib/credits";
 import { errorMessage } from "@/lib/notify";
 import type {
@@ -61,12 +61,23 @@ export type EvaluationPlan = Required<
 >;
 
 const EMPTY_CATALOG: ModelCatalog = {
-  backend: BackendEnum.baseten,
+  backend: BackendEnum.modal,
   hasToolCalling: false,
-  maxContext: null,
   models: {},
   monitoring: {},
   tiers: [...TIER_ORDER],
+};
+
+const MONITORING = {
+  early_stopping: null,
+  interval_steps: null,
+  loss_sample: 2048,
+  max_checks: 12,
+  mode: "adaptive",
+  overhead_fraction: 0.1,
+  selection: "last",
+  target_seconds: 300,
+  train_sample: 256,
 };
 
 const FAILED_VALIDATION: DatasetValidationResponse = {
@@ -279,20 +290,6 @@ export function useTrainWizard({
     (hasToolCalling ? toolCatalogQuery.data : baseCatalogQuery.data) ??
     baseCatalogQuery.data ??
     EMPTY_CATALOG;
-  const monitoring = useMemo(
-    () => ({
-      early_stopping: null,
-      interval_steps: null,
-      loss_sample: 2048,
-      max_checks: 12,
-      mode: catalog.backend === "together" ? "off" : "adaptive",
-      overhead_fraction: 0.1,
-      selection: "last",
-      target_seconds: 300,
-      train_sample: 256,
-    }),
-    [catalog.backend]
-  );
 
   // Every constraint-passing model, ranked by grade; `shown` names the opening line-up.
   const candidates = useMemo(() => rec?.candidates ?? [], [rec]);
@@ -451,7 +448,7 @@ export function useTrainWizard({
             hyperparameters: {
               ...buildHyperparameters(draft),
               monitoring: {
-                ...monitoring,
+                ...MONITORING,
                 ...(nativeDecision ? { initial: preTrainingBaseline } : {}),
               },
               ...(nativeDecision
@@ -469,7 +466,6 @@ export function useTrainWizard({
         draft.hyperparams,
         nativeDecision,
         preTrainingBaseline,
-        monitoring,
         dataset?.active,
         validationSelection,
       ] as const,
@@ -657,7 +653,7 @@ export function useTrainWizard({
                 }
               : {}),
             monitoring: {
-              ...monitoring,
+              ...MONITORING,
               ...(nativeDecision ? { initial: preTrainingBaseline } : {}),
             },
             ...(nativeDecision
@@ -691,7 +687,6 @@ export function useTrainWizard({
     executionBudget,
     executionHours,
     catalog.backend,
-    monitoring,
     preTrainingBaseline,
     decisionObjective,
     evaluationEnabled,

@@ -33,7 +33,6 @@ from overbae.models import (
     FinetuningJob,
     InferenceRequest,
     Span,
-    Subscription,
     TrainingPreparation,
 )
 from overbae.services.datasets import pipeline_runner
@@ -105,8 +104,6 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
     capabilities = []
     for index in range(9):
         user = make_user()
-        if index == 0:
-            Subscription.objects.create(user=user, status="active")
         project = make_project(name=f"mixed-{index}", member=user)
         key, _ = APIToken.create_for_user(user, project=project)
         identities.append((project, user, key))
@@ -430,7 +427,7 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                     "prepare_training_data",
                     {
                         "dataset": dataset["id"],
-                        "base_model": "Qwen/Qwen3-1.7B",
+                        "base_model": "Qwen/Qwen3.5-2B",
                         "context_length": 4096,
                     },
                 )
@@ -450,7 +447,7 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                     "start_finetune",
                     {
                         "dataset": dataset["id"],
-                        "base_model": "Qwen/Qwen3-1.7B",
+                        "base_model": "Qwen/Qwen3.5-2B",
                         "validation_enabled": False,
                         "eval_model_before": False,
                         "eval_model_after": False,

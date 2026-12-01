@@ -9,21 +9,15 @@ from overbae.models import (
     Dataset,
     EvalMatrix,
     EvalRun,
-    EvalRunRow,
     EvalScore,
     EvalSet,
     Feedback,
     ModelRef,
-    OptimizerCandidate,
-    OptimizerCommand,
-    OptimizerExperiment,
-    OptimizerIteration,
     Project,
     ProjectMembership,
     SignalEvent,
     SignalSubscription,
     Span,
-    Subscription,
     User,
     UserOnboarding,
 )
@@ -32,141 +26,6 @@ from overbae.models import (
 @admin.register(Dataset)
 @admin.register(Cell)
 class DatasetAdmin(admin.ModelAdmin): ...
-
-
-@admin.register(OptimizerExperiment)
-class OptimizerExperimentAdmin(admin.ModelAdmin):
-    list_display = [
-        "id",
-        "capability",
-        "status",
-        "current_iteration",
-        "num_iterations",
-        "created_at",
-    ]
-    list_filter = ["status"]
-    search_fields = ["id", "capability__name"]
-    readonly_fields = ["id", "created_at", "updated_at"]
-
-
-@admin.register(OptimizerIteration)
-class OptimizerIterationAdmin(admin.ModelAdmin):
-    list_display = ["id", "experiment", "order", "name", "status", "created_at"]
-    list_filter = ["status"]
-    search_fields = ["id", "experiment__id"]
-    readonly_fields = ["id", "created_at"]
-
-
-@admin.register(OptimizerCandidate)
-class OptimizerCandidateAdmin(admin.ModelAdmin):
-    list_display = [
-        "id",
-        "iteration",
-        "candidate_index",
-        "is_baseline",
-        "score",
-        "status",
-        "created_at",
-    ]
-    list_filter = ["status", "is_baseline"]
-    search_fields = ["id", "iteration__id"]
-    readonly_fields = ["id", "created_at"]
-    actions = ["mark_evaluated"]
-
-    @admin.action(description="Mark candidates as evaluated.")
-    def mark_evaluated(self, request, queryset):
-        updated = queryset.update(status=OptimizerCandidate.Status.EVALUATED)
-        self.message_user(request, f"{updated} candidate(s) set to evaluated.")
-
-
-@admin.register(OptimizerCommand)
-class OptimizerCommandAdmin(admin.ModelAdmin):
-    actions = ["mark_pending"]
-    list_display = [
-        "id",
-        "iteration",
-        "datapoint_index",
-        "status",
-        "score",
-        "created_at",
-    ]
-    search_fields = [
-        "id",
-        "experiment__id",
-        "candidate__id",
-        "iteration__id",
-        "original_trace_id",
-        "command",
-        "code_path",
-        "error",
-    ]
-    list_filter = [
-        "experiment",
-        "candidate",
-        "iteration",
-        "status",
-        "trace_type",
-        "timeout",
-        "created_at",
-    ]
-    readonly_fields = [
-        "id",
-        "created_at",
-        "updated_at",
-    ]
-    fieldsets = (
-        (
-            "Identifiers",
-            {
-                "fields": [
-                    "id",
-                    "experiment",
-                    "candidate",
-                    "iteration",
-                    "datapoint_index",
-                ]
-            },
-        ),
-        (
-            "Command Details",
-            {
-                "fields": [
-                    "command",
-                    "code_path",
-                    "trace_type",
-                    "original_trace_id",
-                    "timeout",
-                    "status",
-                ]
-            },
-        ),
-        (
-            "Results",
-            {
-                "fields": [
-                    "input",
-                    "output",
-                    "result",
-                    "score",
-                    "error",
-                ]
-            },
-        ),
-        (
-            "Timestamps",
-            {
-                "fields": [
-                    "created_at",
-                    "updated_at",
-                ]
-            },
-        ),
-    )
-
-    @admin.action(description="Change the status of all selected commands to pending.")
-    def mark_pending(self, request, queryset):
-        updated = queryset.update(status=OptimizerCommand.Status.PENDING)
-        self.message_user(request, f"{updated} command(s) set to pending.")
 
 
 @admin.register(User)
@@ -225,32 +84,10 @@ class APITokenAdmin(admin.ModelAdmin):
     readonly_fields = ["id", "prefix", "token_hash", "created_at"]
 
 
-@admin.register(Subscription)
-class SubscriptionAdmin(admin.ModelAdmin):
-    list_display = [
-        "user",
-        "status",
-        "cancel_at_period_end",
-        "start_date",
-        "end_date",
-        "stripe_subscription_id",
-        "updated_at",
-    ]
-    list_filter = ["status", "cancel_at_period_end"]
-    search_fields = [
-        "user__email",
-        "user__stripe_customer_id",
-        "stripe_subscription_id",
-        "stripe_price_id",
-        "last_stripe_invoice_id",
-    ]
-    readonly_fields = ["id", "created_at", "updated_at"]
-    raw_id_fields = ["user"]
-
-
 @admin.register(BillingTelemetry)
 class BillingTelemetryAdmin(admin.ModelAdmin):
     list_display = ["user", "service", "amount", "project", "timestamp", "idempotency_key"]
+    list_select_related = ["user", "project"]
     list_filter = ["service"]
     search_fields = ["user__email", "idempotency_key"]
     readonly_fields = ["id", "timestamp"]
@@ -302,22 +139,16 @@ class CapabilityAdmin(admin.ModelAdmin):
         ),
         (
             "Source",
-            {"fields": ("source_path", "entrypoint_fn", "model", "analyzer_model", "footprint")},
+            {"fields": ("source_path", "entrypoint_fn", "model", "footprint")},
         ),
         (
-            "Eval Spec",
+            "Contract",
             {
                 "fields": (
                     "input_schema",
                     "output_fields",
                     "output_schema",
-                    "structure_weight",
-                    "total_points",
                     "tool_config",
-                    "tool_usage_weight",
-                    "consistency_rules",
-                    "optimizable_elements",
-                    "fixed_elements",
                     "policy_markdown",
                 )
             },
@@ -364,15 +195,26 @@ class UserOnboardingAdmin(admin.ModelAdmin):
 
 @admin.register(Feedback)
 class FeedbackAdmin(admin.ModelAdmin):
-    list_display = ["user", "category", "short_feedback", "read", "created_at"]
-    list_filter = ["category", "read", "created_at"]
-    search_fields = ["user__email", "feedback"]
-    readonly_fields = ["id", "user", "category", "feedback", "created_at"]
-    list_display_links = ["short_feedback"]
-
-    @admin.display(description="Feedback")
-    def short_feedback(self, obj):
-        return obj.feedback[:80] + ("…" if len(obj.feedback) > 80 else "")
+    list_display = ["title", "source", "kind", "area", "severity", "user", "read", "created_at"]
+    list_filter = ["source", "kind", "area", "severity", "outcome", "read", "created_at"]
+    search_fields = ["title", "message", "fingerprint"]
+    readonly_fields = [
+        "id",
+        "source",
+        "user",
+        "project",
+        "kind",
+        "area",
+        "severity",
+        "outcome",
+        "title",
+        "message",
+        "detail",
+        "environment",
+        "fingerprint",
+        "created_at",
+        "updated_at",
+    ]
 
     def has_add_permission(self, request):
         return False
@@ -402,28 +244,24 @@ class EvalSetAdmin(admin.ModelAdmin):
     readonly_fields = ["id", "created_at", "updated_at"]
 
 
-class EvalRunRowInline(admin.TabularInline):
-    model = EvalRunRow
-    extra = 0
-    fields = ["row_index", "state", "degraded", "error"]
-    readonly_fields = fields
-
-
 @admin.register(EvalRun)
 class EvalRunAdmin(admin.ModelAdmin):
     list_display = ["name", "project", "status", "mode", "is_baseline", "group", "created_at"]
+    list_select_related = ["project"]
     list_filter = ["status", "mode", "created_at"]
     search_fields = ["name", "project__slug", "group"]
     readonly_fields = ["id", "created_at", "updated_at", "completed_at"]
-    inlines = [EvalRunRowInline]
+    raw_id_fields = ["project", "dataset", "cell", "eval_set", "model_ref", "triggered_by"]
 
 
 @admin.register(EvalScore)
 class EvalScoreAdmin(admin.ModelAdmin):
     list_display = ["source_type", "source_id", "score", "run", "project", "created_at"]
+    list_select_related = ["run", "project"]
     list_filter = ["source_type", "created_at"]
     search_fields = ["source_id", "run__name"]
     readonly_fields = ["id", "created_at"]
+    raw_id_fields = ["project", "run"]
 
 
 @admin.register(SignalSubscription)
