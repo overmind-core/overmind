@@ -225,6 +225,10 @@ def test_dedicated_chat_disables_thinking_and_keeps_parallel_tools():
     assert "tool_choice" not in held
     assert held["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
 
+    devstral = {"chat_template_kwargs": {"enable_thinking": True}, "max_tokens": 16}
+    shape_chat_payload(devstral, base_model_id="unsloth/Devstral-Small-2-24B-Instruct-2512")
+    assert "chat_template_kwargs" not in devstral
+
     oss = {"max_tokens": 32}
     shape_chat_payload(oss, base_model_id="openai/gpt-oss-20b")
     assert oss["include_reasoning"] is False

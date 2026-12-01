@@ -30,6 +30,7 @@ export type ProviderId =
   | "qwen"
   | "stepfun"
   | "tencent"
+  | "thinkingmachines"
   | "typesafe"
   | "upstage"
   | "xai"
@@ -115,6 +116,7 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
   qwen: { id: "qwen", providerLabel: "Qwen", providerSlug: "qwen" },
   stepfun: { id: "stepfun", providerLabel: "StepFun", providerSlug: "stepfun" },
   tencent: { id: "tencent", providerLabel: "Tencent", providerSlug: "tencent" },
+  thinkingmachines: { id: "thinkingmachines", providerLabel: "Thinking Machines" },
   typesafe: { id: "typesafe", providerLabel: "TypeSafe", providerSlug: "typesafe" },
   upstage: { id: "upstage", providerLabel: "Upstage", providerSlug: "upstage" },
   xai: { id: "xai", providerLabel: "xAI", providerSlug: "xai" },
@@ -159,6 +161,7 @@ const PROVIDER_ALIASES: Record<string, Exclude<ProviderId, "unknown">> = {
   palm: "google",
   seed: "bytedance",
   zai: "zhipu",
+  zaiorg: "zhipu",
 };
 
 const resolveExplicitProvider = (providerSegment: string): ProviderBundle | null => {
@@ -217,6 +220,10 @@ function inferProviderFromModelId(modelId: string): ProviderBundle | null {
 
   if (normalized === "kev" || normalized.startsWith("kev-")) {
     return PROVIDER_BY_SLUG.jaredpalmer;
+  }
+
+  if (normalized.includes("inkling")) {
+    return PROVIDER_BY_SLUG.thinkingmachines;
   }
 
   if (normalized.startsWith("grok-")) {

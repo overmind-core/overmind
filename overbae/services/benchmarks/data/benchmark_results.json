@@ -8406,6 +8406,760 @@
         "percentile": 93.75,
         "cohort_n": 8
       }
+    ],
+    "mistralai/Ministral-3-3B-Instruct-2512": [
+      {
+        "benchmark": "arena-hard",
+        "skills": [
+          "Instruction Following",
+          "User Interaction"
+        ],
+        "domains": [],
+        "raw_score": 0.305,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 16.67,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "math-maj-1",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.83,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 16.67,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "mm-mtbench",
+        "skills": [
+          "Multimodal"
+        ],
+        "domains": [],
+        "raw_score": 7.83,
+        "scale": "score_0_10",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 16.67,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "wildbench",
+        "skills": [
+          "Writing",
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 56.8,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 16.67,
+        "cohort_n": 3
+      }
+    ],
+    "mistralai/Ministral-3-8B-Instruct-2512": [
+      {
+        "benchmark": "arena-hard",
+        "skills": [
+          "Instruction Following",
+          "User Interaction"
+        ],
+        "domains": [],
+        "raw_score": 0.509,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "math-maj-1",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.876,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "mm-mtbench",
+        "skills": [
+          "Multimodal"
+        ],
+        "domains": [],
+        "raw_score": 8.08,
+        "scale": "score_0_10",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "wildbench",
+        "skills": [
+          "Writing",
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 66.8,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 3
+      }
+    ],
+    "mistralai/Ministral-3-14B-Instruct-2512": [
+      {
+        "benchmark": "arena-hard",
+        "skills": [
+          "Instruction Following",
+          "User Interaction"
+        ],
+        "domains": [],
+        "raw_score": 0.551,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 83.33,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "math-maj-1",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.904,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 83.33,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "mm-mtbench",
+        "skills": [
+          "Multimodal"
+        ],
+        "domains": [],
+        "raw_score": 8.49,
+        "scale": "score_0_10",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 83.33,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "wildbench",
+        "skills": [
+          "Writing",
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 68.5,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 83.33,
+        "cohort_n": 3
+      }
+    ],
+    "mistralai/Devstral-Small-2-24B-Instruct-2512": [
+      {
+        "benchmark": "swe-bench-multilingual",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding",
+          "Multilingual"
+        ],
+        "raw_score": 0.557,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Devstral-Small-2-24B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 41.67,
+        "cohort_n": 6
+      },
+      {
+        "benchmark": "swe-bench-verified",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.68,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Devstral-Small-2-24B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 27.78,
+        "cohort_n": 9
+      },
+      {
+        "benchmark": "terminal-bench-2",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.225,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/mistralai/Devstral-Small-2-24B-Instruct-2512",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 12.5,
+        "cohort_n": 4
+      }
+    ],
+    "zai-org/GLM-4.7-Flash": [
+      {
+        "benchmark": "aime-2025",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.916,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/zai-org/GLM-4.7-Flash",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 96.15,
+        "cohort_n": 13
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.752,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/zai-org/GLM-4.7-Flash",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 73.75,
+        "cohort_n": 40
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.144,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/zai-org/GLM-4.7-Flash",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 84.72,
+        "cohort_n": 36
+      },
+      {
+        "benchmark": "livecodebench-v6",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math"
+        ],
+        "raw_score": 0.64,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/zai-org/GLM-4.7-Flash",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      },
+      {
+        "benchmark": "swe-bench-verified",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.592,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/zai-org/GLM-4.7-Flash",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 16.67,
+        "cohort_n": 9
+      },
+      {
+        "benchmark": "tau2-bench",
+        "skills": [
+          "Agentic",
+          "Faithfulness",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business"
+        ],
+        "raw_score": 0.795,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/zai-org/GLM-4.7-Flash",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 79.63,
+        "cohort_n": 27
+      }
+    ],
+    "thinkingmachines/Inkling-2-Mini": [
+      {
+        "benchmark": "swe-bench-multilingual",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding",
+          "Multilingual"
+        ],
+        "raw_score": 0.737,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 91.67,
+        "cohort_n": 6
+      },
+      {
+        "benchmark": "swe-bench-verified",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.792,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 94.44,
+        "cohort_n": 9
+      },
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.716,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 97.37,
+        "cohort_n": 19
+      }
+    ],
+    "Qwen/Qwen3.6-35B-A3B": [
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.8369,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 88.75,
+        "cohort_n": 40
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.0769,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 62.5,
+        "cohort_n": 36
+      },
+      {
+        "benchmark": "ifbench",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.6421,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 94.64,
+        "cohort_n": 28
+      },
+      {
+        "benchmark": "math-500",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.9673,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 96.67,
+        "cohort_n": 15
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.3735,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 92.19,
+        "cohort_n": 32
+      },
+      {
+        "benchmark": "swe-bench-verified-opencode",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.662,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 75.0,
+        "cohort_n": 2
+      },
+      {
+        "benchmark": "tau3-banking",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business",
+          "Finance"
+        ],
+        "raw_score": 0.0763,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 53.57,
+        "cohort_n": 14
+      }
+    ],
+    "LiquidAI/LFM2.5-24B-A2B": [
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.7442,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 71.25,
+        "cohort_n": 40
+      },
+      {
+        "benchmark": "humanitys-last-exam",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Humanities",
+          "Math",
+          "Medical",
+          "Science"
+        ],
+        "raw_score": 0.074,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 59.72,
+        "cohort_n": 36
+      },
+      {
+        "benchmark": "ifbench",
+        "skills": [
+          "Instruction Following"
+        ],
+        "domains": [],
+        "raw_score": 0.7469,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 98.21,
+        "cohort_n": 28
+      },
+      {
+        "benchmark": "math-500",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.9604,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 90.0,
+        "cohort_n": 15
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.3271,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 76.56,
+        "cohort_n": 32
+      },
+      {
+        "benchmark": "swe-bench-verified-opencode",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.51,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 25.0,
+        "cohort_n": 2
+      },
+      {
+        "benchmark": "tau3-banking",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business",
+          "Finance"
+        ],
+        "raw_score": 0.0804,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 60.71,
+        "cohort_n": 14
+      }
+    ],
+    "jaredpalmer/kev-27b": [
+      {
+        "benchmark": "kev-breadth-v1",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.832,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/jaredpalmer/kev-27b",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      },
+      {
+        "benchmark": "kev-hard-devtools",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.889,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/jaredpalmer/kev-27b",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      },
+      {
+        "benchmark": "kev-tasksource-heldout",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.795,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/jaredpalmer/kev-27b",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      },
+      {
+        "benchmark": "kev-transfer-v4",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.8887,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/jaredpalmer/kev-27b",
+        "observed_at": "2026-12-01",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      }
     ]
   },
   "catalog": {
@@ -8563,6 +9317,42 @@
     },
     "ornith-ai/Ornith-1.5-35B-A3B": {
       "hf_model_id": "ornith-ai/Ornith-1.5-35B-A3B",
+      "match_type": "hub_only"
+    },
+    "mistralai/Ministral-3-3B-Instruct-2512": {
+      "hf_model_id": "mistralai/Ministral-3-3B-Instruct-2512",
+      "match_type": "hub_only"
+    },
+    "mistralai/Ministral-3-8B-Instruct-2512": {
+      "hf_model_id": "mistralai/Ministral-3-8B-Instruct-2512",
+      "match_type": "hub_only"
+    },
+    "mistralai/Ministral-3-14B-Instruct-2512": {
+      "hf_model_id": "mistralai/Ministral-3-14B-Instruct-2512",
+      "match_type": "hub_only"
+    },
+    "mistralai/Devstral-Small-2-24B-Instruct-2512": {
+      "hf_model_id": "mistralai/Devstral-Small-2-24B-Instruct-2512",
+      "match_type": "hub_only"
+    },
+    "zai-org/GLM-4.7-Flash": {
+      "hf_model_id": "zai-org/GLM-4.7-Flash",
+      "match_type": "hub_only"
+    },
+    "thinkingmachines/Inkling-2-Mini": {
+      "hf_model_id": "thinkingmachines/Inkling-2-Mini",
+      "match_type": "hub_only"
+    },
+    "Qwen/Qwen3.6-35B-A3B": {
+      "hf_model_id": "Qwen/Qwen3.6-35B-A3B",
+      "match_type": "hub_only"
+    },
+    "LiquidAI/LFM2.5-24B-A2B": {
+      "hf_model_id": "LiquidAI/LFM2.5-24B-A2B",
+      "match_type": "hub_only"
+    },
+    "jaredpalmer/kev-27b": {
+      "hf_model_id": "jaredpalmer/kev-27b",
       "match_type": "hub_only"
     }
   }

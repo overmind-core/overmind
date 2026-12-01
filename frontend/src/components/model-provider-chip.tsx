@@ -44,6 +44,30 @@ export { getModelProviderInfo } from "@/components/model-provider";
 
 type ProviderIcon = React.ComponentType<{ className?: string; size?: number | string }>;
 
+/** @lobehub/icons ships no Thinking Machines mark. */
+function ThinkingMachines({
+  className,
+  size = "1em",
+}: {
+  className?: string;
+  size?: number | string;
+}) {
+  return (
+    <svg
+      aria-hidden
+      className={className}
+      data-testid="logo-thinkingmachines"
+      fill="currentColor"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M4 4.5h16v2.4h-6.8V19h-2.4V6.9H4V4.5Z" />
+    </svg>
+  );
+}
+
 /** @lobehub/icons ships no Jared Palmer mark. */
 function JaredPalmer({ className, size = "1em" }: { className?: string; size?: number | string }) {
   return (
@@ -114,6 +138,7 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   qwen: Qwen,
   stepfun: Stepfun,
   tencent: Tencent,
+  thinkingmachines: ThinkingMachines,
   typesafe: TypeSafe,
   upstage: Upstage,
   xai: XAI,

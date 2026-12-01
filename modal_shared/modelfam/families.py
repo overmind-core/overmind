@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from modal_shared.modelfam.spec import FamilySpec
 from modal_shared.stacks import (
+    SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
     TRAIN_DECISION,
+    TRAIN_INKLING,
     TRAIN_KEV,
     TRAIN_U2026_8_GPOS,
     TRAIN_U2026_8_TF510,
@@ -188,10 +190,15 @@ LFM2 = FamilySpec(
 
 MINISTRAL = FamilySpec(
     key="ministral",
-    patterns=("ministral", "mistral"),
+    patterns=("ministral", "devstral", "mistral"),
     pretok_headers=(r"\[INST\]", r"\[/INST\]"),
     force_mask_pairs=(("[TOOL_RESULTS]", "[/TOOL_RESULTS]"),),
-    notes="Force-mask [TOOL_RESULTS]...[/TOOL_RESULTS]; [/INST] starts response.",
+    tool_call_parser="mistral",
+    emit_thinking_kwargs=False,
+    natively_multimodal=True,
+    multimodal_id_tokens=("ministral", "devstral"),
+    string_content_as_parts=True,
+    notes="Mistral3 vision checkpoints. [TOOL_CALLS]/[TOOL_RESULTS]; [/INST] starts the response.",
 )
 
 ANTARES = FamilySpec(
@@ -323,6 +330,33 @@ OLMO = FamilySpec(
     key="olmo",
     patterns=("olmo",),
     notes="Olmo-3 training templates under olmo_templates/.",
+)
+
+INKLING = FamilySpec(
+    key="inkling",
+    patterns=("inkling-2", "inkling2"),
+    train_image=TRAIN_INKLING,
+    serve_image=SERVE_SGLANG_INKLING,
+    tool_call_parser="inkling2",
+    reasoning_parser="inkling",
+    natively_multimodal=True,
+    multimodal_id_tokens=("inkling",),
+    string_content_as_parts=True,
+    emit_thinking_kwargs=False,
+    default_reasoning_effort="none",
+    default_chat_template_kwargs=(("reasoning_effort", "none"),),
+    lora_target_modules="gate_up_proj,down_proj",
+    hooks_module="families.inkling",
+    pretok_headers=(r"<\|message_(user|model|system|tool)\|>",),
+    notes="Looped MoE. Expert LoRA stays on the released NVFP4 stacks. Thinking effort defaults to 0.9; none is the off switch.",
+)
+
+GLM = FamilySpec(
+    key="glm",
+    patterns=("glm-4", "glm4"),
+    train_image=TRAIN_U2026_10_7,
+    pretok_headers=(r"<\|(user|assistant|system|observation)\|>",),
+    notes="GLM-4 MoE lite. Tool calls are GLM XML; the chat template gates thinking with enable_thinking.",
 )
 
 # Catch-all — must be last in registry order. patterns unused (always matches).

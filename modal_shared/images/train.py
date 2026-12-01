@@ -11,6 +11,7 @@ from modal_shared.images import attach_modelfam, attach_sft_assets
 from modal_shared.stacks import (
     KEV_REV,
     TRAIN_DECISION,
+    TRAIN_INKLING,
     TRAIN_KEV,
     TRAIN_U2026_7,
     TRAIN_U2026_8_18,
@@ -238,6 +239,44 @@ def _unsloth_torch210_119() -> modal.Image:
     )
 
 
+def _unsloth_inkling() -> modal.Image:
+    # Install 5.24.1 after Unsloth. 2026.11.9's own pin stops below 5.15, which
+    # does not contain Inkling2Loop.
+    return (
+        _base_cuda.pip_install(
+            "torch==2.10.0",
+            index_url="https://download.pytorch.org/whl/cu128",
+        )
+        .pip_install(
+            "unsloth[cu128-torch2100]==2026.11.9",
+            "unsloth_zoo==2026.11.9",
+            "datasets>=3.0.0",
+            "huggingface_hub>=0.34.0",
+            "sentencepiece",
+            "protobuf",
+        )
+        .pip_install("transformers==5.24.1", "compressed-tensors>=0.15.0")
+        # 2026.11.9 dequantizes Inkling experts without their per-expert scale.
+        # This commit keeps the released NVFP4 / MXFP8 stacks packed.
+        .run_commands(
+            "pip install --no-deps "
+            "git+https://github.com/unslothai/unsloth.git@174067b17e794edd9f39bec0f1b182d9790fcbec"
+        )
+    )
+
+
+_inkling = _finish(
+    _clone_trl(_unsloth_inkling()).run_commands(
+        _assert_versions("inkling_174067b-ok", torch_prefix="2.10", tf_min=(5, 24)),
+    ),
+    {
+        **_SFT_ENV,
+        "TRL_SRC": "/opt/trl_src",
+        "UNSLOTH_IMAGE": TRAIN_INKLING,
+    },
+)
+
+
 _u2026_11_9 = _finish(
     _clone_trl(_unsloth_torch210_119()).run_commands(
         _assert_versions("u2026_11_9-ok", torch_prefix="2.10", tf_min=(5, 10), tf_max=(5, 15)),
@@ -365,4 +404,5 @@ TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_U2026_9_2: _u2026_9_2,
     TRAIN_U2026_10_7: _u2026_10_7,
     TRAIN_U2026_11_9: _u2026_11_9,
+    TRAIN_INKLING: _inkling,
 }
