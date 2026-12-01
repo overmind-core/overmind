@@ -273,6 +273,9 @@ export function WorkspaceTabs({ title }: { title: string }) {
               exit={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
               initial={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
               key={tab.id}
+              // Position only: the active tab's height change would otherwise animate
+              // as a scale transform and stretch its title.
+              layout="position"
               transition={{ duration: reduce ? 0 : 0.2, ease: [0.4, 0, 0.2, 1] }}
               value={tab.id}
             >
