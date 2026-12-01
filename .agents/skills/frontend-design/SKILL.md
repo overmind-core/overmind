@@ -42,7 +42,7 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 
 A table fix applied to one misses the other:
 
-1. `src/components/ui/data-table.tsx` — the shared TanStack `<DataTable>` (Traces, Sessions, Runs, Datasets, Experiments, Billing), with inline sort headers.
+1. `src/components/ui/data-table.tsx` — the shared TanStack `<DataTable>` (Traces, Runs, Datasets, Experiments, Billing), with inline sort headers.
 1. `src/components/datasets/notebook/rows-grid.tsx` — the paged rows grid every dataset table renders through. Hand-built tables use `components/ui/sortable-header.tsx`.
 
 Eval results align model variants by a sample key (`components/evaluations/generated-run-results.tsx`): the cell row index (`metadata.legacy_sample.row_index` first, then the generated client's `rowIndex`, including zero) when the run has a cell, else `sourceTraceId`, together with input and reference; samples with neither keep their own identity. Unrelated outputs never collapse or stand in for another model's missing response.
