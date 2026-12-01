@@ -356,6 +356,16 @@ class FakeSageMaker:
         self.inference_components.pop(kwargs["InferenceComponentName"], None)
         return {}
 
+    def list_inference_components(self, **kwargs: Any) -> dict[str, Any]:
+        endpoint = kwargs.get("EndpointNameEquals")
+        return {
+            "InferenceComponents": [
+                {"InferenceComponentName": comp["InferenceComponentName"]}
+                for comp in self.inference_components.values()
+                if not endpoint or comp.get("EndpointName") == endpoint
+            ]
+        }
+
 
 @dataclass
 class FakeSageMakerRuntime:

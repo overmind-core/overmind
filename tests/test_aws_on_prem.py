@@ -572,8 +572,10 @@ def test_sagemaker_dedicated_serving_and_pricing(aws_env):
     assert ded_row.probe_call_id.startswith("sm-probe:")
     variant = next(iter(aws_env.sagemaker.endpoint_configs.values()))["ProductionVariants"][0]
     assert variant["ManagedInstanceScaling"]["Status"] == "ENABLED"
-    assert variant["ManagedInstanceScaling"]["MinInstanceCount"] == 1
+    assert variant["ManagedInstanceScaling"]["MinInstanceCount"] == 0
+    assert variant["ManagedInstanceScaling"]["MaxInstanceCount"] == 8
     assert variant["InferenceAmiVersion"] == "al2-ami-sagemaker-inference-gpu-3-1"
+    assert next(iter(aws_env.sagemaker.endpoints)) == "om-ded-p5-4xlarge"
 
     dedicated.advance(str(ded_row.id))
     ded_row.refresh_from_db()
@@ -596,6 +598,66 @@ def test_sagemaker_dedicated_serving_and_pricing(aws_env):
         )
     )
     assert any(b"Hello from stream" in c for c in chunks)
+
+
+def test_dedicated_models_share_a_gpu_instance_until_it_is_full(aws_env):
+    from math import ceil
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from overbae.sagemaker.serving_runtime import bind, release
+
+    def deploy(gpu_type: str):
+        model_id = f"ft-{uuid4().hex[:8]}"
+        deployed = SimpleNamespace(
+            finetuning_job=None,
+            model_id=model_id,
+            max_model_len=2048,
+            inference_contract="chat",
+        )
+        deployment = SimpleNamespace(
+            id=uuid4(),
+            gpu_type=gpu_type,
+            deployed_model=deployed,
+            served_model_id=model_id,
+        )
+        bind(deployment, minimum=1, maximum=1, idle_seconds=600)
+        return deployment
+
+    for _ in range(8):
+        deploy("A100-40GB")
+
+    sm = aws_env.sagemaker
+    assert list(sm.endpoints) == ["om-ded-p4d-24xlarge"]
+    gpus = gpu_from_instance_type("ml.p4d.24xlarge")[1]
+    copies = []
+    for comp in sm.inference_components.values():
+        assert comp["EndpointName"] == "om-ded-p4d-24xlarge"
+        devices = comp["Specification"]["ComputeResourceRequirements"][
+            "NumberOfAcceleratorDevicesRequired"
+        ]
+        assert devices == 1.0
+        copies.append(int(comp["RuntimeConfig"]["CopyCount"]))
+    assert sum(copies) == 8
+    assert ceil(sum(copies) / gpus) == 1
+
+    deploy("A100-40GB")
+    assert list(sm.endpoints) == ["om-ded-p4d-24xlarge"]
+    total = sum(
+        int(comp["RuntimeConfig"]["CopyCount"]) for comp in sm.inference_components.values()
+    )
+    assert total == 9
+    assert ceil(total / gpus) == 2
+    scaling = sm.endpoint_configs["om-ded-p4d-24xlarge-cfg"]["ProductionVariants"][0][
+        "ManagedInstanceScaling"
+    ]
+    assert scaling["MaxInstanceCount"] >= ceil(total / gpus)
+
+    other = deploy("H100")
+    assert set(sm.endpoints) == {"om-ded-p4d-24xlarge", "om-ded-p5-4xlarge"}
+    release(other, "H100")
+    assert "om-ded-p5-4xlarge" not in sm.endpoints
+    assert "om-ded-p4d-24xlarge" in sm.endpoints
 
 
 def test_terraform_and_dockerfile_artifacts_exist():

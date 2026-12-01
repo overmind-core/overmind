@@ -11,6 +11,10 @@ from overbae.core.aws import boto3_client
 from overbae.core.errors import InputValidationError
 from overbae.sagemaker.instance_map import sagemaker_instance_type
 
+# SageMaker adds an instance only when a new copy does not fit the GPUs already
+# running. The ceiling is how many of this instance type the endpoint may launch.
+_FLEET_MAX_INSTANCES = 8
+
 
 @dataclass
 class SageMakerDedicatedHandle:
@@ -23,7 +27,13 @@ class SageMakerDedicatedHandle:
 
 
 def endpoint_name_for(deployment) -> str:
-    return f"om-ded-{str(deployment.id).replace('-', '')[:20]}"[:63]
+    return endpoint_name_for_gpu(getattr(deployment, "gpu_type", None) or "H100")
+
+
+def endpoint_name_for_gpu(gpu_type: str) -> str:
+    instance = sagemaker_instance_type(gpu_type or "H100", 1)
+    slug = instance.removeprefix("ml.").replace(".", "-")
+    return f"om-ded-{slug}"[:63]
 
 
 def component_name_for(deployment, gpu_type: str | None = None) -> str:
@@ -96,7 +106,6 @@ def bind(deployment, *, minimum: int, maximum: int, idle_seconds: int) -> SageMa
     role_arn = getattr(settings, "SAGEMAKER_EXECUTION_ROLE_ARN", "")
     config_name = f"{endpoint_name}-cfg"[:63]
 
-    initial = max(1, int(minimum) if int(minimum) > 0 else 1)
     try:
         sm.describe_endpoint(EndpointName=endpoint_name)
     except Exception:  # noqa: BLE001
@@ -108,12 +117,13 @@ def bind(deployment, *, minimum: int, maximum: int, idle_seconds: int) -> SageMa
                     {
                         "VariantName": "AllTraffic",
                         "InstanceType": instance_type,
-                        "InitialInstanceCount": initial,
+                        "InitialInstanceCount": 1,
                         # Without this, the endpoint stays Creating and never launches an instance.
+                        # Min 0 lets the box go away once every component copy is gone.
                         "ManagedInstanceScaling": {
                             "Status": "ENABLED",
-                            "MinInstanceCount": initial,
-                            "MaxInstanceCount": max(initial, int(maximum)),
+                            "MinInstanceCount": 0,
+                            "MaxInstanceCount": _FLEET_MAX_INSTANCES,
                         },
                         "RoutingConfig": {"RoutingStrategy": "LEAST_OUTSTANDING_REQUESTS"},
                         # vLLM 0.33 is CUDA 13. The default inference AMI cannot start it,
@@ -202,6 +212,15 @@ def release(deployment, gpu_type: str) -> None:
     comp = component_name_for(deployment, gpu_type)
     with contextlib.suppress(Exception):
         sm.delete_inference_component(InferenceComponentName=comp)
+    endpoint_name = endpoint_name_for_gpu(gpu_type)
+    try:
+        listed = sm.list_inference_components(EndpointNameEquals=endpoint_name)
+    except Exception:  # noqa: BLE001
+        return
+    if listed.get("InferenceComponents"):
+        return
+    with contextlib.suppress(Exception):
+        sm.delete_endpoint(EndpointName=endpoint_name)
 
 
 def retire_previous_options(deployment) -> None:

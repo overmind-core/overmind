@@ -83,3 +83,44 @@ Repository names are `{project_name}-train-{stack}`. The eight stacks are `u2026
 | `SANDBOX_URL`, `SANDBOX_TOKEN`    | yes for the API                       | Workshop sandbox. Terraform sets the URL to `http://sandbox.overmind.local:8080` and the token from `sandbox_token`.             |
 
 The task role on ECS supplies AWS credentials. Do not set `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` on this stack. `AWS_BEDROCK_ENABLED=True` replaces `OPENROUTER_API_KEY` for judges and embeddings.
+
+## Dedicated inference
+
+A dedicated deployment is one SageMaker inference component on a shared endpoint. The endpoint name is the instance type (`om-ded-p4d-24xlarge`), not the model. Every dedicated model of that GPU type in the account uses that endpoint. Each component asks for one GPU, its own container, and its own weights. The minimum copies, maximum copies, and idle timeout stay on the component.
+
+SageMaker places a new copy on a free GPU of an instance already in the endpoint. It starts another instance of the same type only when the requested GPUs do not fit. The endpoint allows 0 to 8 instances. At 0 instances the box is gone once every copy has scaled in. Deleting the last component deletes the endpoint.
+
+A dedicated deployment always asks for one GPU. The instance type is the one-GPU row below, including when that box has more GPUs than the model uses.
+
+| GPU type        | Endpoint               | Instance           | GPUs on the box | What a second model does    |
+| --------------- | ---------------------- | ------------------ | --------------- | --------------------------- |
+| A10, A10G       | `om-ded-g5-2xlarge`    | `ml.g5.2xlarge`    | 1               | needs another instance      |
+| L4              | `om-ded-g6-2xlarge`    | `ml.g6.2xlarge`    | 1               | needs another instance      |
+| L40S            | `om-ded-g6e-2xlarge`   | `ml.g6e.2xlarge`   | 1               | needs another instance      |
+| H100            | `om-ded-p5-4xlarge`    | `ml.p5.4xlarge`    | 1               | needs another instance      |
+| A100-40GB       | `om-ded-p4d-24xlarge`  | `ml.p4d.24xlarge`  | 8               | uses a free GPU on this box |
+| A100, A100-80GB | `om-ded-p4de-24xlarge` | `ml.p4de.24xlarge` | 8               | uses a free GPU on this box |
+| H200            | `om-ded-p5e-48xlarge`  | `ml.p5e.48xlarge`  | 8               | uses a free GPU on this box |
+
+The ninth 1×A100-40GB copy is the first one that starts a second `ml.p4d.24xlarge`. Eight copies stay on the first box.
+
+### Before the first dedicated deployment
+
+SageMaker counts `MaxInstanceCount` against the endpoint quota at create time. The endpoint sets that ceiling to 8, so the quota `ml.<instance> for endpoint usage` (Service Quotas, Amazon SageMaker) has to be at least 8 for that instance type. A quota of 1 rejects the endpoint with `ResourceLimitExceeded` before any instance starts. The same quota is what lets a full box grow to a second instance.
+
+The serving ECR repository is created empty. Chat models use `docker/Dockerfile.serve` target `vllm`. Decision models use the decision training image from the Batch section, not this image.
+
+```bash
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+REGION=eu-west-1
+PROJECT=overmind
+REGISTRY=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com
+aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+docker buildx build --platform linux/amd64 \
+  -f docker/Dockerfile.serve --target vllm \
+  -t "$REGISTRY/$PROJECT-serve-vllm:latest" --push .
+```
+
+The API builds that URI from `SAGEMAKER_ECR_REPOSITORY_PREFIX` and `SAGEMAKER_IMAGE_TAG` (`overmind` and `latest` unless set). The endpoint runs as `SAGEMAKER_EXECUTION_ROLE_ARN` and reads weights from `AWS_WEIGHTS_BUCKET_NAME` and `AWS_BUCKET_NAME`. Terraform sets those on the ECS tasks. The container is vLLM 0.33 (CUDA 13), so the endpoint config pins inference AMI `al2-ami-sagemaker-inference-gpu-3-1`.
+
+Creating the dedicated deployment in the Console is the launch. The first model of a GPU type creates the endpoint. The next model of that type adds a component to the endpoint that already exists. The endpoint stays `Creating` until SageMaker has the instance. `InsufficientInstanceCapacity` fails it. Another instance type, or the same type once capacity exists, is what succeeds.
