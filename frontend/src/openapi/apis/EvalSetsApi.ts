@@ -19,6 +19,8 @@ import type {
   EvalSetRequest,
   PaginatedEvalSetList,
   PatchedEvalSetRequest,
+  PythonCheck,
+  PythonSourceRequest,
 } from '../models/index';
 import {
     EvalSetFromJSON,
@@ -29,6 +31,10 @@ import {
     PaginatedEvalSetListToJSON,
     PatchedEvalSetRequestFromJSON,
     PatchedEvalSetRequestToJSON,
+    PythonCheckFromJSON,
+    PythonCheckToJSON,
+    PythonSourceRequestFromJSON,
+    PythonSourceRequestToJSON,
 } from '../models/index';
 
 export interface EvalSetsActivateCreateRequest {
@@ -57,6 +63,10 @@ export interface EvalSetsPartialUpdateRequest {
 
 export interface EvalSetsRetrieveRequest {
     id: string;
+}
+
+export interface EvalSetsValidatePythonCreateRequest {
+    pythonSourceRequest: PythonSourceRequest;
 }
 
 /**
@@ -427,6 +437,65 @@ export class EvalSetsApi extends runtime.BaseAPI {
      */
     async evalSetsRetrieve(requestParameters: EvalSetsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<EvalSet> {
         const response = await this.evalSetsRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Checks a criterion\'s Python against the evaluator rules without saving it.
+     */
+    async evalSetsValidatePythonCreateRaw(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PythonCheck>> {
+        if (requestParameters['pythonSourceRequest'] == null) {
+            throw new runtime.RequiredError(
+                'pythonSourceRequest',
+                'Required parameter "pythonSourceRequest" was null or undefined when calling evalSetsValidatePythonCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/eval-sets/validate-python/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: PythonSourceRequestToJSON(requestParameters['pythonSourceRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => PythonCheckFromJSON(jsonValue));
+    }
+
+    /**
+     * Checks a criterion\'s Python against the evaluator rules without saving it.
+     */
+    async evalSetsValidatePythonCreate(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PythonCheck> {
+        const response = await this.evalSetsValidatePythonCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

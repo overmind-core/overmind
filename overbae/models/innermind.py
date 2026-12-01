@@ -8,6 +8,7 @@ keeps every result ever written for a span, a trajectory or a dataset row.
 from __future__ import annotations
 
 import uuid
+from copy import deepcopy
 
 from django.conf import settings
 from django.db import models
@@ -66,6 +67,9 @@ class EvalMatrix(models.Model):
     class Type(models.TextChoices):
         DETERMINISTIC = "deterministic"
         LLM = "llm"
+
+    # A benchmark criterion's own answers and scores; online rows use the yes/partial/no scale.
+    judge_options: list[dict] | None = None
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(
@@ -128,13 +132,15 @@ class EvalMatrix(models.Model):
     @classmethod
     def from_snapshot(cls, data: dict) -> EvalMatrix:
         """An unsaved row: a run grades with the matrix frozen at launch."""
-        return cls(
+        row = cls(
             name=data["name"],
             type=data["type"],
             source=data["source"],
             span_type=data.get("span_type", ""),
             span_name=data.get("span_name", ""),
         )
+        row.judge_options = data.get("options")
+        return row
 
 
 class EvalSet(models.Model):
@@ -154,6 +160,8 @@ class EvalSet(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
     rows = models.ManyToManyField(EvalMatrix, related_name="eval_sets", blank=True)
+    # An offline benchmark's own criteria; ``None`` grades with the linked online rows.
+    criteria = models.JSONField(null=True, blank=True, default=None)
 
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -181,6 +189,8 @@ class EvalSet(models.Model):
         return f"EvalSet {self.name} ({self.capability_id})"
 
     def matrix_snapshot(self) -> list[dict]:
+        if self.criteria is not None:
+            return deepcopy(self.criteria)
         return [row.snapshot() for row in self.rows.filter(enabled=True).order_by("name")]
 
 
