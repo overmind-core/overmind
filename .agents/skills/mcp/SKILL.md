@@ -37,7 +37,7 @@ MCP client
 
 With a PostHog token, the server sends `$mcp_*` analytics. Events carry identity, `project_id` and, on failure, `error_code`: `before_send` drops arguments, results and error text, `$exception` capture is off, and input models forbid extra fields so argument injection stays off. `tests/test_mcp_analytics.py` holds these rules.
 
-`submit_feedback` stores a coding agent's friction report in `Feedback` (`services/feedback.py`). `tools/list` shows it only when the user's `agent_feedback` is true, which the sign-up form, the OAuth connect screen, the Console notice or Settings records; null means not asked. It is the one write that read-only credentials see (`_READ_CREDENTIAL_WRITES`). `overwatch_privacy.report_text` cleans its text before it is saved, and Slack gets one message per problem a day.
+`submit_feedback` stores a coding agent's friction report in `Feedback` (`services/feedback.py`). `tools/list` shows it only when the user's `agent_feedback` is true, which the sign-up form or the OAuth connect screen records; null means not asked. It is the one write that read-only credentials see (`_READ_CREDENTIAL_WRITES`). `overwatch_privacy.report_text` cleans its text before it is saved, and Slack gets one message per problem a day.
 
 Product activity is separate from analytics. Shared activity records back the
 Console bell and onboarding milestones; `overmind://activity` pages those same

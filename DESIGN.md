@@ -475,10 +475,9 @@ Responsive behaviour is modest by design: content padding scales `p-4` to `p-6`
 at `md`, card grids collapse to one column, and the sidebar becomes an 18rem
 sheet. This is a desktop-first instrument.
 
-Trace detail places a compact trace summary above a resizable desktop split:
-35% span navigator and 65% inspector by default. The navigator and inspector
-scroll independently. Mobile stacks the navigator above the inspector, reserving
-30% of the body (at least 9rem) for navigation and the remainder for span detail.
+Trace detail is one scrolling column: a compact trace summary, the span
+navigator, then the selected span's inspector, with the run receipt as a footer.
+The navigator opens on the waterfall at 240px, resizable from 112px to 640px.
 
 ### Named rules
 
