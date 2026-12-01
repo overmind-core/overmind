@@ -18,6 +18,8 @@ variable "sft_bucket_arn" { type = string }
 variable "weights_bucket_arn" { type = string }
 variable "archive_bucket_arn" { type = string }
 variable "sagemaker_execution_role_arn" { type = string }
+variable "batch_job_queue_prefix" { type = string }
+variable "batch_job_role_arn" { type = string }
 variable "systemone_endpoint_name" { type = string }
 variable "backend_desired_count" {
   type    = number
@@ -49,7 +51,7 @@ locals {
 
   shared_env = [
     { name = "AWS_REGION", value = var.aws_region },
-    { name = "FINETUNING_BACKEND", value = "sagemaker" },
+    { name = "FINETUNING_BACKEND", value = "batch" },
     { name = "AWS_BEDROCK_ENABLED", value = "True" },
     { name = "VITE_SELF_HOSTED", value = "true" },
     { name = "POSTGRES_HOST", value = var.db_endpoint },
@@ -62,6 +64,8 @@ locals {
     { name = "AWS_SFT_BUCKET_NAME", value = var.sft_bucket_name },
     { name = "AWS_WEIGHTS_BUCKET_NAME", value = var.weights_bucket_name },
     { name = "SAGEMAKER_EXECUTION_ROLE_ARN", value = var.sagemaker_execution_role_arn },
+    { name = "BATCH_JOB_QUEUE_PREFIX", value = var.batch_job_queue_prefix },
+    { name = "BATCH_JOB_ROLE_ARN", value = var.batch_job_role_arn },
     { name = "SAGEMAKER_SYSTEMONE_ENDPOINT_NAME", value = var.systemone_endpoint_name },
     { name = "SANDBOX_URL", value = "http://sandbox.overmind.local:8080" },
     { name = "SANDBOX_TOKEN", value = var.sandbox_token },

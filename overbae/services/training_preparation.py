@@ -39,6 +39,7 @@ from overbae.services.finetuning_policy import (
     validate_requested_context_length,
 )
 from overbae.services.finetuning_validator import row_to_finetuning_line
+from overbae.services.training_backend import is_aws
 from overbae.services.training_contract import dataset_objective
 
 
@@ -55,7 +56,7 @@ def request_preparation(
     training_type="lora",
     runtime=None,
 ):
-    if runtime is None and settings.FINETUNING_BACKEND not in {"modal", "sagemaker"}:
+    if runtime is None and not is_aws() and settings.FINETUNING_BACKEND != "modal":
         raise InputValidationError(
             "Exact preprocessing is available for the Modal training backend."
         )
@@ -121,7 +122,7 @@ def retry_preparation(preparation):
     if preparation.state != "failed" or not preparation.report.get("retryable"):
         raise InputValidationError("This preprocessing operation cannot be retried safely.")
     if preparation.remote_id:
-        if (preparation.config.get("runtime") or {}).get("backend") == "sagemaker":
+        if is_aws((preparation.config.get("runtime") or {}).get("backend")):
             from overbae.sagemaker import preparation_ops
 
             preparation_ops.cancel_preparation(preparation.remote_id)
@@ -158,7 +159,7 @@ def begin_preparation(cell, model, context_length, *, user, **kwargs):
             base_model=prep.config["model"],
             provider=(
                 FinetuningJob.Provider.SAGEMAKER
-                if (prep.config.get("runtime") or {}).get("backend") == "sagemaker"
+                if is_aws((prep.config.get("runtime") or {}).get("backend"))
                 else FinetuningJob.Provider.MODAL
             ),
             name=f"{prep.cell.dataset.name} · {prep.config['model'].split('/')[-1]}",
@@ -288,7 +289,7 @@ def setup_job_for_launch(values, runtime):
 
 
 def observe_progress(prep):
-    if (prep.config.get("runtime") or {}).get("backend") == "sagemaker":
+    if is_aws((prep.config.get("runtime") or {}).get("backend")):
         from overbae.sagemaker import preparation_ops
 
         preparation_ops.observe_progress(prep)
@@ -448,7 +449,7 @@ def advance(preparation_id):
                                 report_export("exporting", completed_rows)
                 digest = file_digest(source)
                 report_export("uploading", completed_rows)
-                if (prep.config.get("runtime") or {}).get("backend") == "sagemaker":
+                if is_aws((prep.config.get("runtime") or {}).get("backend")):
                     from overbae.sagemaker import preparation_ops
 
                     remote_id = preparation_ops.start_preparation(prep, source, digest)
@@ -483,7 +484,7 @@ def advance(preparation_id):
                         pk=prep.pk, state="starting", deadline=prep.deadline
                     ).update(state="running", remote_id=call.object_id, touched_at=timezone.now())
         else:
-            if (prep.config.get("runtime") or {}).get("backend") == "sagemaker":
+            if is_aws((prep.config.get("runtime") or {}).get("backend")):
                 from overbae.sagemaker import preparation_ops
 
                 report = preparation_ops.poll_preparation(prep)
@@ -617,7 +618,7 @@ def preparation_error(prep):
 
 
 def retry_for_job(job):
-    if settings.FINETUNING_BACKEND not in {"modal", "sagemaker"} or job.remote_job_id:
+    if (not is_aws() and settings.FINETUNING_BACKEND != "modal") or job.remote_job_id:
         return
     prep = for_job(job)
     if prep.state == "failed":

@@ -190,14 +190,22 @@ def acknowledge(job, remote_id):
     )
 
 
+def _pinned_backend(job) -> str:
+    runtime = (job.requested_configuration or {}).get("runtime") or {}
+    if isinstance(runtime, dict) and runtime.get("backend"):
+        return str(runtime["backend"])
+    return str(job.provider)
+
+
 def reconcile(job, remote_id):
     # The runner imports submission ownership when dispatching.
     from overbae.services.finetuning_runner import get_runner
 
-    if job.provider == "sagemaker":
+    backend = _pinned_backend(job)
+    if job.provider == "sagemaker" or backend == "batch":
         if not remote_id.startswith(f"ft-{job.id}-") or ":" not in remote_id:
-            raise ValueError("Supply the saved SageMaker training job for this exact training job.")
-        snapshot = get_runner("sagemaker", job=job).poll(remote_id)
+            raise ValueError("Supply the saved training job for this exact training job.")
+        snapshot = get_runner("batch", job=job).poll(remote_id)
         if snapshot.state not in {"running", "succeeded", "failed", "cancelled"}:
             raise ValueError("The provider has not confirmed this call.")
         acknowledge(job, remote_id)
@@ -249,14 +257,31 @@ def recover(job):
     if not run_id or job.remote_job_id:
         return job
     if job.provider == "sagemaker":
+        from overbae.batch.jobs import queue_name
+        from overbae.batch.resources import training_resources
         from overbae.core.aws import boto3_client
 
+        effective = job.effective_configuration or {}
+        instance_type = str(
+            training_resources(
+                effective.get("gpu_type") or "H100",
+                int(effective.get("gpu_count") or 1),
+            )["instance_type"]
+        )
         try:
-            desc = boto3_client("sagemaker").describe_training_job(TrainingJobName=run_id)
+            listed = boto3_client("batch").list_jobs(
+                jobQueue=queue_name(instance_type),
+                filters=[{"name": "JOB_NAME", "values": [run_id]}],
+            )
         except Exception:  # noqa: BLE001
             return job
-        arn = desc.get("TrainingJobArn") or run_id
-        return reconcile(job, f"{run_id}:{arn}")
+        match = next(
+            (item for item in listed.get("jobSummaryList") or [] if item.get("jobName") == run_id),
+            None,
+        )
+        if not match:
+            return job
+        return reconcile(job, f"{run_id}:{match['jobId']}")
     release = training_release.for_job(job)
     snapshot = modal.Function.from_name(
         release["app"], "get_progress", environment_name=release["environment"]

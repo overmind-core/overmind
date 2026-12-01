@@ -23,6 +23,7 @@ from overbae.sagemaker.s3_store import (
     sft_bucket,
     weights_bucket,
 )
+from overbae.services.training_backend import is_aws
 
 
 def is_sagemaker_deployment(deployed) -> bool:
@@ -35,9 +36,9 @@ def is_sagemaker_deployment(deployed) -> bool:
     if str(getattr(deployed, "deployment_call_id", "")).startswith("sm-"):
         return True
     runtime = getattr(deployed, "serving_runtime", None) or {}
-    if isinstance(runtime, dict) and runtime.get("backend") == "sagemaker":
+    if isinstance(runtime, dict) and is_aws(runtime.get("backend")):
         return True
-    return getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker"
+    return is_aws()
 
 
 def ensure_base_model(base_model: str) -> dict[str, Any]:

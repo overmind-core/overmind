@@ -25,6 +25,7 @@ from overbae.services.decision_serving import validate_requests
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
 from overbae.services.deployment import modal_environment, poll_operation
 from overbae.services.provider_progress import collect
+from overbae.services.training_backend import is_aws
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "submitting", "running", "submission_unknown", "unresolved")
@@ -128,9 +129,7 @@ async def bounded_call(method, *args, **kwargs):
 
 
 def spawn(request):
-    from django.conf import settings
-
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         return serving_runtime.spawn_inference_request(request)
@@ -145,9 +144,7 @@ def spawn(request):
 
 
 def recover(request):
-    from django.conf import settings
-
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         return None
     store = modal.Dict.from_name(STORE, environment_name=request.payload["environment"])
     return async_to_sync(bounded_call)(store.get.aio, "request:" + str(request.pk), None)

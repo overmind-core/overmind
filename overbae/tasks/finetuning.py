@@ -518,7 +518,7 @@ def run_finetuning(*, job_id: str) -> dict[str, Any]:
     )
     # Baseten, Modal and SageMaker are self-hosted-script backends whose train.py reads an
     # optional val.jsonl; Together needs its own separate eval dataset API.
-    supports_validation = backend in {"baseten", "modal", "sagemaker"}
+    supports_validation = backend in {"baseten", "modal", "sagemaker", "batch"}
 
     # An existing remote id means this is a re-drive — skip submission, go to polling.
     existing_remote_id = _remote_id(job)
@@ -532,10 +532,11 @@ def run_finetuning(*, job_id: str) -> dict[str, Any]:
                 "baseten": FinetuningJob.Provider.BASETEN,
                 "modal": FinetuningJob.Provider.MODAL,
                 "sagemaker": FinetuningJob.Provider.SAGEMAKER,
+                "batch": FinetuningJob.Provider.SAGEMAKER,
             }.get(backend, FinetuningJob.Provider.BASETEN)
             FinetuningJob.objects.filter(pk=job.pk).update(provider=provider)
             job.provider = provider
-            if backend in {"modal", "sagemaker"}:
+            if backend in {"modal", "sagemaker", "batch"}:
                 newly_preparing = job.status != FinetuningJob.Status.PREPARING
                 if newly_preparing:
                     _transition(

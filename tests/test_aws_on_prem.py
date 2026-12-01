@@ -9,6 +9,7 @@ from conftest import TRAIN_ROWS, frozen_dataset
 from fakes.aws import FakeAWS
 from pydantic import BaseModel
 
+from overbae.batch.resources import training_resources
 from overbae.core import decisions, llms, model_registry
 from overbae.core.aws import boto3_session
 from overbae.models import (
@@ -57,6 +58,8 @@ def aws_env(settings, monkeypatch):
     settings.AWS_SFT_BUCKET_NAME = "test-sft-bucket"
     settings.AWS_WEIGHTS_BUCKET_NAME = "test-weights-bucket"
     settings.SAGEMAKER_EXECUTION_ROLE_ARN = "arn:aws:iam::123456789012:role/overmind-sagemaker"
+    settings.BATCH_JOB_QUEUE = "overmind-training"
+    settings.BATCH_JOB_ROLE_ARN = settings.SAGEMAKER_EXECUTION_ROLE_ARN
     settings.SAGEMAKER_SYSTEMONE_ENDPOINT_NAME = "om-systemone-vpc"
     fake = FakeAWS()
     with fake.active():
@@ -115,6 +118,80 @@ def test_instance_map_covers_all_tiers():
     assert cuda_visible_devices("H100", 1) is None
     assert cuda_visible_devices("H200", 1) == "0"
     assert cuda_visible_devices("H100", 4) == "0,1,2,3"
+
+
+def test_batch_share_fills_an_eight_gpu_box():
+    one = training_resources("H200", 1)
+    assert one == {
+        "instance_type": "p5e.48xlarge",
+        "gpu": 1,
+        "vcpu": 24,
+        "memory_mib": 256 * 1024,
+    }
+    assert one["gpu"] * 8 == 8
+    assert one["vcpu"] * 8 == 192
+    assert one["memory_mib"] * 8 == 2048 * 1024
+    assert training_resources("H100", 1)["instance_type"] == "p5.4xlarge"
+    assert training_resources("H100", 4)["gpu"] == 4
+    assert training_resources("H100", 4)["vcpu"] == 96
+
+
+def test_batch_queue_follows_the_instance_type(settings):
+    settings.BATCH_JOB_QUEUE_PREFIX = "overmind-enterprise-train"
+    settings.BATCH_JOB_QUEUE = "ignored"
+    from overbae.batch.jobs import queue_name
+
+    assert queue_name("p5e.48xlarge") == "overmind-enterprise-train-p5e-48xlarge"
+    assert queue_name("p5.4xlarge") == "overmind-enterprise-train-p5-4xlarge"
+
+
+def test_batch_training_reserves_one_gpu(aws_env, tmp_path, settings):
+    settings.FINETUNING_BACKEND = "batch"
+    settings.BATCH_JOB_QUEUE = "overmind-training"
+    settings.BATCH_JOB_ROLE_ARN = settings.SAGEMAKER_EXECUTION_ROLE_ARN
+    user = User.objects.create_user(email="batch@example.test", password="pw")
+    project = Project.objects.create(name="Batch", slug="batch-enterprise")
+    dataset = frozen_dataset(project, TRAIN_ROWS, contract="train")
+    cell = dataset.active_cell
+    prep = training_preparation.begin_preparation(cell, "Qwen/Qwen3-8B", 4096, user=user)
+    training_preparation.advance(prep.id)
+    training_preparation.advance(prep.id)
+    prep.refresh_from_db()
+    assert prep.state == "ready"
+
+    from overbae.services.datasets import rows as row_store
+    from overbae.services.finetuning_validator import row_to_finetuning_line
+
+    train_file = tmp_path / "train.jsonl"
+    train_file.write_text(
+        "\n".join(json.dumps(row_to_finetuning_line(r)) for r in row_store.iter_rows(cell)) + "\n",
+        encoding="utf-8",
+    )
+    job = prep.training_jobs.first()
+    job.status = FinetuningJob.Status.PREPARING
+    job.requested_configuration = {"runtime": training_release.current()}
+    job.save(update_fields=["status", "requested_configuration"])
+    assert job.provider == FinetuningJob.Provider.SAGEMAKER
+    assert job.requested_configuration["runtime"]["backend"] == "batch"
+
+    runner = finetuning_runner.get_runner(job=job)
+    assert isinstance(runner, finetuning_runner.BatchRunner)
+    training_submission.claim(job)
+    sub = runner.submit(job, str(train_file), len(TRAIN_ROWS))
+    job_id = sub.remote_id.split(":", 1)[1]
+    submitted = aws_env.batch.jobs[job_id]["request"]
+    requirements = {
+        item["type"]: item["value"]
+        for item in submitted["containerOverrides"]["resourceRequirements"]
+    }
+    assert submitted["jobQueue"] == "overmind-training"
+    assert requirements == {"GPU": "1", "VCPU": "16", "MEMORY": str(256 * 1024)}
+    names = {item["name"] for item in submitted["containerOverrides"]["environment"]}
+    assert "CUDA_VISIBLE_DEVICES" not in names
+    snap = runner.poll(sub.remote_id)
+    assert snap.state == "running"
+    runner.cancel(sub.remote_id)
+    assert aws_env.batch.jobs[job_id]["status"] == "FAILED"
 
 
 def test_bedrock_llm_completion_tools_schema_and_embeddings(aws_env):
@@ -232,7 +309,6 @@ def test_sagemaker_preparation_training_reconcile_and_deployment(aws_env, tmp_pa
     assert prep.state == "ready"
     assert prep.report["ready"] is True
 
-    # Submit training job via SageMakerRunner
     from overbae.services.datasets import rows as row_store
     from overbae.services.finetuning_validator import row_to_finetuning_line
 
@@ -249,14 +325,24 @@ def test_sagemaker_preparation_training_reconcile_and_deployment(aws_env, tmp_pa
     assert isinstance(runner, finetuning_runner.SageMakerRunner)
 
     training_submission.claim(job)
+    aws_env.batch.auto_complete_training = True
     sub = runner.submit(job, str(train_file), len(TRAIN_ROWS))
-    run_id = sub.remote_id.split(":", 1)[0]
-    created = aws_env.sagemaker.training_jobs[run_id]
-    assert created["ResourceConfig"]["InstanceType"] == "ml.p5.4xlarge"
-    assert "CUDA_VISIBLE_DEVICES" not in created["Environment"]
-    assert created["kwargs"]["AlgorithmSpecification"]["TrainingImage"].endswith(
-        "train-u2026_10_7:latest"
-    )
+    run_id, job_id = sub.remote_id.split(":", 1)
+    submitted = aws_env.batch.jobs[job_id]["request"]
+    requirements = {
+        item["type"]: item["value"]
+        for item in submitted["containerOverrides"]["resourceRequirements"]
+    }
+    assert submitted["jobQueue"] == "overmind-training"
+    assert requirements == {"GPU": "1", "VCPU": "16", "MEMORY": str(256 * 1024)}
+    names = {item["name"] for item in submitted["containerOverrides"]["environment"]}
+    assert "CUDA_VISIBLE_DEVICES" not in names
+    assert submitted["containerOverrides"]["command"] == [
+        "python",
+        "-m",
+        "overbae.sagemaker.sft_entrypoint",
+    ]
+    assert aws_env.sagemaker.training_jobs == {}
     training_submission.acknowledge(job, sub.remote_id)
     job.remote_job_id = sub.remote_id
     job.status = FinetuningJob.Status.RUNNING
@@ -337,14 +423,15 @@ def test_failed_sagemaker_run_drops_its_prefix(aws_env):
         base_model="Qwen/Qwen3-8B",
         status=FinetuningJob.Status.RUNNING,
         provider=FinetuningJob.Provider.SAGEMAKER,
-        remote_job_id="ft-fail:arn:aws:sagemaker:eu-west-1:123:training-job/ft-fail",
+        remote_job_id="ft-fail:batch-fail",
         hyperparameters={},
         triggered_by=user,
     )
-    aws_env.sagemaker.training_jobs["ft-fail"] = {
-        "TrainingJobName": "ft-fail",
-        "TrainingJobStatus": "Failed",
-        "FailureReason": "algorithm exited",
+    aws_env.batch.jobs["batch-fail"] = {
+        "jobId": "batch-fail",
+        "jobName": "ft-fail",
+        "status": "FAILED",
+        "statusReason": "algorithm exited",
     }
     aws_env.s3.put_object(Bucket="test-sft-bucket", Key="runs/ft-fail/data.jsonl", Body=b"{}\n")
     aws_env.s3.put_object(

@@ -48,6 +48,16 @@ output "sagemaker_execution_role_arn" {
   value       = module.sagemaker.execution_role_arn
 }
 
+output "batch_job_queue_prefix" {
+  description = "Prefix for one AWS Batch queue per training instance type"
+  value       = module.batch.queue_prefix
+}
+
+output "batch_job_role_arn" {
+  description = "IAM role assumed by the training container on AWS Batch"
+  value       = module.batch.job_role_arn
+}
+
 output "ecr_repositories" {
   description = "ECR repository URLs for Overmind images"
   value       = module.ecr.repository_urls

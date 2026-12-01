@@ -1,6 +1,6 @@
 # Training
 
-UI "Training" is backend `finetuning`. Training runs on Modal (`FINETUNING_BACKEND="modal"`, default) or AWS SageMaker (`FINETUNING_BACKEND="sagemaker"`, customer VPC on-prem) with Unsloth; onboarding a model or family is the finetuning-model-onboarding skill.
+UI "Training" is backend `finetuning`. Training runs on Modal (`FINETUNING_BACKEND="modal"`, default) or AWS Batch in the customer account (`FINETUNING_BACKEND` `batch` or `sagemaker`). Batch submits the container to the queue for that instance type. Each queue's compute environment scales from zero and only contains one instance type, so a later job can use a free GPU on the box that is already running. Preparation and serving stay on SageMaker. Onboarding a model or family is the finetuning-model-onboarding skill.
 
 ## Preparation
 

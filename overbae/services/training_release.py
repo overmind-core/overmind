@@ -6,10 +6,11 @@ from django.conf import settings
 
 from modal_shared.training_release import identity
 from overbae.core.aws import boto3_client
+from overbae.services.training_backend import is_aws
 
 
 def current():
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         base = identity(Path(__file__).resolve().parents[2])
         region = getattr(settings, "AWS_REGION", "eu-west-1")
         sft_bucket = getattr(settings, "AWS_SFT_BUCKET_NAME", "")
@@ -20,7 +21,7 @@ def current():
             )
         return {
             **base,
-            "backend": "sagemaker",
+            "backend": getattr(settings, "FINETUNING_BACKEND", "sagemaker"),
             "environment": region,
             "region": region,
             "sft_bucket": sft_bucket,
@@ -43,7 +44,7 @@ def for_job(job):
 
 
 def verify(release):
-    if release.get("backend") == "sagemaker":
+    if is_aws(release.get("backend")):
         s3 = boto3_client("s3", region_name=release.get("region"))
         for bucket_key in ("sft_bucket", "weights_bucket"):
             bucket = release.get(bucket_key)

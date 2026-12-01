@@ -5,8 +5,9 @@ from datetime import UTC, datetime
 
 import modal
 from asgiref.sync import async_to_sync
-from django.conf import settings
 from django.core.cache import cache
+
+from overbae.services.training_backend import is_aws
 
 CACHE_KEY = "modal-workspace-rates"
 GPU_KEYS = {
@@ -19,7 +20,7 @@ GPU_KEYS = {
 
 
 def fetch_rates():
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker.pricing import fetch_sagemaker_rates
 
         return fetch_sagemaker_rates()
@@ -31,11 +32,7 @@ def fetch_rates():
 
 
 def refresh_rates():
-    source = (
-        "aws.pricing.AmazonSageMaker"
-        if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker"
-        else "modal.Workspace.billing.rates"
-    )
+    source = "aws.pricing.AmazonSageMaker" if is_aws() else "modal.Workspace.billing.rates"
     try:
         rates = {
             key: float(value)

@@ -89,6 +89,7 @@ The API refuses to start until every required key is set, and the error names ea
 Fine-tuning and serving also need the Modal workers deployed (`modal deploy overbae/modal/modal_vllm_worker.py`, `register_model.py` and `modal_sft_worker.py`; native decision models also use `modal_decision_evaluation.py` and `modal_decision_serving.py`) and a Modal secret named `overmind-inference` with the AWS keys, `INFERENCE_API_KEY` and `HF_TOKEN`.
 
 Self-hosted login uses email and password. Keep Clerk and Stripe secrets blank.
+Customer-VPC training runs on AWS Batch; the queues, training image, and environment variables are in [`infra/aws/README.md`](infra/aws/README.md#aws-batch-training).
 Data Workshop transformations are authored by your native coding agent through MCP;
 the platform stores source files, immutable cell versions and execution receipts.
 There is no platform Workshop agent or ChatGPT account connection.

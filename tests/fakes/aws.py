@@ -268,81 +268,7 @@ class FakeSageMaker:
             "kwargs": kwargs,
         }
         if self.auto_complete_training and bucket:
-            metrics = [
-                json.dumps(
-                    {
-                        "event": "BT_PROGRESS",
-                        "step": 10,
-                        "total_steps": 10,
-                        "loss": 0.42,
-                        "lr": 1e-4,
-                        "token_accuracy": 0.88,
-                        "epoch": 1.0,
-                        "eta_s": 0,
-                        "num_tokens": 4096,
-                        "tokens_per_s": 512.0,
-                        "elapsed_s": 8.0,
-                    }
-                ),
-                json.dumps(
-                    {
-                        "event": "BT_EVAL",
-                        "step": 10,
-                        "epoch": 1.0,
-                        "eval_loss": 0.39,
-                        "eval_token_accuracy": 0.91,
-                    }
-                ),
-            ]
-            self.s3.put_object(
-                Bucket=bucket,
-                Key=f"runs/{name}/metrics.jsonl",
-                Body=("\n".join(metrics) + "\n").encode("utf-8"),
-            )
-            self.s3.put_object(
-                Bucket=bucket,
-                Key=f"runs/{name}/compute-usage.json",
-                Body=json.dumps(
-                    [
-                        {
-                            "usage_id": f"train-{name}",
-                            "gpu_type": env.get("OVERMIND_GPU_TYPE", "H100"),
-                            "gpu_count": int(env.get("OVERMIND_GPU_COUNT", "1")),
-                            "elapsed_seconds": 60.0,
-                            "cpu_core_seconds": 240.0,
-                            "memory_gib_seconds": 480.0,
-                        }
-                    ]
-                ).encode("utf-8"),
-            )
-            self.s3.put_object(
-                Bucket=bucket,
-                Key=f"runs/{name}/final/adapter_config.json",
-                Body=json.dumps({"r": int(env.get("LORA_R", "16"))}).encode("utf-8"),
-            )
-            self.s3.put_object(
-                Bucket=bucket,
-                Key=f"runs/{name}/final/adapter_model.safetensors",
-                Body=b"\x00" * (1 << 20),
-            )
-            self.s3.put_object(
-                Bucket=bucket,
-                Key=f"runs/{name}/final/checkpoint.json",
-                Body=json.dumps({"identity": f"sha256:{name}"}).encode("utf-8"),
-            )
-            self.s3.put_object(
-                Bucket=bucket,
-                Key=f"runs/{name}/meta.json",
-                Body=json.dumps(
-                    {
-                        "run_id": name,
-                        "status": "succeeded",
-                        "started_at": time.time() - 60,
-                        "finished_at": time.time(),
-                        "call_id": arn,
-                    }
-                ).encode("utf-8"),
-            )
+            seed_completed_training_run(self.s3, name, env, arn)
         return {"TrainingJobArn": arn}
 
     def describe_training_job(self, **kwargs: Any) -> dict[str, Any]:
@@ -539,6 +465,141 @@ class FakePricing:
         return {"PriceList": price_list}
 
 
+def seed_completed_training_run(s3: FakeS3, name: str, env: dict[str, str], call_id: str) -> None:
+    bucket = env.get("AWS_SFT_BUCKET_NAME", "")
+    if not bucket:
+        return
+    metrics = [
+        json.dumps(
+            {
+                "event": "BT_PROGRESS",
+                "step": 10,
+                "total_steps": 10,
+                "loss": 0.42,
+                "lr": 1e-4,
+                "token_accuracy": 0.88,
+                "epoch": 1.0,
+                "eta_s": 0,
+                "num_tokens": 4096,
+                "tokens_per_s": 512.0,
+                "elapsed_s": 8.0,
+            }
+        ),
+        json.dumps(
+            {
+                "event": "BT_EVAL",
+                "step": 10,
+                "epoch": 1.0,
+                "eval_loss": 0.39,
+                "eval_token_accuracy": 0.91,
+            }
+        ),
+    ]
+    s3.put_object(
+        Bucket=bucket,
+        Key=f"runs/{name}/metrics.jsonl",
+        Body=("\n".join(metrics) + "\n").encode("utf-8"),
+    )
+    s3.put_object(
+        Bucket=bucket,
+        Key=f"runs/{name}/compute-usage.json",
+        Body=json.dumps(
+            [
+                {
+                    "usage_id": f"train-{name}",
+                    "gpu_type": env.get("OVERMIND_GPU_TYPE", "H100"),
+                    "gpu_count": int(env.get("OVERMIND_GPU_COUNT", "1")),
+                    "elapsed_seconds": 60.0,
+                    "cpu_core_seconds": 240.0,
+                    "memory_gib_seconds": 480.0,
+                }
+            ]
+        ).encode("utf-8"),
+    )
+    s3.put_object(
+        Bucket=bucket,
+        Key=f"runs/{name}/final/adapter_config.json",
+        Body=json.dumps({"r": int(env.get("LORA_R", "16"))}).encode("utf-8"),
+    )
+    s3.put_object(
+        Bucket=bucket,
+        Key=f"runs/{name}/final/adapter_model.safetensors",
+        Body=b"\x00" * (1 << 20),
+    )
+    s3.put_object(
+        Bucket=bucket,
+        Key=f"runs/{name}/final/checkpoint.json",
+        Body=json.dumps({"identity": f"sha256:{name}"}).encode("utf-8"),
+    )
+    s3.put_object(
+        Bucket=bucket,
+        Key=f"runs/{name}/meta.json",
+        Body=json.dumps(
+            {
+                "run_id": name,
+                "status": "succeeded",
+                "started_at": time.time() - 60,
+                "finished_at": time.time(),
+                "call_id": call_id,
+            }
+        ).encode("utf-8"),
+    )
+
+
+class FakeBatch:
+    def __init__(self) -> None:
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.definitions: list[dict[str, Any]] = []
+        self.s3: FakeS3 | None = None
+        self.auto_complete_training = False
+
+    def register_job_definition(self, **kwargs: Any) -> dict[str, Any]:
+        self.definitions.append(kwargs)
+        return {
+            "jobDefinitionName": kwargs["jobDefinitionName"],
+            "jobDefinitionArn": f"arn:aws:batch:eu-west-1:123456789012:job-definition/{kwargs['jobDefinitionName']}:1",
+            "revision": 1,
+        }
+
+    def submit_job(self, **kwargs: Any) -> dict[str, Any]:
+        job_id = f"batch-{len(self.jobs) + 1}"
+        self.jobs[job_id] = {
+            "jobId": job_id,
+            "jobName": kwargs["jobName"],
+            "status": "SUCCEEDED" if self.auto_complete_training else "RUNNING",
+            "statusReason": "",
+            "request": kwargs,
+        }
+        if self.auto_complete_training and self.s3 is not None:
+            env = {
+                item["name"]: item["value"]
+                for item in (kwargs.get("containerOverrides") or {}).get("environment") or []
+            }
+            seed_completed_training_run(self.s3, kwargs["jobName"], env, job_id)
+        return {"jobId": job_id, "jobName": kwargs["jobName"]}
+
+    def describe_jobs(self, **kwargs: Any) -> dict[str, Any]:
+        return {"jobs": [self.jobs[job_id] for job_id in kwargs["jobs"] if job_id in self.jobs]}
+
+    def list_jobs(self, **kwargs: Any) -> dict[str, Any]:
+        wanted = set()
+        for item in kwargs.get("filters") or []:
+            if item.get("name") == "JOB_NAME":
+                wanted.update(item.get("values") or [])
+        summaries = [
+            {"jobId": job["jobId"], "jobName": job["jobName"]}
+            for job in self.jobs.values()
+            if not wanted or job["jobName"] in wanted
+        ]
+        return {"jobSummaryList": summaries}
+
+    def terminate_job(self, **kwargs: Any) -> dict[str, Any]:
+        job = self.jobs[kwargs["jobId"]]
+        job["status"] = "FAILED"
+        job["statusReason"] = kwargs.get("reason", "")
+        return {}
+
+
 @dataclass
 class FakeAWS:
     s3: FakeS3 = field(default_factory=FakeS3)
@@ -547,9 +608,11 @@ class FakeAWS:
     sagemaker_runtime: FakeSageMakerRuntime = field(default_factory=FakeSageMakerRuntime)
     autoscaling: FakeApplicationAutoScaling = field(default_factory=FakeApplicationAutoScaling)
     pricing: FakePricing = field(default_factory=FakePricing)
+    batch: FakeBatch = field(default_factory=FakeBatch)
 
     def __post_init__(self) -> None:
         self.sagemaker = FakeSageMaker(s3=self.s3)
+        self.batch.s3 = self.s3
         self.s3.ensure_bucket("test-ft-bucket")
         self.s3.ensure_bucket("test-sft-bucket")
         self.s3.ensure_bucket("test-weights-bucket")
@@ -567,6 +630,7 @@ class FakeAWS:
             "application-autoscaling": self.autoscaling,
             "pricing": self.pricing,
             "sts": self,
+            "batch": self.batch,
         }
         if service_name not in mapping:
             raise ValueError(f"Unsupported fake AWS service: {service_name}")

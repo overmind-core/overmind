@@ -2278,7 +2278,7 @@ class ModalRunner(BaseFinetuningRunner):
 
 
 class SageMakerRunner(ModalRunner):
-    """Runner backed by AWS SageMaker Training Jobs executing overmind sft_assets/train.py."""
+    """AWS training on Batch. The container and S3 run are the SageMaker ones."""
 
     def _await_base_model(self, hf_base: str) -> dict:
         from overbae.sagemaker.deployment_ops import ensure_base_model
@@ -2294,10 +2294,8 @@ class SageMakerRunner(ModalRunner):
     ) -> SubmissionResult:
         import uuid as _uuid
 
-        from overbae.core.aws import boto3_client
         from overbae.modal.training_type import training_context_length
         from overbae.models import FinetuningJob as _FTJob
-        from overbae.sagemaker.instance_map import cuda_visible_devices, sagemaker_instance_type
         from overbae.sagemaker.preparation_ops import training_image_uri
         from overbae.sagemaker.s3_store import put_json, sft_bucket
         from overbae.services import training_submission
@@ -2417,8 +2415,6 @@ class SageMakerRunner(ModalRunner):
         )
 
         bucket = sft_bucket()
-        instance_type = sagemaker_instance_type(gpu_type, gpu_count)
-        role_arn = getattr(settings, "SAGEMAKER_EXECUTION_ROLE_ARN", "")
         image_uri = training_image_uri(preparation.config["stack"], release)
 
         training_submission.dispatching(job, run_id)
@@ -2432,36 +2428,16 @@ class SageMakerRunner(ModalRunner):
             "AWS_SFT_BUCKET_NAME": bucket,
             "AWS_WEIGHTS_BUCKET_NAME": getattr(settings, "AWS_WEIGHTS_BUCKET_NAME", ""),
         }
-        visible = cuda_visible_devices(gpu_type, gpu_count)
-        if visible:
-            full_env["CUDA_VISIBLE_DEVICES"] = visible
-        put_json(bucket, f"runs/{run_id}/env.json", full_env)
-        sm_env = {k: str(v) for k, v in full_env.items() if len(str(v)) <= 250}
-        hf_token = (getattr(settings, "HF_TOKEN", "") or "").strip()
-        if hf_token:
-            sm_env["HF_TOKEN"] = hf_token
-        resp = boto3_client("sagemaker").create_training_job(
-            TrainingJobName=run_id,
-            RoleArn=role_arn,
-            AlgorithmSpecification={
-                "TrainingImage": image_uri,
-                "TrainingInputMode": "File",
-                "ContainerEntrypoint": ["python", "-m", "overbae.sagemaker.sft_entrypoint"],
-            },
-            ResourceConfig={
-                "InstanceType": instance_type,
-                "InstanceCount": 1,
-                "VolumeSizeInGB": 200,
-            },
-            OutputDataConfig={"S3OutputPath": f"s3://{bucket}/runs/{run_id}/output"},
-            StoppingCondition={
-                "MaxRuntimeInSeconds": int(hp.get("runtime_limit_seconds") or 86400)
-            },
-            Environment=sm_env,
-        )
-        arn = (
-            resp.get("TrainingJobArn")
-            or f"arn:aws:sagemaker:{getattr(settings, 'AWS_REGION', 'eu-west-1')}:000000000000:training-job/{run_id}"
+        pinned = self._pinned_env(full_env, gpu_type, gpu_count)
+        put_json(bucket, f"runs/{run_id}/env.json", pinned)
+        call_id = self._launch(
+            run_id=run_id,
+            image_uri=image_uri,
+            env=pinned,
+            gpu_type=gpu_type,
+            gpu_count=gpu_count,
+            bucket=bucket,
+            runtime_limit_seconds=int(hp.get("runtime_limit_seconds") or 86400),
         )
         put_json(
             bucket,
@@ -2470,16 +2446,62 @@ class SageMakerRunner(ModalRunner):
                 "run_id": run_id,
                 "status": "starting",
                 "started_at": time.time(),
-                "call_id": arn,
+                "call_id": call_id,
             },
         )
-        remote_id = f"{run_id}:{arn}"
+        remote_id = f"{run_id}:{call_id}"
         return SubmissionResult(
             remote_id=remote_id,
             run_url="",
             training_file_id=run_id,
             num_examples=num_examples,
         )
+
+    def _pinned_env(self, full_env: dict, gpu_type: str, gpu_count: int) -> dict:
+        _ = gpu_type, gpu_count
+        return dict(full_env)
+
+    def _launch(
+        self,
+        *,
+        run_id: str,
+        image_uri: str,
+        env: dict,
+        gpu_type: str,
+        gpu_count: int,
+        bucket: str,
+        runtime_limit_seconds: int,
+    ) -> str:
+        from overbae.batch.jobs import role_arn, submit_training_job
+
+        _ = bucket, runtime_limit_seconds
+        sm_env = {k: str(v) for k, v in env.items() if len(str(v)) <= 250}
+        hf_token = (getattr(settings, "HF_TOKEN", "") or "").strip()
+        if hf_token:
+            sm_env["HF_TOKEN"] = hf_token
+        return submit_training_job(
+            run_id=run_id,
+            image_uri=image_uri,
+            env=sm_env,
+            gpu_type=gpu_type,
+            gpu_count=gpu_count,
+            role_arn=role_arn(),
+        )
+
+    def _remote_status(self, run_id: str, call_id: str) -> tuple[str, str]:
+        from overbae.batch.jobs import training_status
+
+        _ = run_id
+        try:
+            return training_status(call_id)
+        except Exception as exc:  # noqa: BLE001
+            return "", str(exc)
+
+    def _stop_remote(self, run_id: str, call_id: str) -> None:
+        from overbae.batch.jobs import stop_training_job
+
+        _ = run_id
+        stop_training_job(call_id)
 
     def _s3_snapshot(self, run_id: str) -> dict[str, Any]:
         from overbae.sagemaker.s3_store import get_json, get_jsonl, object_exists, sft_bucket
@@ -2523,22 +2545,13 @@ class SageMakerRunner(ModalRunner):
         return out
 
     def poll(self, remote_id: str) -> PollSnapshot:
-        from overbae.core.aws import boto3_client
-
-        run_id, _arn = self._parse_remote_id(remote_id)
+        run_id, call_id = self._parse_remote_id(remote_id)
         snap = self._s3_snapshot(run_id)
         meta = snap.get("meta") or {}
         meta_status = str(meta.get("status") or "")
         has_final = bool(snap.get("has_final_checkpoint"))
 
-        sm_status = ""
-        sm_error = ""
-        try:
-            desc = boto3_client("sagemaker").describe_training_job(TrainingJobName=run_id)
-            sm_status = str(desc.get("TrainingJobStatus") or "")
-            sm_error = str(desc.get("FailureReason") or "")
-        except Exception as exc:  # noqa: BLE001
-            sm_error = str(exc)
+        sm_status, sm_error = self._remote_status(run_id, call_id)
 
         if meta_status == "cancelled" or sm_status in ("Stopping", "Stopped"):
             state = "cancelled"
@@ -2730,12 +2743,11 @@ class SageMakerRunner(ModalRunner):
         )
 
     def cancel(self, remote_id: str) -> None:
-        from overbae.core.aws import boto3_client
         from overbae.sagemaker.s3_store import get_json, put_json, sft_bucket
 
-        run_id, _arn = self._parse_remote_id(remote_id)
+        run_id, call_id = self._parse_remote_id(remote_id)
         try:
-            boto3_client("sagemaker").stop_training_job(TrainingJobName=run_id)
+            self._stop_remote(run_id, call_id)
         finally:
             bucket = sft_bucket()
             existing = get_json(bucket, f"runs/{run_id}/meta.json") or {}
@@ -2743,11 +2755,16 @@ class SageMakerRunner(ModalRunner):
             put_json(bucket, f"runs/{run_id}/meta.json", existing)
 
 
+class BatchRunner(SageMakerRunner):
+    """Same launch as SageMakerRunner. Kept so FINETUNING_BACKEND=batch selects it."""
+
+
 _RUNNER_REGISTRY: dict[str, type[BaseFinetuningRunner]] = {
     "together": TogetherAIRunner,
     "baseten": BasetenRunner,
     "modal": ModalRunner,
     "sagemaker": SageMakerRunner,
+    "batch": BatchRunner,
 }
 
 _DEFAULT_RUNNER = "baseten"
@@ -2767,7 +2784,7 @@ def get_runner(backend: str | None = None, *, job=None) -> BaseFinetuningRunner:
         raise ValueError(
             f"Unknown fine-tuning backend '{key}'. Available: {list(_RUNNER_REGISTRY)}"
         )
-    if key in ("modal", "sagemaker"):
+    if key in ("modal", "sagemaker", "batch"):
         from overbae.services.training_release import for_job
 
         return cls(release=for_job(job)) if job is not None and runtime else cls()

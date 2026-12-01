@@ -750,9 +750,12 @@ SAGEMAKER_ECR_REPOSITORY_PREFIX = os.environ.get("SAGEMAKER_ECR_REPOSITORY_PREFI
 SAGEMAKER_IMAGE_TAG = os.environ.get("SAGEMAKER_IMAGE_TAG", "latest")
 
 FINETUNING_BACKEND = os.environ.get("FINETUNING_BACKEND", "modal")
+BATCH_JOB_QUEUE = os.environ.get("BATCH_JOB_QUEUE", "")
+BATCH_JOB_QUEUE_PREFIX = os.environ.get("BATCH_JOB_QUEUE_PREFIX", "")
+BATCH_JOB_ROLE_ARN = os.environ.get("BATCH_JOB_ROLE_ARN", "")
 
-if FINETUNING_BACKEND not in {"modal", "sagemaker"}:
-    raise ImproperlyConfigured("FINETUNING_BACKEND must be modal or sagemaker")
+if FINETUNING_BACKEND not in {"modal", "sagemaker", "batch"}:
+    raise ImproperlyConfigured("FINETUNING_BACKEND must be modal, sagemaker, or batch")
 
 # The InferenceAPIServer ASGI endpoint, printed by `modal deploy`.
 INFERENCE_API_URL: str = os.environ.get("INFERENCE_API_URL", "")
@@ -786,15 +789,22 @@ if FINETUNING_BACKEND == "modal":
             "HF_TOKEN": "gated Hugging Face base models",
         }
     )
-elif FINETUNING_BACKEND == "sagemaker":
+elif FINETUNING_BACKEND in {"sagemaker", "batch"}:
     _REQUIRED_KEYS.update(
         {
             "AWS_BUCKET_NAME": "the fine-tuning checkpoint archive",
-            "AWS_SFT_BUCKET_NAME": "the SageMaker training data bucket",
-            "AWS_WEIGHTS_BUCKET_NAME": "the SageMaker model weights bucket",
+            "AWS_SFT_BUCKET_NAME": "the training data bucket",
+            "AWS_WEIGHTS_BUCKET_NAME": "the model weights bucket",
             "SAGEMAKER_EXECUTION_ROLE_ARN": "the SageMaker execution IAM role",
             "HF_TOKEN": "gated Hugging Face base models",
         }
+    )
+if FINETUNING_BACKEND in {"sagemaker", "batch"} and not (
+    os.environ.get("BATCH_JOB_QUEUE_PREFIX", "").strip()
+    or os.environ.get("BATCH_JOB_QUEUE", "").strip()
+):
+    _REQUIRED_KEYS["BATCH_JOB_QUEUE_PREFIX"] = (
+        "the AWS Batch queue prefix, one queue per instance type"
     )
 _missing_keys = [
     f"{name} ({purpose})"

@@ -364,7 +364,7 @@ def monitoring_policy(payload, cell=None, *, has_development=True):
         profile_options(hyperparameters)
         if hyperparameters.get(
             "runtime_limit_seconds"
-        ) is not None and settings.FINETUNING_BACKEND not in {"modal", "sagemaker"}:
+        ) is not None and settings.FINETUNING_BACKEND not in {"modal", "sagemaker", "batch"}:
             raise ValueError("runtime_limit_seconds requires Modal provider enforcement")
         return training_monitoring.resolve(
             hyperparameters,

@@ -1347,7 +1347,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
     def validate_hyperparameters(self, value):
         if not isinstance(value, dict):
             raise serializers.ValidationError("Use a JSON object for hyperparameters.")
-        if settings.FINETUNING_BACKEND in {"modal", "baseten", "sagemaker"}:
+        if settings.FINETUNING_BACKEND in {"modal", "baseten", "sagemaker", "batch"}:
             try:
                 validate_effective_batch(value)
             except ValueError as exc:
@@ -1654,7 +1654,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                             "hyperparameters": "Native decision training currently supports LoRA only."
                         }
                     )
-                if settings.FINETUNING_BACKEND not in {"modal", "sagemaker"}:
+                if settings.FINETUNING_BACKEND not in {"modal", "sagemaker", "batch"}:
                     raise serializers.ValidationError(
                         {"hyperparameters": "Decision training requires Modal."}
                     )
@@ -1769,6 +1769,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
             if hp.get("runtime_limit_seconds") is not None and settings.FINETUNING_BACKEND not in {
                 "modal",
                 "sagemaker",
+                "batch",
             }:
                 raise ValueError("runtime_limit_seconds requires Modal provider enforcement")
             baseline = baseline_evaluation_enabled(hp)

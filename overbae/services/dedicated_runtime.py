@@ -20,6 +20,7 @@ from overbae.core.errors import InputValidationError
 from overbae.modal.gpu_selector import gpu_vram_gb
 from overbae.modal.model_registry import get_model_config_any_backend
 from overbae.services.dedicated_offer import serving_shape
+from overbae.services.training_backend import is_aws
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,7 @@ def _scale(cls, deployment, *, minimum: int, maximum: int, idle_seconds: int):
 
 def release(deployment, gpu_type: str) -> None:
     """Drop every autoscaler variant for one GPU class."""
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         serving_runtime.release(deployment, gpu_type)
@@ -176,7 +177,7 @@ def release(deployment, gpu_type: str) -> None:
 
 def retire_previous_options(deployment) -> None:
     """Scale down an option set that is not the stable one for this GPU."""
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         serving_runtime.retire_previous_options(deployment)
@@ -219,7 +220,7 @@ def connect(deployment):
 
 
 def bind(deployment, *, minimum: int, maximum: int, idle_seconds: int):
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         return serving_runtime.bind(
@@ -242,7 +243,7 @@ def bind(deployment, *, minimum: int, maximum: int, idle_seconds: int):
 
 
 def spawn_probe(instance, deployment) -> str:
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         return serving_runtime.spawn_probe(instance, deployment)
@@ -299,7 +300,7 @@ def probe_state(call_id: str) -> str:
 
 
 def runner_count(instance, *, decision: bool) -> int | None:
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         return serving_runtime.runner_count(instance, decision=decision)
@@ -595,7 +596,7 @@ def repair_forced_calls(raw: bytes, shaped: bytes) -> bytes:
 
 def chat(deployment, body: bytes) -> tuple[int, bytes, str]:
     shaped = _served_body(deployment, body, stream=False)
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         status, raw, content_type = serving_runtime.invoke_chat(deployment, shaped)
@@ -614,7 +615,7 @@ def chat(deployment, body: bytes) -> tuple[int, bytes, str]:
 
 
 def iter_chat_stream(deployment, body: bytes):
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         shaped = _served_body(deployment, body, stream=True)
@@ -634,7 +635,7 @@ def iter_chat_stream(deployment, body: bytes):
 
 
 def post_systemone(deployment, body: dict) -> dict:
-    if getattr(settings, "FINETUNING_BACKEND", "modal") == "sagemaker":
+    if is_aws():
         from overbae.sagemaker import serving_runtime
 
         return serving_runtime.post_systemone(deployment, body)

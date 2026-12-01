@@ -19,7 +19,7 @@ def active_backend() -> str:
 def catalog_backend() -> str:
     """models.json backend key for FINETUNING_BACKEND — Modal and SageMaker reuse Baseten's rows."""
     backend = active_backend()
-    return "baseten" if backend in ("modal", "sagemaker") else backend
+    return "baseten" if backend in ("modal", "sagemaker", "batch") else backend
 
 
 def tier_models(*, backend: str | None = None) -> dict[str, list[dict[str, Any]]]:
