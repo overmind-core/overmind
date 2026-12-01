@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
@@ -8,6 +8,7 @@ import apiClient from "@/client";
 import { CapabilityBrowser } from "@/components/capability-grid";
 import { CodingAgentIcon } from "@/components/coding-agent-icon";
 import { CreateProjectDialog } from "@/components/create-project";
+import { HeardFromCard } from "@/components/heard-from";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
 import { QuickstartEmbed } from "@/components/quickstart/quickstart-embed";
 import { RepositorySnapshot } from "@/components/repository-snapshot";
@@ -209,36 +210,15 @@ function AgentPage() {
     );
   }
 
+  let content: ReactNode = <ProjectRequiredEmptyState />;
   if (projects.length === 0) {
-    return (
-      <PageShell
-        className="flex min-h-full flex-col gap-6 space-y-0"
-        header={header}
-        variant="scroll"
-      >
-        <div className="grid min-w-0 flex-1 place-items-center">
-          <QuickstartEmbed />
-        </div>
-        {createProjectDialog}
-      </PageShell>
+    content = (
+      <div className="grid min-w-0 flex-1 place-items-center">
+        <QuickstartEmbed />
+      </div>
     );
-  }
-
-  if (!search.projectId) {
-    return (
-      <PageShell header={header} variant="scroll">
-        <ProjectRequiredEmptyState />
-        {createProjectDialog}
-      </PageShell>
-    );
-  }
-
-  return (
-    <PageShell
-      className="flex min-h-full flex-col gap-6 space-y-0"
-      header={header}
-      variant="scroll"
-    >
+  } else if (search.projectId) {
+    content = (
       <CapabilitiesSection
         error={graphQuery.error}
         graph={graphQuery.data}
@@ -247,6 +227,21 @@ function AgentPage() {
         projectId={search.projectId}
         projectName={projects.find((project) => project.id === search.projectId)?.name}
       />
+    );
+  }
+
+  return (
+    <PageShell
+      className={cn(
+        (projects.length === 0 || search.projectId) && "flex min-h-full flex-col gap-6 space-y-0"
+      )}
+      header={header}
+      variant="scroll"
+    >
+      {/* One render site above every home state: an answer being typed survives a
+          project arriving, and the card stays above a long capability grid. */}
+      <HeardFromCard />
+      {content}
       {createProjectDialog}
     </PageShell>
   );

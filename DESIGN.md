@@ -1037,6 +1037,9 @@ and keeps the Agent/Data toggle with the setup prompt and upload form. The empty
 dataset inventory reuses the frame for data onboarding. A project without
 capabilities shows setup progress once its agent reports; a project with
 capabilities keeps its grid and shows a dismissible progress strip above it.
+A hosted account in its first 14 days also sees a one-time "How did you hear about
+Overmind?" card at the top of the home page, above the setup frame or capability
+grid, never a dialog; Save or Skip removes it.
 
 The Data entry point opens the Data path. Switching paths keeps drafts and uploads
 mounted, and a reported agent connection never removes the Data path. The same
