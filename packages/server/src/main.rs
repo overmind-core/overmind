@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
-use controlplane::ControlPlaneStore;
+use controlplane::{AuthRegistry, ClerkAuthExtension, ControlPlaneStore, load_or_create_jwt_secret};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
     eval_worker::{self, BoundedTraceSet, EvalWorkerConfig},
@@ -68,8 +68,56 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(graph_interval_secs),
     );
 
+    let jwt_secret = match std::env::var("JWT_SECRET")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        Some(secret) => secret.into_bytes(),
+        None => {
+            let path = pool.config().data_dir.join("jwt.secret");
+            tracing::info!(path = %path.display(), "JWT_SECRET unset; using persisted jwt secret file");
+            load_or_create_jwt_secret(&path).context("loading jwt secret")?
+        }
+    };
+    let superuser_email = std::env::var("SUPERUSER_EMAIL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(email) = superuser_email.as_deref() {
+        let superuser = controlplane
+            .ensure_superuser(email)
+            .with_context(|| format!("assigning every project to {email}"))?;
+        tracing::info!(user_id = %superuser.id, email = %superuser.email, "superuser owns every project");
+    }
+
+    let mut auth = AuthRegistry::new(controlplane.clone(), jwt_secret).context("building auth registry")?;
+    let clerk_secret = std::env::var("CLERK_API_SECRET_KEY")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let clerk_enabled = clerk_secret.is_some();
+    if let Some(secret) = clerk_secret {
+        let parties = std::env::var("CLERK_AUTHORIZED_PARTIES")
+            .ok()
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(|party| party.trim().to_string())
+                    .filter(|party| !party.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let clerk = ClerkAuthExtension::new(controlplane.clone(), secret, parties)
+            .context("building clerk auth")?;
+        auth = auth.with_extension_before_jwt(Arc::new(clerk));
+        tracing::info!("clerk session tokens are accepted");
+    }
+    let auth_required = auth_required || clerk_enabled;
+
     let app = server::multi_project_router(
         controlplane,
+        auth,
         Arc::clone(&pool),
         default_project.id.clone(),
         auth_required,

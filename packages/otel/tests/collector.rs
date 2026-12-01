@@ -108,7 +108,7 @@ async fn post(
 async fn rpc(app: &Router, method: &str, request: Value) -> (StatusCode, Value) {
     let (status, body) = post(
         app,
-        &format!("/otel.trace.v1.TraceService/{method}"),
+        &format!("/api.v1.TraceService/{method}"),
         "application/json",
         serde_json::to_vec(&request).unwrap(),
     )
@@ -284,7 +284,7 @@ async fn gzipped_protobuf_export_upserts_and_reads_back_over_proto() {
 
     let (status, body) = post(
         &app,
-        "/otel.trace.v1.TraceService/GetTrace",
+        "/api.v1.TraceService/GetTrace",
         "application/proto",
         pb::GetTraceRequest {
             trace_id: TRACE_A.into(),

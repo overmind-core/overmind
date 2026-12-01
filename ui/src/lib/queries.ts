@@ -1,7 +1,12 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query"
 
 import { graphClient, signalClient, traceClient } from "@/lib/connect"
+import { getActiveProjectId } from "@/lib/controlplane"
 import { listRequest, type Range, type TracesSearch } from "@/lib/search"
+
+function scopedKey(...parts: unknown[]) {
+  return [getActiveProjectId() ?? "", ...parts]
+}
 
 const RANGE_MS: Record<Exclude<Range, "all">, number> = {
   "15m": 15 * 60 * 1000,
@@ -30,7 +35,7 @@ export function tracesQuery(search: TracesSearch) {
     llm: search.llm,
   }
   return infiniteQueryOptions({
-    queryKey: ["traces", filters] as const,
+    queryKey: scopedKey("traces", filters),
     queryFn: ({ pageParam }) => traceClient.listTraces(listRequest(filters, pageParam)),
     initialPageParam: "",
     getNextPageParam: (page) => page.nextPageToken || undefined,
@@ -40,7 +45,7 @@ export function tracesQuery(search: TracesSearch) {
 
 export function traceQuery(traceId: string) {
   return queryOptions({
-    queryKey: ["trace", traceId] as const,
+    queryKey: scopedKey("trace", traceId),
     queryFn: () => traceClient.getTrace({ traceId }),
     structuralSharing: false,
   })
@@ -48,7 +53,7 @@ export function traceQuery(traceId: string) {
 
 export function servicesQuery() {
   return queryOptions({
-    queryKey: ["services"] as const,
+    queryKey: scopedKey("services"),
     queryFn: () => traceClient.listServices({}),
     staleTime: 30_000,
   })
@@ -56,7 +61,7 @@ export function servicesQuery() {
 
 export function modelsQuery() {
   return queryOptions({
-    queryKey: ["models"] as const,
+    queryKey: scopedKey("models"),
     queryFn: () => traceClient.listModels({}),
     staleTime: 30_000,
   })
@@ -85,7 +90,7 @@ export type TelemetryMetricsFilters = {
 
 export function telemetryMetricsQuery(filters: TelemetryMetricsFilters) {
   return queryOptions({
-    queryKey: ["telemetry-metrics", filters] as const,
+    queryKey: scopedKey("telemetry-metrics", filters),
     queryFn: () =>
       traceClient.getTelemetryMetrics({
         serviceNames: filters.service ? [filters.service] : [],
@@ -108,7 +113,7 @@ export type ExploreMetricsFilters = {
 
 export function queryMetricsQuery(filters: ExploreMetricsFilters) {
   return queryOptions({
-    queryKey: ["query-metrics", filters] as const,
+    queryKey: scopedKey("query-metrics", filters),
     queryFn: () =>
       traceClient.queryMetrics({
         metricName: filters.metricName ?? "",
@@ -133,7 +138,7 @@ export type MetricsFilters = {
 export function metricsQuery(filters: MetricsFilters) {
   const range = filters.range ?? "24h"
   return infiniteQueryOptions({
-    queryKey: ["metrics", filters] as const,
+    queryKey: scopedKey("metrics", filters),
     queryFn: ({ pageParam }) =>
       traceClient.listMetrics({
         pageSize: 50,
@@ -163,7 +168,7 @@ export type LogsFilters = {
 export function logsQuery(filters: LogsFilters) {
   const range = filters.range ?? "24h"
   return infiniteQueryOptions({
-    queryKey: ["logs", filters] as const,
+    queryKey: scopedKey("logs", filters),
     queryFn: ({ pageParam }) =>
       traceClient.listLogs({
         pageSize: 50,
@@ -183,7 +188,7 @@ export function logsQuery(filters: LogsFilters) {
 
 export function traceEventsQuery(traceId: string) {
   return queryOptions({
-    queryKey: ["trace", traceId, "events"] as const,
+    queryKey: scopedKey("trace", traceId, "events"),
     queryFn: () => traceClient.listEvents({ traceId, pageSize: 200 }),
     structuralSharing: false,
   })
@@ -191,7 +196,7 @@ export function traceEventsQuery(traceId: string) {
 
 export function traceLogsQuery(traceId: string) {
   return queryOptions({
-    queryKey: ["trace", traceId, "logs"] as const,
+    queryKey: scopedKey("trace", traceId, "logs"),
     queryFn: () => traceClient.listLogs({ traceId, pageSize: 200 }),
     structuralSharing: false,
   })
@@ -199,7 +204,7 @@ export function traceLogsQuery(traceId: string) {
 
 export function traceMetricsQuery(traceId: string) {
   return queryOptions({
-    queryKey: ["trace", traceId, "metrics"] as const,
+    queryKey: scopedKey("trace", traceId, "metrics"),
     queryFn: () => traceClient.listMetrics({ traceId, pageSize: 200 }),
     structuralSharing: false,
   })
@@ -216,7 +221,7 @@ export type SignalEventsFilters = {
 
 export function signalEventsQuery(filters: SignalEventsFilters) {
   return infiniteQueryOptions({
-    queryKey: ["signals", "events", filters] as const,
+    queryKey: scopedKey("signals", "events", filters),
     queryFn: ({ pageParam }) =>
       signalClient.listSignalEvents({
         pageSize: 50,
@@ -236,7 +241,7 @@ export function signalEventsQuery(filters: SignalEventsFilters) {
 
 export function signalInsightsQuery(days: number, serviceName?: string) {
   return queryOptions({
-    queryKey: ["signals", "insights", days, serviceName ?? ""] as const,
+    queryKey: scopedKey("signals", "insights", days, serviceName ?? ""),
     queryFn: () =>
       signalClient.getSignalInsights({
         days,
@@ -248,7 +253,7 @@ export function signalInsightsQuery(days: number, serviceName?: string) {
 
 export function signalCatalogQuery(serviceName?: string) {
   return queryOptions({
-    queryKey: ["signals", "catalog", serviceName ?? ""] as const,
+    queryKey: scopedKey("signals", "catalog", serviceName ?? ""),
     queryFn: () =>
       signalClient.listSignalCatalog({
         serviceName: serviceName ?? "",
@@ -259,7 +264,7 @@ export function signalCatalogQuery(serviceName?: string) {
 
 export function graphQuery(serviceName?: string, limitPaths = 200) {
   return queryOptions({
-    queryKey: ["graph", "overview", serviceName ?? "", limitPaths] as const,
+    queryKey: scopedKey("graph", "overview", serviceName ?? "", limitPaths),
     queryFn: () =>
       graphClient.getGraph({
         serviceName: serviceName ?? "",
@@ -271,7 +276,7 @@ export function graphQuery(serviceName?: string, limitPaths = 200) {
 
 export function listPathsQuery(serviceName?: string, nodeId?: string, limit = 200) {
   return queryOptions({
-    queryKey: ["graph", "paths", serviceName ?? "", nodeId ?? "", limit] as const,
+    queryKey: scopedKey("graph", "paths", serviceName ?? "", nodeId ?? "", limit),
     queryFn: () =>
       graphClient.listPaths({
         serviceName: serviceName ?? "",
@@ -284,7 +289,7 @@ export function listPathsQuery(serviceName?: string, nodeId?: string, limit = 20
 
 export function pathDetailQuery(pathId: string, traceLimit = 100) {
   return queryOptions({
-    queryKey: ["graph", "path-detail", pathId, traceLimit] as const,
+    queryKey: scopedKey("graph", "path-detail", pathId, traceLimit),
     queryFn: () =>
       graphClient.getPathDetail({
         pathId,

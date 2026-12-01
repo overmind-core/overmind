@@ -10,7 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     crypto::{
-        generate_api_key, generate_session_token, hash_password, sha256_hex, verify_password,
+        generate_api_key, generate_secret_hex, generate_session_token, hash_password, sha256_hex,
+        verify_password,
     },
     model::{
         ApiKeyScope, ControlPlaneError, CreatedApiKey, MemberRole, Project, ProjectApiKey,
@@ -179,12 +180,43 @@ impl ControlPlaneStore {
         .context("configuring controlplane sqlite pragmas")?;
         conn.execute_batch(SCHEMA)
             .context("creating controlplane schema")?;
+        ensure_clerk_column(&conn).context("migrating users.clerk_user_id")?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             api_key_cache: Arc::new(RwLock::new(HashMap::new())),
             cache_ttl: DEFAULT_API_KEY_CACHE_TTL,
         })
     }
+}
+
+fn ensure_clerk_column(conn: &Connection) -> anyhow::Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(users)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|name| name == "clerk_user_id") {
+        conn.execute("ALTER TABLE users ADD COLUMN clerk_user_id TEXT", [])?;
+    }
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS users_clerk_user_id_idx
+         ON users (clerk_user_id)
+         WHERE clerk_user_id IS NOT NULL",
+        [],
+    )?;
+    Ok(())
+}
+
+fn read_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
+        id: row.get(0)?,
+        email: row.get(1)?,
+        display_name: row.get(2)?,
+        created_at_ms: row.get(3)?,
+        disabled_at_ms: row.get(4)?,
+    })
+}
+
+impl ControlPlaneStore {
 
     pub fn with_api_key_cache_ttl(mut self, ttl: Duration) -> Self {
         self.cache_ttl = ttl;
@@ -319,6 +351,74 @@ impl ControlPlaneStore {
         )
         .optional()
         .map_err(map_sqlite_err)
+    }
+
+    pub fn get_user_by_clerk_id(&self, clerk_user_id: &str) -> Result<Option<User>> {
+        let clerk_user_id = clerk_user_id.trim();
+        if clerk_user_id.is_empty() {
+            return Ok(None);
+        }
+        let conn = lock_conn(&self.conn);
+        conn.query_row(
+            "SELECT id, email, display_name, created_at_ms, disabled_at_ms
+             FROM users
+             WHERE clerk_user_id = ?1",
+            params![clerk_user_id],
+            read_user,
+        )
+        .optional()
+        .map_err(map_sqlite_err)
+    }
+
+    pub fn link_clerk_user(&self, user_id: &str, clerk_user_id: &str) -> Result<()> {
+        let user_id = normalize_ulid(user_id)?;
+        let clerk_user_id = clerk_user_id.trim();
+        if clerk_user_id.is_empty() {
+            return Err(ControlPlaneError::InvalidArgument(
+                "clerk user id is empty".into(),
+            ));
+        }
+        let conn = lock_conn(&self.conn);
+        let updated = conn
+            .execute(
+                "UPDATE users SET clerk_user_id = ?1 WHERE id = ?2 AND disabled_at_ms IS NULL",
+                params![clerk_user_id, user_id],
+            )
+            .map_err(map_sqlite_err)?;
+        if updated == 0 {
+            return Err(ControlPlaneError::NotFound(format!("user {user_id}")));
+        }
+        Ok(())
+    }
+
+    /// Creates a user that can sign in through Clerk. The password is random, so
+    /// password login does not know it.
+    pub fn create_clerk_user(
+        &self,
+        email: &str,
+        display_name: &str,
+        clerk_user_id: &str,
+    ) -> Result<User> {
+        let user = self.register_user(email, &generate_secret_hex(), display_name)?;
+        self.link_clerk_user(&user.id, clerk_user_id)?;
+        Ok(user)
+    }
+
+    /// Ensures `email` exists and is an owner of every project.
+    pub fn ensure_superuser(&self, email: &str) -> Result<User> {
+        let user = match self.get_user_by_email(email)? {
+            Some(user) if user.disabled_at_ms.is_none() => user,
+            Some(_) => {
+                return Err(ControlPlaneError::Unauthorized(
+                    "superuser is disabled".into(),
+                ));
+            }
+            None => self.register_user(email, &generate_secret_hex(), "Superuser")?,
+        };
+        for project in self.list_all_projects()? {
+            self.add_member(&project.id, &user.id, MemberRole::Owner)?;
+        }
+        Ok(user)
     }
 
     pub fn create_session(
@@ -598,12 +698,12 @@ impl ControlPlaneStore {
                  FROM projects p
                  LEFT JOIN project_members pm ON pm.project_id = p.id
                  WHERE p.deleted_at_ms IS NULL
-                   AND (p.owner_user_id = ?1 OR pm.user_id = ?1 OR p.owner_user_id = ?2)
+                   AND (p.owner_user_id = ?1 OR pm.user_id = ?1)
                  ORDER BY p.created_at_ms ASC, p.id ASC",
             )
             .map_err(map_sqlite_err)?;
         let rows = stmt
-            .query_map(params![user_id, SYSTEM_OWNER_ULID], |r| {
+            .query_map(params![user_id], |r| {
                 Ok(Project {
                     id: r.get(0)?,
                     slug: r.get(1)?,
@@ -807,7 +907,7 @@ impl ControlPlaneStore {
         let Some(owner) = project_owner else {
             return Ok(None);
         };
-        if owner == user_id || owner == SYSTEM_OWNER_ULID {
+        if owner == user_id {
             return Ok(Some(MemberRole::Owner));
         }
 
@@ -1184,5 +1284,37 @@ mod tests {
                 "table {name} must not define foreign keys: {sql}"
             );
         }
+    }
+
+    #[test]
+    fn superuser_owns_every_project_and_links_an_existing_email() {
+        let store = ControlPlaneStore::in_memory().unwrap();
+        let alice = store
+            .register_user("alice@overmind.ai", "supersecret123", "Alice")
+            .unwrap();
+        let first = store
+            .create_project("One", Some("one"), Some(&alice.id))
+            .unwrap();
+        let second = store
+            .create_project("Two", Some("two"), Some(&alice.id))
+            .unwrap();
+
+        let superuser = store.ensure_superuser("Root@Overmind.ai").unwrap();
+        assert_eq!(superuser.email, "root@overmind.ai");
+        assert_eq!(
+            store.check_membership(&first.id, &superuser.id).unwrap(),
+            Some(MemberRole::Owner)
+        );
+        assert_eq!(
+            store.check_membership(&second.id, &superuser.id).unwrap(),
+            Some(MemberRole::Owner)
+        );
+
+        store.link_clerk_user(&superuser.id, "user_clerk_1").unwrap();
+        let linked = store
+            .get_user_by_clerk_id("user_clerk_1")
+            .unwrap()
+            .expect("linked");
+        assert_eq!(linked.id, superuser.id);
     }
 }

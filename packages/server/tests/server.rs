@@ -108,19 +108,19 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
     assert_eq!(status, StatusCode::OK);
 
     // TraceService is still mounted on the same router.
-    let (status, traces) = post_json(&app, "/otel.trace.v1.TraceService/ListTraces", json!({})).await;
+    let (status, traces) = post_json(&app, "/api.v1.TraceService/ListTraces", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(traces["totalCount"], "2");
 
     // RunSignals evaluates rules over ingested traces.
-    let (status, run) = post_json(&app, "/otel.signals.v1.SignalService/RunSignals", json!({})).await;
+    let (status, run) = post_json(&app, "/api.v1.SignalService/RunSignals", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(run["createdCount"], "3"); // errors, secret_leak, slow_trace
 
     // ListSignalEvents returns all 3 events with redacted secret evidence.
     let (status, list) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalEvents",
+        "/api.v1.SignalService/ListSignalEvents",
         json!({}),
     )
     .await;
@@ -143,7 +143,7 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
     // GetSignalInsights aggregates counts and daily series.
     let (status, insights) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/GetSignalInsights",
+        "/api.v1.SignalService/GetSignalInsights",
         json!({"days": 14}),
     )
     .await;
@@ -155,7 +155,7 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
     // SetSignalSubscription disables slow_trace globally and ListSignalCatalog reflects it.
     let (status, sub) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/SetSignalSubscription",
+        "/api.v1.SignalService/SetSignalSubscription",
         json!({
             "serviceName": "",
             "signalType": "slow_trace",
@@ -170,7 +170,7 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
 
     let (status, catalog) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalCatalog",
+        "/api.v1.SignalService/ListSignalCatalog",
         json!({}),
     )
     .await;
@@ -187,7 +187,7 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
     let first_id = list["events"][0]["id"].as_str().unwrap();
     let (status, marked) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/MarkSignalsSeen",
+        "/api.v1.SignalService/MarkSignalsSeen",
         json!({"ids": [first_id]}),
     )
     .await;
@@ -196,7 +196,7 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
 
     let (status, marked_all) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/MarkSignalsSeen",
+        "/api.v1.SignalService/MarkSignalsSeen",
         json!({"markAll": true}),
     )
     .await;
@@ -205,7 +205,7 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
 
     let (_, after) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalEvents",
+        "/api.v1.SignalService/ListSignalEvents",
         json!({"unseenOnly": true}),
     )
     .await;
@@ -265,7 +265,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
     // Invalid custom signal returns 400 InvalidArgument.
     let (status, err_body) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/CreateCustomSignal",
+        "/api.v1.SignalService/CreateCustomSignal",
         json!({
             "signalType": "errors",
             "title": "Reserved slug",
@@ -284,7 +284,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
     // Dry-run TestCustomSignal previews matches without persisting events.
     let (status, test_res) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/TestCustomSignal",
+        "/api.v1.SignalService/TestCustomSignal",
         json!({
             "title": "EU refund refusal",
             "severity": "high",
@@ -312,7 +312,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
     // CreateCustomSignal persists definition and exposes it in ListSignalCatalog.
     let (status, created) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/CreateCustomSignal",
+        "/api.v1.SignalService/CreateCustomSignal",
         json!({
             "signalType": "eu_refund_refusal",
             "title": "EU refund refusal",
@@ -342,7 +342,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
 
     let (status, catalog) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalCatalog",
+        "/api.v1.SignalService/ListSignalCatalog",
         json!({}),
     )
     .await;
@@ -356,14 +356,14 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
     );
 
     // RunSignals fires the custom signal.
-    let (status, run) = post_json(&app, "/otel.signals.v1.SignalService/RunSignals", json!({})).await;
+    let (status, run) = post_json(&app, "/api.v1.SignalService/RunSignals", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(run["createdCount"], "1");
 
     // GetSignalInsights and ListSignalEvents return it with custom metadata.
     let (status, insights) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/GetSignalInsights",
+        "/api.v1.SignalService/GetSignalInsights",
         json!({"days": 30}),
     )
     .await;
@@ -380,7 +380,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
 
     let (status, events) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalEvents",
+        "/api.v1.SignalService/ListSignalEvents",
         json!({"signalType": "eu_refund_refusal"}),
     )
     .await;
@@ -391,7 +391,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
     // UpdateCustomSignal changes spec, clears stale events, and re-evaluates cleanly.
     let (status, updated) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/UpdateCustomSignal",
+        "/api.v1.SignalService/UpdateCustomSignal",
         json!({
             "signalType": "eu_refund_refusal",
             "title": "US refund refusal",
@@ -414,13 +414,13 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(updated["item"]["title"], "US refund refusal");
 
-    let (status, run2) = post_json(&app, "/otel.signals.v1.SignalService/RunSignals", json!({})).await;
+    let (status, run2) = post_json(&app, "/api.v1.SignalService/RunSignals", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(run2["createdCount"], "1");
 
     let (status, events2) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalEvents",
+        "/api.v1.SignalService/ListSignalEvents",
         json!({"signalType": "eu_refund_refusal"}),
     )
     .await;
@@ -431,7 +431,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
     // DeleteCustomSignal removes definition and cleans up its events.
     let (status, deleted) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/DeleteCustomSignal",
+        "/api.v1.SignalService/DeleteCustomSignal",
         json!({"signalType": "eu_refund_refusal"}),
     )
     .await;
@@ -440,7 +440,7 @@ async fn custom_signal_crud_test_run_insights_and_delete() {
 
     let (status, events_after) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalEvents",
+        "/api.v1.SignalService/ListSignalEvents",
         json!({"signalType": "eu_refund_refusal"}),
     )
     .await;
@@ -596,7 +596,7 @@ async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
     assert_eq!(status, StatusCode::OK);
 
     // RebuildGraph triggers builder.amend_once() and returns AmendReport.
-    let (status, rebuild) = post_json(&app, "/otel.graph.v1.GraphService/RebuildGraph", json!({})).await;
+    let (status, rebuild) = post_json(&app, "/api.v1.GraphService/RebuildGraph", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(rebuild["scannedTraces"], "3");
     assert_eq!(rebuild["amendedTraces"], "3");
@@ -604,7 +604,7 @@ async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
     assert_eq!(rebuild["revision"], "1");
 
     // GetGraph returns merged nodes, loop edges, all 3 distinct paths, and codebase context.
-    let (status, graph) = post_json(&app, "/otel.graph.v1.GraphService/GetGraph", json!({})).await;
+    let (status, graph) = post_json(&app, "/api.v1.GraphService/GetGraph", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     let nodes = graph["nodes"].as_array().unwrap();
     let edges = graph["edges"].as_array().unwrap();
@@ -631,7 +631,7 @@ async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
     // ListPaths filters by service_name and node_id.
     let (status, filtered) = post_json(
         &app,
-        "/otel.graph.v1.GraphService/ListPaths",
+        "/api.v1.GraphService/ListPaths",
         json!({"serviceName": "support-agent", "nodeId": "tool:search_kb"}),
     )
     .await;
@@ -643,7 +643,7 @@ async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
     // GetPathDetail for looped path returns LLM calls, tool calls, evals, code context, and trace.
     let (status, detail) = post_json(
         &app,
-        "/otel.graph.v1.GraphService/GetPathDetail",
+        "/api.v1.GraphService/GetPathDetail",
         json!({"pathId": loop_path_id, "traceLimit": 10}),
     )
     .await;
@@ -681,7 +681,7 @@ async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
     // GetPathDetail for unknown path returns NotFound.
     let (status, not_found) = post_json(
         &app,
-        "/otel.graph.v1.GraphService/GetPathDetail",
+        "/api.v1.GraphService/GetPathDetail",
         json!({"pathId": "nonexistent-path"}),
     )
     .await;
@@ -758,13 +758,13 @@ async fn serves_healthz_and_static_spa_alongside_connect_rpcs() {
     }
 
     // ConnectRPC still works alongside ServeDir fallback
-    let (status, traces) = post_json(&app, "/otel.trace.v1.TraceService/ListTraces", json!({})).await;
+    let (status, traces) = post_json(&app, "/api.v1.TraceService/ListTraces", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(traces["totalCount"].as_str().unwrap_or("0"), "0");
 
     let (status, catalog) = post_json(
         &app,
-        "/otel.signals.v1.SignalService/ListSignalCatalog",
+        "/api.v1.SignalService/ListSignalCatalog",
         json!({}),
     )
     .await;
@@ -854,8 +854,10 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
         ..Default::default()
     };
     let pool = Arc::new(server::ProjectStorePool::new(pool_cfg));
+    let auth = controlplane::AuthRegistry::new(controlplane.clone(), b"test-secret".to_vec()).unwrap();
     let app = server::multi_project_router(
         controlplane,
+        auth,
         Arc::clone(&pool),
         default_proj.id.clone(),
         false,
@@ -983,7 +985,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, traces_a) = send_json(
         &app,
         "POST",
-        "/otel.trace.v1.TraceService/ListTraces",
+        "/api.v1.TraceService/ListTraces",
         &[("x-project-id", &proj_a)],
         Some(json!({})),
     )
@@ -996,7 +998,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, traces_b) = send_json(
         &app,
         "POST",
-        "/otel.trace.v1.TraceService/ListTraces",
+        "/api.v1.TraceService/ListTraces",
         &[("x-project-id", &proj_b)],
         Some(json!({})),
     )
@@ -1010,7 +1012,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, run_a) = send_json(
         &app,
         "POST",
-        "/otel.signals.v1.SignalService/RunSignals",
+        "/api.v1.SignalService/RunSignals",
         &[("x-project-id", &proj_a)],
         Some(json!({})),
     )
@@ -1021,7 +1023,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, ev_a) = send_json(
         &app,
         "POST",
-        "/otel.signals.v1.SignalService/ListSignalEvents",
+        "/api.v1.SignalService/ListSignalEvents",
         &[("x-project-id", &proj_a)],
         Some(json!({})),
     )
@@ -1034,7 +1036,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, run_b) = send_json(
         &app,
         "POST",
-        "/otel.signals.v1.SignalService/RunSignals",
+        "/api.v1.SignalService/RunSignals",
         &[("x-project-id", &proj_b)],
         Some(json!({})),
     )
@@ -1045,7 +1047,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, ev_b) = send_json(
         &app,
         "POST",
-        "/otel.signals.v1.SignalService/ListSignalEvents",
+        "/api.v1.SignalService/ListSignalEvents",
         &[("x-project-id", &proj_b)],
         Some(json!({})),
     )
@@ -1059,7 +1061,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, reb_a) = send_json(
         &app,
         "POST",
-        "/otel.graph.v1.GraphService/RebuildGraph",
+        "/api.v1.GraphService/RebuildGraph",
         &[("x-project-id", &proj_a)],
         Some(json!({})),
     )
@@ -1070,7 +1072,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, graph_a) = send_json(
         &app,
         "POST",
-        "/otel.graph.v1.GraphService/GetGraph",
+        "/api.v1.GraphService/GetGraph",
         &[("x-project-id", &proj_a)],
         Some(json!({})),
     )
@@ -1081,7 +1083,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, reb_b) = send_json(
         &app,
         "POST",
-        "/otel.graph.v1.GraphService/RebuildGraph",
+        "/api.v1.GraphService/RebuildGraph",
         &[("x-project-id", &proj_b)],
         Some(json!({})),
     )
@@ -1092,7 +1094,7 @@ async fn multi_project_isolation_single_duckdb_per_project_and_controlplane_api(
     let (status, graph_b) = send_json(
         &app,
         "POST",
-        "/otel.graph.v1.GraphService/GetGraph",
+        "/api.v1.GraphService/GetGraph",
         &[("x-project-id", &proj_b)],
         Some(json!({})),
     )
@@ -1390,8 +1392,10 @@ async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
         ..Default::default()
     }));
     let ctx = pool.get_or_open(&default_proj.id).unwrap();
+    let auth = controlplane::AuthRegistry::new(cp.clone(), b"test-secret".to_vec()).unwrap();
     let multi_app = server::multi_project_router(
         cp,
+        auth,
         Arc::clone(&pool),
         default_proj.id.clone(),
         false,
@@ -1408,6 +1412,362 @@ async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["status"], "unhealthy");
     assert!(body["error"].as_str().unwrap_or_default().contains("invalidated"));
+
+    pool.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+fn scored_trace_export(trace_id: &str, service_name: &str, score: f64) -> Value {
+    let t0 = now_ns() - 5_000_000_000;
+    json!({
+        "resourceSpans": [{
+            "resource": {"attributes": [
+                {"key": "service.name", "value": {"stringValue": service_name}}
+            ]},
+            "scopeSpans": [{
+                "scope": {"name": "agent", "version": "1.0"},
+                "spans": [{
+                    "traceId": trace_id,
+                    "spanId": "5555555555555555",
+                    "name": "agent.run",
+                    "kind": 1,
+                    "startTimeUnixNano": t0.to_string(),
+                    "endTimeUnixNano": (t0 + 300_000_000).to_string(),
+                    "status": {"code": 1},
+                    "attributes": [
+                        {"key": "overmind.span.type", "value": {"stringValue": "agent"}}
+                    ],
+                    "events": [{
+                        "name": "overmind.score",
+                        "timeUnixNano": (t0 + 200_000_000).to_string(),
+                        "attributes": [
+                            {"key": "name", "value": {"stringValue": "helpfulness"}},
+                            {"key": "score", "value": {"doubleValue": score}}
+                        ]
+                    }]
+                }]
+            }]
+        }]
+    })
+}
+
+async fn register_tenant(app: &Router, email: &str) -> (String, String) {
+    let (status, reg) = send_json(
+        app,
+        "POST",
+        "/api/controlplane/auth/register",
+        &[],
+        Some(json!({ "email": email, "password": "correct-horse-battery" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{reg}");
+    let session = reg["session_token"].as_str().unwrap().to_string();
+    let jwt = reg["jwt_token"].as_str().unwrap().to_string();
+    assert!(session.starts_with("om_sess_"));
+    assert!(jwt.starts_with("eyJ") && jwt.split('.').count() == 3);
+    (session, jwt)
+}
+
+async fn create_project_as(app: &Router, bearer: &str, name: &str) -> String {
+    let (status, res) = send_json(
+        app,
+        "POST",
+        "/api/controlplane/projects",
+        &[("authorization", bearer)],
+        Some(json!({ "name": name })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{res}");
+    res["project"]["id"].as_str().unwrap().to_string()
+}
+
+async fn create_key_as(app: &Router, bearer: &str, project_id: &str, scopes: Value) -> String {
+    let (status, res) = send_json(
+        app,
+        "POST",
+        &format!("/api/controlplane/projects/{project_id}/api-keys"),
+        &[("authorization", bearer)],
+        Some(json!({ "name": "key", "scopes": scopes })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{res}");
+    res["raw_key"].as_str().unwrap().to_string()
+}
+
+async fn rpc(app: &Router, method: &str, headers: &[(&str, &str)]) -> (StatusCode, Value) {
+    send_json(app, "POST", method, headers, Some(json!({}))).await
+}
+
+#[tokio::test]
+async fn auth_required_isolates_tenants_across_api_keys_jwts_and_sessions() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "overmind_tenant_auth_test_{}_{}",
+        std::process::id(),
+        now_ns()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cp = controlplane::ControlPlaneStore::open(tmp_dir.join("controlplane.sqlite")).unwrap();
+    let default_proj = cp.ensure_default_project().unwrap();
+    let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
+        data_dir: tmp_dir.clone(),
+        max_open: 8,
+        ingest_buffered: false,
+        default_project_id: Some(default_proj.id.clone()),
+        ..Default::default()
+    }));
+    let auth = controlplane::AuthRegistry::new(cp.clone(), b"tenant-test-secret".to_vec()).unwrap();
+    let app = server::multi_project_router(cp, auth, Arc::clone(&pool), default_proj.id.clone(), true, None);
+
+    // Tenants register and each owns one project with its own keys.
+    let (alice_session, alice_jwt) = register_tenant(&app, "alice@tenant-a.dev").await;
+    let (bob_session, bob_jwt) = register_tenant(&app, "bob@tenant-b.dev").await;
+    let alice_bearer = format!("Bearer {alice_jwt}");
+    let alice_session_bearer = format!("Bearer {alice_session}");
+    let bob_bearer = format!("Bearer {bob_jwt}");
+    let bob_session_bearer = format!("Bearer {bob_session}");
+
+    let proj_a = create_project_as(&app, &alice_bearer, "Alpha").await;
+    let proj_b = create_project_as(&app, &bob_session_bearer, "Beta").await;
+    let key_a = create_key_as(&app, &alice_bearer, &proj_a, json!(["ingest", "read"])).await;
+    let key_a_read = create_key_as(&app, &alice_session_bearer, &proj_a, json!(["read"])).await;
+    let key_b = create_key_as(&app, &bob_bearer, &proj_b, json!(["ingest", "read"])).await;
+    let key_a_bearer = format!("Bearer {key_a}");
+
+    // Unauthenticated and invalid-token ingest is rejected on every signal.
+    for path in ["/v1/traces", "/api/v1/traces", "/v1/metrics", "/api/v1/metrics", "/v1/logs", "/api/v1/logs"] {
+        let (status, _) = send_json(&app, "POST", path, &[], Some(json!({}))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let forged = format!("{}x", &alice_jwt[..alice_jwt.len() - 1]);
+    for bad in ["om_live_deadbeef_bogus", "om_sess_bogus", forged.as_str(), "not-a-known-format"] {
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            "/v1/traces",
+            &[("authorization", &format!("Bearer {bad}"))],
+            Some(single_trace_export("dddddddddddddddddddddddddddddddd", "1111111111111111", "x", "x", false)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{bad}");
+    }
+
+    // Every supported header carries a credential into Tenant A's store.
+    let ingest_variants: [(&str, String, &str); 5] = [
+        ("x-overmind-api-key", key_a.clone(), "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"),
+        ("x-api-key", key_a.clone(), "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"),
+        ("x-auth-token", key_a.clone(), "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"),
+        ("authorization", key_a_bearer.clone(), "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"),
+        ("authorization", alice_bearer.clone(), "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"),
+    ];
+    for (header, value, trace_id) in &ingest_variants {
+        let (status, body) = send_json(
+            &app,
+            "POST",
+            "/v1/traces",
+            &[(header, value)],
+            Some(single_trace_export(trace_id, &trace_id[..16], "alpha-svc", "ok", false)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{header}: {body}");
+    }
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/v1/traces",
+        &[("x-overmind-api-key", &key_a)],
+        Some(scored_trace_export("a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6", "alpha-svc", 0.8)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (path, body) in [("/v1/metrics", json!({"resourceMetrics": []})), ("/v1/logs", json!({"resourceLogs": []}))] {
+        let (status, _) = send_json(&app, "POST", path, &[("authorization", &key_a_bearer)], Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/traces",
+        &[("authorization", &format!("Bearer {key_b}"))],
+        Some(single_trace_export("b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", "2222222222222222", "beta-svc", "leaked sk-live-secret9876543210", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A read-only key cannot ingest.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/v1/traces",
+        &[("x-overmind-api-key", &key_a_read)],
+        Some(single_trace_export("a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7", "1111111111111111", "alpha-svc", "ok", false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // API keys, JWTs and sessions read the same tenant data; each tenant sees only its own.
+    let x_proj_a = ("x-project-id", proj_a.as_str());
+    let x_proj_b = ("x-project-id", proj_b.as_str());
+    for headers in [
+        vec![("authorization", key_a_bearer.as_str())],
+        vec![("x-overmind-api-key", key_a_read.as_str())],
+        vec![("authorization", alice_bearer.as_str())],
+        vec![("authorization", alice_session_bearer.as_str()), x_proj_a],
+    ] {
+        let (status, traces) = rpc(&app, "/api.v1.TraceService/ListTraces", &headers).await;
+        assert_eq!(status, StatusCode::OK, "{headers:?}: {traces}");
+        assert_eq!(traces["totalCount"], "6", "{headers:?}");
+        assert!(traces["rows"].as_array().unwrap().iter().all(|r| r["span"]["serviceName"] == "alpha-svc"));
+    }
+    let (status, traces_b) = rpc(&app, "/api.v1.TraceService/ListTraces", &[("authorization", &bob_bearer)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(traces_b["totalCount"], "1");
+    assert_eq!(traces_b["rows"][0]["span"]["serviceName"], "beta-svc");
+
+    // Cross-tenant reads are forbidden for every credential type and every service.
+    let cross_tenant: [Vec<(&str, &str)>; 4] = [
+        vec![("authorization", alice_bearer.as_str()), x_proj_b],
+        vec![("authorization", alice_session_bearer.as_str()), x_proj_b],
+        vec![("authorization", key_a_bearer.as_str()), x_proj_b],
+        vec![("authorization", alice_bearer.as_str()), ("x-project-id", default_proj.id.as_str())],
+    ];
+    for headers in &cross_tenant {
+        for method in [
+            "/api.v1.TraceService/ListTraces",
+            "/api.v1.SignalService/ListSignalEvents",
+            "/api.v1.GraphService/GetGraph",
+        ] {
+            let (status, body) = rpc(&app, method, headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {headers:?}: {body}");
+            assert_eq!(body["code"], "permission_denied");
+        }
+    }
+
+    // Signals and evals stay inside their tenant.
+    let (status, run_b) = rpc(&app, "/api.v1.SignalService/RunSignals", &[("authorization", &bob_session_bearer), x_proj_b]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(run_b["createdCount"], "2");
+    let (status, ev_a) = rpc(&app, "/api.v1.SignalService/ListSignalEvents", &[("authorization", &alice_bearer)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ev_a["totalCount"].as_str().unwrap_or("0"), "0");
+
+    for headers in [vec![("authorization", alice_bearer.as_str())], vec![("authorization", bob_bearer.as_str())]] {
+        let (status, _) = rpc(&app, "/api.v1.GraphService/RebuildGraph", &headers).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let eval_total = |graph: &Value| -> u64 {
+        graph["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["evalCount"].as_str().unwrap_or("0").parse::<u64>().unwrap())
+            .sum()
+    };
+    let (status, graph_a) = rpc(&app, "/api.v1.GraphService/GetGraph", &[("x-overmind-api-key", &key_a)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(graph_a["context"]["services"], json!(["alpha-svc"]));
+    assert_eq!(eval_total(&graph_a), 1);
+    let scored = graph_a["paths"].as_array().unwrap().iter().find(|p| p.get("avgEvalScore").is_some()).unwrap();
+    assert!((scored["avgEvalScore"].as_f64().unwrap() - 0.8).abs() < 1e-6);
+    let (status, graph_b) = rpc(&app, "/api.v1.GraphService/GetGraph", &[("authorization", &bob_bearer)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(graph_b["context"]["services"], json!(["beta-svc"]));
+    assert_eq!(eval_total(&graph_b), 0);
+
+    // Project listings are tenant-scoped; anonymous listing requires auth.
+    let list_ids = |body: &Value| -> Vec<String> {
+        body["projects"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect()
+    };
+    for (bearer, expected) in [(&alice_bearer, &proj_a), (&bob_bearer, &proj_b), (&key_a_bearer, &proj_a)] {
+        let (status, body) = send_json(&app, "GET", "/api/controlplane/projects", &[("authorization", bearer)], None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list_ids(&body), vec![expected.clone()]);
+    }
+    let (status, _) = send_json(&app, "GET", "/api/controlplane/projects", &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // /auth/me reports the credential kind for API keys, JWTs and sessions.
+    let (status, me) = send_json(&app, "GET", "/api/controlplane/auth/me", &[("x-overmind-api-key", &key_a)], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["auth_kind"], "api_key");
+    assert_eq!(me["project_id"], proj_a.as_str());
+    assert!(me["user"].is_null());
+    let (status, me) = send_json(&app, "GET", "/api/controlplane/auth/me", &[("authorization", &alice_bearer)], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["auth_kind"], "jwt");
+    assert_eq!(me["user"]["email"], "alice@tenant-a.dev");
+    let (status, me) = send_json(&app, "GET", "/api/controlplane/auth/me", &[("authorization", &bob_session_bearer)], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["auth_kind"], "session");
+    let (status, _) = send_json(&app, "GET", "/api/controlplane/auth/me", &[("authorization", &format!("Bearer {forged}"))], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Tenant A cannot manage Tenant B's project.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/controlplane/projects/{proj_b}/api-keys"),
+        &[("authorization", &alice_bearer)],
+        Some(json!({ "name": "steal" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_json(&app, "GET", &format!("/api/controlplane/projects/{proj_b}/members"), &[("authorization", &key_a_bearer)], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Minted JWTs can narrow but never widen the caller's reach.
+    let (status, minted) = send_json(
+        &app,
+        "POST",
+        "/api/controlplane/auth/token",
+        &[("authorization", &alice_session_bearer)],
+        Some(json!({ "project_id": proj_a, "scopes": ["read"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    let read_jwt = format!("Bearer {}", minted["jwt_token"].as_str().unwrap());
+    let (status, traces) = rpc(&app, "/api.v1.TraceService/ListTraces", &[("authorization", &read_jwt)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(traces["totalCount"], "6");
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/v1/traces",
+        &[("authorization", &read_jwt)],
+        Some(single_trace_export("a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8", "1111111111111111", "alpha-svc", "ok", false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = rpc(&app, "/api.v1.TraceService/ListTraces", &[("authorization", &read_jwt), x_proj_b]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for (bearer, body) in [
+        (&read_jwt, json!({ "scopes": ["admin"] })),
+        (&alice_bearer, json!({ "project_id": proj_b })),
+        (&key_a_bearer, json!({})),
+    ] {
+        let (status, _) = send_json(&app, "POST", "/api/controlplane/auth/token", &[("authorization", bearer)], Some(body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (status, minted) = send_json(
+        &app,
+        "POST",
+        "/api/controlplane/auth/token",
+        &[],
+        Some(json!({ "email": "bob@tenant-b.dev", "password": "correct-horse-battery" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_minted = format!("Bearer {}", minted["jwt_token"].as_str().unwrap());
+    let (status, traces) = rpc(&app, "/api.v1.TraceService/ListTraces", &[("authorization", &bob_minted)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(traces["totalCount"], "1");
+
+    // With two projects, a user JWT must name the target project.
+    let proj_a2 = create_project_as(&app, &alice_bearer, "Alpha Two").await;
+    let (status, _) = rpc(&app, "/api.v1.TraceService/ListTraces", &[("authorization", &alice_bearer)]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, traces) = rpc(&app, "/api.v1.TraceService/ListTraces", &[("authorization", &alice_bearer), ("x-project-id", &proj_a2)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(traces["totalCount"].as_str().unwrap_or("0"), "0");
 
     pool.shutdown_all().await;
     let _ = std::fs::remove_dir_all(&tmp_dir);

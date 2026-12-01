@@ -53,12 +53,27 @@ export interface ControlPlaneApiKey {
 export interface AuthResponse {
   user: ControlPlaneUser
   session_token: string
+  jwt_token: string
+  jwt_expires_at_ms: number
 }
+
+export type AuthKind = "jwt" | "api_key" | "session" | "clerk"
 
 export interface MeResponse {
   user: ControlPlaneUser | null
+  auth_kind: AuthKind | null
+  project_id: string | null
+  scopes: ApiKeyScope[]
   auth_required: boolean
   default_project_id: string
+}
+
+export interface IssueTokenResponse {
+  jwt_token: string
+  token_type: "Bearer"
+  expires_at_ms: number
+  project_id: string | null
+  scopes: ApiKeyScope[]
 }
 
 export interface ListProjectsResponse {
@@ -67,10 +82,13 @@ export interface ListProjectsResponse {
 }
 
 const PROJECT_STORAGE_KEY = "overmind.active_project_id"
-const SESSION_STORAGE_KEY = "overmind.session_token"
+const AUTH_TOKEN_STORAGE_KEY = "overmind.session_token"
 
 let activeProjectIdMemory: string | null = readStorage(PROJECT_STORAGE_KEY)
-let sessionTokenMemory: string | null = readStorage(SESSION_STORAGE_KEY)
+let authTokenMemory: string | null = readStorage(AUTH_TOKEN_STORAGE_KEY)
+let authTokenGetter: (() => Promise<string | null>) | null = null
+const projectListeners = new Set<(projectId: string | null) => void>()
+const authListeners = new Set<() => void>()
 
 function readStorage(key: string): string | null {
   if (typeof window === "undefined") return null
@@ -99,18 +117,53 @@ export function getActiveProjectId(): string | null {
   return activeProjectIdMemory
 }
 
+export function subscribeActiveProjectId(
+  listener: (projectId: string | null) => void,
+): () => void {
+  projectListeners.add(listener)
+  return () => {
+    projectListeners.delete(listener)
+  }
+}
+
 export function setActiveProjectIdSync(projectId: string | null): void {
-  activeProjectIdMemory = projectId
-  writeStorage(PROJECT_STORAGE_KEY, projectId)
+  const next = projectId && projectId.trim().length > 0 ? projectId.trim() : null
+  if (next === activeProjectIdMemory) return
+  activeProjectIdMemory = next
+  writeStorage(PROJECT_STORAGE_KEY, next)
+  for (const listener of projectListeners) listener(next)
 }
 
-export function getSessionToken(): string | null {
-  return sessionTokenMemory
+/** A JWT (`eyJ...`), project API key (`om_live_...`) or session token (`om_sess_...`). */
+export function getAuthToken(): string | null {
+  return authTokenMemory
 }
 
-export function setSessionTokenSync(token: string | null): void {
-  sessionTokenMemory = token
-  writeStorage(SESSION_STORAGE_KEY, token)
+export function setAuthTokenSync(token: string | null): void {
+  authTokenMemory = token
+  writeStorage(AUTH_TOKEN_STORAGE_KEY, token)
+}
+
+export function setAuthTokenGetter(getter: (() => Promise<string | null>) | null): void {
+  authTokenGetter = getter
+  for (const listener of authListeners) listener()
+}
+
+export function subscribeAuthToken(listener: () => void): () => void {
+  authListeners.add(listener)
+  return () => authListeners.delete(listener)
+}
+
+export async function resolveAuthToken(): Promise<string | null> {
+  if (authTokenGetter) {
+    try {
+      const token = await authTokenGetter()
+      if (token) return token
+    } catch {
+      // A Clerk refresh failure falls through to a stored API key or session.
+    }
+  }
+  return getAuthToken()
 }
 
 export function apiBaseUrl(): string {
@@ -135,7 +188,7 @@ async function cpFetch<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json")
   }
-  const token = getSessionToken()
+  const token = await resolveAuthToken()
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`)
   }
@@ -188,6 +241,17 @@ export function loginUser(input: { email: string; password: string }): Promise<A
 export function logoutUser(): Promise<{ ok: boolean }> {
   return cpFetch<{ ok: boolean }>("/auth/logout", {
     method: "POST",
+  })
+}
+
+export function issueAuthToken(input: {
+  project_id?: string
+  scopes?: ApiKeyScope[]
+  ttl_ms?: number
+}): Promise<IssueTokenResponse> {
+  return cpFetch<IssueTokenResponse>("/auth/token", {
+    method: "POST",
+    body: JSON.stringify(input),
   })
 }
 
@@ -283,13 +347,29 @@ export interface ProjectContextValue {
   activeProject: ControlPlaneProject | null
   defaultProjectId: string | null
   user: ControlPlaneUser | null
+  authKind: AuthKind | null
+  boundProjectId: string | null
+  scopes: ApiKeyScope[]
   authRequired: boolean
+  /** Auth is required and no credential is active, so no project data is reachable. */
+  needsAuth: boolean
   loading: boolean
   error: string | null
   selectProject: (projectId: string) => void
   refresh: () => Promise<void>
   applyAuthSession: (auth: AuthResponse) => Promise<void>
+  applyRawAuthToken: (token: string) => Promise<void>
   signOut: () => Promise<void>
+}
+
+async function fetchAuthMeClearingRejectedToken(): Promise<MeResponse> {
+  try {
+    return await fetchAuthMe()
+  } catch (err) {
+    if (!(err instanceof ControlPlaneApiError) || err.status !== 401 || !getAuthToken()) throw err
+    setAuthTokenSync(null)
+    return fetchAuthMe()
+  }
 }
 
 const ProjectContext = createContext<ProjectContextValue | null>(null)
@@ -300,35 +380,36 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() => getActiveProjectId())
   const [defaultProjectId, setDefaultProjectId] = useState<string | null>(null)
   const [user, setUser] = useState<ControlPlaneUser | null>(null)
+  const [authKind, setAuthKind] = useState<AuthKind | null>(null)
+  const [boundProjectId, setBoundProjectId] = useState<string | null>(null)
+  const [scopes, setScopes] = useState<ApiKeyScope[]>([])
   const [authRequired, setAuthRequired] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const fetchAndSync = useCallback(async () => {
-    const me = await fetchAuthMe()
+    const me = await fetchAuthMeClearingRejectedToken()
     setUser(me.user)
+    setAuthKind(me.auth_kind)
+    setBoundProjectId(me.project_id)
+    setScopes(me.scopes)
     setAuthRequired(me.auth_required)
     setDefaultProjectId(me.default_project_id)
 
-    if (me.auth_required && !me.user) {
+    if (me.auth_required && !me.auth_kind) {
       setProjects([])
-      setActiveProjectId(null)
-      setActiveProjectIdSync(null)
       return
     }
 
     const list = await fetchProjects()
     setProjects(list.projects)
+    setDefaultProjectId(list.default_project_id || me.default_project_id)
     const current = getActiveProjectId()
-    const validCurrent = current && list.projects.some((p) => p.id === current) ? current : null
-    const resolved = validCurrent ?? list.default_project_id ?? list.projects[0]?.id ?? null
-    const changed = resolved !== current
-    setActiveProjectId(resolved)
-    setActiveProjectIdSync(resolved)
-    if (changed && resolved) {
-      void queryClient.invalidateQueries()
+    if (list.projects.length > 0 && !list.projects.some((p) => p.id === current)) {
+      setActiveProjectIdSync(list.projects[0].id)
     }
-  }, [queryClient])
+    setActiveProjectId(getActiveProjectId())
+  }, [])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -341,6 +422,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setLoading(false)
     }
   }, [fetchAndSync])
+
+  useEffect(() => subscribeActiveProjectId(setActiveProjectId), [])
+
+  useEffect(() => subscribeAuthToken(() => void refresh()), [refresh])
 
   useEffect(() => {
     let cancelled = false
@@ -370,8 +455,26 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const applyAuthSession = useCallback(
     async (auth: AuthResponse) => {
-      setSessionTokenSync(auth.session_token)
+      setAuthTokenSync(auth.jwt_token)
       setUser(auth.user)
+      await refresh()
+      void queryClient.invalidateQueries()
+    },
+    [queryClient, refresh],
+  )
+
+  const applyRawAuthToken = useCallback(
+    async (raw: string) => {
+      const token = raw.trim()
+      if (!token) throw new Error("Token is empty")
+      const previous = getAuthToken()
+      setAuthTokenSync(token)
+      try {
+        await fetchAuthMe()
+      } catch (err) {
+        setAuthTokenSync(previous)
+        throw err
+      }
       await refresh()
       void queryClient.invalidateQueries()
     },
@@ -384,7 +487,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     } catch {
       // Clear local session even if server token already expired.
     }
-    setSessionTokenSync(null)
+    setAuthTokenSync(null)
     setUser(null)
     await refresh()
     void queryClient.invalidateQueries()
@@ -402,12 +505,17 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       activeProject,
       defaultProjectId,
       user,
+      authKind,
+      boundProjectId,
+      scopes,
       authRequired,
+      needsAuth: authRequired && !authKind,
       loading,
       error,
       selectProject,
       refresh,
       applyAuthSession,
+      applyRawAuthToken,
       signOut,
     }),
     [
@@ -416,12 +524,16 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       activeProject,
       defaultProjectId,
       user,
+      authKind,
+      boundProjectId,
+      scopes,
       authRequired,
       loading,
       error,
       selectProject,
       refresh,
       applyAuthSession,
+      applyRawAuthToken,
       signOut,
     ],
   )

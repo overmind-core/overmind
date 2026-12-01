@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useMemo } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { RefreshCw, X } from "lucide-react"
 import {
@@ -19,7 +19,8 @@ import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { errorMessage } from "@/lib/error"
-import { modelsQuery, servicesQuery, telemetryMetricsQuery, type MetricsRange } from "@/lib/queries"
+import { modelsQuery, servicesQuery, telemetryMetricsQuery } from "@/lib/queries"
+import type { MetricsSearch } from "@/lib/page-search"
 import {
   METRICS_RANGES,
   formatBucketFull,
@@ -48,10 +49,16 @@ type BucketPoint = {
 const AXIS_TICK = { fill: "#a9a39c", fontSize: 11 }
 const GRID_STROKE = "#2a2724"
 
-export function OverviewTab() {
-  const [service, setService] = useState("")
-  const [model, setModel] = useState("")
-  const [range, setRange] = useState<MetricsRange>("all")
+export function OverviewTab({
+  search,
+  update,
+}: {
+  search: MetricsSearch
+  update: (patch: Partial<MetricsSearch>) => void
+}) {
+  const service = search.service ?? ""
+  const model = search.model ?? ""
+  const range = search.range ?? "all"
 
   const services = useQuery(servicesQuery())
   const models = useQuery(modelsQuery())
@@ -92,7 +99,10 @@ export function OverviewTab() {
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card/95 px-4 py-2.5 backdrop-blur-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <Select value={service || "__all__"} onValueChange={(v) => setService(v === "__all__" ? "" : v)}>
+          <Select
+            value={service || "__all__"}
+            onValueChange={(value) => update({ service: value === "__all__" ? undefined : value })}
+          >
             <SelectTrigger className="h-8 w-44 text-xs">
               <SelectValue placeholder="All services" />
             </SelectTrigger>
@@ -106,7 +116,10 @@ export function OverviewTab() {
             </SelectContent>
           </Select>
 
-          <Select value={model || "__all__"} onValueChange={(v) => setModel(v === "__all__" ? "" : v)}>
+          <Select
+            value={model || "__all__"}
+            onValueChange={(value) => update({ model: value === "__all__" ? undefined : value })}
+          >
             <SelectTrigger className="h-8 w-52 text-xs">
               <SelectValue placeholder="All models" />
             </SelectTrigger>
@@ -126,8 +139,7 @@ export function OverviewTab() {
               variant="ghost"
               size="xs"
               onClick={() => {
-                setService("")
-                setModel("")
+                update({ service: undefined, model: undefined })
               }}
               className="h-8 gap-1 text-xs text-muted-foreground hover:text-foreground"
             >
@@ -151,7 +163,7 @@ export function OverviewTab() {
                 <button
                   key={item.value}
                   type="button"
-                  onClick={() => setRange(item.value)}
+                  onClick={() => update({ range: item.value === "all" ? undefined : item.value })}
                   className={`rounded-xs px-2.5 py-1 text-xs font-medium transition-colors ${
                     active
                       ? "bg-foreground text-background"
@@ -531,7 +543,7 @@ export function OverviewTab() {
                           key={row.serviceName || "__unknown__"}
                           onClick={() => {
                             if (!row.serviceName) return
-                            setService((prev) => (prev === row.serviceName ? "" : row.serviceName))
+                            update({ service: service === row.serviceName ? undefined : row.serviceName })
                           }}
                           className={`transition-colors ${
                             row.serviceName ? "cursor-pointer" : ""
@@ -603,7 +615,7 @@ export function OverviewTab() {
                         return (
                           <tr
                             key={row.model}
-                            onClick={() => setModel((prev) => (prev === row.model ? "" : row.model))}
+                            onClick={() => update({ model: model === row.model ? undefined : row.model })}
                             className={`cursor-pointer transition-colors ${
                               active ? "bg-wash-raised" : "hover:bg-wash-subtle"
                             }`}

@@ -7,15 +7,15 @@ import { defineConfig } from "vite"
 const collector = process.env.OTEL_URL ?? "http://127.0.0.1:4318"
 
 const proxy = {
-  "/otel.trace.v1.TraceService": {
+  "/api.v1.TraceService": {
     target: collector,
     changeOrigin: true,
   },
-  "/otel.signals.v1.SignalService": {
+  "/api.v1.SignalService": {
     target: collector,
     changeOrigin: true,
   },
-  "/otel.graph.v1.GraphService": {
+  "/api.v1.GraphService": {
     target: collector,
     changeOrigin: true,
   },

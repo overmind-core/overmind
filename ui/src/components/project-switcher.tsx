@@ -4,14 +4,15 @@ import {
   DatabaseIcon,
   FolderKanbanIcon,
   KeyRoundIcon,
-  LogOutIcon,
   PlusIcon,
   Settings2Icon,
   Trash2Icon,
   UserIcon,
 } from "lucide-react"
 import { useCallback, useState, type FormEvent } from "react"
+import { useParams, useRouter, useRouterState } from "@tanstack/react-router"
 
+import { AccountPanel } from "@/components/account-panel"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -39,8 +40,6 @@ import {
   createProjectApiKey,
   deleteProject,
   fetchProjectApiKeys,
-  loginUser,
-  registerUser,
   revokeProjectApiKey,
   useProject,
   type ControlPlaneApiKey,
@@ -63,15 +62,30 @@ export function ProjectSwitcher() {
   const {
     projects,
     activeProjectId,
-    activeProject,
     defaultProjectId,
-    user,
     loading,
     selectProject,
     refresh,
-    applyAuthSession,
-    signOut,
   } = useProject()
+  const router = useRouter()
+  const params = useParams({ strict: false })
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const searchStr = useRouterState({ select: (state) => state.location.searchStr })
+  const hash = useRouterState({ select: (state) => state.location.hash })
+  const urlProjectId = typeof params.projectId === "string" ? params.projectId : null
+  const currentId = urlProjectId ?? activeProjectId
+  const currentProject = projects.find((project) => project.id === currentId) ?? null
+  const listed = Boolean(currentId && projects.some((project) => project.id === currentId))
+
+  const goToProject = (nextId: string) => {
+    if (!nextId || nextId === currentId) return
+    selectProject(nextId)
+    const hashSuffix = hash ? `#${hash}` : ""
+    const nextPath = urlProjectId
+      ? pathname.replace(/^\/[^/]+/, `/${nextId}`)
+      : `/${nextId}${pathname === "/" ? "" : pathname}`
+    router.history.push(`${nextPath}${searchStr}${hashSuffix}`)
+  }
 
   const [open, setOpen] = useState(false)
   const [activeTab, setActiveTab] = useState("projects")
@@ -89,14 +103,6 @@ export function ProjectSwitcher() {
   const [newKeyName, setNewKeyName] = useState("")
   const [createdRawKey, setCreatedRawKey] = useState<string | null>(null)
   const [copiedField, setCopiedField] = useState<"key" | "curl" | null>(null)
-
-  // Account tab state
-  const [authMode, setAuthMode] = useState<"login" | "register">("login")
-  const [email, setEmail] = useState("")
-  const [password, setPassword] = useState("")
-  const [displayName, setDisplayName] = useState("")
-  const [authBusy, setAuthBusy] = useState(false)
-  const [authError, setAuthError] = useState<string | null>(null)
 
   const loadApiKeys = useCallback(async (projectId: string | null) => {
     if (!projectId) {
@@ -138,7 +144,7 @@ export function ProjectSwitcher() {
       setNewProjectName("")
       setNewProjectSlug("")
       await refresh()
-      selectProject(res.project.id)
+      goToProject(res.project.id)
     } catch (err) {
       setProjectError(err instanceof Error ? err.message : "Failed to create project")
     } finally {
@@ -161,17 +167,17 @@ export function ProjectSwitcher() {
 
   const handleCreateApiKey = async (e: FormEvent) => {
     e.preventDefault()
-    if (!activeProjectId || !newKeyName.trim()) return
+    if (!currentId || !newKeyName.trim()) return
     setKeysLoading(true)
     setKeysError(null)
     try {
-      const res = await createProjectApiKey(activeProjectId, {
+      const res = await createProjectApiKey(currentId, {
         name: newKeyName.trim(),
         scopes: ["ingest", "read"],
       })
       setCreatedRawKey(res.raw_key)
       setNewKeyName("")
-      await loadApiKeys(activeProjectId)
+      await loadApiKeys(currentId)
     } catch (err) {
       setKeysError(err instanceof Error ? err.message : "Failed to create API key")
     } finally {
@@ -180,49 +186,16 @@ export function ProjectSwitcher() {
   }
 
   const handleRevokeApiKey = async (keyId: string) => {
-    if (!activeProjectId) return
+    if (!currentId) return
     setKeysLoading(true)
     setKeysError(null)
     try {
-      await revokeProjectApiKey(activeProjectId, keyId)
-      await loadApiKeys(activeProjectId)
+      await revokeProjectApiKey(currentId, keyId)
+      await loadApiKeys(currentId)
     } catch (err) {
       setKeysError(err instanceof Error ? err.message : "Failed to revoke API key")
     } finally {
       setKeysLoading(false)
-    }
-  }
-
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!email.trim() || !password) return
-    setAuthBusy(true)
-    setAuthError(null)
-    try {
-      const res =
-        authMode === "register"
-          ? await registerUser({
-              email: email.trim(),
-              password,
-              display_name: displayName.trim() || undefined,
-            })
-          : await loginUser({ email: email.trim(), password })
-      await applyAuthSession(res)
-      setPassword("")
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Authentication failed")
-    } finally {
-      setAuthBusy(false)
-    }
-  }
-
-  const handleSignOut = async () => {
-    setAuthBusy(true)
-    setAuthError(null)
-    try {
-      await signOut()
-    } finally {
-      setAuthBusy(false)
     }
   }
 
@@ -238,10 +211,10 @@ export function ProjectSwitcher() {
   return (
     <div className="ml-auto flex items-center gap-2">
       <Select
-        value={activeProjectId ?? undefined}
+        value={listed ? currentId ?? undefined : undefined}
         onValueChange={(value) => {
           setCreatedRawKey(null)
-          selectProject(value)
+          goToProject(value)
           if (open && activeTab === "keys") {
             void loadApiKeys(value)
           }
@@ -254,12 +227,16 @@ export function ProjectSwitcher() {
           className="h-8 min-w-[190px] max-w-[260px] border border-sidebar-border bg-card text-foreground hover:bg-wash-subtle"
         >
           <FolderKanbanIcon className="size-3.5 text-muted-foreground" />
-          <SelectValue placeholder={loading ? "Loading..." : "Select project"}>
-            {activeProject ? (
+          <SelectValue
+            placeholder={
+              loading ? "Loading..." : currentId && !listed ? `Unknown · ${shortUlid(currentId)}` : "Select project"
+            }
+          >
+            {currentProject ? (
               <span className="flex items-center gap-1.5 truncate">
-                <span className="truncate font-medium">{activeProject.name}</span>
+                <span className="truncate font-medium">{currentProject.name}</span>
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  · {shortUlid(activeProject.id)}
+                  · {shortUlid(currentProject.id)}
                 </span>
               </span>
             ) : null}
@@ -286,7 +263,7 @@ export function ProjectSwitcher() {
           if (!next) {
             setCreatedRawKey(null)
           } else if (activeTab === "keys") {
-            void loadApiKeys(activeProjectId)
+            void loadApiKeys(currentId)
           }
         }}
       >
@@ -316,7 +293,7 @@ export function ProjectSwitcher() {
               setActiveTab(tab)
               setCreatedRawKey(null)
               if (tab === "keys") {
-                void loadApiKeys(activeProjectId)
+                void loadApiKeys(currentId)
               }
             }}
             className="flex min-h-0 flex-1 flex-col"
@@ -382,7 +359,7 @@ export function ProjectSwitcher() {
                     </span>
                   </div>
                   {projects.map((proj) => {
-                    const isActive = proj.id === activeProjectId
+                    const isActive = proj.id === currentId
                     const isDefault = proj.id === defaultProjectId || proj.slug === "default"
                     return (
                       <div
@@ -409,7 +386,7 @@ export function ProjectSwitcher() {
                               type="button"
                               size="sm"
                               variant="secondary"
-                              onClick={() => selectProject(proj.id)}
+                              onClick={() => goToProject(proj.id)}
                             >
                               Switch
                             </Button>
@@ -435,11 +412,11 @@ export function ProjectSwitcher() {
               </TabsContent>
 
               <TabsContent value="keys" className="space-y-4 p-5">
-                {activeProject ? (
+                {currentProject ? (
                   <div className="rounded-md border border-border/70 bg-wash-subtle px-3.5 py-2.5 text-xs text-muted-foreground">
                     Scoped to{" "}
-                    <span className="font-medium text-foreground">{activeProject.name}</span>{" "}
-                    <span className="font-mono">({activeProject.id})</span>
+                    <span className="font-medium text-foreground">{currentProject.name}</span>{" "}
+                    <span className="font-mono">({currentProject.id})</span>
                   </div>
                 ) : null}
 
@@ -456,14 +433,14 @@ export function ProjectSwitcher() {
                         placeholder="production-ingest"
                         value={newKeyName}
                         onChange={(e) => setNewKeyName(e.target.value)}
-                        disabled={!activeProjectId}
+                        disabled={!currentId}
                         required
                       />
                     </div>
                     <Button
                       type="submit"
                       size="sm"
-                      disabled={keysLoading || !activeProjectId || !newKeyName.trim()}
+                      disabled={keysLoading || !currentId || !newKeyName.trim()}
                     >
                       <PlusIcon className="size-3.5" />
                       Create
@@ -578,94 +555,7 @@ export function ProjectSwitcher() {
               </TabsContent>
 
               <TabsContent value="account" className="space-y-4 p-5">
-                {user ? (
-                  <div className="space-y-4 rounded-md border border-border/70 bg-card p-4">
-                    <div className="pixel-label text-xs text-muted-foreground">Signed In</div>
-                    <div className="space-y-1">
-                      <div className="text-sm font-medium text-foreground">
-                        {user.display_name}
-                      </div>
-                      <div className="text-xs text-muted-foreground">{user.email}</div>
-                      <div className="font-mono text-[11px] text-muted-foreground">{user.id}</div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={authBusy}
-                      onClick={() => void handleSignOut()}
-                    >
-                      <LogOutIcon className="size-3.5" />
-                      Sign out
-                    </Button>
-                  </div>
-                ) : (
-                  <form
-                    onSubmit={handleAuthSubmit}
-                    className="space-y-3 rounded-md border border-border/70 bg-card p-4"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="pixel-label text-xs text-muted-foreground">
-                        {authMode === "login" ? "Sign In" : "Register Account"}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs"
-                        onClick={() => {
-                          setAuthMode(authMode === "login" ? "register" : "login")
-                          setAuthError(null)
-                        }}
-                      >
-                        {authMode === "login" ? "Create account" : "Have an account?"}
-                      </Button>
-                    </div>
-
-                    {authMode === "register" ? (
-                      <div className="space-y-1.5">
-                        <Label htmlFor="cp-auth-name">Display name</Label>
-                        <Input
-                          id="cp-auth-name"
-                          placeholder="Ada Lovelace"
-                          value={displayName}
-                          onChange={(e) => setDisplayName(e.target.value)}
-                        />
-                      </div>
-                    ) : null}
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cp-auth-email">Email</Label>
-                      <Input
-                        id="cp-auth-email"
-                        type="email"
-                        placeholder="you@overmind.dev"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cp-auth-password">Password</Label>
-                      <Input
-                        id="cp-auth-password"
-                        type="password"
-                        placeholder="Minimum 8 characters"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        minLength={8}
-                        required
-                      />
-                    </div>
-
-                    {authError ? <p className="text-xs text-destructive">{authError}</p> : null}
-
-                    <Button type="submit" size="sm" disabled={authBusy}>
-                      {authMode === "login" ? "Sign in" : "Create account"}
-                    </Button>
-                  </form>
-                )}
+                <AccountPanel />
               </TabsContent>
             </ScrollArea>
           </Tabs>

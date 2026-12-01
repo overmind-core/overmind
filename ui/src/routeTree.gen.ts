@@ -10,15 +10,28 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ProjectIdRouteImport } from './routes/$projectId'
 import { Route as GraphRouteImport } from './routes/graph'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as MetricsRouteImport } from './routes/metrics'
+import { Route as ProjectIdIndexRouteImport } from './routes/$projectId/index'
+import { Route as ProjectIdGraphRouteImport } from './routes/$projectId/graph'
+import { Route as ProjectIdLogsRouteImport } from './routes/$projectId/logs'
+import { Route as ProjectIdMetricsRouteImport } from './routes/$projectId/metrics'
+import { Route as ProjectIdTracesRouteImport } from './routes/$projectId/traces'
 import { Route as TracesIndexRouteImport } from './routes/traces.index'
 import { Route as TracesTraceIdRouteImport } from './routes/traces.$traceId'
+import { Route as ProjectIdTracesIndexRouteImport } from './routes/$projectId/traces/index'
+import { Route as ProjectIdTracesTraceIdRouteImport } from './routes/$projectId/traces/$traceId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProjectIdRoute = ProjectIdRouteImport.update({
+  id: '/$projectId',
+  path: '/$projectId',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GraphRoute = GraphRouteImport.update({
@@ -36,6 +49,31 @@ const MetricsRoute = MetricsRouteImport.update({
   path: '/metrics',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProjectIdIndexRoute = ProjectIdIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ProjectIdRoute,
+} as any)
+const ProjectIdGraphRoute = ProjectIdGraphRouteImport.update({
+  id: '/graph',
+  path: '/graph',
+  getParentRoute: () => ProjectIdRoute,
+} as any)
+const ProjectIdLogsRoute = ProjectIdLogsRouteImport.update({
+  id: '/logs',
+  path: '/logs',
+  getParentRoute: () => ProjectIdRoute,
+} as any)
+const ProjectIdMetricsRoute = ProjectIdMetricsRouteImport.update({
+  id: '/metrics',
+  path: '/metrics',
+  getParentRoute: () => ProjectIdRoute,
+} as any)
+const ProjectIdTracesRoute = ProjectIdTracesRouteImport.update({
+  id: '/traces',
+  path: '/traces',
+  getParentRoute: () => ProjectIdRoute,
+} as any)
 const TracesIndexRoute = TracesIndexRouteImport.update({
   id: '/traces/',
   path: '/traces/',
@@ -46,50 +84,116 @@ const TracesTraceIdRoute = TracesTraceIdRouteImport.update({
   path: '/traces/$traceId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProjectIdTracesIndexRoute = ProjectIdTracesIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ProjectIdTracesRoute,
+} as any)
+const ProjectIdTracesTraceIdRoute = ProjectIdTracesTraceIdRouteImport.update({
+  id: '/$traceId',
+  path: '/$traceId',
+  getParentRoute: () => ProjectIdTracesRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/$projectId': typeof ProjectIdRouteWithChildren
   '/graph': typeof GraphRoute
   '/logs': typeof LogsRoute
   '/metrics': typeof MetricsRoute
+  '/$projectId/graph': typeof ProjectIdGraphRoute
+  '/$projectId/logs': typeof ProjectIdLogsRoute
+  '/$projectId/metrics': typeof ProjectIdMetricsRoute
+  '/$projectId/traces': typeof ProjectIdTracesRouteWithChildren
   '/traces/$traceId': typeof TracesTraceIdRoute
+  '/$projectId/': typeof ProjectIdIndexRoute
   '/traces/': typeof TracesIndexRoute
+  '/$projectId/traces/$traceId': typeof ProjectIdTracesTraceIdRoute
+  '/$projectId/traces/': typeof ProjectIdTracesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/graph': typeof GraphRoute
   '/logs': typeof LogsRoute
   '/metrics': typeof MetricsRoute
+  '/$projectId/graph': typeof ProjectIdGraphRoute
+  '/$projectId/logs': typeof ProjectIdLogsRoute
+  '/$projectId/metrics': typeof ProjectIdMetricsRoute
   '/traces/$traceId': typeof TracesTraceIdRoute
+  '/$projectId': typeof ProjectIdIndexRoute
   '/traces': typeof TracesIndexRoute
+  '/$projectId/traces/$traceId': typeof ProjectIdTracesTraceIdRoute
+  '/$projectId/traces': typeof ProjectIdTracesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/$projectId': typeof ProjectIdRouteWithChildren
   '/graph': typeof GraphRoute
   '/logs': typeof LogsRoute
   '/metrics': typeof MetricsRoute
+  '/$projectId/graph': typeof ProjectIdGraphRoute
+  '/$projectId/logs': typeof ProjectIdLogsRoute
+  '/$projectId/metrics': typeof ProjectIdMetricsRoute
+  '/$projectId/traces': typeof ProjectIdTracesRouteWithChildren
   '/traces/$traceId': typeof TracesTraceIdRoute
+  '/$projectId/': typeof ProjectIdIndexRoute
   '/traces/': typeof TracesIndexRoute
+  '/$projectId/traces/$traceId': typeof ProjectIdTracesTraceIdRoute
+  '/$projectId/traces/': typeof ProjectIdTracesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/graph' | '/logs' | '/metrics' | '/traces/$traceId' | '/traces/'
+    | '/'
+    | '/$projectId'
+    | '/graph'
+    | '/logs'
+    | '/metrics'
+    | '/$projectId/graph'
+    | '/$projectId/logs'
+    | '/$projectId/metrics'
+    | '/$projectId/traces'
+    | '/traces/$traceId'
+    | '/$projectId/'
+    | '/traces/'
+    | '/$projectId/traces/$traceId'
+    | '/$projectId/traces/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/graph' | '/logs' | '/metrics' | '/traces/$traceId' | '/traces'
-  id:
-    | '__root__'
+  to:
     | '/'
     | '/graph'
     | '/logs'
     | '/metrics'
+    | '/$projectId/graph'
+    | '/$projectId/logs'
+    | '/$projectId/metrics'
     | '/traces/$traceId'
+    | '/$projectId'
+    | '/traces'
+    | '/$projectId/traces/$traceId'
+    | '/$projectId/traces'
+  id:
+    | '__root__'
+    | '/'
+    | '/$projectId'
+    | '/graph'
+    | '/logs'
+    | '/metrics'
+    | '/$projectId/graph'
+    | '/$projectId/logs'
+    | '/$projectId/metrics'
+    | '/$projectId/traces'
+    | '/traces/$traceId'
+    | '/$projectId/'
     | '/traces/'
+    | '/$projectId/traces/$traceId'
+    | '/$projectId/traces/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ProjectIdRoute: typeof ProjectIdRouteWithChildren
   GraphRoute: typeof GraphRoute
   LogsRoute: typeof LogsRoute
   MetricsRoute: typeof MetricsRoute
@@ -104,6 +208,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$projectId': {
+      id: '/$projectId'
+      path: '/$projectId'
+      fullPath: '/$projectId'
+      preLoaderRoute: typeof ProjectIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/graph': {
@@ -127,6 +238,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MetricsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/$projectId/': {
+      id: '/$projectId/'
+      path: '/'
+      fullPath: '/$projectId/'
+      preLoaderRoute: typeof ProjectIdIndexRouteImport
+      parentRoute: typeof ProjectIdRoute
+    }
+    '/$projectId/graph': {
+      id: '/$projectId/graph'
+      path: '/graph'
+      fullPath: '/$projectId/graph'
+      preLoaderRoute: typeof ProjectIdGraphRouteImport
+      parentRoute: typeof ProjectIdRoute
+    }
+    '/$projectId/logs': {
+      id: '/$projectId/logs'
+      path: '/logs'
+      fullPath: '/$projectId/logs'
+      preLoaderRoute: typeof ProjectIdLogsRouteImport
+      parentRoute: typeof ProjectIdRoute
+    }
+    '/$projectId/metrics': {
+      id: '/$projectId/metrics'
+      path: '/metrics'
+      fullPath: '/$projectId/metrics'
+      preLoaderRoute: typeof ProjectIdMetricsRouteImport
+      parentRoute: typeof ProjectIdRoute
+    }
+    '/$projectId/traces': {
+      id: '/$projectId/traces'
+      path: '/traces'
+      fullPath: '/$projectId/traces'
+      preLoaderRoute: typeof ProjectIdTracesRouteImport
+      parentRoute: typeof ProjectIdRoute
+    }
     '/traces/': {
       id: '/traces/'
       path: '/traces'
@@ -141,11 +287,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TracesTraceIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/$projectId/traces/': {
+      id: '/$projectId/traces/'
+      path: '/'
+      fullPath: '/$projectId/traces/'
+      preLoaderRoute: typeof ProjectIdTracesIndexRouteImport
+      parentRoute: typeof ProjectIdTracesRoute
+    }
+    '/$projectId/traces/$traceId': {
+      id: '/$projectId/traces/$traceId'
+      path: '/$traceId'
+      fullPath: '/$projectId/traces/$traceId'
+      preLoaderRoute: typeof ProjectIdTracesTraceIdRouteImport
+      parentRoute: typeof ProjectIdTracesRoute
+    }
   }
 }
 
+interface ProjectIdTracesRouteChildren {
+  ProjectIdTracesTraceIdRoute: typeof ProjectIdTracesTraceIdRoute
+  ProjectIdTracesIndexRoute: typeof ProjectIdTracesIndexRoute
+}
+
+const ProjectIdTracesRouteChildren: ProjectIdTracesRouteChildren = {
+  ProjectIdTracesTraceIdRoute: ProjectIdTracesTraceIdRoute,
+  ProjectIdTracesIndexRoute: ProjectIdTracesIndexRoute,
+}
+
+const ProjectIdTracesRouteWithChildren = ProjectIdTracesRoute._addFileChildren(
+  ProjectIdTracesRouteChildren,
+)
+
+interface ProjectIdRouteChildren {
+  ProjectIdGraphRoute: typeof ProjectIdGraphRoute
+  ProjectIdLogsRoute: typeof ProjectIdLogsRoute
+  ProjectIdMetricsRoute: typeof ProjectIdMetricsRoute
+  ProjectIdTracesRoute: typeof ProjectIdTracesRouteWithChildren
+  ProjectIdIndexRoute: typeof ProjectIdIndexRoute
+}
+
+const ProjectIdRouteChildren: ProjectIdRouteChildren = {
+  ProjectIdGraphRoute: ProjectIdGraphRoute,
+  ProjectIdLogsRoute: ProjectIdLogsRoute,
+  ProjectIdMetricsRoute: ProjectIdMetricsRoute,
+  ProjectIdTracesRoute: ProjectIdTracesRouteWithChildren,
+  ProjectIdIndexRoute: ProjectIdIndexRoute,
+}
+
+const ProjectIdRouteWithChildren = ProjectIdRoute._addFileChildren(
+  ProjectIdRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ProjectIdRoute: ProjectIdRouteWithChildren,
   GraphRoute: GraphRoute,
   LogsRoute: LogsRoute,
   MetricsRoute: MetricsRoute,

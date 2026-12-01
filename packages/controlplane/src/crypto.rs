@@ -61,6 +61,39 @@ pub fn generate_session_token() -> String {
     format!("om_sess_{}", hex::encode(bytes))
 }
 
+const SHA256_BLOCK_LEN: usize = 64;
+
+/// RFC 2104 HMAC over SHA-256.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; SHA256_BLOCK_LEN];
+    if key.len() > SHA256_BLOCK_LEN {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; SHA256_BLOCK_LEN];
+    let mut opad = [0x5cu8; SHA256_BLOCK_LEN];
+    for i in 0..SHA256_BLOCK_LEN {
+        ipad[i] ^= block[i];
+        opad[i] ^= block[i];
+    }
+    let inner = Sha256::new().chain_update(ipad).chain_update(message).finalize();
+    let outer = Sha256::new().chain_update(opad).chain_update(inner).finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&outer);
+    out
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub fn generate_secret_hex() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
 /// Returns `(key_prefix, raw_key)`.
 /// Format: `om_live_<8-hex-prefix>_<64-hex-secret>`.
 pub fn generate_api_key() -> (String, String) {

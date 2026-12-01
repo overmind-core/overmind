@@ -1,24 +1,29 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
 };
 use controlplane::{
-    ApiKeyScope, ControlPlaneError, ControlPlaneStore, MemberRole, Project, ProjectApiKey,
-    ProjectMember, User,
+    ApiKeyScope, AuthRegistry, ControlPlaneError, ControlPlaneStore, MemberRole, Principal,
+    Project, ProjectAccess, ProjectApiKey, ProjectMember, User, auth::USER_SCOPES,
+    authorize_project as authorize_principal,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::project_pool::ProjectStorePool;
+use crate::{
+    auth::{AuthContext, extract_token},
+    project_pool::ProjectStorePool,
+};
 
 #[derive(Clone)]
 pub struct ControlPlaneApiState {
     pub controlplane: ControlPlaneStore,
+    pub auth: AuthRegistry,
     pub pool: Arc<ProjectStorePool>,
     pub default_project_id: String,
     pub auth_required: bool,
@@ -29,7 +34,9 @@ pub fn router(state: ControlPlaneApiState) -> Router {
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
+        .route("/auth/config", get(auth_config))
         .route("/auth/me", get(me))
+        .route("/auth/token", post(issue_token))
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{project_id}",
@@ -52,20 +59,6 @@ pub fn router(state: ControlPlaneApiState) -> Router {
             delete(revoke_api_key),
         )
         .with_state(state)
-}
-
-pub(crate) fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
-    let token = raw
-        .strip_prefix("Bearer ")
-        .or_else(|| raw.strip_prefix("bearer "))?
-        .trim();
-    (!token.is_empty()).then_some(token)
-}
-
-fn extract_session_token(headers: &HeaderMap) -> Option<&str> {
-    let token = extract_bearer(headers)?;
-    token.starts_with("om_sess_").then_some(token)
 }
 
 #[derive(Debug)]
@@ -108,51 +101,48 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-async fn resolve_optional_user(
-    state: &ControlPlaneApiState,
-    headers: &HeaderMap,
-) -> Result<Option<User>, ApiError> {
-    let Some(token) = extract_session_token(headers).map(ToOwned::to_owned) else {
-        return Ok(None);
-    };
-    let cp = state.controlplane.clone();
-    let verified = blocking(move || cp.verify_session(&token)).await?;
-    Ok(verified.map(|(_, user)| user))
+#[derive(Serialize)]
+struct AuthConfigResponse {
+    clerk_enabled: bool,
+    clerk_publishable_key: String,
+}
+
+async fn auth_config() -> Json<AuthConfigResponse> {
+    let clerk_publishable_key = std::env::var("CLERK_PUBLISHABLE_KEY")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Json(AuthConfigResponse {
+        clerk_enabled: !clerk_publishable_key.is_empty(),
+        clerk_publishable_key,
+    })
+}
+
+fn authentication_required() -> ApiError {
+    ApiError(ControlPlaneError::Unauthorized(
+        "authentication required".into(),
+    ))
 }
 
 async fn authorize_project(
     state: &ControlPlaneApiState,
-    headers: &HeaderMap,
+    auth: &AuthContext,
     project_id: &str,
-    require_manage: bool,
+    access: ProjectAccess,
 ) -> Result<Project, ApiError> {
-    let user = resolve_optional_user(state, headers).await?;
+    let principal = auth.principal()?.cloned();
+    if principal.is_none() && state.auth_required {
+        return Err(authentication_required());
+    }
     let cp = state.controlplane.clone();
     let pid = project_id.to_string();
-    let auth_required = state.auth_required;
     blocking(move || {
-        let project = cp
-            .get_project(&pid)?
-            .ok_or_else(|| ControlPlaneError::NotFound(format!("project {pid}")))?;
-        match user {
-            Some(user) => {
-                let role = cp.check_membership(&project.id, &user.id)?.ok_or_else(|| {
-                    ControlPlaneError::Forbidden("not a member of this project".into())
-                })?;
-                if require_manage && !role.can_manage() {
-                    return Err(ControlPlaneError::Forbidden(
-                        "owner or admin role required".into(),
-                    ));
-                }
-            }
-            None if auth_required => {
-                return Err(ControlPlaneError::Unauthorized(
-                    "authentication required".into(),
-                ));
-            }
-            None => {}
-        }
-        Ok(project)
+        let pid = match principal {
+            Some(principal) => authorize_principal(&cp, &principal, Some(&pid), access)?,
+            None => controlplane::normalize_ulid(&pid)?,
+        };
+        cp.get_project(&pid)?
+            .ok_or_else(|| ControlPlaneError::NotFound(format!("project {pid}")))
     })
     .await
 }
@@ -173,6 +163,22 @@ struct RegisterRequest {
 struct AuthResponse {
     user: User,
     session_token: String,
+    jwt_token: String,
+    jwt_expires_at_ms: i64,
+}
+
+fn auth_response(
+    state: &ControlPlaneApiState,
+    user: User,
+    session_token: String,
+) -> Result<AuthResponse, ApiError> {
+    let jwt = state.auth.jwt().issue_user_jwt(&user, None, None, None)?;
+    Ok(AuthResponse {
+        user,
+        session_token,
+        jwt_token: jwt.token,
+        jwt_expires_at_ms: jwt.expires_at_ms,
+    })
 }
 
 async fn register(
@@ -188,10 +194,7 @@ async fn register(
     .await?;
     Ok((
         StatusCode::CREATED,
-        Json(AuthResponse {
-            user,
-            session_token,
-        }),
+        Json(auth_response(&state, user, session_token)?),
     ))
 }
 
@@ -212,17 +215,17 @@ async fn login(
         Ok((user, token))
     })
     .await?;
-    Ok(Json(AuthResponse {
-        user,
-        session_token,
-    }))
+    Ok(Json(auth_response(&state, user, session_token)?))
 }
 
 async fn logout(
     State(state): State<ControlPlaneApiState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Some(token) = extract_session_token(&headers).map(ToOwned::to_owned) {
+    if let Some(token) = extract_token(&headers)
+        .filter(|t| t.starts_with(controlplane::auth::SESSION_TOKEN_PREFIX))
+        .map(ToOwned::to_owned)
+    {
         let cp = state.controlplane.clone();
         blocking(move || cp.revoke_session(&token)).await?;
     }
@@ -232,20 +235,109 @@ async fn logout(
 #[derive(Serialize)]
 struct MeResponse {
     user: Option<User>,
+    auth_kind: Option<String>,
+    project_id: Option<String>,
+    scopes: Vec<ApiKeyScope>,
     auth_required: bool,
     default_project_id: String,
 }
 
 async fn me(
     State(state): State<ControlPlaneApiState>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<MeResponse>, ApiError> {
-    let user = resolve_optional_user(&state, &headers).await?;
+    let principal = auth.principal()?;
     Ok(Json(MeResponse {
-        user,
+        user: principal.and_then(Principal::user).cloned(),
+        auth_kind: principal.map(|p| p.auth_kind().to_string()),
+        project_id: principal
+            .and_then(Principal::bound_project_id)
+            .map(ToOwned::to_owned),
+        scopes: principal.map(|p| p.scopes().to_vec()).unwrap_or_default(),
         auth_required: state.auth_required,
         default_project_id: state.default_project_id,
     }))
+}
+
+#[derive(Deserialize)]
+struct IssueTokenRequest {
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    scopes: Option<Vec<ApiKeyScope>>,
+    #[serde(default)]
+    ttl_ms: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct IssueTokenResponse {
+    jwt_token: String,
+    token_type: &'static str,
+    expires_at_ms: i64,
+    project_id: Option<String>,
+    scopes: Vec<ApiKeyScope>,
+}
+
+/// Mints a user JWT, optionally bound to one project and narrowed to `scopes`. The new
+/// token can never carry more scope or reach more projects than the credential behind it.
+async fn issue_token(
+    State(state): State<ControlPlaneApiState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(req): Json<IssueTokenRequest>,
+) -> Result<Json<IssueTokenResponse>, ApiError> {
+    let caller = auth.principal()?.cloned();
+    let cp = state.controlplane.clone();
+    let registry = state.auth.clone();
+    let response = blocking(move || {
+        let caller = match (caller, req.email, req.password) {
+            (Some(principal @ Principal::User { .. }), _, _) => principal,
+            (Some(Principal::ApiKey { .. }), _, _) => {
+                return Err(ControlPlaneError::Forbidden(
+                    "api keys cannot mint user tokens".into(),
+                ));
+            }
+            (None, Some(email), Some(password)) => Principal::User {
+                user: cp.authenticate_user(&email, &password)?,
+                auth_scheme: "password".into(),
+                project_id: None,
+                scopes: USER_SCOPES.to_vec(),
+            },
+            (None, _, _) => {
+                return Err(ControlPlaneError::Unauthorized(
+                    "a session, jwt, or email and password is required".into(),
+                ));
+            }
+        };
+        let scopes = req.scopes.unwrap_or_else(|| caller.scopes().to_vec());
+        if scopes.is_empty() || !scopes.iter().all(|s| caller.has_scope(*s)) {
+            return Err(ControlPlaneError::Forbidden(
+                "requested scopes exceed the current credential".into(),
+            ));
+        }
+        let project_id = match req.project_id.as_deref().or(caller.bound_project_id()) {
+            Some(pid) => Some(authorize_principal(&cp, &caller, Some(pid), ProjectAccess::Read)?),
+            None => None,
+        };
+        let Some(user) = caller.user() else {
+            return Err(ControlPlaneError::Forbidden("only users can mint tokens".into()));
+        };
+        let jwt = registry
+            .jwt()
+            .issue_user_jwt(user, project_id.as_deref(), Some(&scopes), req.ttl_ms)?;
+        Ok(IssueTokenResponse {
+            jwt_token: jwt.token,
+            token_type: "Bearer",
+            expires_at_ms: jwt.expires_at_ms,
+            project_id,
+            scopes,
+        })
+    })
+    .await?;
+    Ok(Json(response))
 }
 
 // -----------------------------------------------------------------------------
@@ -260,17 +352,33 @@ struct ListProjectsResponse {
 
 async fn list_projects(
     State(state): State<ControlPlaneApiState>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<ListProjectsResponse>, ApiError> {
-    let user = resolve_optional_user(&state, &headers).await?;
+    let principal = auth.principal()?.cloned();
+    if principal.is_none() && state.auth_required {
+        return Err(authentication_required());
+    }
     let cp = state.controlplane.clone();
-    let auth_required = state.auth_required;
-    let projects = blocking(move || match user {
-        Some(u) => cp.list_projects_for_user(&u.id),
-        None if !auth_required => cp.list_all_projects(),
-        None => Err(ControlPlaneError::Unauthorized(
-            "authentication required".into(),
-        )),
+    let projects = blocking(move || match principal {
+        None => cp.list_all_projects(),
+        Some(Principal::ApiKey { project_id, .. }) => {
+            Ok(cp.get_project(&project_id)?.into_iter().collect())
+        }
+        Some(Principal::User {
+            user,
+            project_id: Some(pid),
+            ..
+        }) => {
+            if cp.check_membership(&pid, &user.id)?.is_none() {
+                return Ok(Vec::new());
+            }
+            Ok(cp.get_project(&pid)?.into_iter().collect())
+        }
+        Some(Principal::User {
+            user,
+            project_id: None,
+            ..
+        }) => cp.list_projects_for_user(&user.id),
     })
     .await?;
     Ok(Json(ListProjectsResponse {
@@ -293,16 +401,25 @@ struct ProjectResponse {
 
 async fn create_project(
     State(state): State<ControlPlaneApiState>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<ProjectResponse>), ApiError> {
-    let user = resolve_optional_user(&state, &headers).await?;
-    if state.auth_required && user.is_none() {
-        return Err(ApiError(ControlPlaneError::Unauthorized(
-            "authentication required".into(),
-        )));
-    }
-    let owner_id = user.map(|u| u.id);
+    let owner_id = match auth.principal()? {
+        Some(
+            principal @ Principal::User {
+                user,
+                project_id: None,
+                ..
+            },
+        ) if principal.has_scope(ApiKeyScope::Admin) => Some(user.id.clone()),
+        Some(_) => {
+            return Err(ApiError(ControlPlaneError::Forbidden(
+                "this credential cannot create projects".into(),
+            )));
+        }
+        None if state.auth_required => return Err(authentication_required()),
+        None => None,
+    };
     let cp = state.controlplane.clone();
     let project = blocking(move || {
         cp.create_project(&req.name, req.slug.as_deref(), owner_id.as_deref())
@@ -319,10 +436,10 @@ struct UpdateProjectRequest {
 async fn update_project(
     State(state): State<ControlPlaneApiState>,
     Path(project_id): Path<String>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
     Json(req): Json<UpdateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, true).await?;
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Manage).await?;
     let cp = state.controlplane.clone();
     let updated = blocking(move || cp.update_project(&project.id, &req.name)).await?;
     Ok(Json(ProjectResponse { project: updated }))
@@ -331,10 +448,15 @@ async fn update_project(
 async fn delete_project(
     State(state): State<ControlPlaneApiState>,
     Path(project_id): Path<String>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, true).await?;
-    if project.id == state.default_project_id || project.slug == "default" {
+    if controlplane::normalize_ulid(&project_id)? == state.default_project_id {
+        return Err(ApiError(ControlPlaneError::InvalidArgument(
+            "cannot delete the default project".into(),
+        )));
+    }
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Manage).await?;
+    if project.slug == "default" {
         return Err(ApiError(ControlPlaneError::InvalidArgument(
             "cannot delete the default project".into(),
         )));
@@ -360,9 +482,9 @@ struct ListMembersResponse {
 async fn list_members(
     State(state): State<ControlPlaneApiState>,
     Path(project_id): Path<String>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<ListMembersResponse>, ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, false).await?;
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Read).await?;
     let cp = state.controlplane.clone();
     let members = blocking(move || cp.list_members(&project.id)).await?;
     Ok(Json(ListMembersResponse { members }))
@@ -382,10 +504,10 @@ struct MemberResponse {
 async fn add_member(
     State(state): State<ControlPlaneApiState>,
     Path(project_id): Path<String>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
     Json(req): Json<AddMemberRequest>,
 ) -> Result<(StatusCode, Json<MemberResponse>), ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, true).await?;
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Manage).await?;
     let role = MemberRole::parse(&req.role)?;
     let cp = state.controlplane.clone();
     let member = blocking(move || {
@@ -401,9 +523,9 @@ async fn add_member(
 async fn remove_member(
     State(state): State<ControlPlaneApiState>,
     Path((project_id, user_id)): Path<(String, String)>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, true).await?;
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Manage).await?;
     let cp = state.controlplane.clone();
     blocking(move || cp.remove_member(&project.id, &user_id)).await?;
     Ok(Json(json!({ "ok": true })))
@@ -421,9 +543,9 @@ struct ListApiKeysResponse {
 async fn list_api_keys(
     State(state): State<ControlPlaneApiState>,
     Path(project_id): Path<String>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<ListApiKeysResponse>, ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, false).await?;
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Read).await?;
     let cp = state.controlplane.clone();
     let api_keys = blocking(move || cp.list_api_keys(&project.id)).await?;
     Ok(Json(ListApiKeysResponse { api_keys }))
@@ -445,10 +567,10 @@ struct CreateApiKeyResponse {
 async fn create_api_key(
     State(state): State<ControlPlaneApiState>,
     Path(project_id): Path<String>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateApiKeyRequest>,
 ) -> Result<(StatusCode, Json<CreateApiKeyResponse>), ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, true).await?;
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Manage).await?;
     let scopes: Vec<ApiKeyScope> = match req.scopes {
         Some(raw) if !raw.is_empty() => raw
             .iter()
@@ -470,9 +592,9 @@ async fn create_api_key(
 async fn revoke_api_key(
     State(state): State<ControlPlaneApiState>,
     Path((project_id, key_id)): Path<(String, String)>,
-    headers: HeaderMap,
+    Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let project = authorize_project(&state, &headers, &project_id, true).await?;
+    let project = authorize_project(&state, &auth, &project_id, ProjectAccess::Manage).await?;
     let cp = state.controlplane.clone();
     blocking(move || cp.revoke_api_key(&project.id, &key_id)).await?;
     Ok(Json(json!({ "ok": true })))

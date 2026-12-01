@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
 # Stage 1: Build React UI with Bun
 FROM oven/bun:1 AS ui-builder
-WORKDIR /app/packages/ui
-COPY packages/ui/package.json packages/ui/bun.lock ./
+WORKDIR /app/ui
+COPY ui/package.json ui/bun.lock ./
 RUN bun install --frozen-lockfile
-COPY packages/ui/ ./
+COPY ui/ ./
 RUN bun run build
 
 # Stage 2: Build unified Rust server binary against official prebuilt DuckDB v2.0.0
@@ -25,7 +25,9 @@ RUN mkdir -p /opt/duckdb \
     && cp /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so \
     && ldconfig
 WORKDIR /app
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock buf.yaml buf.lock ./
+COPY api/ ./api/
+COPY build/ ./build/
 COPY packages/ ./packages/
 ENV DUCKDB_LIB_DIR=/opt/duckdb \
     DUCKDB_INCLUDE_DIR=/opt/duckdb
@@ -43,7 +45,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=rust-builder /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so
 RUN ldconfig
 COPY --from=rust-builder /app/server-bin /usr/local/bin/server
-COPY --from=ui-builder /app/packages/ui/dist /app/ui/dist
+COPY --from=ui-builder /app/ui/dist /app/ui/dist
 RUN mkdir -p /data
 EXPOSE 8080
 CMD ["/usr/local/bin/server"]

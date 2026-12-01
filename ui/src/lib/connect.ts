@@ -4,7 +4,7 @@ import { createConnectTransport } from "@connectrpc/connect-web"
 import { GraphService } from "@/gen/v1/graph_pb"
 import { SignalService } from "@/gen/v1/signals_pb"
 import { TraceService } from "@/gen/v1/trace_pb"
-import { getActiveProjectId, getSessionToken } from "@/lib/controlplane"
+import { getActiveProjectId, resolveAuthToken } from "@/lib/controlplane"
 
 function collectorUrl(): string {
   const configured = import.meta.env.VITE_OTEL_URL
@@ -18,9 +18,9 @@ const projectAuthInterceptor: Interceptor = (next) => async (req) => {
   if (projectId) {
     req.header.set("X-Project-Id", projectId)
   }
-  const sessionToken = getSessionToken()
-  if (sessionToken) {
-    req.header.set("Authorization", `Bearer ${sessionToken}`)
+  const token = await resolveAuthToken()
+  if (token) {
+    req.header.set("Authorization", `Bearer ${token}`)
   }
   return next(req)
 }

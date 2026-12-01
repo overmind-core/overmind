@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { Link, useParams } from "@tanstack/react-router"
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -33,6 +33,7 @@ interface PathInspectorProps {
 }
 
 export function PathInspector({ pathId, onClose }: PathInspectorProps) {
+  const { projectId } = useParams({ from: "/$projectId" })
   const detailQuery = useQuery(pathDetailQuery(pathId, 100))
 
   if (detailQuery.isPending) {
@@ -189,8 +190,8 @@ export function PathInspector({ pathId, onClose }: PathInspectorProps) {
                 return (
                   <Link
                     key={trace.traceId}
-                    to="/traces/$traceId"
-                    params={{ traceId: trace.traceId }}
+                    to="/$projectId/traces/$traceId"
+                    params={{ projectId, traceId: trace.traceId }}
                     className="group block rounded-[2px] border border-border bg-background p-2.5 transition-colors hover:border-foreground/50 hover:bg-wash-subtle"
                   >
                     <div className="flex items-center justify-between gap-2">

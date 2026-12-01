@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { Link, useParams } from "@tanstack/react-router"
 import { ChevronDown, ChevronRight, ExternalLink, RefreshCw, Search } from "lucide-react"
 import {
   Area,
@@ -25,12 +25,12 @@ import { Skeleton } from "@/components/ui/skeleton"
 import type { MetricCatalogEntry, MetricPoint } from "@/gen/v1/trace_pb"
 import { errorMessage } from "@/lib/error"
 import { formatMetricValue, formatTime } from "@/lib/format"
+import type { MetricsSearch } from "@/lib/page-search"
 import {
   metricsQuery,
   queryMetricsQuery,
   servicesQuery,
   type MetricsAggregation,
-  type MetricsRange,
 } from "@/lib/queries"
 import {
   CHART_COLORS,
@@ -67,16 +67,36 @@ const GRID_STROKE = "#2a2724"
 const EMPTY_CATALOG: MetricCatalogEntry[] = []
 const EMPTY_KEYS: string[] = []
 
-export function ExplorerTab() {
-  const [search, setSearch] = useState("")
-  const [selectedName, setSelectedName] = useState("")
-  const [service, setService] = useState("")
-  const [range, setRange] = useState<MetricsRange>("all")
-  const [aggregation, setAggregation] = useState<MetricsAggregation>("avg")
-  const [groupBy, setGroupBy] = useState("")
-  const [chartStyle, setChartStyle] = useState<ChartStyle>("line")
+export function ExplorerTab({
+  search,
+  update,
+}: {
+  search: MetricsSearch
+  update: (patch: Partial<MetricsSearch>) => void
+}) {
+  const { projectId } = useParams({ from: "/$projectId" })
+  const service = search.service ?? ""
+  const range = search.range ?? "all"
+  const aggregation = search.agg ?? "avg"
+  const groupBy = search.group ?? ""
+  const chartStyle = search.chart ?? "line"
+  const selectedName = search.metric ?? ""
+  const [catalogQuery, setCatalogQuery] = useState(search.q ?? "")
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set())
   const [rawOpen, setRawOpen] = useState(false)
+
+  useEffect(() => {
+    setCatalogQuery(search.q ?? "")
+  }, [search.q])
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => {
+      const next = catalogQuery.trim()
+      if (next === (search.q ?? "")) return
+      update({ q: next || undefined })
+    }, 250)
+    return () => window.clearTimeout(handle)
+  }, [catalogQuery, search.q, update])
 
   const services = useQuery(servicesQuery())
   const explored = useQuery(
@@ -95,16 +115,16 @@ export function ExplorerTab() {
   const activeMetricName = selectedMetric?.name ?? selectedName
 
   const filteredCatalog = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    if (!q) return catalog
+    const needle = catalogQuery.trim().toLowerCase()
+    if (!needle) return catalog
     return catalog.filter(
       (entry) =>
-        entry.name.toLowerCase().includes(q) ||
-        entry.description.toLowerCase().includes(q) ||
-        entry.unit.toLowerCase().includes(q) ||
-        entry.kind.toLowerCase().includes(q),
+        entry.name.toLowerCase().includes(needle) ||
+        entry.description.toLowerCase().includes(needle) ||
+        entry.unit.toLowerCase().includes(needle) ||
+        entry.kind.toLowerCase().includes(needle),
     )
-  }, [catalog, search])
+  }, [catalog, catalogQuery])
 
   const { mergedRows, seriesKeys, spanMs, latestBySeries } = useMemo(() => {
     const byTs = new Map<number, Record<string, number>>()
@@ -158,8 +178,7 @@ export function ExplorerTab() {
   const effectiveUnit = aggregation === "count" ? "" : unit
 
   function handleSelectMetric(entry: MetricCatalogEntry) {
-    setSelectedName(entry.name)
-    setGroupBy("")
+    update({ metric: entry.name, group: undefined })
     setHiddenSeries(new Set())
     setRawOpen(false)
   }
@@ -195,16 +214,16 @@ export function ExplorerTab() {
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              value={catalogQuery}
+              onChange={(e) => setCatalogQuery(e.target.value)}
               placeholder="Search OTLP metrics…"
               className="h-8 pl-8 text-xs"
             />
           </div>
           <Select
             value={service || "__all__"}
-            onValueChange={(v) => {
-              setService(v === "__all__" ? "" : v)
+            onValueChange={(value) => {
+              update({ service: value === "__all__" ? undefined : value })
               setHiddenSeries(new Set())
             }}
           >
@@ -351,7 +370,12 @@ export function ExplorerTab() {
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <span>Agg</span>
-                  <Select value={aggregation} onValueChange={(v) => setAggregation(v as MetricsAggregation)}>
+                  <Select
+                    value={aggregation}
+                    onValueChange={(value) =>
+                      update({ agg: value === "avg" ? undefined : (value as MetricsAggregation) })
+                    }
+                  >
                     <SelectTrigger className="h-8 w-24 font-mono text-xs text-foreground">
                       <SelectValue />
                     </SelectTrigger>
@@ -369,8 +393,8 @@ export function ExplorerTab() {
                   <span>Group by</span>
                   <Select
                     value={groupBy || "__none__"}
-                    onValueChange={(v) => {
-                      setGroupBy(v === "__none__" ? "" : v)
+                    onValueChange={(value) => {
+                      update({ group: value === "__none__" ? undefined : value })
                       setHiddenSeries(new Set())
                     }}
                   >
@@ -394,7 +418,7 @@ export function ExplorerTab() {
                       <button
                         key={style.value}
                         type="button"
-                        onClick={() => setChartStyle(style.value)}
+                        onClick={() => update({ chart: style.value === "line" ? undefined : style.value })}
                         className={`rounded-xs px-2 py-1 text-xs font-medium transition-colors ${
                           active
                             ? "bg-foreground text-background"
@@ -415,7 +439,7 @@ export function ExplorerTab() {
                     <button
                       key={item.value}
                       type="button"
-                      onClick={() => setRange(item.value)}
+                      onClick={() => update({ range: item.value === "all" ? undefined : item.value })}
                       className={`rounded-xs px-2 py-1 text-xs font-medium transition-colors ${
                         active
                           ? "bg-foreground text-background"
@@ -743,8 +767,8 @@ export function ExplorerTab() {
                           <td className="px-3 py-2 font-mono text-muted-foreground">{ex.spanId || "—"}</td>
                           <td className="px-3 py-2 text-right">
                             <Link
-                              to="/traces/$traceId"
-                              params={{ traceId: ex.traceId }}
+                              to="/$projectId/traces/$traceId"
+                              params={{ projectId, traceId: ex.traceId }}
                               className="inline-flex items-center gap-1 rounded-xs border border-info/40 bg-info/10 px-2 py-0.5 text-[11px] font-medium text-info transition-colors hover:bg-info/20"
                             >
                               View trace
@@ -875,6 +899,7 @@ function RawSampleRow({
   expanded: boolean
   onToggle: () => void
 }) {
+  const { projectId } = useParams({ from: "/$projectId" })
   const attrCount = Object.keys(point.attributes ?? {}).length
   return (
     <>
@@ -888,8 +913,8 @@ function RawSampleRow({
         <td className="px-3 py-2 text-right">
           {point.traceId ? (
             <Link
-              to="/traces/$traceId"
-              params={{ traceId: point.traceId }}
+              to="/$projectId/traces/$traceId"
+              params={{ projectId, traceId: point.traceId }}
               onClick={(e) => e.stopPropagation()}
               className="font-mono text-[11px] text-info hover:underline"
             >

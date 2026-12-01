@@ -67,8 +67,8 @@ const orders: { value: Order; label: string }[] = [
 ]
 
 export function Filters() {
-  const search = useSearch({ from: "__root__" })
-  const navigate = useNavigate()
+  const search = useSearch({ from: "/$projectId/traces" })
+  const navigate = useNavigate({ from: "/$projectId/traces" })
   const services = useQuery(servicesQuery())
   const models = useQuery(modelsQuery())
   const [query, setQuery] = useState(search.q ?? "")
@@ -88,8 +88,9 @@ export function Filters() {
 
   function update(patch: Partial<TracesSearch>) {
     void navigate({
-      to: "/traces",
       search: (prev) => ({ ...prev, ...patch }),
+      replace: true,
+      resetScroll: false,
     })
   }
 
@@ -228,8 +229,8 @@ export function Filters() {
           disabled={!filtering}
           onClick={() =>
             void navigate({
-              to: "/traces",
               search: {},
+              replace: true,
             })
           }
         >

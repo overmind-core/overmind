@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { Link, useNavigate, useSearch } from "@tanstack/react-router"
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { Maximize2Icon, XIcon } from "lucide-react"
 
 import { StatusBadge } from "@/components/status-badge"
@@ -20,16 +20,17 @@ import { formatDuration } from "@/lib/format"
 import { traceQuery } from "@/lib/queries"
 
 export function TraceSheet() {
-  const search = useSearch({ from: "__root__" })
-  const navigate = useNavigate()
+  const { projectId } = useParams({ from: "/$projectId" })
+  const search = useSearch({ from: "/$projectId/traces" })
+  const navigate = useNavigate({ from: "/$projectId/traces" })
   const traceId = search.trace
   const trace = useQuery({ ...traceQuery(traceId ?? "none"), enabled: Boolean(traceId) })
   const root = trace.data?.root
 
   function close() {
     void navigate({
-      to: "/traces",
       search: (prev) => ({ ...prev, trace: undefined }),
+      replace: true,
       resetScroll: false,
     })
   }
@@ -62,9 +63,10 @@ export function TraceSheet() {
                   <TooltipTrigger asChild>
                     <Button variant="secondary" size="icon-sm" asChild>
                       <Link
-                        to="/traces/$traceId"
-                        params={{ traceId }}
-                        search={(prev) => prev}
+                        from="/$projectId/traces"
+                        to="/$projectId/traces/$traceId"
+                        params={{ projectId, traceId }}
+                        search={true}
                         aria-label="Expand trace"
                       >
                         <Maximize2Icon />

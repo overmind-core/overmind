@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { Link, useParams } from "@tanstack/react-router"
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -284,6 +284,7 @@ function CustomSignalForm({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
+  const { projectId } = useParams({ from: "/$projectId" })
   const isEdit = editingItem !== null
   const initialSpec = editingItem?.spec
 
@@ -921,8 +922,8 @@ function CustomSignalForm({
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-medium text-foreground">{sample.summary}</span>
                       <Link
-                        to="/traces/$traceId"
-                        params={{ traceId: sample.traceId }}
+                        to="/$projectId/traces/$traceId"
+                        params={{ projectId, traceId: sample.traceId }}
                         className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground transition-colors duration-150 hover:text-foreground"
                       >
                         View trace
