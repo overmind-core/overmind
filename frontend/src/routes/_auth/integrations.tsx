@@ -515,7 +515,13 @@ function ConnectorCard({
               Connected
             </Button>
           ) : meta.available ? (
-            <Button aria-label={`Connect ${meta.label}`} className={PRESS} onClick={connect} size="xs" variant="secondary">
+            <Button
+              aria-label={`Connect ${meta.label}`}
+              className={PRESS}
+              onClick={connect}
+              size="xs"
+              variant="secondary"
+            >
               <Icon.add />
               Connect
             </Button>
@@ -526,7 +532,11 @@ function ConnectorCard({
           )
         }
         description={meta.description}
-        logo={meta.logoUrl && <img alt="" className="size-8 shrink-0 object-contain" src={meta.logoUrl} />}
+        logo={
+          meta.logoUrl && (
+            <img alt="" className="size-8 shrink-0 object-contain" src={meta.logoUrl} />
+          )
+        }
         title={meta.label}
       />
 

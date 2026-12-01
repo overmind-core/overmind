@@ -1116,7 +1116,7 @@ class TraceDetailSerializer(serializers.Serializer):
     span_count = serializers.IntegerField()
     trace_status = serializers.ChoiceField(choices=list(TRACE_STATUS_CHOICES))
     usage = TraceUsageSerializer()
-    receipt = TraceReceiptCallSerializer(many=True)
+    receipt = TraceReceiptCallSerializer(many=True, required=False)
     spans = SpanSerializer(many=True)
 
 

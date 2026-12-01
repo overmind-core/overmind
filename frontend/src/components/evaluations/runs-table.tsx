@@ -35,9 +35,9 @@ import { StatusBadge as JobStatusBadge } from "@/lib/job-status";
 import { sentenceCase } from "@/lib/label-case";
 import { notify } from "@/lib/notify";
 import type { EvaluationsSearch } from "@/lib/schemas";
-import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import { clearUnseenCompletion, useUnseenCompletionKeys } from "@/lib/unseen-job-completions";
 import { cn } from "@/lib/utils";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import type { EvalRunProgress, EvaluationActivity } from "@/openapi";
 import { EvalRunsActivityListStatusEnum } from "@/openapi";
 
@@ -555,7 +555,13 @@ export function RunsTable({
       onPageSizeChange={(s) => onSearchChange({ page: 1, page_size: s })}
       onRetry={() => refetch()}
       onRowClick={(r) => openRun(r)}
+      onRowMouseEnter={(r) => {
+        if (r.id) clearUnseenCompletion(`eval:${r.id}`);
+      }}
       onRowOpenInTab={(r) => openRun(r, newWorkspaceTab("/evaluations"))}
+      ordering={ordering || undefined}
+      page={page}
+      pageSize={pageSize}
       rowActions={(r) => [
         {
           destructive: true,
@@ -565,12 +571,6 @@ export function RunsTable({
           onSelect: () => handleDelete(r),
         },
       ]}
-      onRowMouseEnter={(r) => {
-        if (r.id) clearUnseenCompletion(`eval:${r.id}`);
-      }}
-      ordering={ordering || undefined}
-      page={page}
-      pageSize={pageSize}
       rowClassName={(r) =>
         cn(
           selected.has(runKey(r)) && "bg-primary/5",

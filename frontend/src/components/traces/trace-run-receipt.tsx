@@ -45,7 +45,7 @@ function TokenBreakdown({ calls }: { calls: TraceReceiptCall[] }) {
   return (
     <div className="space-y-2">
       {split && (
-        <div aria-hidden className="flex h-1.5 overflow-hidden rounded-full">
+        <div aria-hidden className="flex h-1.5 overflow-hidden rounded-xs">
           <span className="bg-cat-1" style={{ width: `${(100 * input) / (input + output)}%` }} />
           <span className="flex-1 bg-cat-2" />
         </div>
@@ -116,7 +116,7 @@ function UsageRow({
         </span>
         <span className="flex items-center gap-2 tabular-nums">
           {tokens == null ? "—" : formatNumber(tokens)}
-          <span className="h-1 w-14 overflow-hidden rounded-full bg-muted">
+          <span className="h-1 w-14 overflow-hidden rounded-xs bg-muted">
             <span
               className="block h-full bg-cat-1"
               style={{ width: `${max && tokens ? (100 * tokens) / max : 0}%` }}

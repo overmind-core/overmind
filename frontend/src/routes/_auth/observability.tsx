@@ -391,7 +391,11 @@ function TracesPage() {
 
   // Keeps `session`, so closing a trace opened from a run returns to that run.
   const handleCloseTrace = useCallback(() => {
-    navigate({ resetScroll: false, search: { ...search, detailExpanded: false }, to: "/observability" });
+    navigate({
+      resetScroll: false,
+      search: { ...search, detailExpanded: false },
+      to: "/observability",
+    });
   }, [navigate, search]);
   const runOpen = isSessionsView && !!session;
   const closeInspector = traceId ? handleCloseTrace : () => setSearch({ session: undefined });

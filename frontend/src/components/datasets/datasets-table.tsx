@@ -5,7 +5,6 @@ import type { ColumnDef, OnChangeFn, RowSelectionState } from "@tanstack/react-t
 
 import { EntityRef } from "@/components/entity-ref";
 import { FileTypeIcon } from "@/components/file-type-icon";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DataTable } from "@/components/ui/data-table";
@@ -37,9 +36,9 @@ import {
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import type { WorkspaceDataset } from "@/lib/dataset-workspaces";
 import { parseDrfOrdering } from "@/lib/drf-ordering";
-import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import { ResolvedStatusBadge, resolveStatus } from "@/lib/job-status";
 import { cn } from "@/lib/utils";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import type { Dataset } from "@/openapi";
 
 /** What a dataset is for, from its intent: the one value the Role column shows. */
@@ -494,7 +493,7 @@ function getColumns(opts: {
       meta: { label: "Updated", orderingField: "updated" },
       minSize: 110,
       size: 110,
-    },
+    }
   );
   return cols;
 }
@@ -625,66 +624,75 @@ export function DatasetsBrowser({
 
   return (
     <Renaming.Provider value={renaming}>
-    <ConfirmDialog
-      confirmLabel="Delete"
-      description={`${deleteTarget ? datasetDisplayName(deleteTarget) : ""} and every version of it will be removed. Runs that used a version keep this dataset in place.`}
-      destructive
-      isPending={deleteMutation.isPending}
-      onConfirm={() => {
-        if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
-      }}
-      onOpenChange={(next) => {
-        if (!next) setDeleteTarget(null);
-      }}
-      open={!!deleteTarget}
-      title="Delete dataset?"
-    />
-    <DataTable
-      className={cn(fill && "min-h-0 flex-1")}
-      columns={columns}
-      data={{ count: sorted.length, results: pageRows }}
-      emptyState={
-        <EmptyState className="flex-1" icon={Icon.dataset} size="section" title="No datasets yet" />
-      }
-      enableRowSelection={selectable}
-      error={error}
-      getRowId={(row) => row.id}
-      hasActiveFilters={hasActiveFilters}
-      isLoading={isLoading}
-      onClearFilters={() => {
-        setSearch("");
-        setRoleFilter("all");
-        setCapabilityFilter?.("all");
-      }}
-      onOrderingChange={(o) => {
-        setOrdering(o);
-        setPage(1);
-      }}
-      onPageChange={setPage}
-      onPageSizeChange={(s) => {
-        setPageSize(s);
-        setPage(1);
-      }}
-      onRetry={onRetry}
-      onRowClick={(ds) => open(ds)}
-      onRowOpenInTab={(ds) => open(ds, newWorkspaceTab("/datasets"))}
-      onRowSelectionChange={onRowSelectionChange}
-      ordering={ordering}
-      page={currentPage}
-      pageSize={pageSize}
-      rowActions={(ds) => [
-        { icon: <Icon.edit aria-hidden />, label: "Rename", onSelect: guard(() => setRenamingId(ds.id)) },
-        {
-          destructive: true,
-          icon: <Icon.delete aria-hidden />,
-          label: "Delete dataset",
-          onSelect: guard(() => setDeleteTarget(ds)),
-        },
-      ]}
-      rowClassName={(row) => (highlights[`dataset:${row.id}`] ? "activity-highlight" : undefined)}
-      rowSelection={rowSelection}
-      storageKey="datasets-table"
-    />
+      <ConfirmDialog
+        confirmLabel="Delete"
+        description={`${deleteTarget ? datasetDisplayName(deleteTarget) : ""} and every version of it will be removed. Runs that used a version keep this dataset in place.`}
+        destructive
+        isPending={deleteMutation.isPending}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+        }}
+        onOpenChange={(next) => {
+          if (!next) setDeleteTarget(null);
+        }}
+        open={!!deleteTarget}
+        title="Delete dataset?"
+      />
+      <DataTable
+        className={cn(fill && "min-h-0 flex-1")}
+        columns={columns}
+        data={{ count: sorted.length, results: pageRows }}
+        emptyState={
+          <EmptyState
+            className="flex-1"
+            icon={Icon.dataset}
+            size="section"
+            title="No datasets yet"
+          />
+        }
+        enableRowSelection={selectable}
+        error={error}
+        getRowId={(row) => row.id}
+        hasActiveFilters={hasActiveFilters}
+        isLoading={isLoading}
+        onClearFilters={() => {
+          setSearch("");
+          setRoleFilter("all");
+          setCapabilityFilter?.("all");
+        }}
+        onOrderingChange={(o) => {
+          setOrdering(o);
+          setPage(1);
+        }}
+        onPageChange={setPage}
+        onPageSizeChange={(s) => {
+          setPageSize(s);
+          setPage(1);
+        }}
+        onRetry={onRetry}
+        onRowClick={(ds) => open(ds)}
+        onRowOpenInTab={(ds) => open(ds, newWorkspaceTab("/datasets"))}
+        onRowSelectionChange={onRowSelectionChange}
+        ordering={ordering}
+        page={currentPage}
+        pageSize={pageSize}
+        rowActions={(ds) => [
+          {
+            icon: <Icon.edit aria-hidden />,
+            label: "Rename",
+            onSelect: guard(() => setRenamingId(ds.id)),
+          },
+          {
+            destructive: true,
+            icon: <Icon.delete aria-hidden />,
+            label: "Delete dataset",
+            onSelect: guard(() => setDeleteTarget(ds)),
+          },
+        ]}
+        rowClassName={(row) => (highlights[`dataset:${row.id}`] ? "activity-highlight" : undefined)}
+        rowSelection={rowSelection}
+        storageKey="datasets-table"
+      />
     </Renaming.Provider>
   );
 }

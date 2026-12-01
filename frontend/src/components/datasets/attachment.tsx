@@ -90,7 +90,11 @@ export function Attachment({
           <span
             className={cn(
               "grid shrink-0 place-items-center",
-              compact && ["size-6 overflow-hidden rounded-sm", appearance.background, appearance.accent]
+              compact && [
+                "size-6 overflow-hidden rounded-sm",
+                appearance.background,
+                appearance.accent,
+              ]
             )}
           >
             {compact && !preview ? (

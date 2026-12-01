@@ -22,13 +22,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { SortableHeader } from "@/components/ui/sortable-header";
 import { LoadingState } from "@/components/ui/spinner";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
 import { useOnboardingStatus, useProjectQuery } from "@/hooks/use-query";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { useDeleteToken, useTokensList } from "@/hooks/use-tokens";
@@ -344,20 +338,22 @@ function ApiKeysList({ projectId }: { projectId: string }) {
               ]}
               key={token.tokenId}
             >
-            <TableRow className="hover:bg-wash-raised">
-              <TableCell className="py-1.5 font-mono text-sm">{token.name ?? "Unnamed"}</TableCell>
-              <TableCell className="py-1.5 text-center font-mono text-xs text-muted-foreground">
-                {token.prefix}…
-              </TableCell>
-              <TableCell className="hidden py-1.5 text-center text-sm text-muted-foreground sm:table-cell">
-                <DateTime value={token.createdAt} />
-              </TableCell>
-              <TableCell className="py-1.5 text-center">
-                <Badge size="chip" variant={token.isActive === false ? "secondary" : "success"}>
-                  {token.isActive === false ? "Inactive" : "Active"}
-                </Badge>
-              </TableCell>
-            </TableRow>
+              <TableRow className="hover:bg-wash-raised">
+                <TableCell className="py-1.5 font-mono text-sm">
+                  {token.name ?? "Unnamed"}
+                </TableCell>
+                <TableCell className="py-1.5 text-center font-mono text-xs text-muted-foreground">
+                  {token.prefix}…
+                </TableCell>
+                <TableCell className="hidden py-1.5 text-center text-sm text-muted-foreground sm:table-cell">
+                  <DateTime value={token.createdAt} />
+                </TableCell>
+                <TableCell className="py-1.5 text-center">
+                  <Badge size="chip" variant={token.isActive === false ? "secondary" : "success"}>
+                    {token.isActive === false ? "Inactive" : "Active"}
+                  </Badge>
+                </TableCell>
+              </TableRow>
             </TableRowMenu>
           ))}
         </TableBody>
@@ -714,17 +710,21 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
                                   icon: <Icon.delete aria-hidden />,
                                   label: "Remove member",
                                   onSelect: () =>
-                                    setAccessTarget({ email: member.userEmail, id: member.id, kind: "member" }),
+                                    setAccessTarget({
+                                      email: member.userEmail,
+                                      id: member.id,
+                                      kind: "member",
+                                    }),
                                 },
                               ]
                         }
                         key={member.id}
                       >
-                      <TableRow className="hover:bg-wash-raised">
-                        <TableCell className="py-1.5 font-mono text-sm">
-                          {member.userEmail ?? `User #${member.user}`}
-                        </TableCell>
-                      </TableRow>
+                        <TableRow className="hover:bg-wash-raised">
+                          <TableCell className="py-1.5 font-mono text-sm">
+                            {member.userEmail ?? `User #${member.user}`}
+                          </TableCell>
+                        </TableRow>
                       </TableRowMenu>
                     );
                   }
@@ -737,21 +737,22 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
                         disabled: revokeInvite.isPending,
                         icon: <Icon.delete aria-hidden />,
                         label: "Revoke invitation",
-                        onSelect: () => setAccessTarget({ email: invite.email, id: invite.id, kind: "invite" }),
+                        onSelect: () =>
+                          setAccessTarget({ email: invite.email, id: invite.id, kind: "invite" }),
                       },
                     ]}
                     key={invite.id}
                   >
-                  <TableRow className="hover:bg-wash-raised">
-                    <TableCell className="py-1.5 font-mono text-sm">
-                      <span className="flex items-center gap-2">
-                        {invite.email}
-                        <Badge size="chip" variant="secondary">
-                          Invited
-                        </Badge>
-                      </span>
-                    </TableCell>
-                  </TableRow>
+                    <TableRow className="hover:bg-wash-raised">
+                      <TableCell className="py-1.5 font-mono text-sm">
+                        <span className="flex items-center gap-2">
+                          {invite.email}
+                          <Badge size="chip" variant="secondary">
+                            Invited
+                          </Badge>
+                        </span>
+                      </TableCell>
+                    </TableRow>
                   </TableRowMenu>
                 ))}
               </TableBody>
@@ -767,7 +768,8 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
               isPending={removeMember.isPending || revokeInvite.isPending}
               keepOpenOnError
               onConfirm={async () => {
-                if (accessTarget?.kind === "invite") await revokeInvite.mutateAsync(accessTarget.id);
+                if (accessTarget?.kind === "invite")
+                  await revokeInvite.mutateAsync(accessTarget.id);
                 else if (accessTarget) await removeMember.mutateAsync(accessTarget.id);
               }}
               onOpenChange={(open) => {

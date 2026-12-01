@@ -342,11 +342,15 @@ export function EvalMatrixTable({
                   >
                     <ScopeIcon className="size-3" kind={kind} />
                   </span>
-                  <span className="text-sm font-medium text-foreground">{SCOPE_META[kind].label}</span>
+                  <span className="text-sm font-medium text-foreground">
+                    {SCOPE_META[kind].label}
+                  </span>
                   <Badge size="chip" variant="neutral">
                     {group.length}
                   </Badge>
-                  <span className="truncate text-xs text-muted-foreground">{SCOPE_GROUP_DETAIL[kind]}</span>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {SCOPE_GROUP_DETAIL[kind]}
+                  </span>
                 </div>
                 <div className="grid items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
                   {group.map(({ row, name, scope, target }) => (

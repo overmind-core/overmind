@@ -451,18 +451,24 @@ export function JobsHistory({
       onPageSizeChange={(s) => onSearchChange({ page: 1, page_size: s })}
       onRetry={() => refetch()}
       onRowClick={(run) => onMonitorRun(run)}
-      onRowOpenInTab={(run) => onMonitorRun(run, true)}
-      rowActions={(run) =>
-        run.jobs.length === 1
-          ? [{ icon: <Icon.search aria-hidden />, label: "Quick peek", onSelect: () => onPeekJob(run.jobs[0].id) }]
-          : []
-      }
       onRowMouseEnter={(run) => {
         for (const key of finetuningUnseenKeys(run.jobs)) clearUnseenCompletion(key);
       }}
+      onRowOpenInTab={(run) => onMonitorRun(run, true)}
       ordering={ordering}
       page={page}
       pageSize={pageSize}
+      rowActions={(run) =>
+        run.jobs.length === 1
+          ? [
+              {
+                icon: <Icon.search aria-hidden />,
+                label: "Quick peek",
+                onSelect: () => onPeekJob(run.jobs[0].id),
+              },
+            ]
+          : []
+      }
       rowClassName={(run) =>
         run.jobs.some((job) => highlights[`training_job:${job.id}`])
           ? "activity-highlight"

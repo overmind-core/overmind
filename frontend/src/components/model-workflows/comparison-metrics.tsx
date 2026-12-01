@@ -291,8 +291,14 @@ function AccuracySummary({ rows }: { rows: ModelRow[] }) {
     if (diff == null || accuracy == null) return null;
     const pp = (value: number) => `${value > 0 ? "+" : ""}${(value * 100).toFixed(1)} pp`;
     return (
-      <div aria-label={`${row.name} accuracy summary`} className="flex items-center gap-4" key={row.key}>
-        <strong className="text-2xl font-medium tabular-nums">{format(accuracy, "accuracy")}</strong>
+      <div
+        aria-label={`${row.name} accuracy summary`}
+        className="flex items-center gap-4"
+        key={row.key}
+      >
+        <strong className="text-2xl font-medium tabular-nums">
+          {format(accuracy, "accuracy")}
+        </strong>
         <div className="space-y-1 text-xs text-muted-foreground">
           <p className="font-medium text-foreground">Accuracy · {row.name}</p>
           <p className={diff > 0 ? "text-success" : diff < 0 ? "text-destructive" : undefined}>

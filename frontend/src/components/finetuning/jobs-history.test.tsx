@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 // covers: live-console
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { RowAction } from "@/components/ui/context-menu";
 import { cleanup, render as renderComponent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { RowAction } from "@/components/ui/context-menu";
 import type { FinetuningJobList, FinetuningJobRun } from "@/openapi";
 
 const mocks = vi.hoisted(() => ({

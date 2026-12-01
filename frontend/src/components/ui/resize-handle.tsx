@@ -48,7 +48,6 @@ export function ResizeHandle({
     handle.addEventListener("pointercancel", stop);
   };
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a focusable separator has no native element
     <div
       aria-controls={controls}
       aria-label={label}
@@ -66,7 +65,7 @@ export function ResizeHandle({
       role="separator"
       tabIndex={0}
     >
-      <span className="h-1 w-8 rounded-full bg-border transition-colors group-hover:bg-muted-foreground group-focus-visible:bg-ring" />
+      <span className="h-1 w-8 rounded-xs bg-border transition-colors group-hover:bg-muted-foreground group-focus-visible:bg-ring" />
     </div>
   );
 }

@@ -168,6 +168,7 @@ function ProjectsPage() {
         onRowClick={(project) => openProject(project.projectId)}
         ordering={ordering}
         page={1}
+        pageSize={8}
         rowActions={(project) => [
           {
             icon: <Icon.addUser aria-hidden />,
@@ -175,7 +176,6 @@ function ProjectsPage() {
             onSelect: () => openProject(project.projectId, "members"),
           },
         ]}
-        pageSize={8}
         storageKey="projects:table-cols"
         toolbar={
           <Button className="ml-auto" onClick={() => setCreateOpen(true)} type="button">
