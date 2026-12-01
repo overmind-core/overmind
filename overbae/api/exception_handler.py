@@ -15,6 +15,8 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
 
+from overbae.core import telemetry
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,6 +45,8 @@ def api_exception_handler(exc, context):
         )
 
     error_id = uuid.uuid4().hex[:12]
+    # DRF has authenticated by now; the error log below carries the caller and project.
+    telemetry.annotate(**telemetry.request_attributes(context["request"]), error_id=error_id)
     logger.exception("Unhandled API error [%s] in %s", error_id, view_name)
     data = {
         "detail": f"The server hit an unexpected error (ref {error_id}).",

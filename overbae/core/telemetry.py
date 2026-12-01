@@ -129,6 +129,18 @@ def _project_id(request) -> Any:
     return project_id or request.GET.get("project_id") or request.GET.get("project")
 
 
+def request_attributes(request) -> dict[str, Any]:
+    """Route, user, project and auth kind; works on a Django or a DRF request."""
+    user = getattr(request, "user", None)
+    match = request.resolver_match
+    return {
+        "route": "/" + match.route.replace("^", "").removesuffix("$") if match else None,
+        "user_id": user.pk if user is not None and user.is_authenticated else None,
+        "project_id": _project_id(request),
+        "auth_kind": _auth_kind(request),
+    }
+
+
 class RequestTelemetry:
     """Names the route, user and project on each Django request's New Relic transaction."""
 
@@ -139,12 +151,9 @@ class RequestTelemetry:
         with scope():
             response = self.get_response(request)
             # DRF authenticates inside the view and mirrors user and auth onto this request.
-            user = getattr(request, "user", None)
-            match = request.resolver_match
-            annotate(
-                route="/" + match.route.replace("^", "").removesuffix("$") if match else None,
-                user_id=user.pk if user is not None and user.is_authenticated else None,
-                project_id=_project_id(request),
-                auth_kind=_auth_kind(request),
-            )
+            annotate(**request_attributes(request))
             return response
+
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        # Errors logged while the view runs already carry the route and URL project.
+        annotate(**request_attributes(request))

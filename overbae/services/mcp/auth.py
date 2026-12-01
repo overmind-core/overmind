@@ -157,10 +157,10 @@ class MCPAuthMiddleware:
             )
             await response(scope, receive, send)
             return
-        telemetry.annotate(
-            user_id=context.user.pk,
-            project_id=context.project.pk if context.project else None,
-            auth_kind=type(context.token).__name__,
-        )
-        with bind_context(context):
+        with telemetry.scope(), bind_context(context):
+            telemetry.annotate(
+                user_id=context.user.pk,
+                project_id=context.project.pk if context.project else None,
+                auth_kind=type(context.token).__name__,
+            )
             await self.app(scope, receive, send)
