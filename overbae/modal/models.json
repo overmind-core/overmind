@@ -11,6 +11,9 @@
       "nvidia": "NVIDIA",
       "jaredpalmer": "Jared Palmer",
       "liquidai": "Liquid AI",
+      "mistralai": "Mistral",
+      "zai-org": "Z.ai",
+      "thinkingmachines": "Thinking Machines",
       "microsoft": "Microsoft",
       "ornith-ai": "Ornith",
       "deepseek": "DeepSeek",
@@ -273,6 +276,70 @@
       "use_cases": [],
       "benchmark_hf_model_ids": [
         "Qwen/Qwen3-0.6B"
+      ]
+    },
+{
+      "id": "mistralai/Ministral-3-3B-Instruct-2512",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/Ministral-3-3B-Instruct-2512",
+      "display": "Ministral 3 3B",
+      "tier": "compact",
+      "params": "3.8B",
+      "total_params_b": 3.8,
+      "context_length": 262144,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 3072,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "vllm",
+        "serverless_engine": "vllm",
+        "gpu_type": "L4",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 16384,
+        "max_batch_size": 16,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 16384,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 16384,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 16384
+      },
+      "num_attn_layers": 26,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Ministral 3",
+      "pricing": {
+        "train_from_usd": 0.43,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "Compact Ministral 3 vision model, 3.8B, with a 256K published window.",
+        "description": "Mistral's Ministral 3 instruct checkpoint at 3.8B. Text and images, tool calling, Apache-2.0.",
+        "overview": "26 layers, hidden size 3072. Training context is the 16,384-token window before YaRN. The published inference window is 256K.",
+        "good_for": [
+          "Compact vision and chat agents",
+          "Tool-calling LoRA on a Ministral 3 base"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "mistralai/Ministral-3-3B-Instruct-2512"
       ]
     },
 {
@@ -832,6 +899,70 @@
       ]
     },
 {
+      "id": "mistralai/Ministral-3-8B-Instruct-2512",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/Ministral-3-8B-Instruct-2512",
+      "display": "Ministral 3 8B",
+      "tier": "small",
+      "params": "8.9B",
+      "total_params_b": 8.9,
+      "context_length": 262144,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 4096,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "vllm",
+        "serverless_engine": "vllm",
+        "gpu_type": "L4",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 16384,
+        "max_batch_size": 8,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 16384,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 16384,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 16384
+      },
+      "num_attn_layers": 34,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Ministral 3",
+      "pricing": {
+        "train_from_usd": 0.61,
+        "run_from_usd_per_1m_output": 6.0
+      },
+      "marketing": {
+        "pitch": "Ministral 3 at 8.9B, vision and tool calling, 256K published window.",
+        "description": "Mistral's Ministral 3 instruct checkpoint at 8.9B. Text and images, tool calling, Apache-2.0.",
+        "overview": "34 layers, hidden size 4096. Training context is the 16,384-token window before YaRN. The published inference window is 256K.",
+        "good_for": [
+          "Vision and chat agents at the small tier",
+          "Tool-calling LoRA on a Ministral 3 base"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "mistralai/Ministral-3-8B-Instruct-2512"
+      ]
+    },
+{
       "id": "Qwen/Qwen3.5-9B",
       "openrouter_id": "qwen/qwen3.5-9b",
       "hf_model_id": "unsloth/Qwen3.5-9B",
@@ -1149,6 +1280,68 @@
       ]
     },
 {
+      "id": "LiquidAI/LFM2.5-24B-A2B",
+      "openrouter_id": null,
+      "backend": "modal",
+      "display": "LFM2.5 24B-A2B",
+      "hf_model_id": "unsloth/LFM2.5-24B-A2B",
+      "tier": "mid",
+      "params": "24B (2.45B active)",
+      "total_params_b": 24.0,
+      "moe": true,
+      "context_length": 131072,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2048,
+      "fp8_supported": false,
+      "inference": {
+        "gpu_type": "H100",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 131072,
+        "max_batch_size": 2,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 131072,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": false,
+            "context_length": 131072,
+            "validated_context_length": false
+          }
+        },
+        "real_max_context_length": 131072
+      },
+      "disabled": true,
+      "disabled_reason": "Chat template always opens <think> on the generation prompt; thinking cannot be disabled at serve time",
+      "num_attn_layers": 10,
+      "num_kv_heads": 8,
+      "head_dim": 64,
+      "group": "LFM2.5",
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "24B MoE, 2.45B active, 128K context. Thinking cannot be turned off.",
+        "description": "Liquid's LFM2.5 MoE. 40 hybrid layers, 64 experts, 4 active, 128K positions.",
+        "overview": "The unsloth and Liquid chat templates both open <think> in the generation prompt and have no enable_thinking switch. The row stays in the catalog and is not offered for training or serving.",
+        "good_for": [
+          "Reference for the LFM2.5 24B-A2B checkpoint"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "LiquidAI/LFM2.5-24B-A2B"
+      ]
+    },
+{
       "id": "LiquidAI/LFM2.5-8B-A1B",
       "openrouter_id": null,
       "backend": "modal",
@@ -1334,6 +1527,197 @@
       ],
       "benchmark_hf_model_ids": [
         "Qwen/Qwen3.6-27B"
+      ]
+    },
+{
+      "id": "mistralai/Ministral-3-14B-Instruct-2512",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/Ministral-3-14B-Instruct-2512",
+      "display": "Ministral 3 14B",
+      "tier": "mid",
+      "params": "13.9B",
+      "total_params_b": 13.9,
+      "context_length": 262144,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 5120,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "vllm",
+        "serverless_engine": "vllm",
+        "gpu_type": "L40S",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 16384,
+        "max_batch_size": 4,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 16384,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 16384,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 16384
+      },
+      "num_attn_layers": 40,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Ministral 3",
+      "pricing": {
+        "train_from_usd": 1.06,
+        "run_from_usd_per_1m_output": 8.0
+      },
+      "marketing": {
+        "pitch": "Ministral 3 at 13.9B. Fills the 14B dense gap.",
+        "description": "Mistral's Ministral 3 instruct checkpoint at 13.9B. Text and images, tool calling, Apache-2.0.",
+        "overview": "40 layers, hidden size 5120. Training context is the 16,384-token window before YaRN. The published inference window is 256K.",
+        "good_for": [
+          "Mid-tier vision and chat agents",
+          "Tool-calling LoRA between the 8B and 24B dense bases"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "mistralai/Ministral-3-14B-Instruct-2512"
+      ]
+    },
+{
+      "id": "mistralai/Devstral-Small-2-24B-Instruct-2512",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/Devstral-Small-2-24B-Instruct-2512",
+      "display": "Devstral Small 2 24B",
+      "tier": "mid",
+      "params": "24B",
+      "total_params_b": 24.0,
+      "context_length": 262144,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 5120,
+      "fp8_supported": false,
+      "inference": {
+        "gpu_type": "L40S",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 8192,
+        "max_batch_size": 2,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192
+      },
+      "num_attn_layers": 40,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Devstral",
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 15.0
+      },
+      "marketing": {
+        "pitch": "24B agentic coding model with vision. Weights are FP8.",
+        "description": "Mistral's Devstral Small 2 24B instruct checkpoint. Agentic coding, images, Apache-2.0. The Hub checkpoint is FP8.",
+        "overview": "40 layers, hidden size 5120. Training context is the 8,192-token window before YaRN. The published inference window is 256K.",
+        "good_for": [
+          "Agentic coding LoRA",
+          "Vision plus tool calling on a 24B dense base"
+        ]
+      },
+      "use_cases": [
+        "tool-calling",
+        "coding"
+      ],
+      "benchmark_hf_model_ids": [
+        "mistralai/Devstral-Small-2-24B-Instruct-2512"
+      ]
+    },
+{
+      "id": "thinkingmachines/Inkling-2-Mini",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/Inkling-2-Mini",
+      "display": "Inkling 2 Mini",
+      "tier": "mid",
+      "params": "26B MoE",
+      "total_params_b": 26.4,
+      "context_length": 1048576,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2304,
+      "fp8_supported": false,
+      "moe": true,
+      "inference": {
+        "gpu_type": "B200",
+        "min_vram_gb": 192,
+        "max_model_len": 2048
+      },
+      "finetuning": {
+        "context_length": 8192,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192
+      },
+      "num_attn_layers": 24,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Inkling",
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 8.0
+      },
+      "marketing": {
+        "pitch": "26.4B looped MoE, about 3.4B active. LoRA at 8,192 tokens.",
+        "description": "Thinking Machines Inkling 2 Mini. NVFP4 experts, vision, Apache-2.0. Served from the Inkling SGLang image.",
+        "overview": "24 layers, hidden size 2304, 128 experts. LoRA on one H100 finishes at 8,192 tokens and runs out of memory at 16,384. Inference is on B200.",
+        "good_for": [
+          "LoRA on a small-active MoE",
+          "Tool calling with reasoning effort set to none"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "thinkingmachines/Inkling-2-Mini"
       ]
     },
 {
@@ -1528,6 +1912,73 @@
       ]
     },
 {
+      "id": "Qwen/Qwen3.6-35B-A3B",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/Qwen3.6-35B-A3B",
+      "display": "Qwen 3.6 35B MoE",
+      "tier": "large",
+      "params": "35B MoE (3B active)",
+      "total_params_b": 35.0,
+      "moe": true,
+      "context_length": 262144,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2048,
+      "fp8_supported": true,
+      "inference": {
+        "dedicated_engine": "sglang",
+        "serverless_engine": "sglang",
+        "gpu_type": "H100",
+        "max_model_len": 16384
+      },
+      "finetuning": {
+        "context_length": 262144,
+        "max_batch_size": 2,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 262144,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": false,
+            "context_length": 262144,
+            "validated_context_length": false
+          }
+        },
+        "real_max_context_length": 262144
+      },
+      "num_attn_layers": 10,
+      "num_kv_heads": 2,
+      "head_dim": 256,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Qwen 3.6",
+      "pricing": {
+        "train_from_usd": 1.52,
+        "run_from_usd_per_1m_output": 8.0
+      },
+      "marketing": {
+        "pitch": "Qwen 3.6 MoE: 35B total, 3B active, same shape as Qwen 3.5 35B-A3B.",
+        "description": "Qwen3.6-35B-A3B is a 256-expert mixture with 10 full-attention layers and a 256K window. Chat, tools, and vision.",
+        "overview": "Architecture matches Qwen 3.5 35B-A3B: hidden size 2048, 2 KV heads, head dim 256, 262,144 positions. BF16 LoRA runs out of memory on the H100 a 4,096-token job is assigned, and on one H200 from 65,536 tokens up. Full fine-tuning stays off above 30B.",
+        "good_for": [
+          "Serving the Qwen 3.6 MoE",
+          "Serve cost that tracks 3B active parameters",
+          "Side-by-side runs against Qwen 3.5 35B-A3B"
+        ]
+      },
+      "use_cases": [
+        "tool-calling",
+        "coding"
+      ],
+      "benchmark_hf_model_ids": [
+        "Qwen/Qwen3.6-35B-A3B"
+      ]
+    },
+{
       "id": "Qwen/Qwen3.5-35B-A3B",
       "openrouter_id": "qwen/qwen3.5-35b-a3b",
       "hf_model_id": "unsloth/Qwen3.5-35B-A3B",
@@ -1589,6 +2040,72 @@
       ],
       "benchmark_hf_model_ids": [
         "Qwen/Qwen3.5-35B-A3B"
+      ]
+    },
+{
+      "id": "zai-org/GLM-4.7-Flash",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/GLM-4.7-Flash",
+      "display": "GLM 4.7 Flash",
+      "tier": "large",
+      "params": "31B MoE (3B active)",
+      "total_params_b": 31.0,
+      "moe": true,
+      "context_length": 202752,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2048,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "vllm",
+        "serverless_engine": "vllm",
+        "gpu_type": "H100",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 202752,
+        "max_batch_size": 2,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 202752,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 202752,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 202752
+      },
+      "num_attn_layers": 47,
+      "num_kv_heads": 20,
+      "head_dim": 64,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "GLM",
+      "pricing": {
+        "train_from_usd": 1.52,
+        "run_from_usd_per_1m_output": 8.0
+      },
+      "marketing": {
+        "pitch": "31B coding MoE, about 3B active, 202,752-token window.",
+        "description": "Z.ai GLM-4.7-Flash. Mixture of 64 experts, 4 active, plus one shared expert. Agent and coding tool calls.",
+        "overview": "47 layers, hidden size 2048, MLA with head dim 64. max_position_embeddings is 202,752 with no YaRN block. LoRA is the enabled training method.",
+        "good_for": [
+          "Agent and coding LoRA on a GLM-4 MoE",
+          "Serve cost that tracks about 3B active parameters"
+        ]
+      },
+      "use_cases": [
+        "tool-calling",
+        "coding"
+      ],
+      "benchmark_hf_model_ids": [
+        "zai-org/GLM-4.7-Flash"
       ]
     },
 {
@@ -2228,6 +2745,56 @@
       },
       "disabled": false,
       "disabled_reason": null
+    },
+{
+      "id": "jaredpalmer/kev-27b",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "kev-27b",
+      "hf_model_id": "jaredpalmer/kev-27b",
+      "tier": "large",
+      "params": "25.6B",
+      "total_params_b": 25.6,
+      "context_length": 262144,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 5120,
+      "inference": {
+        "gpu_type": "H100",
+        "max_model_len": 2048
+      },
+      "finetuning": {
+        "context_length": 262144,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": false,
+            "context_length": 262144,
+            "validated_context_length": false
+          }
+        },
+        "real_max_context_length": 262144
+      },
+      "decision": {
+        "family": "kev",
+        "limits": {
+          "options": 26,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": null,
+        "decision_index_edition": null
+      },
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 15.0
+      },
+      "disabled": true,
+      "disabled_reason": "Checkpoint is full weights (lora 0); the Kev trainer refuses a LoRA continuation. Pinned SGLang warmup scores non-finite values on H100 and H200"
     },
 {
       "id": "Cloudflare/clef-flash",

@@ -44,6 +44,11 @@ describe("getModelProviderInfo", () => {
     expect(getModelProviderInfo("allenai/Olmo-3-7B-Instruct").id).toBe("ai2");
     expect(getModelProviderInfo("minimax/minimax-m2.5").id).toBe("minimax");
     expect(getModelProviderInfo("z-ai/glm-5.2").id).toBe("zhipu");
+    expect(getModelProviderInfo("zai-org/GLM-4.7-Flash").id).toBe("zhipu");
+    expect(getModelProviderInfo("mistralai/Devstral-Small-2-24B-Instruct-2512").id).toBe("mistral");
+    expect(getModelProviderInfo("thinkingmachines/Inkling-2-Mini").providerLabel).toBe(
+      "Thinking Machines"
+    );
     expect(getModelProviderInfo("perplexity/sonar-pro").id).toBe("perplexity");
     expect(getModelProviderInfo("amazon/nova-pro-v1").id).toBe("amazon");
     expect(getModelProviderInfo("bytedance-seed/seed-2.0-lite").id).toBe("bytedance");

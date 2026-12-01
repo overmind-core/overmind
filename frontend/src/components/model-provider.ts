@@ -133,6 +133,7 @@ const SIMPLEICONS_SLUG_FIXES: Record<string, string> = {
     id, so the fallback badge shows the vendor name rather than the raw slug. */
 const UNKNOWN_PROVIDER_LABELS: Record<string, string> = {
   fdtnai: "Cisco",
+  thinkingmachines: "Thinking Machines",
 };
 
 const PROVIDER_ALIASES: Record<string, Exclude<ProviderId, "unknown">> = {
@@ -159,6 +160,7 @@ const PROVIDER_ALIASES: Record<string, Exclude<ProviderId, "unknown">> = {
   palm: "google",
   seed: "bytedance",
   zai: "zhipu",
+  zaiorg: "zhipu",
 };
 
 const resolveExplicitProvider = (providerSegment: string): ProviderBundle | null => {

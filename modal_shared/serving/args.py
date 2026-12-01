@@ -166,14 +166,19 @@ def build_vllm_args(ctx: VllmServeContext, spec: FamilySpec | None = None) -> li
     ]
     if spec.reasoning_parser:
         cmd += ["--reasoning-parser", spec.reasoning_parser]
-    template_kwargs = {"enable_thinking": False, "thinking": False}
+    template_kwargs: dict[str, object] = {}
+    if spec.emit_thinking_kwargs:
+        template_kwargs = {"enable_thinking": False, "thinking": False}
     template_kwargs.update(dict(spec.default_chat_template_kwargs))
     cmd += [
         "--enable-per-request-metrics",
         "--enable-prefix-caching",
-        "--default-chat-template-kwargs",
-        json.dumps(template_kwargs, separators=(",", ":")),
     ]
+    if template_kwargs:
+        cmd += [
+            "--default-chat-template-kwargs",
+            json.dumps(template_kwargs, separators=(",", ":")),
+        ]
     if ctx.trust_remote_code:
         cmd.append("--trust-remote-code")
 
