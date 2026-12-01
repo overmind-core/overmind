@@ -18,12 +18,13 @@ import { Route as OauthAuthorizeRouteImport } from './routes/oauth.authorize'
 import { Route as AuthTrainingRouteImport } from './routes/_auth/training'
 import { Route as AuthSettingsRouteImport } from './routes/_auth/settings'
 import { Route as AuthObservabilityRouteImport } from './routes/_auth/observability'
+import { Route as AuthIntegrationsRouteImport } from './routes/_auth/integrations'
 import { Route as AuthInferenceRouteImport } from './routes/_auth/inference'
+import { Route as AuthAgentRouteImport } from './routes/_auth/agent'
 import { Route as AuthProjectsIndexRouteImport } from './routes/_auth/projects.index'
 import { Route as AuthEvaluationsIndexRouteImport } from './routes/_auth/evaluations.index'
 import { Route as AuthDatasetsIndexRouteImport } from './routes/_auth/datasets.index'
 import { Route as AuthCapabilitiesIndexRouteImport } from './routes/_auth/capabilities.index'
-import { Route as AuthObservabilityIntegrationsRouteImport } from './routes/_auth/observability_.integrations'
 import { Route as AuthObservabilityTraceIdRouteImport } from './routes/_auth/observability.$traceId'
 import { Route as AuthInferenceModelIdRouteImport } from './routes/_auth/inference_.$modelId'
 import { Route as AuthCapabilitiesCapabilityIdRouteImport } from './routes/_auth/capabilities.$capabilityId'
@@ -75,9 +76,19 @@ const AuthObservabilityRoute = AuthObservabilityRouteImport.update({
   path: '/observability',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthIntegrationsRoute = AuthIntegrationsRouteImport.update({
+  id: '/integrations',
+  path: '/integrations',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthInferenceRoute = AuthInferenceRouteImport.update({
   id: '/inference',
   path: '/inference',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthAgentRoute = AuthAgentRouteImport.update({
+  id: '/agent',
+  path: '/agent',
   getParentRoute: () => AuthRoute,
 } as any)
 const AuthProjectsIndexRoute = AuthProjectsIndexRouteImport.update({
@@ -100,12 +111,6 @@ const AuthCapabilitiesIndexRoute = AuthCapabilitiesIndexRouteImport.update({
   path: '/capabilities/',
   getParentRoute: () => AuthRoute,
 } as any)
-const AuthObservabilityIntegrationsRoute =
-  AuthObservabilityIntegrationsRouteImport.update({
-    id: '/observability_/integrations',
-    path: '/observability/integrations',
-    getParentRoute: () => AuthRoute,
-  } as any)
 const AuthObservabilityTraceIdRoute =
   AuthObservabilityTraceIdRouteImport.update({
     id: '/$traceId',
@@ -147,7 +152,9 @@ export interface FileRoutesByFullPath {
   '/demo': typeof DemoRoute
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
+  '/agent': typeof AuthAgentRoute
   '/inference': typeof AuthInferenceRoute
+  '/integrations': typeof AuthIntegrationsRoute
   '/observability': typeof AuthObservabilityRouteWithChildren
   '/settings': typeof AuthSettingsRoute
   '/training': typeof AuthTrainingRoute
@@ -155,7 +162,6 @@ export interface FileRoutesByFullPath {
   '/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
   '/observability/$traceId': typeof AuthObservabilityTraceIdRoute
-  '/observability/integrations': typeof AuthObservabilityIntegrationsRoute
   '/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/datasets/': typeof AuthDatasetsIndexRoute
   '/evaluations/': typeof AuthEvaluationsIndexRoute
@@ -168,7 +174,9 @@ export interface FileRoutesByTo {
   '/demo': typeof DemoRoute
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
+  '/agent': typeof AuthAgentRoute
   '/inference': typeof AuthInferenceRoute
+  '/integrations': typeof AuthIntegrationsRoute
   '/observability': typeof AuthObservabilityRouteWithChildren
   '/settings': typeof AuthSettingsRoute
   '/training': typeof AuthTrainingRoute
@@ -177,7 +185,6 @@ export interface FileRoutesByTo {
   '/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
   '/observability/$traceId': typeof AuthObservabilityTraceIdRoute
-  '/observability/integrations': typeof AuthObservabilityIntegrationsRoute
   '/capabilities': typeof AuthCapabilitiesIndexRoute
   '/datasets': typeof AuthDatasetsIndexRoute
   '/evaluations': typeof AuthEvaluationsIndexRoute
@@ -192,7 +199,9 @@ export interface FileRoutesById {
   '/demo': typeof DemoRoute
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
+  '/_auth/agent': typeof AuthAgentRoute
   '/_auth/inference': typeof AuthInferenceRoute
+  '/_auth/integrations': typeof AuthIntegrationsRoute
   '/_auth/observability': typeof AuthObservabilityRouteWithChildren
   '/_auth/settings': typeof AuthSettingsRoute
   '/_auth/training': typeof AuthTrainingRoute
@@ -201,7 +210,6 @@ export interface FileRoutesById {
   '/_auth/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
   '/_auth/inference_/$modelId': typeof AuthInferenceModelIdRoute
   '/_auth/observability/$traceId': typeof AuthObservabilityTraceIdRoute
-  '/_auth/observability_/integrations': typeof AuthObservabilityIntegrationsRoute
   '/_auth/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/_auth/datasets/': typeof AuthDatasetsIndexRoute
   '/_auth/evaluations/': typeof AuthEvaluationsIndexRoute
@@ -217,7 +225,9 @@ export interface FileRouteTypes {
     | '/demo'
     | '/login'
     | '/onboarding'
+    | '/agent'
     | '/inference'
+    | '/integrations'
     | '/observability'
     | '/settings'
     | '/training'
@@ -225,7 +235,6 @@ export interface FileRouteTypes {
     | '/capabilities/$capabilityId'
     | '/inference/$modelId'
     | '/observability/$traceId'
-    | '/observability/integrations'
     | '/capabilities/'
     | '/datasets/'
     | '/evaluations/'
@@ -238,7 +247,9 @@ export interface FileRouteTypes {
     | '/demo'
     | '/login'
     | '/onboarding'
+    | '/agent'
     | '/inference'
+    | '/integrations'
     | '/observability'
     | '/settings'
     | '/training'
@@ -247,7 +258,6 @@ export interface FileRouteTypes {
     | '/capabilities/$capabilityId'
     | '/inference/$modelId'
     | '/observability/$traceId'
-    | '/observability/integrations'
     | '/capabilities'
     | '/datasets'
     | '/evaluations'
@@ -261,7 +271,9 @@ export interface FileRouteTypes {
     | '/demo'
     | '/login'
     | '/onboarding'
+    | '/_auth/agent'
     | '/_auth/inference'
+    | '/_auth/integrations'
     | '/_auth/observability'
     | '/_auth/settings'
     | '/_auth/training'
@@ -270,7 +282,6 @@ export interface FileRouteTypes {
     | '/_auth/capabilities/$capabilityId'
     | '/_auth/inference_/$modelId'
     | '/_auth/observability/$traceId'
-    | '/_auth/observability_/integrations'
     | '/_auth/capabilities/'
     | '/_auth/datasets/'
     | '/_auth/evaluations/'
@@ -353,11 +364,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthObservabilityRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/integrations': {
+      id: '/_auth/integrations'
+      path: '/integrations'
+      fullPath: '/integrations'
+      preLoaderRoute: typeof AuthIntegrationsRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/_auth/inference': {
       id: '/_auth/inference'
       path: '/inference'
       fullPath: '/inference'
       preLoaderRoute: typeof AuthInferenceRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/agent': {
+      id: '/_auth/agent'
+      path: '/agent'
+      fullPath: '/agent'
+      preLoaderRoute: typeof AuthAgentRouteImport
       parentRoute: typeof AuthRoute
     }
     '/_auth/projects/': {
@@ -386,13 +411,6 @@ declare module '@tanstack/react-router' {
       path: '/capabilities'
       fullPath: '/capabilities/'
       preLoaderRoute: typeof AuthCapabilitiesIndexRouteImport
-      parentRoute: typeof AuthRoute
-    }
-    '/_auth/observability_/integrations': {
-      id: '/_auth/observability_/integrations'
-      path: '/observability/integrations'
-      fullPath: '/observability/integrations'
-      preLoaderRoute: typeof AuthObservabilityIntegrationsRouteImport
       parentRoute: typeof AuthRoute
     }
     '/_auth/observability/$traceId': {
@@ -452,14 +470,15 @@ const AuthObservabilityRouteWithChildren =
   AuthObservabilityRoute._addFileChildren(AuthObservabilityRouteChildren)
 
 interface AuthRouteChildren {
+  AuthAgentRoute: typeof AuthAgentRoute
   AuthInferenceRoute: typeof AuthInferenceRoute
+  AuthIntegrationsRoute: typeof AuthIntegrationsRoute
   AuthObservabilityRoute: typeof AuthObservabilityRouteWithChildren
   AuthSettingsRoute: typeof AuthSettingsRoute
   AuthTrainingRoute: typeof AuthTrainingRoute
   AuthIndexRoute: typeof AuthIndexRoute
   AuthCapabilitiesCapabilityIdRoute: typeof AuthCapabilitiesCapabilityIdRoute
   AuthInferenceModelIdRoute: typeof AuthInferenceModelIdRoute
-  AuthObservabilityIntegrationsRoute: typeof AuthObservabilityIntegrationsRoute
   AuthCapabilitiesIndexRoute: typeof AuthCapabilitiesIndexRoute
   AuthDatasetsIndexRoute: typeof AuthDatasetsIndexRoute
   AuthEvaluationsIndexRoute: typeof AuthEvaluationsIndexRoute
@@ -470,14 +489,15 @@ interface AuthRouteChildren {
 }
 
 const AuthRouteChildren: AuthRouteChildren = {
+  AuthAgentRoute: AuthAgentRoute,
   AuthInferenceRoute: AuthInferenceRoute,
+  AuthIntegrationsRoute: AuthIntegrationsRoute,
   AuthObservabilityRoute: AuthObservabilityRouteWithChildren,
   AuthSettingsRoute: AuthSettingsRoute,
   AuthTrainingRoute: AuthTrainingRoute,
   AuthIndexRoute: AuthIndexRoute,
   AuthCapabilitiesCapabilityIdRoute: AuthCapabilitiesCapabilityIdRoute,
   AuthInferenceModelIdRoute: AuthInferenceModelIdRoute,
-  AuthObservabilityIntegrationsRoute: AuthObservabilityIntegrationsRoute,
   AuthCapabilitiesIndexRoute: AuthCapabilitiesIndexRoute,
   AuthDatasetsIndexRoute: AuthDatasetsIndexRoute,
   AuthEvaluationsIndexRoute: AuthEvaluationsIndexRoute,

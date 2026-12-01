@@ -19,7 +19,6 @@ import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { Progress } from "@/components/ui/progress";
-import { Skeleton } from "@/components/ui/skeleton";
 import { SortableHeader } from "@/components/ui/sortable-header";
 import { LoadingState } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -45,7 +44,7 @@ const SYNC_NUDGE_KEY = (credentialId: string) => `connector-sync-nudge:${credent
 /** Keep the credentials list on the 2s poll path after Sync now / start sync. */
 const FAST_POLL_AFTER_SYNC_MS = 45_000;
 
-export const Route = createFileRoute("/_auth/observability_/integrations")({
+export const Route = createFileRoute("/_auth/integrations")({
   component: IntegrationsPage,
   validateSearch: projectIdSearchSchema,
 });
@@ -615,21 +614,7 @@ function IntegrationsPage() {
   }, {});
 
   return (
-    <PageShell
-      header={
-        <PageHeader
-          actions={
-            credentialsQuery.isLoading ? (
-              <Skeleton aria-label="Loading integrations" className="h-8 w-24" />
-            ) : undefined
-          }
-          description="Connect third-party observability platforms to pull traces into Overmind automatically."
-          icon={<Icon.integrations aria-hidden className="size-6 shrink-0" />}
-          title="Integrations"
-        />
-      }
-      variant="scroll"
-    >
+    <PageShell header={<PageHeader title="Integrations" variant="workspace" />} variant="scroll">
       {!projectId && (
         <div className="flex flex-col gap-3 rounded-md border border-border bg-wash-subtle px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">

@@ -14,6 +14,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { CountChip } from "@/components/ui/count-chip";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
+import { PageToolbarControls } from "@/components/ui/list-toolbar";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { LoadingState } from "@/components/ui/spinner";
@@ -54,21 +55,7 @@ function EvaluationsPage() {
 
   if (!projectId) {
     return (
-      <PageShell
-        header={
-          <PageHeader
-            description="Score capabilities against datasets and graders."
-            icon={
-              <Icon.evaluations
-                aria-hidden
-                className="size-6 shrink-0 [image-rendering:pixelated] invert"
-              />
-            }
-            title="Evaluations"
-          />
-        }
-        variant="full"
-      >
+      <PageShell header={<PageHeader title="Evaluations" variant="workspace" />} variant="full">
         <ProjectRequiredEmptyState />
       </PageShell>
     );
@@ -82,48 +69,40 @@ function EvaluationsPage() {
       search: (prev) => ({ ...prev, view: next as "sets" | "runs" | "matrix" }),
     });
 
+  const viewSwitch = (
+    <Tabs className="w-auto shrink-0" onValueChange={setView} value={activeView}>
+      <TabsList>
+        <TabsTrigger value="runs">Runs</TabsTrigger>
+        <TabsTrigger value="sets">Eval sets</TabsTrigger>
+        <TabsTrigger value="matrix">Eval matrix</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+
   return (
-    <PageShell
-      header={
-        <PageHeader
-          actions={
-            <div className="flex flex-wrap items-center gap-3">
-              <Tabs className="w-auto shrink-0" onValueChange={setView} value={activeView}>
-                <TabsList>
-                  <TabsTrigger value="runs">Runs</TabsTrigger>
-                  <TabsTrigger value="sets">Eval sets</TabsTrigger>
-                  <TabsTrigger value="matrix">Eval matrix</TabsTrigger>
-                </TabsList>
-              </Tabs>
+    <PageShell header={<PageHeader title="Evaluations" variant="workspace" />} variant="full">
+      <PageToolbarControls.Provider value={viewSwitch}>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {activeView === "sets" && (
+            <div className="flex flex-col gap-4">
+              <div className="flex justify-end">{viewSwitch}</div>
+              <EvalSetsTab projectId={projectId} />
             </div>
-          }
-          description="Score capabilities against datasets and graders."
-          icon={
-            <Icon.evaluations
-              aria-hidden
-              className="size-6 shrink-0 [image-rendering:pixelated] invert"
+          )}
+          {activeView === "runs" && (
+            <RunsTable
+              action={<CreateRunDialog key={projectId} projectId={projectId} />}
+              filters={search}
+              key={projectId}
+              onSearchChange={patchSearch}
+              page={page}
+              pageSize={pageSize}
+              projectId={projectId}
             />
-          }
-          title="Evaluations"
-        />
-      }
-      variant="full"
-    >
-      <div className="flex min-h-0 flex-1 flex-col">
-        {activeView === "sets" && <EvalSetsTab projectId={projectId} />}
-        {activeView === "runs" && (
-          <RunsTable
-            action={<CreateRunDialog key={projectId} projectId={projectId} />}
-            filters={search}
-            key={projectId}
-            onSearchChange={patchSearch}
-            page={page}
-            pageSize={pageSize}
-            projectId={projectId}
-          />
-        )}
-        {activeView === "matrix" && <EvalMatrixTable projectId={projectId} />}
-      </div>
+          )}
+          {activeView === "matrix" && <EvalMatrixTable projectId={projectId} />}
+        </div>
+      </PageToolbarControls.Provider>
     </PageShell>
   );
 }

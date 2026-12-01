@@ -1,97 +1,156 @@
-import { useState } from "react";
+// Adapted from https://www.aisdkagents.com/ai-components/notification-center
+import { Fragment, type ReactNode, useState } from "react";
 
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { format, isToday, isYesterday } from "date-fns";
 
-import { ActivityFeedRow } from "@/components/activity-feed";
-import { ActivityAssetChip, ActivityTaskChip } from "@/components/activity-links";
-import { JobNotificationBadge } from "@/components/job-notification-badge";
+import { ActivityAssetLink, ActivityTaskLink } from "@/components/activity-links";
+import { CodingAgentIcon } from "@/components/coding-agent-icon";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DateTime } from "@/components/ui/datetime";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { LoadingState } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { useActivity, useMarkActivitySeen } from "@/hooks/use-activity";
+import { useActivity, useActivityHighlights, useMarkActivitySeen } from "@/hooks/use-activity";
 import { navigateToJob, useRunningJobs } from "@/hooks/use-running-jobs";
 import { displayJobStatus, type RunningJobItem } from "@/lib/running-jobs";
-import { cn } from "@/lib/utils";
+import type { Activity } from "@/openapi";
 
-function kindLabel(kind: RunningJobItem["kind"]): string {
-  return kind === "finetuning" ? "Fine-tuning" : "Eval";
+const linkedTasks = new Set(["dataset_run", "finetune_job", "eval_run"]);
+const rowButton =
+  "block max-w-full truncate text-left font-medium text-foreground outline-none after:absolute after:inset-0";
+
+function dayLabel(date: Date) {
+  if (isToday(date)) return "Today";
+  if (isYesterday(date)) return "Yesterday";
+  return format(date, "d MMM yyyy");
 }
 
-function JobRow({
-  job,
-  onSelect,
-  subtle,
+function DayHeading({ children }: { children: ReactNode }) {
+  return <li className="px-2 pt-2 pb-0.5 text-xs text-muted-foreground">{children}</li>;
+}
+
+function NotificationRow({
+  mark,
+  title,
+  detail,
+  date,
+  unread = false,
 }: {
-  job: RunningJobItem;
-  onSelect: (job: RunningJobItem) => void;
-  subtle?: boolean;
+  mark: ReactNode;
+  title: ReactNode;
+  detail: string;
+  date?: Date | string;
+  unread?: boolean;
 }) {
   return (
-    <div
-      className={cn(
-        "flex w-full items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-none",
-        subtle && "opacity-90"
-      )}
-    >
-      <div className="min-w-0 flex-1">
-        <div className="text-sm leading-8 text-muted-foreground">
-          <button
-            aria-label={`Open ${kindLabel(job.kind)} job ${job.title}`}
-            className="font-medium text-foreground hover:underline"
-            onClick={() => onSelect(job)}
-            type="button"
-          >
-            {job.title}
-          </button>
-          : <JobTaskLink job={job} /> is {displayJobStatus(job.status).replaceAll("_", " ")}.
-        </div>
-        <span className="text-xs text-muted-foreground">
-          <DateTime value={job.startedAt} />
+    <div className="relative flex min-h-9 items-center gap-2 rounded-sm px-2 py-1 text-xs transition-colors hover:bg-accent focus-within:bg-accent">
+      <div className="relative flex size-6 shrink-0 items-center justify-center rounded-sm bg-wash-raised">
+        {mark}
+      </div>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="min-w-0 max-w-2/3 shrink-0">{title}</div>
+        <span className="min-w-0 truncate text-muted-foreground" title={detail}>
+          {detail}
         </span>
       </div>
+      {date && (
+        <DateTime
+          className="shrink-0 whitespace-nowrap text-muted-foreground"
+          compact
+          value={date}
+        />
+      )}
+      <span className="flex size-1.5 shrink-0 items-center justify-center">
+        {unread && (
+          <span aria-label="Unread" className="size-full rounded-xs bg-foreground" role="img" />
+        )}
+      </span>
     </div>
   );
 }
 
-function JobTaskLink({ job }: { job: RunningJobItem }) {
-  const { projectId } = useSearch({ from: "/_auth" });
-  if (!projectId) return null;
+function ActivityNotification({
+  event,
+  onRead,
+  onOpen,
+}: {
+  event: Activity;
+  onRead: () => void;
+  onOpen: () => void;
+}) {
+  const highlights = useActivityHighlights();
+  const asset = event.assets[0];
+  const hasLink =
+    !!event.project && (!!asset || (!!event.taskId && linkedTasks.has(event.taskKind)));
+  const outcome =
+    event.status === "completed"
+      ? { Glyph: Icon.success, tone: "bg-success text-success-foreground" }
+      : event.status === "failed" || event.status === "cancelled"
+        ? { Glyph: Icon.failed, tone: "bg-destructive text-destructive-foreground" }
+        : { Glyph: Icon.job, tone: "bg-info text-info-foreground" };
+  const open = () => {
+    onRead();
+    onOpen();
+  };
   return (
-    <span>
-      <ActivityTaskChip
-        id={job.id}
-        kind={job.kind === "finetuning" ? "finetune_job" : "eval_run"}
-        projectId={projectId}
+    <li
+      className={highlights[`activity:${event.id}`] ? "activity-highlight rounded-sm" : undefined}
+    >
+      <NotificationRow
+        date={event.updatedAt}
+        detail={hasLink ? event.action : event.actorName}
+        mark={
+          <>
+            <CodingAgentIcon kind={event.actorKind} />
+            <span
+              aria-label={event.status}
+              className={`absolute -right-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-xs border border-popover ${outcome.tone}`}
+              role="img"
+            >
+              <outcome.Glyph aria-hidden className="size-2.5" />
+            </span>
+          </>
+        }
+        title={
+          event.project && asset ? (
+            <ActivityAssetLink asset={asset} onClick={open} projectId={event.project} />
+          ) : hasLink && event.project ? (
+            <ActivityTaskLink
+              id={event.taskId}
+              kind={event.taskKind}
+              onClick={open}
+              projectId={event.project}
+            />
+          ) : (
+            <button className={rowButton} onClick={onRead} type="button">
+              {event.action}
+            </button>
+          )
+        }
+        unread={!event.seen}
       />
-      {job.datasetId && (
-        <>
-          {" "}
-          for{" "}
-          <ActivityAssetChip
-            asset={{ id: job.datasetId, kind: "dataset", label: job.datasetName || "Dataset" }}
-            projectId={projectId}
-          />
-        </>
-      )}
-      {job.capabilityId && (
-        <>
-          {" "}
-          in{" "}
-          <ActivityAssetChip
-            asset={{
-              id: job.capabilityId,
-              kind: "capability",
-              label: job.capabilityName || "Capability",
-            }}
-            projectId={projectId}
-          />
-        </>
-      )}
-    </span>
+    </li>
+  );
+}
+
+function JobNotification({ job, onSelect }: { job: RunningJobItem; onSelect: () => void }) {
+  const Glyph = { eval: Icon.evaluations, finetuning: Icon.training }[job.kind];
+  return (
+    <li>
+      <NotificationRow
+        date={job.startedAt}
+        detail={displayJobStatus(job.status).replaceAll("_", " ")}
+        mark={<Glyph className="size-4" />}
+        title={
+          <button className={rowButton} onClick={onSelect} type="button">
+            {job.title}
+          </button>
+        }
+      />
+    </li>
   );
 }
 
@@ -101,170 +160,149 @@ export function RunningJobsButton() {
   const [open, setOpen] = useState(false);
   const activity = useActivity(projectId);
   const markSeen = useMarkActivitySeen();
+  const firstPage = activity.data?.pages[0];
   const activityRows = [
     ...new Map(
       (activity.data?.pages.flatMap((page) => page.results) ?? []).map((event) => [event.id, event])
     ).values(),
-  ];
-  const unread = activity.data?.pages[0]?.unseenCount ?? 0;
-  // Snapshot taken on open, because opening clears the unseen completions.
+  ].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  const unread = firstPage?.unseenCount ?? 0;
+  const { running, unseenCompletions, clearUnseenCompletions, isLoading } =
+    useRunningJobs(projectId);
   const [finishedInPanel, setFinishedInPanel] = useState<RunningJobItem[]>([]);
-  const {
-    running: runningJobs,
-    unseenCompletions: completedJobs,
-    clearUnseenCompletions,
-    isLoading,
-  } = useRunningJobs(projectId);
   const recordedTasks = new Set(activityRows.map((event) => event.taskId));
-  const running = runningJobs.filter((job) => !recordedTasks.has(job.id));
-  const unseenCompletions = completedJobs.filter((job) => !recordedTasks.has(job.id));
-
-  const badgeCount =
-    unread +
-    (unseenCompletions.length > 0
-      ? unseenCompletions.length
-      : running.length > 0
-        ? running.length
-        : 0);
-  const badgeTone = unread > 0 || unseenCompletions.length > 0 ? "success" : "running";
-  const label =
-    running.length > 0
-      ? `${running.length} running job${running.length === 1 ? "" : "s"}`
-      : unseenCompletions.length > 0
-        ? `${unseenCompletions.length} finished job${unseenCompletions.length === 1 ? "" : "s"}`
-        : unread > 0
-          ? `${unread} unread notification${unread === 1 ? "" : "s"}`
-          : "Notifications";
+  const liveJobs = running.filter((job) => !recordedTasks.has(job.id));
+  const finishedJobs = finishedInPanel.filter((job) => !recordedTasks.has(job.id));
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    if (next) {
-      setFinishedInPanel(unseenCompletions);
-      clearUnseenCompletions();
-      return;
-    }
-    setFinishedInPanel([]);
+    setFinishedInPanel(next ? unseenCompletions : []);
+    if (next) clearUnseenCompletions();
   };
 
   const handleSelect = (job: RunningJobItem) => {
-    setOpen(false);
-    if (!projectId) return;
-    navigateToJob(navigate, job, projectId);
+    handleOpenChange(false);
+    if (projectId) navigateToJob(navigate, job, projectId);
   };
 
   return (
     <Popover onOpenChange={handleOpenChange} open={open}>
-      <TooltipProvider delayDuration={150}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PopoverTrigger asChild>
-              <Button aria-label={label} className="relative" size="icon" variant="secondary">
-                <Icon.bell />
-                <JobNotificationBadge
-                  className="absolute -right-0.5 -top-0.5"
-                  count={badgeCount}
-                  tone={badgeTone}
-                />
-              </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
-            {label}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <PopoverTrigger asChild>
+        <SidebarMenuButton
+          aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+          className="relative overflow-visible text-muted-foreground"
+          tooltip="Notifications"
+        >
+          <Icon.bell className="!size-[17px]" />
+          <span className="sidebar-label group-data-[collapsible=icon]:hidden">Notifications</span>
+          {unread > 0 && (
+            <span
+              aria-hidden
+              className="pointer-events-none ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-sm bg-foreground px-0.5 text-xs font-semibold leading-none text-background tabular-nums group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:-top-1.5 group-data-[collapsible=icon]:-right-1 group-data-[collapsible=icon]:h-3"
+            >
+              {unread > 9 ? "9+" : unread}
+            </span>
+          )}
+        </SidebarMenuButton>
+      </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="w-[44rem] max-w-[calc(100vw-2rem)] overflow-hidden p-0"
-        onClick={(event) => {
-          if (event.target instanceof Element && event.target.closest("a")) setOpen(false);
-        }}
+        aria-label="Notifications"
+        className="w-88 max-w-[calc(100vw-2rem)] overflow-hidden p-0 motion-reduce:animate-none"
+        side="right"
         sideOffset={6}
       >
-        <div className="flex items-center justify-between border-b border-border/70 py-1.5 pl-3 pr-1.5">
-          <p className="text-sm font-medium text-foreground">Notifications</p>
-          <Button
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+          <p className="text-xs font-medium text-foreground">Notifications</p>
+          <button
+            className="h-6 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-ring disabled:opacity-50"
             disabled={markSeen.isPending || unread === 0}
             onClick={() => {
-              for (const page of activity.data?.pages ?? [])
+              if (firstPage)
                 markSeen.mutate({
-                  ids: page.results.filter((row) => !row.seen).map((row) => row.id),
+                  all: true,
+                  ids: [],
                   project: projectId,
-                  through: page.observedAt,
+                  through: firstPage.observedAt,
                 });
             }}
-            size="xs"
-            variant="secondary"
+            type="button"
           >
-            Mark read
-          </Button>
+            Mark all read
+          </button>
         </div>
-        {activity.error && <Alert variant="destructive">Couldn’t load activity.</Alert>}
-        {markSeen.error && <Alert variant="destructive">Couldn’t mark activity read.</Alert>}
-
-        {!projectId && activityRows.length === 0 ? (
-          <p className="px-3 py-8 text-center text-sm text-muted-foreground">
-            Choose a project to see running jobs.
-          </p>
-        ) : isLoading ? (
-          <LoadingState label="Loading jobs" />
-        ) : running.length === 0 &&
-          finishedInPanel.length === 0 &&
-          activityRows.length === 0 &&
-          !activity.isLoading &&
-          !activity.error ? (
-          <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-            <Icon.bell className="size-5 text-muted-foreground" />
-            <p className="text-sm text-muted-foreground">No notifications</p>
-          </div>
-        ) : (
-          <div className="max-h-[420px] overflow-y-auto">
-            {activity.isLoading && <LoadingState label="Loading activity" />}
-            {activityRows.map((event, index) => (
-              <ActivityFeedRow
-                activity={event}
-                connectedAbove={
-                  !!event.sequenceKey && event.sequenceKey === activityRows[index - 1]?.sequenceKey
-                }
-                connectedBelow={
-                  !!event.sequenceKey && event.sequenceKey === activityRows[index + 1]?.sequenceKey
-                }
-                key={event.id}
-              />
-            ))}
-            {activity.hasNextPage && (
-              <Button
-                className="m-3"
-                disabled={activity.isFetchingNextPage}
-                onClick={() => void activity.fetchNextPage()}
-                size="sm"
-                variant="secondary"
-              >
-                Load earlier activity
-              </Button>
-            )}
-            {finishedInPanel.length > 0 && (
-              <div className="border-b border-border/70">
-                <p className="px-3 py-2 text-xs font-semibold text-muted-foreground">
-                  Just finished
-                </p>
-                {finishedInPanel.map((job) => (
-                  <JobRow job={job} key={`done-${job.key}`} onSelect={handleSelect} subtle />
-                ))}
-              </div>
-            )}
-            {running.length > 0 ? (
-              <div>
-                {finishedInPanel.length > 0 && (
-                  <p className="px-3 py-2 text-xs font-semibold text-muted-foreground">Running</p>
-                )}
-                {running.map((job) => (
-                  <JobRow job={job} key={job.key} onSelect={handleSelect} />
-                ))}
-              </div>
-            ) : null}
-          </div>
+        {activity.error && !activity.isFetchNextPageError && (
+          <Alert variant="destructive">Couldn’t load notifications.</Alert>
         )}
+        {markSeen.error && <Alert variant="destructive">Couldn’t mark notifications read.</Alert>}
+        <div
+          className="max-h-[min(440px,65vh)] overflow-y-auto overscroll-contain px-1.5 pb-1.5"
+          onScroll={(event) => {
+            const node = event.currentTarget;
+            if (
+              node.scrollHeight - node.scrollTop - node.clientHeight < 80 &&
+              activity.hasNextPage &&
+              !activity.isFetchingNextPage &&
+              !activity.isFetchNextPageError
+            )
+              void activity.fetchNextPage();
+          }}
+        >
+          <ul>
+            {liveJobs.length > 0 && <DayHeading>Running</DayHeading>}
+            {liveJobs.map((job) => (
+              <JobNotification job={job} key={job.key} onSelect={() => handleSelect(job)} />
+            ))}
+            {finishedJobs.length > 0 && <DayHeading>Just finished</DayHeading>}
+            {finishedJobs.map((job) => (
+              <JobNotification job={job} key={job.key} onSelect={() => handleSelect(job)} />
+            ))}
+            {activityRows.map((event, index) => (
+              <Fragment key={event.id}>
+                {event.updatedAt.toDateString() !==
+                  activityRows[index - 1]?.updatedAt.toDateString() && (
+                  <DayHeading>{dayLabel(event.updatedAt)}</DayHeading>
+                )}
+                <ActivityNotification
+                  event={event}
+                  onOpen={() => handleOpenChange(false)}
+                  onRead={() => {
+                    if (!event.seen && firstPage)
+                      markSeen.mutate({
+                        ids: [event.id],
+                        project: projectId,
+                        through: firstPage.observedAt,
+                      });
+                  }}
+                />
+              </Fragment>
+            ))}
+          </ul>
+          {(activity.isLoading || isLoading || activity.isFetchingNextPage) && (
+            <LoadingState label="Loading notifications" />
+          )}
+          {!activity.error &&
+            !activity.isLoading &&
+            !isLoading &&
+            liveJobs.length + finishedJobs.length + activityRows.length === 0 && (
+              <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-muted-foreground">
+                <Icon.bell className="size-4" />
+                No notifications
+              </div>
+            )}
+          {activity.hasNextPage && !activity.isFetchingNextPage && (
+            <Button
+              className="m-2"
+              onClick={() => void activity.fetchNextPage()}
+              size="xs"
+              variant="secondary"
+            >
+              {activity.isFetchNextPageError
+                ? "Retry loading notifications"
+                : "Load earlier notifications"}
+            </Button>
+          )}
+        </div>
       </PopoverContent>
     </Popover>
   );

@@ -166,19 +166,7 @@ function ProjectsPage() {
     });
   }, [data, sortBy, sortDirection]);
 
-  const header = (
-    <PageHeader
-      actions={
-        <Button onClick={() => setCreateOpen(true)} type="button">
-          <Icon.projectAdd />
-          New project
-        </Button>
-      }
-      description="Create and manage workspace projects."
-      icon={<Icon.project aria-hidden className="size-6 shrink-0 [image-rendering:pixelated]" />}
-      title="Projects"
-    />
-  );
+  const header = <PageHeader title="Projects" variant="workspace" />;
 
   return (
     <PageShell header={header} variant="full">
@@ -207,6 +195,12 @@ function ProjectsPage() {
         page={1}
         pageSize={8}
         storageKey="projects:table-cols"
+        toolbar={
+          <Button className="ml-auto" onClick={() => setCreateOpen(true)} type="button">
+            <Icon.projectAdd />
+            New project
+          </Button>
+        }
       />
     </PageShell>
   );

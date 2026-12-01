@@ -1,4 +1,13 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
@@ -6,6 +15,9 @@ import { SearchFieldContext } from "@/components/ui/search-input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
+
+/** Page-level controls (a view switch) that every list toolbar below joins at its end. */
+export const PageToolbarControls = createContext<ReactNode>(null);
 
 /** Toolbars run at 32px or 36px; 28px is for controls nested inside a popover. */
 type ListToolbarSize = "default" | "lg";
@@ -103,6 +115,7 @@ export function ListToolbar({
   const searchContext = useMemo(() => ({ hint: "/", register, size }), [register, size]);
 
   useListShortcuts({ onClearFilters, searchRef, shareable });
+  const pageControls = useContext(PageToolbarControls);
 
   return (
     <TooltipProvider>
@@ -151,6 +164,9 @@ export function ListToolbar({
           ) : null}
 
           {actions}
+          {pageControls ? (
+            <div className="ml-auto flex items-center gap-2">{pageControls}</div>
+          ) : null}
         </div>
 
         {children}

@@ -194,3 +194,21 @@ def test_reported_onboarding_uses_current_roadmap_without_notification_noise():
 )
 def test_every_supported_harness_keeps_its_identity(client, kind):
     assert actor(client)[0] == kind
+
+
+@pytest.mark.covers("tenancy")
+def test_mark_all_seen_reaches_unloaded_events_but_not_later_ones():
+    context = mcp_context(permission=["read", "write"])
+    for name in ("First", "Second"):
+        call(context, "create_eval_matrix_row", name=name, type="llm", source=f"{name} criterion")
+    project = str(context.project.pk)
+    client = client_for(context)
+    through = client.get("/api/activity/", {"project": project, "limit": 1}).data["observed_at"]
+    call(context, "create_eval_matrix_row", name="Later", type="llm", source="Later criterion")
+    seen = client.post(
+        "/api/activity/mark-seen/",
+        {"all": True, "ids": [], "project": project, "through": through},
+        format="json",
+    )
+    assert seen.status_code == 200, seen.data
+    assert client.get("/api/activity/", {"project": project}).data["unseen_count"] == 1

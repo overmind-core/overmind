@@ -39,10 +39,14 @@ export function useMarkActivitySeen() {
   });
 }
 
-export function useOnboardingMilestones(projectId: string | undefined, path: "agent" | "data") {
+export function useOnboardingMilestones(
+  projectId: string | undefined,
+  path: "agent" | "data",
+  enabled = true
+) {
   const { isSignedIn, isGuest } = useAuthContext();
   return useQuery({
-    enabled: isSignedIn && !isGuest,
+    enabled: enabled && isSignedIn && !isGuest,
     queryFn: () => apiClient.activity.activityOnboardingList({ path, project: projectId }),
     queryKey: ["onboarding-milestones", projectId, path],
     refetchInterval: 30000,

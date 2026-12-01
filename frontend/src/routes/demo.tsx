@@ -22,7 +22,7 @@ function DemoPage() {
 
   // Signed-in members skip the local-setup tip and go straight to the agent.
   if (isSignedIn && !isGuest) {
-    return <Navigate search={{ projectId: undefined }} to="/" />;
+    return <Navigate search={{ projectId: undefined }} to="/agent" />;
   }
 
   return <GuestRepoPicker />;

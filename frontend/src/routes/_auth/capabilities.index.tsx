@@ -4,6 +4,6 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 // covers it. Drop this redirect when /agent moves to /capabilities.
 export const Route = createFileRoute("/_auth/capabilities/")({
   beforeLoad: ({ search }) => {
-    throw redirect({ search, to: "/" });
+    throw redirect({ search, to: "/agent" });
   },
 });

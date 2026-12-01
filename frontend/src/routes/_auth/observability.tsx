@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { createFileRoute, Link, Outlet, useMatches } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useMatches } from "@tanstack/react-router";
 import type { OnChangeFn, RowSelectionState, VisibilityState } from "@tanstack/react-table";
 
 import { NewDatasetDialog } from "@/components/datasets/new-dataset-dialog";
@@ -387,30 +387,7 @@ function TracesPage() {
     navigate({ resetScroll: false, search: { ...search }, to: "/observability" });
   }, [navigate, search]);
 
-  const header = (
-    <PageHeader
-      actions={
-        <Button asChild size="sm" variant="secondary">
-          <Link search={(prev) => prev} to="/observability/integrations">
-            <Icon.integrations />
-            Integrations
-          </Link>
-        </Button>
-      }
-      description={
-        featureFlags.signals
-          ? "Explore sessions, investigate signals and inspect their traces."
-          : "Explore sessions and inspect their traces."
-      }
-      icon={
-        <Icon.observabilityTitle
-          aria-hidden
-          className="size-6 shrink-0 [image-rendering:pixelated] invert"
-        />
-      }
-      title="Observability"
-    />
-  );
+  const header = <PageHeader title="Observability" variant="workspace" />;
 
   if (!projectId) {
     return (

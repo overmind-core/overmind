@@ -7,6 +7,7 @@ export const projectIdSearchSchema = z.object({
   createProject: z.enum(["new"]).optional(),
   message: z.string().optional(),
   projectId: z.string().optional(),
+  workspaceTab: z.string().optional(),
 });
 
 /**

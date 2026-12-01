@@ -1,192 +1,215 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 
 import { Button } from "@/components/ui/button";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
+import { Spinner } from "@/components/ui/spinner";
+import { useAuthContext } from "@/contexts/auth-context";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { selectProject } from "@/hooks/use-project-search-sync";
 import { useProjectsList } from "@/hooks/use-projects";
+import { notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
+import { workspaceSection } from "@/lib/workspace-navigation";
 
-export function ProjectSelector() {
+const markTones = [1, 2, 3, 4, 5, 6].map((n) => `bg-cat-${n}/15 text-cat-${n}`);
+
+function ProjectMark({ id, name, compact }: { id: string; name: string; compact?: boolean }) {
+  const tone = [...id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % markTones.length;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-sm font-sans text-xs font-semibold",
+        compact ? "size-6" : "size-7",
+        markTones[tone]
+      )}
+    >
+      {name.trim().slice(0, 1).toUpperCase() || <Icon.project className="size-4" />}
+    </span>
+  );
+}
+
+export function ProjectSelector({ compact = false }: { compact?: boolean }) {
   const { projectId = "" } = useSearch({ from: "/_auth" });
+  const { user } = useAuthContext();
+  const { isMobile, setOpenMobile } = useSidebar();
   const guard = useGuestGate();
   const navigate = useNavigate();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { data } = useProjectsList();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const projectsQuery = useProjectsList();
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const [pendingId, setPendingId] = useState<string>();
+  const commandRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-
-  const projects = data?.projects ?? [];
-  const hasProjects = projects.length > 0;
-  const current = projects.find((p) => p.projectId === projectId);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? projects.filter((p) => p.name.toLowerCase().includes(q)) : projects;
-  }, [projects, query]);
-
-  const pick = (id: string) => {
-    setOpen(false);
-    selectProject(id);
-    // Nested paths and search params both belong to the outgoing project, so
-    // collapse to the section root and replace search wholesale.
-    const segments = pathname.split("/").filter(Boolean);
-    const to = (segments.length > 1 ? `/${segments[0]}` : pathname || "/") as "/";
-    void navigate({ search: { projectId: id }, to });
-  };
-
-  const openConfig = (id: string) => {
-    setOpen(false);
-    selectProject(id);
-    void navigate({
-      params: { projectId: id },
-      search: (prev) => ({ ...prev, projectId: id }),
-      to: "/projects/$projectId",
-    });
-  };
-
+  const projects = projectsQuery.data?.projects ?? [];
+  const current = projects.find((project) => project.projectId === (pendingId ?? projectId));
+  const name = current?.name ?? "Select project";
   const showSearch = projects.length > 7;
 
-  return (
-    <Popover
-      onOpenChange={(o) => {
-        setOpen(o);
-        if (!o) setQuery("");
-      }}
-      open={open}
-    >
-      <TooltipProvider delayDuration={150}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PopoverTrigger asChild>
-              <Button
-                aria-label="Switch project"
-                className="max-w-56 justify-between gap-1.5 font-sans"
-                disabled={!hasProjects}
-                variant="secondary"
-              >
-                <span className="min-w-0 truncate">
-                  {current?.name ?? (hasProjects ? "Select project" : "No projects")}
-                </span>
-                <Icon.chevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-              </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
-            Switch project
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-      <PopoverContent
-        align="end"
-        className="w-80 overflow-hidden p-0 font-sans"
-        // Radix would focus the first tabbable element — the "View all projects"
-        // button — so typing would press a button instead of filtering.
-        onOpenAutoFocus={(e) => {
-          if (searchRef.current) {
-            e.preventDefault();
-            searchRef.current.focus();
-          }
-        }}
-        sideOffset={6}
-      >
-        <div className="flex items-center justify-between border-b border-border/70 py-1.5 pl-3 pr-1.5">
-          <p className="text-sm font-medium text-foreground">Projects</p>
-          <Button
-            className="gap-0.5 text-muted-foreground hover:text-foreground"
-            onClick={guard(() => {
-              setOpen(false);
-              void navigate({ to: "/projects" });
-            })}
-            size="xs"
-            variant="secondary"
-          >
-            View all projects
-            <Icon.chevronRight className="size-3" />
-          </Button>
-        </div>
+  const pick = async (id: string) => {
+    if (pendingId) return;
+    setOpen(false);
+    if (id === projectId) return;
+    setPendingId(id);
+    try {
+      selectProject(id);
+      await navigate({ search: { projectId: id }, to: workspaceSection(pathname) });
+      if (isMobile) setOpenMobile(false);
+    } catch (error) {
+      selectProject(projectId);
+      notify.error(error, "Couldn't switch projects");
+    } finally {
+      setPendingId(undefined);
+    }
+  };
 
-        {showSearch && (
-          <div className="flex items-center gap-2 border-b border-border/70 px-2.5">
-            <Icon.search className="size-4 shrink-0 text-muted-foreground" />
-            <input
-              className="h-9 w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-              onChange={(e) => setQuery(e.target.value)}
+  const close = () => {
+    setOpen(false);
+    if (isMobile) setOpenMobile(false);
+  };
+
+  return (
+    <Popover onOpenChange={setOpen} open={open}>
+      <PopoverTrigger asChild>
+        <SidebarMenuButton
+          aria-label={`Switch project, ${name}`}
+          className="group/project bg-wash-subtle px-2 font-sans data-[state=open]:bg-wash-raised group-data-[collapsible=icon]:bg-transparent"
+          disabled={!!pendingId}
+          size="lg"
+          tooltip={name}
+        >
+          <span
+            className="flex min-w-0 flex-1 animate-in fade-in-0 slide-in-from-bottom-[3px] items-center gap-2 duration-200 group-data-[collapsible=icon]:justify-center motion-reduce:animate-none"
+            key={current?.projectId ?? "empty"}
+          >
+            <ProjectMark
+              compact={compact}
+              id={current?.projectId ?? ""}
+              name={current?.name ?? ""}
+            />
+            {!compact && (
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-sm font-medium">{name}</span>
+                <span className="text-xs text-muted-foreground">
+                  {current
+                    ? `${current.memberCount} ${current.memberCount === 1 ? "member" : "members"}`
+                    : "Projects"}
+                </span>
+              </span>
+            )}
+          </span>
+          {!compact &&
+            (pendingId ? (
+              <Spinner size="sm" />
+            ) : (
+              <Icon.sortable className="!size-3.5 text-muted-foreground transition-transform duration-200 group-data-[state=open]/project:rotate-180 motion-reduce:transition-none" />
+            ))}
+        </SidebarMenuButton>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        aria-label="Switch project"
+        className="w-64 max-w-[calc(100vw-1rem)] origin-(--radix-popover-content-transform-origin) overflow-hidden p-1 duration-200 motion-reduce:animate-none"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (searchRef.current ?? commandRef.current)?.focus();
+        }}
+        side={compact ? "right" : "top"}
+        sideOffset={8}
+      >
+        {user && (
+          <p className="truncate px-2 py-2 text-xs text-muted-foreground">
+            {user.email || user.name}
+          </p>
+        )}
+        <Command
+          className="[&_[data-slot=command-input-wrapper]]:border-0"
+          label="Projects"
+          ref={commandRef}
+          tabIndex={0}
+        >
+          {showSearch && (
+            <CommandInput
+              aria-label="Search projects"
               placeholder="Search projects…"
               ref={searchRef}
-              value={query}
             />
-          </div>
-        )}
-
-        <div className="max-h-80 overflow-y-auto p-1 pb-0">
-          {filtered.length === 0 ? (
-            <p className="px-2 py-6 text-center text-sm text-muted-foreground">No matches</p>
-          ) : (
-            filtered.map((p) => {
-              const isCurrent = p.projectId === projectId;
-              return (
-                <div
-                  className={cn(
-                    "group flex items-center rounded-md transition-colors hover:bg-accent",
-                    isCurrent && "bg-accent/60"
-                  )}
-                  key={p.projectId}
-                >
-                  <button
-                    className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground focus-visible:bg-accent focus-visible:outline-none"
-                    onClick={() => pick(p.projectId)}
-                    type="button"
-                  >
-                    <Icon.success
-                      className={cn(
-                        "size-4 shrink-0 text-primary",
-                        isCurrent ? "opacity-100" : "opacity-0"
-                      )}
-                    />
-                    <span className={cn("min-w-0 flex-1 truncate", isCurrent && "font-medium")}>
-                      {p.name}
-                    </span>
-                    {p.memberCount > 1 && (
-                      <span className="flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground">
-                        <Icon.user className="size-3.5" />
-                        {p.memberCount}
-                      </span>
-                    )}
-                  </button>
-                  <Button
-                    aria-label={`Open ${p.name} settings`}
-                    className="mr-1 shrink-0 text-muted-foreground hover:text-foreground"
-                    onClick={() => openConfig(p.projectId)}
-                    size="icon-xs"
-                    variant="ghost"
-                  >
-                    <Icon.settings />
-                  </Button>
-                </div>
-              );
-            })
           )}
-        </div>
-
-        <div className="p-1">
+          <CommandList className="max-h-64">
+            {projectsQuery.isSuccess && <CommandEmpty>No matching projects</CommandEmpty>}
+            <CommandGroup className="p-0">
+              {projects.map((project) => (
+                <CommandItem
+                  className="gap-2 px-2 py-2"
+                  key={project.projectId}
+                  keywords={[project.name]}
+                  onSelect={() => void pick(project.projectId)}
+                  value={project.projectId}
+                >
+                  <ProjectMark compact id={project.projectId} name={project.name} />
+                  <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                  {project.projectId === projectId && (
+                    <Icon.success
+                      aria-label="Current project"
+                      className="size-3.5 text-foreground"
+                    />
+                  )}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+        {projectsQuery.isPending && (
+          <p
+            className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground"
+            role="status"
+          >
+            <Spinner size="sm" />
+            Loading projects…
+          </p>
+        )}
+        {projectsQuery.isError && (
           <Button
-            className="w-full justify-center gap-2"
-            onClick={guard(() => {
-              setOpen(false);
-              void navigate({ search: { createProject: "new" }, to: "/projects" });
-            })}
+            className="m-1"
+            onClick={() => void projectsQuery.refetch()}
             size="sm"
             variant="secondary"
           >
-            <Icon.projectAdd className="size-4" />
-            New project
+            Retry loading projects
           </Button>
+        )}
+        <div className="mt-1 space-y-0.5">
+          {(
+            [
+              [Icon.add, "New project", "new"],
+              [Icon.settings, "Manage projects", undefined],
+            ] as const
+          ).map(([Glyph, label, createProject]) => (
+            <Button
+              className="w-full justify-start"
+              key={label}
+              onClick={guard(() => {
+                close();
+                void navigate({ search: { createProject, projectId }, to: "/projects" });
+              })}
+              size="sm"
+              variant="secondary"
+            >
+              <Glyph /> {label}
+            </Button>
+          ))}
         </div>
       </PopoverContent>
     </Popover>

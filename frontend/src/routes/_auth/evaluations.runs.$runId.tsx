@@ -75,7 +75,7 @@ function EvalRunDetailPage() {
   const { data: run, isLoading, error } = useEvalRunQuery(runId);
   const group = useEvalRunGroupQuery(projectId, run?.group || undefined);
 
-  const header = <PageHeader title="Evaluations" />;
+  const header = <PageHeader title="Evaluations" variant="workspace" />;
 
   if (error && !run) {
     return (

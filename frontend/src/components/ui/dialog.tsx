@@ -138,7 +138,7 @@ function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
     <div
       // `min-h-0` lets this shrink inside the flex column; without it the body grows to
       // its content and the modal overflows the canvas.
-      className={cn("min-h-0 flex-1 overflow-y-auto px-5 py-4", className)}
+      className={cn("min-h-0 flex-1 overflow-y-auto scroll-fade-y px-5 py-4", className)}
       data-slot="dialog-body"
       {...props}
     />

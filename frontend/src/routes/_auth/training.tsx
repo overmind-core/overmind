@@ -23,13 +23,7 @@ export const Route = createFileRoute("/_auth/training")({
   validateSearch: trainingSearchSchema,
 });
 
-const TRAINING_HEADER = (
-  <PageHeader
-    description="Fine-tune models on your own datasets."
-    icon={<Icon.finetuning className="[image-rendering:pixelated] invert" />}
-    title="Training"
-  />
-);
+const TRAINING_HEADER = <PageHeader title="Training" variant="workspace" />;
 
 function TrainingPage() {
   const search = Route.useSearch();
