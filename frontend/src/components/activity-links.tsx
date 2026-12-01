@@ -57,7 +57,7 @@ export function ActivityAssetLink({
     <Link
       className={className}
       onClick={props.onClick}
-      search={{ projectId: props.projectId, view: "matrix" }}
+      search={{ projectId: props.projectId, view: "online" }}
       to="/evaluations"
     >
       {asset.label}
