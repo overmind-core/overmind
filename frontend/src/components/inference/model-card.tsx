@@ -11,6 +11,7 @@ import {
 import { FineTunedModelIdentity } from "@/components/inference/model-identity";
 import { ServingStatusIndicator } from "@/components/inference/serving-status";
 import { ModelProviderChip } from "@/components/model-provider-chip";
+import { DateTime } from "@/components/ui/datetime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -73,6 +74,11 @@ export function InferenceModelCard({
                   </Link>
                 )}
                 <ModelProviderChip compact model={model.baseModelId} />
+                {model.trainedAt && (
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    Trained <DateTime value={model.trainedAt} />
+                  </span>
+                )}
                 <ServingStatusIndicator live={live} status={model.status} />
                 {deployment && <DedicatedStatusBadge status={deployment.status ?? "offline"} />}
                 <Badge size="chip" variant="neutral">

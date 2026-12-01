@@ -182,6 +182,12 @@ export interface DeployedModel {
     readonly finetuningJobName: string | null;
     /**
      *
+     * @type {Date}
+     * @memberof DeployedModel
+     */
+    readonly trainedAt: Date | null;
+    /**
+     *
      * @type {string}
      * @memberof DeployedModel
      */
@@ -264,6 +270,7 @@ export function instanceOfDeployedModel(value: object): value is DeployedModel {
     if (!('deployedAt' in value) || value['deployedAt'] === undefined) return false;
     if (!('finetuningJobId' in value) || value['finetuningJobId'] === undefined) return false;
     if (!('finetuningJobName' in value) || value['finetuningJobName'] === undefined) return false;
+    if (!('trainedAt' in value) || value['trainedAt'] === undefined) return false;
     if (!('capabilityId' in value) || value['capabilityId'] === undefined) return false;
     if (!('capabilityName' in value) || value['capabilityName'] === undefined) return false;
     if (!('requestCount' in value) || value['requestCount'] === undefined) return false;
@@ -308,6 +315,7 @@ export function DeployedModelFromJSONTyped(json: any, ignoreDiscriminator: boole
         'deployedAt': (json['deployed_at'] == null ? null : new Date(json['deployed_at'])),
         'finetuningJobId': json['finetuning_job_id'],
         'finetuningJobName': json['finetuning_job_name'],
+        'trainedAt': (json['trained_at'] == null ? null : new Date(json['trained_at'])),
         'capabilityId': json['capability_id'],
         'capabilityName': json['capability_name'],
         'requestCount': json['request_count'],
@@ -324,7 +332,7 @@ export function DeployedModelToJSON(json: any): DeployedModel {
     return DeployedModelToJSONTyped(json, false);
 }
 
-export function DeployedModelToJSONTyped(value?: Omit<DeployedModel, 'id'|'project'|'model_id'|'deployment_progress'|'inference_contract'|'status'|'quantization'|'base_model_id'|'gpu_type'|'is_lora'|'lora_rank'|'weights_path'|'checkpoint_hash'|'max_model_len'|'num_parameters'|'sla_tier'|'inference_url'|'error_message'|'created_at'|'deployed_at'|'finetuning_job_id'|'finetuning_job_name'|'capability_id'|'capability_name'|'request_count'|'last_active_at'|'total_tokens'|'avg_tokens_per_second'|'avg_latency_ms'|'cost_total'|'cost_this_month'> | null, ignoreDiscriminator: boolean = false): any {
+export function DeployedModelToJSONTyped(value?: Omit<DeployedModel, 'id'|'project'|'model_id'|'deployment_progress'|'inference_contract'|'status'|'quantization'|'base_model_id'|'gpu_type'|'is_lora'|'lora_rank'|'weights_path'|'checkpoint_hash'|'max_model_len'|'num_parameters'|'sla_tier'|'inference_url'|'error_message'|'created_at'|'deployed_at'|'finetuning_job_id'|'finetuning_job_name'|'trained_at'|'capability_id'|'capability_name'|'request_count'|'last_active_at'|'total_tokens'|'avg_tokens_per_second'|'avg_latency_ms'|'cost_total'|'cost_this_month'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

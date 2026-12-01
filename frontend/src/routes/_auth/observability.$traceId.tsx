@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 
 import { DetailErrorState } from "@/components/route-error";
 import { TraceDataProvider } from "@/components/traces/contexts/TraceDataContext";
+import { TraceRunReceipt } from "@/components/traces/trace-run-receipt";
 import { TraceSelectionProvider } from "@/components/traces/contexts/TraceSelectionContext";
 import { TraceLayoutDesktop } from "@/components/traces/TraceLayoutDesktop";
 import { TraceLoadingState } from "@/components/traces/TraceLoadingState";
@@ -22,7 +23,8 @@ export const Route = createFileRoute("/_auth/observability/$traceId")({
 
 function TraceDetailPage() {
   const { traceId } = Route.useParams();
-  const { projectId } = Route.useSearch();
+  const search = Route.useSearch();
+  const { projectId } = search;
 
   const { data: projectsData } = useProjectsList();
   const firstProjectId = projectsData?.projects?.[0]?.projectId;
@@ -37,8 +39,8 @@ function TraceDetailPage() {
         <DetailErrorState
           action={
             <Button asChild size="sm" variant="secondary">
-              <Link search={{ projectId }} to="/observability">
-                Back to traces
+              <Link search={{ ...search, detailExpanded: false }} to="/observability">
+                {search.view === "sessions" && search.session ? "Back to run" : "Back to traces"}
               </Link>
             </Button>
           }
@@ -56,6 +58,7 @@ function TraceDetailPage() {
     traceId: traceId ?? "",
     traceStatus: traceQueryData?.traceStatus,
     usage: traceQueryData?.usage,
+    receipt: traceQueryData?.receipt,
   };
 
   return (
@@ -67,6 +70,7 @@ function TraceDetailPage() {
           <div className="min-h-0 flex-1">
             {isLoading ? <TraceLoadingState /> : <TraceLayoutContent />}
           </div>
+          {!isLoading && spanList.length > 0 && <TraceRunReceipt />}
         </div>
       </TraceSelectionProvider>
     </TraceDataProvider>

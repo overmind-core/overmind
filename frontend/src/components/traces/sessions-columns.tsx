@@ -18,9 +18,9 @@ export const sessionsColumns: ColumnDef<SessionRow>[] = [
         </span>
       );
     },
-    header: "Session",
+    header: "Run",
     id: "session",
-    meta: { label: "Session", orderingField: "name" },
+    meta: { label: "Run", orderingField: "name" },
     size: 280,
   },
   {
@@ -40,7 +40,7 @@ export const sessionsColumns: ColumnDef<SessionRow>[] = [
   {
     accessorFn: (row) => row.sessionScore ?? null,
     cell: ({ row }) => (
-      <TraceExecutionScore score={row.original.sessionScore ?? null} tooltip="Session score" />
+      <TraceExecutionScore score={row.original.sessionScore ?? null} tooltip="Run score" />
     ),
     header: "Score",
     id: "session_score",
@@ -135,9 +135,9 @@ export const sessionsColumns: ColumnDef<SessionRow>[] = [
         </span>
       );
     },
-    header: "Timespan",
+    header: "Duration",
     id: "timespan",
-    meta: { label: "Timespan", orderingField: "timespan" },
+    meta: { label: "Duration", orderingField: "timespan" },
     size: 116,
   },
   {

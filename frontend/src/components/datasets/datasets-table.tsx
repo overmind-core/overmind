@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 
 import { useNavigate } from "@tanstack/react-router";
 import type { ColumnDef, OnChangeFn, RowSelectionState } from "@tanstack/react-table";
@@ -31,11 +31,13 @@ import {
   intentOf,
   SPLIT_LABEL,
   useDeleteDatasetMutation,
+  usePatchDatasetMutation,
   workText,
 } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import type { WorkspaceDataset } from "@/lib/dataset-workspaces";
 import { parseDrfOrdering } from "@/lib/drf-ordering";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import { ResolvedStatusBadge, resolveStatus } from "@/lib/job-status";
 import { cn } from "@/lib/utils";
 import type { Dataset } from "@/openapi";
@@ -327,11 +329,44 @@ function NameStatus({ dataset }: { dataset: Dataset }) {
   );
 }
 
+// Context, not a column option: new columns would reset the table.
+const Renaming = createContext<{ id: string | null; done: (name?: string) => void }>({
+  done: () => undefined,
+  id: null,
+});
+
+function DatasetName({ dataset }: { dataset: Dataset }) {
+  const renaming = useContext(Renaming);
+  const name = datasetDisplayName(dataset);
+  if (renaming.id === dataset.id)
+    return (
+      <input
+        aria-label={`Rename ${name}`}
+        className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-wash-raised px-2 text-sm text-foreground focus:border-ring focus:outline-none"
+        defaultValue={name}
+        maxLength={255}
+        onBlur={(e) => renaming.done(e.currentTarget.value)}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") renaming.done();
+        }}
+        // The closing menu returns focus to its row, so take it back on the next frame.
+        ref={(input) => {
+          requestAnimationFrame(() => input?.select());
+        }}
+      />
+    );
+  return (
+    <span className="truncate text-sm text-foreground" title={name}>
+      {name}
+    </span>
+  );
+}
+
 function getColumns(opts: {
   nameById: Record<string, string>;
-  onDelete: (ds: Dataset) => void;
-  onDeleteClick?: (e: React.MouseEvent) => void;
-  deletePendingId?: string | null;
   hideCapabilityColumn?: boolean;
 }): ColumnDef<Dataset>[] {
   const cols: ColumnDef<Dataset>[] = [
@@ -339,12 +374,7 @@ function getColumns(opts: {
       accessorFn: (row) => datasetDisplayName(row),
       cell: ({ row }) => (
         <span className="flex min-w-0 items-center gap-2">
-          <span
-            className="truncate text-sm text-foreground"
-            title={datasetDisplayName(row.original)}
-          >
-            {datasetDisplayName(row.original)}
-          </span>
+          <DatasetName dataset={row.original} />
           <NameStatus dataset={row.original} />
         </span>
       ),
@@ -465,42 +495,6 @@ function getColumns(opts: {
       minSize: 110,
       size: 110,
     },
-    {
-      cell: ({ row }) => {
-        const ds = row.original;
-        return (
-          <div className="flex w-full justify-start">
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: guard only, not interactive */}
-            <span onClick={(e) => e.stopPropagation()}>
-              <ConfirmDialog
-                confirmLabel="Delete"
-                description={`${datasetDisplayName(ds)} and every version of it will be removed. Runs that used a version keep this dataset in place.`}
-                destructive
-                isPending={opts.deletePendingId === ds.id}
-                onConfirm={() => opts.onDelete(ds)}
-                title="Delete dataset?"
-                trigger={
-                  <Button
-                    aria-label={`Delete ${datasetDisplayName(ds)}`}
-                    className="text-muted-foreground/60 hover:text-destructive"
-                    onClick={opts.onDeleteClick}
-                    size="icon-sm"
-                    variant="ghost"
-                  >
-                    <Icon.delete className="size-3.5" />
-                  </Button>
-                }
-              />
-            </span>
-          </div>
-        );
-      },
-      enableResizing: false,
-      header: "",
-      id: "actions",
-      meta: { noTruncate: true },
-      size: 44,
-    }
   );
   return cols;
 }
@@ -603,17 +597,48 @@ export function DatasetsBrowser({
 
   const selectable = !!onRowSelectionChange;
   const columns = useMemo(() => {
-    const base = getColumns({
-      deletePendingId: deleteMutation.isPending ? deleteMutation.variables : null,
-      hideCapabilityColumn,
-      nameById,
-      onDelete: (ds) => deleteMutation.mutate(ds.id),
-      onDeleteClick: guard(() => undefined),
-    });
+    const base = getColumns({ hideCapabilityColumn, nameById });
     return selectable ? [ATTACH_COLUMN, ...base] : base;
-  }, [deleteMutation, guard, hideCapabilityColumn, nameById, selectable]);
+  }, [hideCapabilityColumn, nameById, selectable]);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Dataset | null>(null);
+  const patchDataset = usePatchDatasetMutation();
+  const renaming = useMemo(
+    () => ({
+      done: (name?: string) => {
+        const dataset = datasets.find((d) => d.id === renamingId);
+        const next = name?.trim();
+        setRenamingId(null);
+        if (dataset && next && next !== datasetDisplayName(dataset))
+          patchDataset.mutate({ id: dataset.id, name: next });
+      },
+      id: renamingId,
+    }),
+    [datasets, patchDataset, renamingId]
+  );
+  const open = (ds: Dataset, workspaceTab?: string) =>
+    navigate({
+      params: { datasetId: ds.id },
+      search: (prev) => ({ ...prev, ...(rowSearch ?? {}), ...(workspaceTab && { workspaceTab }) }),
+      to: "/datasets/$datasetId",
+    });
 
   return (
+    <Renaming.Provider value={renaming}>
+    <ConfirmDialog
+      confirmLabel="Delete"
+      description={`${deleteTarget ? datasetDisplayName(deleteTarget) : ""} and every version of it will be removed. Runs that used a version keep this dataset in place.`}
+      destructive
+      isPending={deleteMutation.isPending}
+      onConfirm={() => {
+        if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+      }}
+      onOpenChange={(next) => {
+        if (!next) setDeleteTarget(null);
+      }}
+      open={!!deleteTarget}
+      title="Delete dataset?"
+    />
     <DataTable
       className={cn(fill && "min-h-0 flex-1")}
       columns={columns}
@@ -641,20 +666,25 @@ export function DatasetsBrowser({
         setPage(1);
       }}
       onRetry={onRetry}
-      onRowClick={(ds) =>
-        navigate({
-          params: { datasetId: ds.id },
-          search: (prev) => ({ ...prev, ...(rowSearch ?? {}) }),
-          to: "/datasets/$datasetId",
-        })
-      }
+      onRowClick={(ds) => open(ds)}
+      onRowOpenInTab={(ds) => open(ds, newWorkspaceTab("/datasets"))}
       onRowSelectionChange={onRowSelectionChange}
       ordering={ordering}
       page={currentPage}
       pageSize={pageSize}
+      rowActions={(ds) => [
+        { icon: <Icon.edit aria-hidden />, label: "Rename", onSelect: guard(() => setRenamingId(ds.id)) },
+        {
+          destructive: true,
+          icon: <Icon.delete aria-hidden />,
+          label: "Delete dataset",
+          onSelect: guard(() => setDeleteTarget(ds)),
+        },
+      ]}
       rowClassName={(row) => (highlights[`dataset:${row.id}`] ? "activity-highlight" : undefined)}
       rowSelection={rowSelection}
       storageKey="datasets-table"
     />
+    </Renaming.Provider>
   );
 }

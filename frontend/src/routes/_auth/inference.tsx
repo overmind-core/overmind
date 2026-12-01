@@ -53,13 +53,14 @@ function InferencePage() {
     setSearchText((cur) => (search === cur.trim() ? cur : search));
   }, [search]);
 
-  const { data, isLoading, error, refetch } = useDeployedModelsQuery({
+  const { data, isLoading, isPlaceholderData, error, refetch } = useDeployedModelsQuery({
     capability: capability === "all" ? undefined : capability,
     deploymentType: deploymentType === "all" ? undefined : deploymentType,
     ordering,
     page,
     pageSize,
     projectId,
+    retainPreviousPage: true,
     search,
   });
 
@@ -114,7 +115,7 @@ function InferencePage() {
             }}
             ordering={ordering}
             projectId={projectId}
-            resultCount={data?.count}
+            resultCount={isPlaceholderData ? undefined : data?.count}
             search={searchText}
           />
           <div
@@ -122,7 +123,11 @@ function InferencePage() {
             className="pointer-events-none absolute inset-x-0 top-full h-4 backdrop-blur-sm [mask-image:linear-gradient(to_bottom,black_0%,black_20%,transparent_100%)]"
           />
         </div>
-        <div className="flex-1 space-y-4 overflow-y-auto py-4">
+        <div
+          aria-busy={isPlaceholderData}
+          className="flex-1 space-y-4 overflow-y-auto scroll-fade-y py-4"
+          inert={isPlaceholderData}
+        >
           {isLoading && <LoadingState label="Loading models" />}
           {error && (
             <DetailErrorState
@@ -138,7 +143,7 @@ function InferencePage() {
           {data?.results.map((model) => (
             <InferenceModelCard key={model.id} model={model} projectId={projectId} />
           ))}
-          {!isLoading && !error && !data?.results.length && (
+          {!isLoading && !error && !isPlaceholderData && !data?.results.length && (
             <EmptyState
               action={
                 hasActiveFilters ? (
@@ -158,6 +163,7 @@ function InferencePage() {
         {data && (data.count > 0 || page > 1) && (
           <TablePagination
             count={data.count}
+            loading={isPlaceholderData}
             onPageChange={(next) => void navigate({ search: (prev) => ({ ...prev, page: next }) })}
             onPageSizeChange={(size) =>
               void navigate({ search: (prev) => ({ ...prev, page: 1, page_size: size }) })

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 
-import { FileTypeIcon } from "@/components/file-type-icon";
+import { FileTypeIcon, fileTypeAppearance } from "@/components/file-type-icon";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -63,6 +63,7 @@ export function Attachment({
     ready: isImage ? "Ready for OCR" : "Ready",
     uploading: `Uploading ${entry.percent}%`,
   }[entry.status];
+  const appearance = fileTypeAppearance(entry.file.name);
   const type = entry.file.name.replace(/\.gz$/i, "").split(".").at(-1)?.toUpperCase();
   return (
     <li
@@ -70,8 +71,8 @@ export function Attachment({
         "flex h-8 min-w-0 max-w-full items-center rounded-sm bg-control pr-1 sm:max-w-72",
         detailed && "h-auto w-full gap-2 border border-border bg-muted py-1.5 sm:max-w-none",
         compact &&
-          "assistant-attachment h-7 max-w-44 shrink-0 border border-border/70 bg-card pr-0.5 sm:max-w-44",
-        entry.status === "error" && "text-destructive"
+          "assistant-attachment relative h-9 w-44 max-w-44 shrink-0 rounded-md border border-border bg-card pr-1 sm:max-w-44",
+        entry.status === "error" && "border-destructive/40 bg-destructive/10 text-destructive"
       )}
     >
       <Popover>
@@ -81,7 +82,7 @@ export function Attachment({
           className={cn(
             "flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left text-sm outline-none transition-colors hover:bg-control-hover focus-visible:ring-2 focus-visible:ring-ring/60",
             detailed && "h-auto gap-2.5",
-            compact && "h-6 gap-2 pr-0 pl-1 text-xs text-muted-foreground hover:text-foreground"
+            compact && "h-full gap-1.5 pr-0 pl-1.5 text-xs leading-4"
           )}
           title={`${entry.file.name} · ${fileSize(entry.file.size)} · ${status}`}
           type="button"
@@ -89,10 +90,12 @@ export function Attachment({
           <span
             className={cn(
               "grid shrink-0 place-items-center",
-              compact && "size-5 overflow-hidden rounded-xs"
+              compact && ["size-6 overflow-hidden rounded-sm", appearance.background, appearance.accent]
             )}
           >
-            {working ? (
+            {compact && !preview ? (
+              <appearance.icon className="size-3.5" />
+            ) : working ? (
               <Spinner className="size-3.5" />
             ) : entry.status === "error" ? (
               <Icon.warning className="size-3.5 text-destructive" />
@@ -104,7 +107,7 @@ export function Attachment({
                 className={cn(
                   "size-6 rounded-sm bg-background",
                   isPdf ? "object-contain" : "object-cover",
-                  compact && "size-5"
+                  compact && "size-6 rounded-none"
                 )}
                 onError={() => setPreview(null)}
                 src={preview}
@@ -119,6 +122,12 @@ export function Attachment({
               <span className="block truncate text-xs text-muted-foreground">
                 {entry.error ||
                   (entry.rows != null ? `${entry.rows.toLocaleString()} rows` : status)}
+              </span>
+            )}
+            {compact && (
+              <span className="block truncate text-muted-foreground">
+                {entry.error ||
+                  (entry.status === "ready" ? `${type} · ${fileSize(entry.file.size)}` : status)}
               </span>
             )}
           </span>
@@ -170,6 +179,13 @@ export function Attachment({
             {fileSize(entry.file.size)}
           </span>
         </>
+      )}
+      {compact && working && (
+        <Progress
+          className="absolute inset-x-0 bottom-0 h-0.5"
+          label={`Uploading ${entry.file.name}`}
+          percent={entry.status === "counting" ? null : entry.percent}
+        />
       )}
       <span className="sr-only" id={statusId} role="status">
         {status}

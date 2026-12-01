@@ -47,6 +47,7 @@ beforeEach(() => {
       if (url.pathname.includes("eval")) return Response.json({ count: 0, results: [] });
       if (/\/traces\/[^/]+\/$/.test(url.pathname))
         return Response.json({
+          receipt: [],
           root: null,
           span_count: 0,
           spans: [],
@@ -205,6 +206,7 @@ it("pins a selected run and toggles its highlight from the row or the closed-pic
   expect(screen.getByLabelText("Loaded run").textContent).toBe("trace-1:true");
   finishRequest(
     Response.json({
+      receipt: [],
       root: null,
       span_count: 0,
       spans: [],

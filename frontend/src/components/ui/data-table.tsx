@@ -25,6 +25,7 @@ import {
 } from "@tanstack/react-table";
 
 import { Button } from "@/components/ui/button";
+import { type RowAction, TableRowMenu } from "@/components/ui/context-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Icon } from "@/components/ui/icons";
@@ -156,6 +157,10 @@ export interface DataTableProps<T> {
   /** Persist column widths in localStorage under this key. */
   storageKey?: string;
   onRowClick?: (row: T) => void;
+  /** Adds "Open in new tab" to the row menu. */
+  onRowOpenInTab?: (row: T) => void;
+  /** Actions in the row menu that right-click, Shift+F10 or the ContextMenu key opens. */
+  rowActions?: (row: T) => RowAction[];
   onRowMouseEnter?: (row: T) => void;
   getRowId?: (row: T, index: number) => string;
   emptyState?: ReactNode;
@@ -207,6 +212,8 @@ export function DataTable<T>({
   onOrderingChange,
   storageKey,
   onRowClick,
+  onRowOpenInTab,
+  rowActions,
   onRowMouseEnter,
   getRowId,
   emptyState,
@@ -683,11 +690,31 @@ export function DataTable<T>({
                     <TableCell aria-hidden className="p-0" />
                   </TableRow>
                 );
-                if (!groupHeader) return mainRow;
+                const actions = rowActions?.(row.original) ?? [];
+                const menuRow = (
+                  <TableRowMenu
+                    actions={
+                      onRowOpenInTab
+                        ? [
+                            {
+                              icon: <Icon.externalLink aria-hidden />,
+                              label: "Open in new tab",
+                              onSelect: () => onRowOpenInTab(row.original),
+                            },
+                            ...actions,
+                          ]
+                        : actions
+                    }
+                    key={row.id}
+                  >
+                    {mainRow}
+                  </TableRowMenu>
+                );
+                if (!groupHeader) return menuRow;
                 return (
                   <Fragment key={row.id}>
                     {groupHeader}
-                    {mainRow}
+                    {menuRow}
                   </Fragment>
                 );
               })}

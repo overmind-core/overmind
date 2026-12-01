@@ -92,6 +92,7 @@ from overbae.api.serializers import (
     SpanSerializer,
     TraceDetailSerializer,
     conversation_usage_totals,
+    trace_receipt,
     trace_status,
     trace_usage_totals,
 )
@@ -520,6 +521,7 @@ class SpanViewSet(
                 last_received_at=max((s.received_at for s in spans if s.received_at), default=None),
             ),
             "usage": usage,
+            "receipt": trace_receipt(spans),
             "spans": SpanSerializer(spans, many=True).data,
         }
         return Response(payload)

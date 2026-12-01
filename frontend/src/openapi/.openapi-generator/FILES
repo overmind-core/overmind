@@ -410,6 +410,7 @@ models/TokenObtainPairRequest.ts
 models/TraceDetail.ts
 models/TraceErrorDetails.ts
 models/TraceProviderEnum.ts
+models/TraceReceiptCall.ts
 models/TraceStatusEnum.ts
 models/TraceUsage.ts
 models/TracesServicesList200Response.ts

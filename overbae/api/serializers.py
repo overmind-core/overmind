@@ -54,6 +54,7 @@ from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.deployment import deployment_progress
 from overbae.services.model_activation import start_activation
 from overbae.services.serving_context import evaluation_budget, serving_plan
+from overbae.services.span_pricing import COMPLETION_TOKEN_KEYS, PROMPT_TOKEN_KEYS
 from overbae.services.trace_errors import captured_errors
 from overbae.services.training_contract import (
     baseline_evaluation_enabled,
@@ -214,7 +215,7 @@ def _leaf_usage_rows(rows) -> list[tuple]:
         surviving.extend(keep)
 
     surviving.sort(key=lambda pair: pair[0])
-    return [(entry[0], entry[7]) for _idx, entry in surviving]
+    return [(entry[0], entry[1], entry[7]) for _idx, entry in surviving]
 
 
 def trace_usage_totals(project_ids, trace_ids: list[str]) -> dict[str, dict]:
@@ -232,7 +233,7 @@ def trace_usage_totals(project_ids, trace_ids: list[str]) -> dict[str, dict]:
             "trace_id",
         )
     )
-    for trace_id, attrs in rows:
+    for trace_id, _span_id, attrs in rows:
         bucket = totals.setdefault(
             trace_id,
             {"total_tokens": None, "total_cost": None, "cache_read_tokens": None, "model": None},
@@ -251,6 +252,54 @@ def trace_usage_totals(project_ids, trace_ids: list[str]) -> dict[str, dict]:
     return totals
 
 
+CACHE_WRITE_TOKEN_KEYS = (
+    "genai.cache_write_tokens",
+    "gen_ai.usage.cache_creation.input_tokens",
+    "gen_ai.usage.cache_write.input_tokens",
+)
+REASONING_TOKEN_KEYS = (
+    "genai.reasoning_tokens",
+    "gen_ai.usage.reasoning_tokens",
+    "gen_ai.usage.output_tokens.reasoning",
+    "llm.token_count.completion_details.reasoning",
+)
+
+
+def _first_int(attrs: dict, keys: tuple[str, ...]) -> int | None:
+    value = _first_float(attrs, *keys)
+    return int(round(value)) if value is not None else None
+
+
+def trace_receipt(spans) -> list[dict]:
+    """One row per call that :func:`trace_usage_totals` counts, so the receipt sums to
+    the totals. Every unreported field stays ``None``."""
+    by_id = {span.span_id: span for span in spans}
+    rows = _leaf_usage_rows(
+        (s.trace_id, s.span_id, s.parent_span_id, s.trace_id, s.scope_name)
+        + (s.start_time_ns, s.end_time_ns, s.usage)
+        for s in sorted(spans, key=lambda span: span.start_time_ns or 0)
+        if s.usage is not None
+    )
+    receipt = []
+    for _trace_id, span_id, usage in rows:
+        attrs = by_id[span_id].attributes or {}
+        receipt.append(
+            {
+                "span_id": span_id,
+                "name": by_id[span_id].name,
+                "model": _model_from_span_attributes(usage),
+                "total_tokens": _total_tokens_from_span_attributes(usage),
+                "total_cost": _total_cost_from_span_attributes(usage),
+                "input_tokens": _first_int(attrs, PROMPT_TOKEN_KEYS),
+                "output_tokens": _first_int(attrs, COMPLETION_TOKEN_KEYS),
+                "cache_read_tokens": _cache_read_tokens_from_span_attributes(usage),
+                "cache_write_tokens": _first_int(attrs, CACHE_WRITE_TOKEN_KEYS),
+                "reasoning_tokens": _first_int(attrs, REASONING_TOKEN_KEYS),
+            }
+        )
+    return receipt
+
+
 def conversation_usage_totals(project_ids, conversation_ids: list) -> dict:
     """Same rules as :func:`trace_usage_totals`, keyed by ``conversation_id`` —
     one query per page."""
@@ -264,7 +313,7 @@ def conversation_usage_totals(project_ids, conversation_ids: list) -> dict:
             "conversation_id",
         )
     )
-    for conversation_id, attrs in rows:
+    for conversation_id, _span_id, attrs in rows:
         bucket = totals.setdefault(
             conversation_id,
             {"total_tokens": None, "total_cost": None, "model": None},
@@ -1044,6 +1093,21 @@ class TraceUsageSerializer(serializers.Serializer):
     model = serializers.CharField(allow_null=True)
 
 
+class TraceReceiptCallSerializer(serializers.Serializer):
+    """One :func:`trace_receipt` row."""
+
+    span_id = serializers.CharField()
+    name = serializers.CharField()
+    model = serializers.CharField(allow_null=True)
+    total_tokens = serializers.IntegerField(allow_null=True)
+    total_cost = serializers.FloatField(allow_null=True)
+    input_tokens = serializers.IntegerField(allow_null=True)
+    output_tokens = serializers.IntegerField(allow_null=True)
+    cache_read_tokens = serializers.IntegerField(allow_null=True)
+    cache_write_tokens = serializers.IntegerField(allow_null=True)
+    reasoning_tokens = serializers.IntegerField(allow_null=True)
+
+
 class TraceDetailSerializer(serializers.Serializer):
     """``GET /api/traces/{trace_id}/`` payload — root summary + every span."""
 
@@ -1052,6 +1116,7 @@ class TraceDetailSerializer(serializers.Serializer):
     span_count = serializers.IntegerField()
     trace_status = serializers.ChoiceField(choices=list(TRACE_STATUS_CHOICES))
     usage = TraceUsageSerializer()
+    receipt = TraceReceiptCallSerializer(many=True)
     spans = SpanSerializer(many=True)
 
 
@@ -2648,6 +2713,9 @@ class DeployedModelSerializer(serializers.ModelSerializer):
     deployment_progress = serializers.SerializerMethodField()
     finetuning_job_id = serializers.UUIDField(read_only=True)
     finetuning_job_name = serializers.SerializerMethodField()
+    trained_at = serializers.DateTimeField(
+        source="finetuning_job.completed_at", read_only=True, allow_null=True, default=None
+    )
     capability_id = serializers.SerializerMethodField()
     capability_name = serializers.SerializerMethodField()
     # Aggregates annotated in DeployedModelViewSet.get_queryset (default 0/null
@@ -2685,6 +2753,7 @@ class DeployedModelSerializer(serializers.ModelSerializer):
             "deployed_at",
             "finetuning_job_id",
             "finetuning_job_name",
+            "trained_at",
             "capability_id",
             "capability_name",
             "request_count",

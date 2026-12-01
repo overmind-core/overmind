@@ -8,17 +8,20 @@ import api from "@/client";
 import { CONNECTORS, ConnectorDialog, type ConnectorMeta } from "@/components/connectors";
 import { ConnectorSetupWizard } from "@/components/connectors/setup-wizard";
 import { CreateProjectDialog } from "@/components/create-project";
+import { FeedbackDialog } from "@/components/feedback-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DateTime } from "@/components/ui/datetime";
+import { Dialog, DialogBody, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FloatingNudge } from "@/components/ui/floating-nudge";
 import { Icon } from "@/components/ui/icons";
 import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { Progress } from "@/components/ui/progress";
+import { SearchInput } from "@/components/ui/search-input";
 import { SortableHeader } from "@/components/ui/sortable-header";
 import { LoadingState } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -457,7 +460,34 @@ interface ConnectorSectionProps {
   onSyncKicked?: () => void;
 }
 
-function ConnectorSection({
+const CARD =
+  "flex min-w-0 flex-col gap-2 bg-wash-subtle p-3 transition-colors duration-200 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2";
+const PRESS = "transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none";
+
+function CatalogueCard({
+  action,
+  description,
+  logo,
+  title,
+}: {
+  action: ReactNode;
+  description: string;
+  logo: ReactNode;
+  title: string;
+}) {
+  return (
+    <Card className={CARD}>
+      <div className="flex min-w-0 items-center gap-2">
+        {logo}
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+        {action}
+      </div>
+      <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">{description}</p>
+    </Card>
+  );
+}
+
+function ConnectorCard({
   meta,
   credentials,
   projectId,
@@ -466,53 +496,44 @@ function ConnectorSection({
   onSyncKicked,
 }: ConnectorSectionProps) {
   const [addOpen, setAddOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const connect = () => (projectId ? setAddOpen(true) : onRequireProject());
 
   return (
     <>
-      <div className="py-5">
-        <div className="flex items-start gap-4">
-          {meta.logoUrl && (
-            <img
-              alt={meta.label}
-              className="mt-0.5 size-9 shrink-0 rounded-md"
-              src={meta.logoUrl}
-            />
-          )}
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex items-center gap-2.5">
-              <span className="text-sm font-semibold text-foreground">{meta.label}</span>
-              {credentials.length > 0 && (
-                <Badge className="gap-1 px-1.5 py-0 text-xs" variant="outline">
-                  <span className="size-1.5 rounded-xs bg-success" />
-                  {credentials.length === 1 ? "1 connection" : `${credentials.length} connections`}
-                </Badge>
-              )}
-              {!meta.available && (
-                <Badge className="px-1.5 py-0 text-xs" variant="secondary">
-                  Coming soon
-                </Badge>
-              )}
-            </div>
-            <p className={`${PROSE} text-sm leading-relaxed text-muted-foreground`}>
-              {meta.description}
-            </p>
-          </div>
-
-          {meta.available && (
+      <CatalogueCard
+        action={
+          credentials.length > 0 ? (
             <Button
-              className="shrink-0"
-              onClick={() => (projectId ? setAddOpen(true) : onRequireProject())}
-              size="sm"
+              aria-label={`Manage ${meta.label}`}
+              className="text-success"
+              onClick={() => setManageOpen(true)}
+              size="xs"
               variant="secondary"
             >
-              <Icon.add />
-              New connection
+              <Icon.success />
+              Connected
             </Button>
-          )}
-        </div>
+          ) : meta.available ? (
+            <Button aria-label={`Connect ${meta.label}`} className={PRESS} onClick={connect} size="xs" variant="secondary">
+              <Icon.add />
+              Connect
+            </Button>
+          ) : (
+            <Badge size="chip" variant="neutral">
+              Coming soon
+            </Badge>
+          )
+        }
+        description={meta.description}
+        logo={meta.logoUrl && <img alt="" className="size-8 shrink-0 object-contain" src={meta.logoUrl} />}
+        title={meta.label}
+      />
 
-        {credentials.length > 0 && (
-          <div className="mt-3 flex flex-col gap-2">
+      <Dialog onOpenChange={setManageOpen} open={manageOpen}>
+        <DialogContent size="lg">
+          <DialogTitle>{meta.label} connections</DialogTitle>
+          <DialogBody className="space-y-3">
             {credentials.map((cred) => (
               <CredentialItem
                 credential={cred}
@@ -523,9 +544,20 @@ function ConnectorSection({
                 projectId={projectId}
               />
             ))}
-          </div>
-        )}
-      </div>
+            <Button
+              onClick={() => {
+                setManageOpen(false);
+                connect();
+              }}
+              size="sm"
+              variant="secondary"
+            >
+              <Icon.add />
+              New connection
+            </Button>
+          </DialogBody>
+        </DialogContent>
+      </Dialog>
 
       {/* Available connectors use the setup wizard; others fall back to the credentials dialog. */}
       {projectId &&
@@ -565,6 +597,9 @@ function IntegrationsPage() {
   const navigate = Route.useNavigate();
   const projectId = routeSearch.projectId ?? authSearch.projectId ?? "";
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [connectedOnly, setConnectedOnly] = useState(false);
+  const [requestOpen, setRequestOpen] = useState(false);
   const [postSync, setPostSync] = useState<SyncStartedInfo | null>(null);
   const [fastPollUntil, setFastPollUntil] = useState(0);
   const bumpFastPoll = () => setFastPollUntil(Date.now() + FAST_POLL_AFTER_SYNC_MS);
@@ -606,12 +641,18 @@ function IntegrationsPage() {
   });
 
   const credentials = credentialsQuery.data?.results ?? [];
+  const q = query.trim().toLowerCase();
   const credentialsByType = credentials.reduce<Record<string, ConnectorCredential[]>>((acc, c) => {
     const key = c.connectorType as string;
     // biome-ignore lint/suspicious/noAssignInExpressions: allowed
     (acc[key] ??= []).push(c);
     return acc;
   }, {});
+  const shown = CONNECTORS.filter(
+    (meta) =>
+      (!connectedOnly || credentialsByType[meta.type]?.length) &&
+      `${meta.label} ${meta.description}`.toLowerCase().includes(q)
+  );
 
   return (
     <PageShell header={<PageHeader title="Integrations" variant="workspace" />} variant="scroll">
@@ -631,20 +672,77 @@ function IntegrationsPage() {
         </div>
       )}
 
-      <div className="flex flex-col gap-4">
-        {CONNECTORS.map((meta) => (
-          <Card className="bg-transparent px-4" key={meta.type}>
-            <ConnectorSection
-              credentials={credentialsByType[meta.type] ?? []}
-              meta={meta}
-              onRequireProject={() => setCreateProjectOpen(true)}
-              onSyncKicked={bumpFastPoll}
-              onSyncStarted={setPostSync}
-              projectId={projectId}
-            />
-          </Card>
-        ))}
+      <div className="flex items-center gap-2">
+        <SearchInput
+          className="w-64 shrink-0"
+          label="Search integrations"
+          onChange={(e) => setQuery(e.target.value)}
+          onClear={() => setQuery("")}
+          placeholder="Search integrations"
+          value={query}
+        />
+        <Button
+          aria-pressed={!connectedOnly}
+          onClick={() => setConnectedOnly(false)}
+          size="sm"
+          variant={connectedOnly ? "ghost" : "secondary"}
+        >
+          All
+        </Button>
+        <Button
+          aria-pressed={connectedOnly}
+          onClick={() => setConnectedOnly(true)}
+          size="sm"
+          variant={connectedOnly ? "secondary" : "ghost"}
+        >
+          Connected
+        </Button>
       </div>
+      {credentialsQuery.error && (
+        <p className="text-sm text-destructive" role="alert">
+          Could not load connections.
+        </p>
+      )}
+      {shown.length === 0 && query && (
+        <p className="text-sm text-muted-foreground">No matching integrations.</p>
+      )}
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+        {shown.map((meta) => (
+          <ConnectorCard
+            credentials={credentialsByType[meta.type] ?? []}
+            key={meta.type}
+            meta={meta}
+            onRequireProject={() => setCreateProjectOpen(true)}
+            onSyncKicked={bumpFastPoll}
+            onSyncStarted={setPostSync}
+            projectId={projectId}
+          />
+        ))}
+        {!connectedOnly && (
+          <CatalogueCard
+            action={
+              <Button
+                aria-label="Request a connector"
+                className={PRESS}
+                onClick={() => setRequestOpen(true)}
+                size="xs"
+                variant="secondary"
+              >
+                <Icon.add />
+                Request
+              </Button>
+            }
+            description="Missing an integration? Tell us which connector you need."
+            logo={
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-card text-muted-foreground">
+                <Icon.integrations className="size-4" />
+              </span>
+            }
+            title="Request a connector"
+          />
+        )}
+      </div>
+      <FeedbackDialog onOpenChange={setRequestOpen} open={requestOpen} />
 
       <CreateProjectDialog onOpenChange={setCreateProjectOpen} open={createProjectOpen} />
 

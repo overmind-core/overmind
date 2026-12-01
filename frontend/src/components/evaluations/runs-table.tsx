@@ -35,6 +35,7 @@ import { StatusBadge as JobStatusBadge } from "@/lib/job-status";
 import { sentenceCase } from "@/lib/label-case";
 import { notify } from "@/lib/notify";
 import type { EvaluationsSearch } from "@/lib/schemas";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 import { clearUnseenCompletion, useUnseenCompletionKeys } from "@/lib/unseen-job-completions";
 import { cn } from "@/lib/utils";
 import type { EvalRunProgress, EvaluationActivity } from "@/openapi";
@@ -239,6 +240,19 @@ export function RunsTable({
       next.delete(id);
       return next;
     });
+  // Carry the whole search, not just `projectId`: the breadcrumb back out
+  // rebuilds this URL from the detail page's search.
+  const openRun = (r: EvaluationActivity, workspaceTab?: string) =>
+    navigate({
+      params: { runId: r.id! },
+      resetScroll: false,
+      search: (prev) => ({
+        ...prev,
+        format: r.kind === "decision" ? "decision" : undefined,
+        ...(workspaceTab && { workspaceTab }),
+      }),
+      to: "/evaluations/runs/$runId",
+    });
   const handleDelete = (run: RunIdentity) => {
     const key = runKey(run);
     setSelected((prev) => {
@@ -391,31 +405,6 @@ export function RunsTable({
       minSize: 120,
       size: 136,
     },
-    {
-      cell: ({ row }) => (
-        <Button
-          aria-label="Delete run"
-          className="text-muted-foreground hover:text-destructive"
-          disabled={bulkDeletePending}
-          // Same click guard as the select checkbox — see that cell.
-          onClick={(e) => {
-            e.stopPropagation();
-            handleDelete(row.original);
-          }}
-          size="icon-xs"
-          title="Delete run"
-          variant="ghost"
-        >
-          <Icon.delete />
-        </Button>
-      ),
-      enableResizing: false,
-      header: "Actions",
-      id: "actions",
-      maxSize: 72,
-      minSize: 64,
-      size: 64,
-    },
   ];
 
   const toolbar = (
@@ -565,16 +554,17 @@ export function RunsTable({
       onPageChange={(p) => onSearchChange({ page: p })}
       onPageSizeChange={(s) => onSearchChange({ page: 1, page_size: s })}
       onRetry={() => refetch()}
-      // Carry the whole search, not just `projectId`: the breadcrumb back out
-      // rebuilds this URL from the detail page's search.
-      onRowClick={(r) =>
-        navigate({
-          params: { runId: r.id! },
-          resetScroll: false,
-          search: (prev) => ({ ...prev, format: r.kind === "decision" ? "decision" : undefined }),
-          to: "/evaluations/runs/$runId",
-        })
-      }
+      onRowClick={(r) => openRun(r)}
+      onRowOpenInTab={(r) => openRun(r, newWorkspaceTab("/evaluations"))}
+      rowActions={(r) => [
+        {
+          destructive: true,
+          disabled: bulkDeletePending,
+          icon: <Icon.delete aria-hidden />,
+          label: "Delete run",
+          onSelect: () => handleDelete(r),
+        },
+      ]}
       onRowMouseEnter={(r) => {
         if (r.id) clearUnseenCompletion(`eval:${r.id}`);
       }}

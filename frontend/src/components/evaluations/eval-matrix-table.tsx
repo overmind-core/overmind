@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { useState } from "react";
 
 import { useQueries } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -16,6 +16,7 @@ import {
 } from "@/components/evaluations/python-check-examples";
 import { Badge, badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
@@ -42,14 +43,6 @@ import {
 } from "@/components/ui/select";
 import { LoadingState } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useActivityHighlights } from "@/hooks/use-activity";
@@ -60,6 +53,7 @@ import {
 } from "@/hooks/use-evaluations";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { errorMessage } from "@/lib/notify";
+import { cn } from "@/lib/utils";
 import type { Capability, EvalMatrix, EvalMatrixTypeEnum } from "@/openapi";
 import { evaluationName, presentEvaluations, type ScopeKind } from "./evaluation-presentation";
 
@@ -339,68 +333,79 @@ export function EvalMatrixTable({
             title="No evaluations match these filters"
           />
         ) : (
-          <Table
-            className="table-fixed min-w-[760px]"
-            containerClassName="overflow-hidden rounded-md border border-border bg-card"
-          >
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[44%]">Evaluation</TableHead>
-                <TableHead className="w-[28%]">Where it runs</TableHead>
-                <TableHead className="w-40">How it is scored</TableHead>
-                <TableHead className="w-32 text-right">
-                  <span className="sr-only">Actions</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {groupedRows.map(({ kind, rows: group }) => (
-                <Fragment key={kind}>
-                  <TableRow className="bg-wash-subtle/60 hover:bg-wash-subtle/60">
-                    <TableCell className="border-t border-border/70 px-3 py-2" colSpan={4}>
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`flex size-6 shrink-0 items-center justify-center rounded-sm border ${SCOPE_META[kind].tone}`}
-                        >
-                          <ScopeIcon className="size-3" kind={kind} />
-                        </span>
-                        <span className="text-sm font-medium text-foreground">
-                          {SCOPE_META[kind].label}
-                        </span>
-                        <Badge size="chip" variant="neutral">
-                          {group.length}
-                        </Badge>
-                        <span className="truncate text-xs text-muted-foreground">
-                          {SCOPE_GROUP_DETAIL[kind]}
-                        </span>
-                      </div>
-                    </TableCell>
-                  </TableRow>
+          <div className="space-y-5">
+            {groupedRows.map(({ kind, rows: group }) => (
+              <section aria-label={SCOPE_META[kind].label} className="space-y-2" key={kind}>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`flex size-6 shrink-0 items-center justify-center rounded-sm border ${SCOPE_META[kind].tone}`}
+                  >
+                    <ScopeIcon className="size-3" kind={kind} />
+                  </span>
+                  <span className="text-sm font-medium text-foreground">{SCOPE_META[kind].label}</span>
+                  <Badge size="chip" variant="neutral">
+                    {group.length}
+                  </Badge>
+                  <span className="truncate text-xs text-muted-foreground">{SCOPE_GROUP_DETAIL[kind]}</span>
+                </div>
+                <div className="grid items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
                   {group.map(({ row, name, scope, target }) => (
-                    <TableRow
-                      className={
-                        highlights[`evaluation:${row.id}`] ? "activity-highlight" : undefined
-                      }
+                    <Card
+                      className={cn(
+                        "flex min-w-0 flex-col gap-2 p-3 transition-colors duration-150 hover:border-muted-foreground",
+                        highlights[`evaluation:${row.id}`] && "activity-highlight"
+                      )}
                       key={row.id}
                     >
-                      <TableCell className="py-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="rounded-sm bg-muted p-1">
+                          <Icon.checkbox className="size-4 text-muted-foreground" />
+                        </span>
                         <Tooltip>
                           <TooltipTrigger asChild>
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className="block min-w-0 truncate text-sm font-medium text-foreground">
-                                {name}
-                              </span>
-                              {row.enabled === false && (
-                                <Badge className="shrink-0" size="chip" variant="neutral">
-                                  Disabled
-                                </Badge>
-                              )}
-                            </div>
+                            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                              {name}
+                            </span>
                           </TooltipTrigger>
                           <TooltipContent className="max-w-lg break-words">{name}</TooltipContent>
                         </Tooltip>
-                      </TableCell>
-                      <TableCell className="py-2.5">
+                        {row.enabled === false && (
+                          <Badge className="shrink-0" size="chip" variant="neutral">
+                            Disabled
+                          </Badge>
+                        )}
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            aria-label={`Inspect ${name}`}
+                            onClick={() => setViewing(row)}
+                            size="sm"
+                            variant="outline"
+                          >
+                            <Icon.view />
+                            Inspect
+                          </Button>
+                          <ConfirmDialog
+                            confirmLabel="Delete evaluation"
+                            description={`${row.name} stops scoring new spans and leaves every eval set. Existing scores are kept.`}
+                            destructive
+                            isPending={remove.isPending && remove.variables === row.id}
+                            onConfirm={() => remove.mutate(row.id)}
+                            title="Delete evaluation?"
+                            trigger={
+                              <Button
+                                aria-label={`Delete ${row.name}`}
+                                className="text-muted-foreground hover:text-destructive"
+                                onClick={guard(() => undefined)}
+                                size="icon-sm"
+                                variant="ghost"
+                              >
+                                <Icon.delete className="size-3.5" />
+                              </Button>
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
                         {target ? (
                           <Link
                             className={`${badgeVariants({ size: "chip", variant: "outline" })} max-w-full gap-1.5 hover:bg-accent`}
@@ -447,48 +452,23 @@ export function EvalMatrixTable({
                             <span className="truncate">{scope.label}</span>
                           </Badge>
                         )}
-                      </TableCell>
-                      <TableCell className="py-2.5">
                         <EvaluationMethodBadge type={row.type} />
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <div className="flex items-center justify-end gap-1">
-                          <Button
-                            aria-label={`Inspect ${name}`}
-                            onClick={() => setViewing(row)}
-                            size="sm"
-                            variant="outline"
-                          >
-                            <Icon.view />
-                            Inspect
-                          </Button>
-                          <ConfirmDialog
-                            confirmLabel="Delete evaluation"
-                            description={`${row.name} stops scoring new spans and leaves every eval set. Existing scores are kept.`}
-                            destructive
-                            isPending={remove.isPending && remove.variables === row.id}
-                            onConfirm={() => remove.mutate(row.id)}
-                            title="Delete evaluation?"
-                            trigger={
-                              <Button
-                                aria-label={`Delete ${row.name}`}
-                                className="text-muted-foreground hover:text-destructive"
-                                onClick={guard(() => undefined)}
-                                size="icon-sm"
-                                variant="ghost"
-                              >
-                                <Icon.delete className="size-3.5" />
-                              </Button>
-                            }
-                          />
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                      </div>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {[
+                          DEFINITION_LABEL[row.definitionSource ?? "unknown"],
+                          row.spanType,
+                          row.spanName || "All matching spans",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </Card>
                   ))}
-                </Fragment>
-              ))}
-            </TableBody>
-          </Table>
+                </div>
+              </section>
+            ))}
+          </div>
         )}
         <Dialog onOpenChange={(open) => !open && setCreating(false)} open={creating}>
           {creating && (

@@ -369,6 +369,7 @@ export * from './TokenObtainPairRequest';
 export * from './TraceDetail';
 export * from './TraceErrorDetails';
 export * from './TraceProviderEnum';
+export * from './TraceReceiptCall';
 export * from './TraceStatusEnum';
 export * from './TraceUsage';
 export * from './TracesServicesList200Response';

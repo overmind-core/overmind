@@ -88,6 +88,24 @@ def test_deployed_models_list_filters_to_the_no_capability_bucket():
     assert bucket.data["count"] + named.data["count"] == 2
 
 
+@pytest.mark.covers("measured-facts")
+def test_deployed_model_reports_when_its_training_finished_and_nothing_otherwise():
+    u = make_user()
+    p = make_project()
+    make_member(u, p)
+    job = _job(p)
+    finished = timezone.now() - timedelta(days=2)
+    FinetuningJob.objects.filter(pk=job.pk).update(completed_at=finished)
+    trained = _deployed_model(p, job)
+    _deployed_model(p)
+
+    rows = auth_client(u).get(reverse("deployedmodel-list"), {"project": str(p.id)}).data["results"]
+
+    by_id = {str(row["id"]): row["trained_at"] for row in rows}
+    assert by_id.pop(str(trained.id)) == finished.isoformat().replace("+00:00", "Z")
+    assert list(by_id.values()) == [None]
+
+
 def test_deployed_models_list_rejects_a_malformed_capability_id():
     """The ``NO_CAPABILITY`` sentinel costs the param its ``UUIDFilter``; the 400 is raised by hand."""
     u = make_user()

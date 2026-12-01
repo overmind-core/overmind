@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { useCopy } from "@/components/ui/block-actions";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { TableRowMenu } from "@/components/ui/context-menu";
 import { DateTime } from "@/components/ui/datetime";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
@@ -25,7 +26,6 @@ import {
   Table,
   TableBody,
   TableCell,
-  TableHead,
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
@@ -269,6 +269,7 @@ function ApiKeysList({ projectId }: { projectId: string }) {
   const { sort, onSort, sortRows } = useTableSort<"name" | "prefix" | "createdAt" | "isActive">();
   const { data: tokenData, isLoading, error } = useTokensList(projectId);
   const deleteToken = useDeleteToken();
+  const [tokenToDelete, setTokenToDelete] = useState<string | null>(null);
 
   if (isLoading) {
     return <LoadingState className="min-h-32" label="Loading API keys" />;
@@ -321,7 +322,6 @@ function ApiKeysList({ projectId }: { projectId: string }) {
               sort={sort}
               sortKey="isActive"
             />
-            <TableHead className="h-8 w-16 py-1 text-center">Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -332,7 +332,19 @@ function ApiKeysList({ projectId }: { projectId: string }) {
                 ? token.isActive !== false
                 : token[key]
           ).map((token) => (
-            <TableRow className="hover:bg-wash-raised" key={token.tokenId}>
+            <TableRowMenu
+              actions={[
+                {
+                  destructive: true,
+                  disabled: deleteToken.isPending,
+                  icon: <Icon.delete aria-hidden />,
+                  label: "Delete API key",
+                  onSelect: () => setTokenToDelete(token.tokenId),
+                },
+              ]}
+              key={token.tokenId}
+            >
+            <TableRow className="hover:bg-wash-raised">
               <TableCell className="py-1.5 font-mono text-sm">{token.name ?? "Unnamed"}</TableCell>
               <TableCell className="py-1.5 text-center font-mono text-xs text-muted-foreground">
                 {token.prefix}…
@@ -345,31 +357,25 @@ function ApiKeysList({ projectId }: { projectId: string }) {
                   {token.isActive === false ? "Inactive" : "Active"}
                 </Badge>
               </TableCell>
-              <TableCell className="py-1.5 text-center">
-                <ConfirmDialog
-                  confirmLabel="Delete key"
-                  description="This API key will stop working immediately."
-                  destructive
-                  isPending={deleteToken.isPending}
-                  onConfirm={() => deleteToken.mutate(token.tokenId)}
-                  title="Delete this API key?"
-                  trigger={
-                    <Button
-                      aria-label="Delete API key"
-                      className="text-destructive hover:text-destructive"
-                      disabled={deleteToken.isPending}
-                      size="icon-xs"
-                      variant="ghost"
-                    >
-                      <Icon.delete />
-                    </Button>
-                  }
-                />
-              </TableCell>
             </TableRow>
+            </TableRowMenu>
           ))}
         </TableBody>
       </Table>
+      <ConfirmDialog
+        confirmLabel="Delete key"
+        description="This API key will stop working immediately."
+        destructive
+        isPending={deleteToken.isPending}
+        onConfirm={() => {
+          if (tokenToDelete) deleteToken.mutate(tokenToDelete);
+        }}
+        onOpenChange={(open) => {
+          if (!open) setTokenToDelete(null);
+        }}
+        open={!!tokenToDelete}
+        title="Delete this API key?"
+      />
     </div>
   );
 }
@@ -533,7 +539,11 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
     queryKey: ["project-invites", projectId],
   });
   const invites = invitesData?.results ?? [];
-  const showActions = canRemoveOthers || invites.length > 0;
+  const [accessTarget, setAccessTarget] = useState<{
+    email?: string | null;
+    id: string;
+    kind: "invite" | "member";
+  } | null>(null);
 
   const inviteMember = useMutation({
     mutationFn: async (email: string) => {
@@ -686,9 +696,6 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
                     sort={sort}
                     sortKey="user"
                   />
-                  {showActions ? (
-                    <TableHead className="h-8 w-16 py-1 text-center">Actions</TableHead>
-                  ) : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -696,42 +703,46 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
                   (member) => {
                     const isSelf = myUserId != null && member.user === myUserId;
                     return (
-                      <TableRow className="hover:bg-wash-raised" key={member.id}>
+                      <TableRowMenu
+                        actions={
+                          isSelf || !canRemoveOthers
+                            ? []
+                            : [
+                                {
+                                  destructive: true,
+                                  disabled: removeMember.isPending,
+                                  icon: <Icon.delete aria-hidden />,
+                                  label: "Remove member",
+                                  onSelect: () =>
+                                    setAccessTarget({ email: member.userEmail, id: member.id, kind: "member" }),
+                                },
+                              ]
+                        }
+                        key={member.id}
+                      >
+                      <TableRow className="hover:bg-wash-raised">
                         <TableCell className="py-1.5 font-mono text-sm">
                           {member.userEmail ?? `User #${member.user}`}
                         </TableCell>
-                        {showActions ? (
-                          <TableCell className="py-1.5 text-center">
-                            {isSelf || !canRemoveOthers ? null : (
-                              <ConfirmDialog
-                                confirmLabel="Remove member"
-                                description={`Remove ${member.userEmail ?? "this member"} from the project? They will lose access.`}
-                                destructive
-                                isPending={removeMember.isPending}
-                                keepOpenOnError
-                                onConfirm={() => removeMember.mutateAsync(member.id)}
-                                title="Remove member?"
-                                trigger={
-                                  <Button
-                                    aria-label="Remove member"
-                                    className="text-destructive hover:text-destructive"
-                                    disabled={removeMember.isPending}
-                                    size="icon-xs"
-                                    variant="ghost"
-                                  >
-                                    <Icon.delete />
-                                  </Button>
-                                }
-                              />
-                            )}
-                          </TableCell>
-                        ) : null}
                       </TableRow>
+                      </TableRowMenu>
                     );
                   }
                 )}
                 {invites.map((invite) => (
-                  <TableRow className="hover:bg-wash-raised" key={invite.id}>
+                  <TableRowMenu
+                    actions={[
+                      {
+                        destructive: true,
+                        disabled: revokeInvite.isPending,
+                        icon: <Icon.delete aria-hidden />,
+                        label: "Revoke invitation",
+                        onSelect: () => setAccessTarget({ email: invite.email, id: invite.id, kind: "invite" }),
+                      },
+                    ]}
+                    key={invite.id}
+                  >
+                  <TableRow className="hover:bg-wash-raised">
                     <TableCell className="py-1.5 font-mono text-sm">
                       <span className="flex items-center gap-2">
                         {invite.email}
@@ -740,34 +751,31 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
                         </Badge>
                       </span>
                     </TableCell>
-                    {showActions ? (
-                      <TableCell className="py-1.5 text-center">
-                        <ConfirmDialog
-                          confirmLabel="Revoke invitation"
-                          description={`Revoke the invitation for ${invite.email}? Their sign-up link stops granting access to this project.`}
-                          destructive
-                          isPending={revokeInvite.isPending}
-                          keepOpenOnError
-                          onConfirm={() => revokeInvite.mutateAsync(invite.id)}
-                          title="Revoke invitation?"
-                          trigger={
-                            <Button
-                              aria-label="Revoke invitation"
-                              className="text-destructive hover:text-destructive"
-                              disabled={revokeInvite.isPending}
-                              size="icon-xs"
-                              variant="ghost"
-                            >
-                              <Icon.delete />
-                            </Button>
-                          }
-                        />
-                      </TableCell>
-                    ) : null}
                   </TableRow>
+                  </TableRowMenu>
                 ))}
               </TableBody>
             </Table>
+            <ConfirmDialog
+              confirmLabel={accessTarget?.kind === "invite" ? "Revoke invitation" : "Remove member"}
+              description={
+                accessTarget?.kind === "invite"
+                  ? `Revoke the invitation for ${accessTarget.email}? Their sign-up link stops granting access to this project.`
+                  : `Remove ${accessTarget?.email ?? "this member"} from the project? They will lose access.`
+              }
+              destructive
+              isPending={removeMember.isPending || revokeInvite.isPending}
+              keepOpenOnError
+              onConfirm={async () => {
+                if (accessTarget?.kind === "invite") await revokeInvite.mutateAsync(accessTarget.id);
+                else if (accessTarget) await removeMember.mutateAsync(accessTarget.id);
+              }}
+              onOpenChange={(open) => {
+                if (!open) setAccessTarget(null);
+              }}
+              open={!!accessTarget}
+              title={accessTarget?.kind === "invite" ? "Revoke invitation?" : "Remove member?"}
+            />
           </div>
         )}
       </div>

@@ -274,7 +274,7 @@ export function TracesTableToolbar<TData>({
                 value={capabilityFilterValue ?? ALL_CAPABILITIES}
               >
                 <SelectTrigger
-                  aria-label="Filter sessions by capability"
+                  aria-label="Filter runs by capability"
                   className="w-[200px]"
                   size="default"
                 >
@@ -322,7 +322,7 @@ export function TracesTableToolbar<TData>({
             label={isSessionsView ? "Search sessions" : "Search traces"}
             onChange={(e) => onSearchChange(e.target.value)}
             onClear={() => onSearchChange("")}
-            placeholder={isSessionsView ? "Search sessions…" : "Search traces…"}
+            placeholder={isSessionsView ? "Search runs…" : "Search traces…"}
             value={searchValue}
           />
         }

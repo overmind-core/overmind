@@ -123,10 +123,10 @@ describe("RunsTable row click", () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  it("deletes without navigating when the delete icon is clicked", () => {
+  it("deletes from the row menu without navigating", () => {
     renderTable();
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete run" }));
+    deleteFromRowMenu();
 
     expect(mocks.undoable).toHaveBeenCalledTimes(1);
     expect(mocks.navigate).not.toHaveBeenCalled();
@@ -138,7 +138,7 @@ it("selects and deletes a decision run without navigating", async () => {
   renderTable();
   fireEvent.click(screen.getByRole("checkbox", { name: "Select run nightly" }));
   expect(screen.getByText("1 selected")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Delete run" }));
+  deleteFromRowMenu();
   const deletion = mocks.undoable.mock.calls[0][0];
   act(() => deletion.optimistic());
   expect(screen.queryByText("nightly")).toBeNull();
@@ -186,7 +186,7 @@ it("restores a failed single deletion", async () => {
   mocks.rows[0].kind = "decision";
   mocks.mutateAsync.mockRejectedValue(new Error("In-flight work"));
   renderTable();
-  fireEvent.click(screen.getByRole("button", { name: "Delete run" }));
+  deleteFromRowMenu();
   const deletion = mocks.undoable.mock.calls[0][0];
   act(() => deletion.optimistic());
   expect(screen.queryByText("nightly")).toBeNull();
@@ -194,6 +194,11 @@ it("restores a failed single deletion", async () => {
   expect(screen.getByText("nightly")).toBeTruthy();
   expect(mocks.error).toHaveBeenCalled();
 });
+
+function deleteFromRowMenu() {
+  fireEvent.contextMenu(screen.getByText("nightly").closest("tr")!);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete run" }));
+}
 
 function render(children: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
