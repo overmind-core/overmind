@@ -281,6 +281,25 @@ def test_mcp_creates_edits_plans_runs_and_reads_an_experiment(setup):
         "experiment_run",
     }
 
+    version = call_tool("inspect_experiment", {"experiment": experiment}, context)
+    version = version.structuredContent["experiment"]["version"]
+    renamed = call_tool(
+        "revise_experiment",
+        {
+            "experiment": experiment,
+            "expected_version": version,
+            "name": "Renamed",
+            "request_key": "n",
+        },
+        context,
+    ).structuredContent
+    assert renamed["experiment"]["name"] == "Renamed"
+    assert renamed["revision"] == renamed["experiment"]["version"] == version
+    deleted = call_tool("delete_experiment", {"experiment": experiment}, context)
+    assert not deleted.isError, deleted.structuredContent
+    gone = call_tool("inspect_experiment", {"experiment": experiment}, context)
+    assert gone.structuredContent["error"]["code"] == "resource_not_found"
+
 
 def test_the_api_keeps_experiments_to_members_and_drives_the_whole_lifecycle(setup):
     from factories import auth_client, make_user

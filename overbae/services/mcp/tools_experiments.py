@@ -18,6 +18,7 @@ from overbae.services.mcp.contracts.experiments import (
     ConfigureExperimentTriggerInput,
     ControlExperimentRunInput,
     CreateExperimentInput,
+    DeleteExperimentInput,
     ExperimentContract,
     ExperimentOutput,
     ExperimentRunOutput,
@@ -143,6 +144,17 @@ def _inspect_sync(payload: InspectExperimentInput, context: MCPContext) -> Inspe
 def _revise_sync(payload: ReviseExperimentInput, context: MCPContext) -> ReviseExperimentOutput:
     found = _experiment(context, payload.experiment)
     try:
+        if payload.name is not None:
+            found = records.rename(found, payload.name)
+        if payload.flow is None and payload.changes is None:
+            saved = records.revision(found)
+            return ReviseExperimentOutput(
+                summary=f"Renamed to {found.name[:200]}.",
+                experiment=_contract(found),
+                revision=found.version,
+                problems=flow.problems(saved.document if saved else flow.EMPTY),
+                resource_links=_links(found),
+            )
         document = payload.flow
         if payload.changes is not None:
             base = (
@@ -169,6 +181,17 @@ def _revise_sync(payload: ReviseExperimentInput, context: MCPContext) -> ReviseE
         revision=saved.number,
         problems=flow.problems(saved.document),
         resource_links=_links(found),
+    )
+
+
+def _delete_sync(payload: DeleteExperimentInput, context: MCPContext) -> ExperimentOutput:
+    found = _experiment(context, payload.experiment)
+    records.delete(found)
+    found.refresh_from_db()
+    return ExperimentOutput(
+        summary=f"Deleted {found.name[:200]}; its running runs were stopped.",
+        experiment=_contract(found),
+        resource_links=[],
     )
 
 
@@ -331,10 +354,22 @@ TOOLS = (
     (
         "revise_experiment",
         "Revise experiment",
-        "Save the flow's next revision, whole or as stage edits on expected_version.",
+        "Rename the experiment, or save the flow's next revision, whole or as stage edits on "
+        "expected_version.",
         ReviseExperimentInput,
         ReviseExperimentOutput,
         _revise_sync,
+        False,
+        "overmind:data:write",
+        "free",
+    ),
+    (
+        "delete_experiment",
+        "Delete experiment",
+        "Delete an experiment: its running runs stop and its triggers end.",
+        DeleteExperimentInput,
+        ExperimentOutput,
+        _delete_sync,
         False,
         "overmind:data:write",
         "free",
@@ -411,6 +446,7 @@ def register_experiment_tools(catalog_registry) -> None:
                 input_model=inputs,
                 output_model=outputs,
                 read_only=read_only,
+                destructive=name == "delete_experiment",
                 idempotent=True,
                 open_world=False,
                 required_scopes=frozenset({scope}),

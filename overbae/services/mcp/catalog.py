@@ -33,6 +33,7 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
     {
         "retry_deployment",
         "delete_eval_matrix_row",
+        "delete_experiment",
         "cancel_dataset",
         "retry_data_partition",
         "cancel_dataset_pipeline_run",
@@ -40,7 +41,7 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
         "cancel_native_evaluation",
     }
 )
-_DESTRUCTIVE_TOOLS = frozenset({"cancel_dataset", "delete_eval_matrix_row"})
+_DESTRUCTIVE_TOOLS = frozenset({"cancel_dataset", "delete_eval_matrix_row", "delete_experiment"})
 # A friction report changes no project state, so read-only connections may send one.
 _READ_CREDENTIAL_WRITES = frozenset({"submit_feedback"})
 # Listed only for a person who allowed their coding agents to report friction.

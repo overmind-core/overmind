@@ -23,7 +23,10 @@ Start with `list_projects`; pass `project_id` on every call from an account conn
    (`set` a stage or its fields, `remove` a stage, replace `parameters` or `outputs`).
    `expected_version` must be the newest revision: a refusal means someone saved after you;
    inspect again and apply your change on top. The response lists `problems` a run still
-   needs solved.
+   needs solved. A `name` renames the experiment; with no flow or changes it saves no
+   revision.
+1. `delete_experiment` deletes an experiment the user asked to delete: its running runs stop
+   and its triggers end.
 
 The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains
 or selects after. The flow refuses any other reader.

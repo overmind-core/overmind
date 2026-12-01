@@ -21,6 +21,7 @@ EXPECTED_TOOL_NAMES = {
     "create_experiment",
     "inspect_experiment",
     "revise_experiment",
+    "delete_experiment",
     "plan_experiment_run",
     "start_experiment_run",
     "control_experiment_run",

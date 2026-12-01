@@ -81,15 +81,22 @@ class StageChange(MCPModel):
 class ReviseExperimentInput(MCPModel):
     experiment: UUID
     expected_version: int = Field(ge=0)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
     flow: dict[str, Any] | None = Field(default=None, description=FLOW)
     changes: list[StageChange] | None = Field(default=None, max_length=50)
     request_key: str = Field(min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def one_form(self):
-        if (self.flow is None) == (self.changes is None):
-            raise ValueError("Give the whole flow or a list of changes.")
+        if self.flow is not None and self.changes is not None:
+            raise ValueError("Give the whole flow or a list of changes, not both.")
+        if self.flow is None and self.changes is None and self.name is None:
+            raise ValueError("Give a name, the whole flow or a list of changes.")
         return self
+
+
+class DeleteExperimentInput(MCPModel):
+    experiment: UUID
 
 
 class ReviseExperimentOutput(MCPModel):
