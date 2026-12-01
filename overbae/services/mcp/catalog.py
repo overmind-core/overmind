@@ -37,6 +37,7 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
         "retry_data_partition",
         "cancel_dataset_pipeline_run",
         "cancel_finetune",
+        "cancel_native_evaluation",
     }
 )
 _DESTRUCTIVE_TOOLS = frozenset({"cancel_dataset", "delete_eval_matrix_row"})

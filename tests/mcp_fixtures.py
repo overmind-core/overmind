@@ -44,6 +44,7 @@ EXPECTED_TOOL_NAMES = {
     "prepare_native_evaluation",
     "launch_native_evaluation",
     "pause_native_evaluation",
+    "cancel_native_evaluation",
     "reuse_evaluation_predictions",
     "prepare_training_experiment",
     "create_training_profile",

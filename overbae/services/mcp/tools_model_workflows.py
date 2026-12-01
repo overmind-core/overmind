@@ -150,6 +150,7 @@ def resume_comparison(payload, context):
         workflow(context, "native_evaluation", payload.evaluation),
         stage=payload.stage,
         call_id=payload.call_id,
+        user=context.user,
     )
     advance_plan.delay(str(plan.pk))
     return output("native_evaluation", plan)
@@ -218,6 +219,11 @@ def reuse_comparison(payload, context):
         source_participant=payload.source_participant,
     )
     return output("native_evaluation", plan)
+
+
+def cancel_comparison(payload, context):
+    plan = workflow(context, "native_evaluation", payload.evaluation)
+    return output("native_evaluation", native_evaluation.request_cancel(plan, user=context.user))
 
 
 def pause_comparison(payload, context):
@@ -398,6 +404,17 @@ def register_model_workflow_tools(catalog):
             LaunchComparisonInput,
             WorkflowOutput,
             pause_comparison,
+            False,
+            "compute",
+            "overmind:evaluate",
+        ),
+        (
+            "cancel_native_evaluation",
+            "Cancel comparison",
+            "End the evaluation: stop its provider calls and keep completed receipts. A cancelled evaluation cannot resume; create a new one. Pause instead to continue later.",
+            LaunchComparisonInput,
+            WorkflowOutput,
+            cancel_comparison,
             False,
             "compute",
             "overmind:evaluate",

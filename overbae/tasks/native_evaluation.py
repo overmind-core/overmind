@@ -46,7 +46,15 @@ def reconcile():
     ids = (
         NativeEvaluationPlan.objects.filter(deleted_at=None)
         .exclude(
-            state__in=["draft", "prepared", "paused", "completed", "failed", "submission_unknown"]
+            state__in=[
+                "draft",
+                "prepared",
+                "paused",
+                "completed",
+                "failed",
+                "submission_unknown",
+                "cancelled",
+            ]
         )
         .values_list("id", flat=True)
     )

@@ -29,6 +29,7 @@ ALLOWED_LIFECYCLE_TOOLS = {
     "retry_data_partition",
     "cancel_dataset_pipeline_run",
     "cancel_finetune",
+    "cancel_native_evaluation",
 }
 DESTRUCTIVE_TOOLS = {"cancel_dataset", "delete_eval_matrix_row"}
 
@@ -120,6 +121,7 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
         "retry_data_partition": (False, True, False, "compute", "job"),
         "create_native_evaluation": (False, True, False, "compute", "job"),
         "resume_native_evaluation": (False, False, True, "gpu", "job"),
+        "cancel_native_evaluation": (False, True, False, "compute", "job"),
         "create_training_experiment": (False, True, False, "compute", "job"),
         "launch_training_experiment": (False, True, True, "gpu", "job"),
         "measure_decision_performance": (False, True, True, "gpu", "job"),

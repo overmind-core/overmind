@@ -12,7 +12,7 @@ export function ProbabilityEvaluationPage({ id }: { id: string }) {
     queryFn: () => apiClient.nativeEvaluations.nativeEvaluationsRetrieve({ id }),
     queryKey: ["decision-comparison", id],
     refetchInterval: (q) =>
-      ["queued", "running", "preparing", "waiting_for_checkpoint"].includes(
+      ["queued", "running", "preparing", "waiting_for_checkpoint", "cancelling"].includes(
         q.state.data?.state ?? ""
       )
         ? 5000

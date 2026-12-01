@@ -75,6 +75,7 @@ const outcomeLabels: Record<NativeEvaluationsMonitorRetrieveOutcomeEnum, string>
 };
 const terminal = new Set([
   "completed",
+  "cancelled",
   "failed",
   "paused",
   "submission_unknown",
