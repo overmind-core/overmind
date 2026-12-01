@@ -475,7 +475,7 @@ export function RunsTable({
       primary={action}
       search={
         <SearchInput
-          className="min-w-[200px] flex-1"
+          className="min-w-0 flex-1"
           label="Search runs"
           onChange={(e) => {
             setSearch(e.target.value);

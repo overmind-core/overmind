@@ -308,7 +308,7 @@ export function EvalMatrixTable({
           }
           search={
             <SearchInput
-              className="min-w-[200px] flex-1"
+              className="min-w-0 flex-1"
               label="Search evaluations"
               onChange={(e) => setSearch(e.target.value)}
               onClear={() => setSearch("")}
@@ -352,7 +352,7 @@ export function EvalMatrixTable({
                     {SCOPE_GROUP_DETAIL[kind]}
                   </span>
                 </div>
-                <div className="grid items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+                <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
                   {group.map(({ row, name, scope, target }) => (
                     <CriteriaCard
                       actions={

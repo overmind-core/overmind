@@ -18,7 +18,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { LoadingState } from "@/components/ui/spinner";
-import { useAllEvalRunsQuery, useEvalMatrixQuery, useEvalSetsQuery } from "@/hooks/use-evaluations";
+import {
+  useAllEvalRunsQuery,
+  useEvalMatrixQuery,
+  useEvalSetsQuery,
+  useProjectCapabilitiesQuery,
+} from "@/hooks/use-evaluations";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { errorMessage } from "@/lib/notify";
 import { cn } from "@/lib/utils";
@@ -62,6 +67,7 @@ const tone = (delta: number) =>
   delta > 0 ? "text-success" : delta < 0 ? "text-destructive" : "text-muted-foreground";
 
 function BenchmarkCard({
+  capability,
   criteria,
   linked,
   onEdit,
@@ -69,6 +75,7 @@ function BenchmarkCard({
   runsState,
   set,
 }: {
+  capability?: string;
   criteria: Criterion[];
   linked: boolean;
   onEdit: () => void;
@@ -99,7 +106,12 @@ function BenchmarkCard({
         <span className="rounded-sm bg-muted p-1">
           <Icon.checkbox className="size-4 text-muted-foreground" />
         </span>
-        <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{set.name}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-sm font-medium">
+          {set.name}
+          {capability && (
+            <span className="ml-2 font-normal text-muted-foreground">{capability}</span>
+          )}
+        </h3>
       </div>
       <div className="flex items-center justify-between rounded-sm bg-muted px-2 py-1.5 text-xs">
         <span className="truncate">{latest?.modelName || latest?.name || "Latest run"}</span>
@@ -239,6 +251,11 @@ export function BenchmarkLibrary({ projectId }: { projectId: string }) {
   const guard = useGuestGate();
   const sets = useEvalSetsQuery(projectId);
   const matrix = useEvalMatrixQuery(projectId);
+  const capabilities = useProjectCapabilitiesQuery(projectId);
+  const capabilityName = useMemo(
+    () => new Map((capabilities.data?.results ?? []).map((c) => [c.id, c.name || c.slug])),
+    [capabilities.data]
+  );
   const runs = useAllEvalRunsQuery(projectId);
   const [search, setSearch] = useState("");
   const [type, setType] = useState("all");
@@ -307,10 +324,15 @@ export function BenchmarkLibrary({ projectId }: { projectId: string }) {
           setType("all");
           setStatus("all");
         }}
-        primary={<Button onClick={guard(() => setEditing("new"))}>Create benchmark</Button>}
+        primary={
+          <Button onClick={guard(() => setEditing("new"))}>
+            <Icon.add />
+            Create benchmark
+          </Button>
+        }
         search={
           <SearchInput
-            className="min-w-[200px] flex-1"
+            className="min-w-0 flex-1"
             label="Search benchmarks"
             onChange={(e) => setSearch(e.target.value)}
             onClear={() => setSearch("")}
@@ -332,18 +354,21 @@ export function BenchmarkLibrary({ projectId }: { projectId: string }) {
           title={filtered ? "No matching benchmarks" : "No benchmarks yet"}
         />
       ) : (
-        <div className="grid min-h-0 flex-1 items-start gap-4 overflow-y-auto scroll-fade-y lg:grid-cols-2 2xl:grid-cols-3">
-          {benchmarks.map(({ criteria, linked, set }) => (
-            <BenchmarkCard
-              criteria={criteria}
-              key={set.id}
-              linked={linked}
-              onEdit={guard(() => setEditing(set))}
-              runs={runs.data?.results ?? []}
-              runsState={runs.isLoading ? "loading" : runs.error ? "error" : "ready"}
-              set={set}
-            />
-          ))}
+        <div className="min-h-0 flex-1 overflow-y-auto scroll-fade-y">
+          <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+            {benchmarks.map(({ criteria, linked, set }) => (
+              <BenchmarkCard
+                capability={set.capability ? capabilityName.get(set.capability) : undefined}
+                criteria={criteria}
+                key={set.id}
+                linked={linked}
+                onEdit={guard(() => setEditing(set))}
+                runs={runs.data?.results ?? []}
+                runsState={runs.isLoading ? "loading" : runs.error ? "error" : "ready"}
+                set={set}
+              />
+            ))}
+          </div>
         </div>
       )}
       {editing && (
