@@ -373,6 +373,9 @@ SPECTACULAR_SETTINGS = {
         "EvalRunRowStateEnum": "overbae.models.innermind.EvalRunRow.State",
         "EvalScoreSourceTypeEnum": "overbae.models.innermind.EvalScore.SourceType",
         "DatasetSourceKindEnum": "overbae.models.datasets.Dataset.SourceKind",
+        "ExperimentRunStateEnum": "overbae.models.experiments.ExperimentRun.State",
+        "ExperimentRunOriginEnum": "overbae.models.experiments.ExperimentRun.Origin",
+        "ExperimentTriggerKindEnum": "overbae.models.experiments.ExperimentTrigger.Kind",
     },
     "APPEND_COMPONENTS": {
         "securitySchemes": {
@@ -450,6 +453,10 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.assistant.charge_generation": {"queue": "assistant"},
     "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
     "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
+    # An advance calls platform tools and reads their records: short, network-bound work.
+    "overbae.tasks.experiments.advance_run": {"queue": "io"},
+    "overbae.tasks.experiments.reconcile": {"queue": "control"},
+    "overbae.tasks.experiments.fire_triggers": {"queue": "control"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
     # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
@@ -569,6 +576,16 @@ CELERY_BEAT_SCHEDULE = {
     "reconcile-deployments": {
         "task": "overbae.tasks.inference_controller.reconcile_deployments",
         "schedule": 15.0,
+    },
+    "advance-experiment-runs": {
+        "task": "overbae.tasks.experiments.reconcile",
+        "schedule": 15.0,
+        "options": {"expires": 14.0},
+    },
+    "fire-experiment-triggers": {
+        "task": "overbae.tasks.experiments.fire_triggers",
+        "schedule": 60.0,
+        "options": {"expires": 55.0},
     },
     "resume-lost-assistant-turns": {
         "task": "overbae.tasks.assistant.resume_lost_turns",

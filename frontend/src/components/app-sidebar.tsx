@@ -1,6 +1,6 @@
 import { type ComponentProps, type ComponentType, type SVGProps, useEffect, useState } from "react";
 
-import { Link, useRouterState, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 
 import { identifyUser, trackEvent } from "@/analytics";
 import overmindEyeIcon from "@/assets/overmind-eye-copper.svg";
@@ -26,6 +26,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ExperimentSessions } from "@/components/workspace/experiment-sessions";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
@@ -128,13 +129,21 @@ function NavDestination({ leaf, onClick, ...props }: ComponentProps<"a"> & { lea
 export function AppSidebar({ onSearchOpen }: { onSearchOpen: () => void }) {
   const { projectId } = useSearch({ from: "/_auth" });
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { state, isMobile, toggleSidebar, openMobile, setOpenMobile } = useSidebar();
+  const { state, isMobile, toggleSidebar, openMobile, setOpenMobile, setOpen } = useSidebar();
   const { isSignedIn, isGuest, requestUpgrade, user } = useAuthContext();
   const badges = useNavBadges(projectId);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const navigate = useNavigate();
   const iconOnly = state === "collapsed" && !isMobile;
   const expanded = isMobile ? openMobile : state === "expanded";
   const toggleLabel = expanded ? "Collapse sidebar" : "Expand sidebar";
+  const history = showHistory && !iconOnly && !!projectId && !isGuest;
+  // A new Home chat: Home keeps the first one's draft in its own tab.
+  const newExperiment = () => {
+    if (isMobile) setOpenMobile(false);
+    void navigate({ search: { projectId, workspace: crypto.randomUUID() }, to: "/" });
+  };
 
   useEffect(() => {
     trackEvent("login_changed", { isSignedIn });
@@ -189,25 +198,76 @@ export function AppSidebar({ onSearchOpen }: { onSearchOpen: () => void }) {
           </SidebarMenuButton>
         </SidebarHeader>
 
-        <SidebarContent className="px-2.5 pt-1 pb-2 group-data-[collapsible=icon]:px-2">
-          <SidebarMenu aria-label="Platform" className="gap-1">
-            {platformNav.map((leaf) => {
-              const active = isActive(pathname, leaf.to);
-              return (
-                <SidebarMenuItem key={leaf.to}>
-                  <SidebarMenuButton asChild isActive={active} tooltip={leaf.label}>
-                    <NavDestination aria-current={active ? "page" : undefined} leaf={leaf}>
-                      <leaf.icon className="!size-[17px]" />
-                      <span className={cn("sidebar-label truncate", styles.label)}>
-                        {leaf.label}
-                      </span>
-                      <NavBadge badge={badges[leaf.to]} />
-                    </NavDestination>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              );
-            })}
+        {projectId && !isGuest && (
+          <SidebarMenu
+            aria-label="Experiments"
+            className={cn("shrink-0 pt-1", iconOnly ? "px-2" : "px-2.5 pb-1.5")}
+          >
+            <SidebarMenuItem className="flex items-center gap-1">
+              <SidebarMenuButton
+                aria-label={history ? "Back to navigation" : "Experiments"}
+                className={iconOnly ? "flex-none" : "min-w-0 flex-1"}
+                onClick={() => {
+                  if (iconOnly) setOpen(true);
+                  setShowHistory(!history);
+                }}
+                tooltip="Experiments"
+              >
+                {history ? (
+                  <Icon.back className="!size-[17px]" />
+                ) : (
+                  <Icon.history className="!size-[17px]" />
+                )}
+                <span className={cn("sidebar-label truncate", styles.label)}>
+                  {history ? "Back" : "Experiments"}
+                </span>
+              </SidebarMenuButton>
+              {!iconOnly && !history && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      aria-label="New experiment"
+                      onClick={newExperiment}
+                      size="icon"
+                      variant="ghost"
+                    >
+                      <Icon.add />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right">New experiment</TooltipContent>
+                </Tooltip>
+              )}
+            </SidebarMenuItem>
           </SidebarMenu>
+        )}
+
+        <SidebarContent className="px-2.5 pt-1 pb-2 group-data-[collapsible=icon]:px-2">
+          {history && projectId ? (
+            <ExperimentSessions
+              key={`${user?.id}:${projectId}`}
+              onNew={newExperiment}
+              projectId={projectId}
+            />
+          ) : (
+            <SidebarMenu aria-label="Platform" className="gap-1">
+              {platformNav.map((leaf) => {
+                const active = isActive(pathname, leaf.to);
+                return (
+                  <SidebarMenuItem key={leaf.to}>
+                    <SidebarMenuButton asChild isActive={active} tooltip={leaf.label}>
+                      <NavDestination aria-current={active ? "page" : undefined} leaf={leaf}>
+                        <leaf.icon className="!size-[17px]" />
+                        <span className={cn("sidebar-label truncate", styles.label)}>
+                          {leaf.label}
+                        </span>
+                        <NavBadge badge={badges[leaf.to]} />
+                      </NavDestination>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                );
+              })}
+            </SidebarMenu>
+          )}
         </SidebarContent>
 
         <SidebarFooter className="mx-2 mb-2 shrink-0 gap-1 px-0.5 pt-2 pb-0 group-data-[collapsible=icon]:px-0">

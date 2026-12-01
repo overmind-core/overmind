@@ -14,6 +14,15 @@
   descent-override: 24.2%;
 }
 
+/* Redaction 50 — SIL OFL 1.1 (public/fonts/Redaction50-OFL.txt): the Home heading only. */
+@font-face {
+  font-family: "Redaction 50";
+  src: url("/fonts/Redaction50-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 @font-face {
   font-family: "PP Mondwest";
   src: url("/fonts/PPMondwest-Regular.otf") format("opentype");
@@ -1176,5 +1185,44 @@ body:has(
     animation: reveal-scroll-end 1ms linear both;
     animation-timeline: scroll(self block);
     animation-range: calc(100% - 24px) 100%;
+  }
+}
+
+/* Home: the backdrop fades under the tab strip's active tab, and the composer sits flat. */
+.workspace-home > [aria-hidden="true"] {
+  mask-image: linear-gradient(to bottom, transparent, var(--foreground) 56px);
+}
+.workspace-home .assistant-composer {
+  padding: 0;
+}
+.workspace-home .assistant-composer .assistant-chat-inner {
+  border: 0;
+}
+.workspace-home-heading {
+  font-family: "Redaction 50", serif;
+  font-size: 3.645rem;
+  font-weight: 400;
+  line-height: 1.125;
+}
+.home-typing-cursor {
+  display: inline-block;
+  width: 0.45em;
+  height: 0.7em;
+  margin-left: 0.08em;
+  vertical-align: baseline;
+  background: currentColor;
+  animation: home-cursor-blink 1s step-end infinite;
+}
+.home-typing-cursor[data-active="false"] {
+  animation-play-state: paused;
+}
+@keyframes home-cursor-blink {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-typing-cursor {
+    animation: none;
   }
 }

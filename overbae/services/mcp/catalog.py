@@ -33,6 +33,7 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
     {
         "retry_deployment",
         "delete_eval_matrix_row",
+        "delete_experiment",
         "cancel_dataset",
         "retry_data_partition",
         "cancel_dataset_pipeline_run",
@@ -40,7 +41,7 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
         "cancel_native_evaluation",
     }
 )
-_DESTRUCTIVE_TOOLS = frozenset({"cancel_dataset", "delete_eval_matrix_row"})
+_DESTRUCTIVE_TOOLS = frozenset({"cancel_dataset", "delete_eval_matrix_row", "delete_experiment"})
 # A friction report changes no project state, so read-only connections may send one.
 _READ_CREDENTIAL_WRITES = frozenset({"submit_feedback"})
 # Listed only for a person who allowed their coding agents to report friction.
@@ -396,6 +397,10 @@ register_inventory_tools(CATALOG)
 from overbae.services.mcp.tools_monitoring import register_monitoring_tools  # noqa: E402
 
 register_monitoring_tools(CATALOG)
+
+from overbae.services.mcp.tools_experiments import register_experiment_tools  # noqa: E402
+
+register_experiment_tools(CATALOG)
 
 from overbae.services.mcp.tools_feedback import register_feedback_tools  # noqa: E402
 

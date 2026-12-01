@@ -1,0 +1,55 @@
+---
+name: overmind-experiments
+description: Build, run and steer Overmind experiments, saved flows of data, training, evaluation and deployment stages with their own Console agent. Use to chain several platform jobs into one repeatable run, rerun it with reuse, or set triggers.
+---
+
+# Overmind Experiments
+
+An experiment is a saved flow of stages. Each save is a numbered revision; each run executes
+one revision stage by stage. A stage either reads a project record (Data, Model, Benchmark
+suite), calls one platform tool and waits for the job it started (Partition, Data Workshop,
+Train, Evaluate, Qualify, Deploy, Run inference, Measure serving…), or decides from its inputs
+(Condition, Join, Compare). Variants, Subflow and Iterate run another experiment as child runs.
+
+Start with `list_projects`; pass `project_id` on every call from an account connection.
+
+## Build
+
+1. `create_experiment` with a name, optionally a first `flow` and a `message` for the
+   experiment's Console agent (it then starts working on the message).
+1. `inspect_experiment` with `catalog` true lists the stage kinds, their typed ports and
+   settings. Bind each input to an upstream output of the same type, written `stage.port`.
+1. `revise_experiment` saves the next revision, as a whole `flow` or as `changes`
+   (`set` a stage or its fields, `remove` a stage, replace `parameters` or `outputs`).
+   `expected_version` must be the newest revision: a refusal means someone saved after you;
+   inspect again and apply your change on top. The response lists `problems` a run still
+   needs solved. A `name` renames the experiment; with no flow or changes it saves no
+   revision.
+1. `delete_experiment` deletes an experiment the user asked to delete: its running runs stop
+   and its triggers end.
+
+The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains
+or selects after. The flow refuses any other reader.
+
+## Run
+
+1. `plan_experiment_run` shows each stage's action (reference, decide, reuse or execute), the
+   tools it calls and the plan `fingerprint`. Pass `reuse_run` to reuse unchanged stages of an
+   earlier run, and `rerun_from` to force stages again. Cost is not estimated for a flow.
+1. `start_experiment_run` with that `plan` fingerprint starts exactly what was reviewed; a
+   changed plan is refused. Stages start paid jobs: start a run when the user asked for it.
+1. Poll `get_job(kind=experiment_run)`. A run ends `completed`, or `failed` (incomplete: a
+   stage failed) or `cancelled` (stopped or past its deadline, 24 hours by default).
+   `inspect_experiment` with `run` reads every stage attempt: inputs, outputs, the platform
+   records it waited on, the calls it made and its error.
+1. `control_experiment_run` stops a run and the work its stages started (work a stage cannot
+   stop is named on it), or retries the failed stages of an ended run.
+
+## Steer
+
+- `send_experiment_message` talks to the experiment's Console agent, or answers its question.
+  It hears when a run ends and may repair the flow and run again, at most three times
+  before a person asks again.
+- `configure_experiment_trigger` sends an instruction to that agent every N hours, or when a
+  capability's failing traces within N hours reach a threshold, up to `max_sends` times;
+  `enabled` false ends one.

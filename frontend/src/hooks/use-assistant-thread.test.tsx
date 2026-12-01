@@ -36,7 +36,7 @@ it("shows each event once when the page opens a conversation it read before", as
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const { result } = renderHook(() => useAssistantThread("dataset"), {
+  const { result } = renderHook(() => useAssistantThread({ dataset: "dataset" }), {
     reactStrictMode: true,
     wrapper,
   });
@@ -51,13 +51,13 @@ it("reads only the events it does not hold when the conversation opens again", a
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const first = renderHook(() => useAssistantThread("dataset"), { wrapper });
+  const first = renderHook(() => useAssistantThread({ dataset: "dataset" }), { wrapper });
   await waitFor(() => expect(first.result.current.events).toHaveLength(2));
   first.unmount();
   held.push({ kind: "status", payload: { state: "stopped" }, presentation: null, sequence: 3 });
   api.assistantThreadsEventsList.mockClear();
 
-  const again = renderHook(() => useAssistantThread("dataset"), { wrapper });
+  const again = renderHook(() => useAssistantThread({ dataset: "dataset" }), { wrapper });
   expect(again.result.current.events.map((event) => event.sequence)).toEqual([1, 2]);
   await waitFor(() => expect(again.result.current.events).toHaveLength(3));
   expect(api.assistantThreadsEventsList).toHaveBeenCalledWith({ after: 2, id: "thread" });

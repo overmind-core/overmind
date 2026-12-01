@@ -44,6 +44,8 @@ import {
   EvalRunsApi,
   EvalScoresApi,
   EvalSetsApi,
+  ExperimentRunsApi,
+  ExperimentsApi,
   FeedbackApi,
   FinetuningJobsApi,
   InferenceRequestsApi,
@@ -441,6 +443,8 @@ export class API {
   decisionJobs: DecisionJobsApi;
   decisionModels: DecisionModelsApi;
   decisionPerformance: DecisionPerformanceApi;
+  experiments: ExperimentsApi;
+  experimentRuns: ExperimentRunsApi;
   /** OTLP trace ingestion (`POST /api/v1/traces`). */
   projects: ProjectsApi;
   /** Traces grouped by `conversation.id`. */
@@ -486,6 +490,8 @@ export class API {
     this.decisionJobs = new DecisionJobsApi(this.cfg);
     this.decisionModels = new DecisionModelsApi(this.cfg);
     this.decisionPerformance = new DecisionPerformanceApi(this.cfg);
+    this.experiments = new ExperimentsApi(this.cfg);
+    this.experimentRuns = new ExperimentRunsApi(this.cfg);
     this.projects = new ProjectsApi(this.cfg);
     this.sessions = new SessionsApi(this.cfg);
     this.traces = new TracesApi(this.cfg);

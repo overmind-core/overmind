@@ -50,9 +50,11 @@ export interface EvalSetsDestroyRequest {
 }
 
 export interface EvalSetsListRequest {
+    capability?: string;
     ordering?: string;
     page?: number;
     pageSize?: number;
+    project?: string;
     search?: string;
 }
 
@@ -259,6 +261,10 @@ export class EvalSetsApi extends runtime.BaseAPI {
     async evalSetsListRaw(requestParameters: EvalSetsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PaginatedEvalSetList>> {
         const queryParameters: any = {};
 
+        if (requestParameters['capability'] != null) {
+            queryParameters['capability'] = requestParameters['capability'];
+        }
+
         if (requestParameters['ordering'] != null) {
             queryParameters['ordering'] = requestParameters['ordering'];
         }
@@ -269,6 +275,10 @@ export class EvalSetsApi extends runtime.BaseAPI {
 
         if (requestParameters['pageSize'] != null) {
             queryParameters['page_size'] = requestParameters['pageSize'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
         }
 
         if (requestParameters['search'] != null) {

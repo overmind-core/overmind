@@ -38,8 +38,9 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 - Naming: UI "Training" is backend `finetuning`; UI "Capability" is the `Capability` model, and the sidebar's "Agent" is the project graph.
 - Overwatch (`/api/internal/overwatch/*`, app in `sales-dashboard/`) only reads product records and runs no user authentication. Its tokens, caches and Slack boundary are in backend-architecture `references/auth-and-billing.md`.
 - `DESIGN.md` carries a fixed YAML frontmatter schema that tooling reads. Extend the values; don't restructure the document.
+- An experiment stage is one MCP catalog tool call, read back through `get_job` (`services/experiments/stages.py`): a stage that needs a new platform action gets the tool first.
 
-Subsystem detail lives in the skills: backend-architecture (Celery, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, assistant), data-workshop, mcp, frontend-design.
+Subsystem detail lives in the skills: backend-architecture (Celery, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, assistant, experiments), data-workshop, mcp, frontend-design.
 
 ## Style
 

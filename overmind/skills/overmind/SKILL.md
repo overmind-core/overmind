@@ -45,6 +45,7 @@ Each works directly with the configured MCP connection and can be used on its ow
 | [Observability](../overmind-observability/SKILL.md)                  | Traces, failures, signals, latency and Python instrumentation |
 | [Datasets](../overmind-datasets/SKILL.md)                            | Intent and contracts, transformations, lineage, export        |
 | [Evaluations](../overmind-evaluations/SKILL.md)                      | Eval matrix, eval sets, live scoring, runs and comparisons    |
+| [Experiments](../overmind-experiments/SKILL.md)                      | Saved flows of stages, runs with reuse, triggers              |
 | [Training](../overmind-training/SKILL.md)                            | Model selection, preparation, cost, fine-tuning, data-first   |
 | [Inference](../overmind-inference/SKILL.md)                          | Deployments, serving metrics, inference and activation        |
 | [Integrations](../overmind-integrations/SKILL.md)                    | Provider connectors, boundary mapping and trace import        |

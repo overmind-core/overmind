@@ -21,6 +21,7 @@ export function SearchableSelect({
   renderOption,
   isLoading = false,
   emptyMessage = "No options available.",
+  disabled = false,
 }: {
   options: Option[];
   value: string;
@@ -32,6 +33,7 @@ export function SearchableSelect({
   renderOption?: (option: Option) => ReactNode;
   isLoading?: boolean;
   emptyMessage?: ReactNode;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -59,6 +61,7 @@ export function SearchableSelect({
         <Button
           aria-label={ariaLabel}
           className={cn("justify-between font-normal", triggerClassName)}
+          disabled={disabled}
           type="button"
           variant="secondary"
         >

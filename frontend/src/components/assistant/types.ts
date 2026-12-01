@@ -37,6 +37,10 @@ export type AssistantEvent =
         text: string;
         cells: string[];
         interaction: Interaction | null;
+        /** `run` and `trigger` are the platform's notices to an experiment's agent. */
+        origin?: "user" | "run" | "trigger";
+        /** The dataset each named version belongs to, by version id. */
+        datasets?: Record<string, { dataset: string; name: string }>;
       }
     >
   | Envelope<"assistant", { text: string; calls: ToolCall[] }>

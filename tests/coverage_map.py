@@ -300,6 +300,17 @@ COVERAGE_MAP: dict[str, Entry] = {
         LOGIC,
         "Hyperparameters, context budgets, batching, eval schedules and monitoring plans.",
     ),
+    "experiments": Entry(
+        S2,
+        INVARIANT,
+        "An experiment saves its flow as revisions and refuses a save over a newer one, a "
+        "binding between different types, a loop, and a read of the final holdout by any "
+        "stage but its last qualification. A run executes the reviewed plan stage by stage, "
+        "reuses unchanged stages, skips a branch not taken, retries failed stages, stops with "
+        "the work it started and names what it could not stop, and tells the experiment's "
+        "agent how it ended; the agent starts at most three runs unattended, and a trigger "
+        "sends its instruction until its sends run out.",
+    ),
     "state-machines": Entry(
         S3,
         LOGIC,

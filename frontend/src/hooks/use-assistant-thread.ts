@@ -4,7 +4,6 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 
 import apiClient from "@/client";
 import type { AssistantEvent, Draft } from "@/components/assistant/types";
-import type { DatasetEvent } from "@/hooks/use-datasets";
 import type { AssistantThread, ChangeMessageRequest, SendMessageRequest } from "@/openapi";
 
 const threadKey = (datasetId: string) => ["assistant-thread", datasetId];
@@ -41,16 +40,32 @@ const NO_EVENTS: AssistantEvent[] = [];
 const eventsKey = (threadId: string | undefined) => ["assistant-events", threadId];
 const draftKey = (threadId: string | undefined) => ["assistant-draft", threadId];
 
-/** The dataset's conversation: its thread, its events and the reply being written. The
- *  dataset page's one event stream announces changes, and ``handle`` applies them. Events
- *  and the reply live in the query cache under the thread, so a page that opens again,
- *  mounts twice or reconnects reads only what it does not hold. */
-export function useAssistantThread(datasetId: string) {
+/** What a conversation's live channel says: the thread changed, or the reply grew. */
+export type AssistantStreamEvent =
+  | { type: "connected" }
+  | { type: "assistant" }
+  | { type: "assistant.draft"; added: string; at: number; steps: string[] }
+  | { type: string };
+
+/** A conversation: about a dataset, opened on first use, or an experiment's own thread. */
+export type AssistantSubject = { dataset: string } | { thread: string };
+
+/** The conversation: its thread, its events and the reply being written. The page's one
+ *  event stream announces changes, and ``handle`` applies them. Events and the reply live in
+ *  the query cache under the thread, so a page that opens again, mounts twice or reconnects
+ *  reads only what it does not hold. */
+export function useAssistantThread(subject: AssistantSubject) {
   const qc = useQueryClient();
+  const datasetId = "dataset" in subject ? subject.dataset : undefined;
+  const subjectKey = datasetId ?? ("thread" in subject ? subject.thread : "");
   const found = useQuery({
     queryFn: async () =>
-      (await apiClient.assistantThreads.assistantThreadsList({ dataset: datasetId }))[0] ?? null,
-    queryKey: threadKey(datasetId),
+      "thread" in subject
+        ? await apiClient.assistantThreads.assistantThreadsRetrieve({ id: subject.thread })
+        : ((
+            await apiClient.assistantThreads.assistantThreadsList({ dataset: subject.dataset })
+          )[0] ?? null),
+    queryKey: threadKey(subjectKey),
   });
   const thread = found.data ?? null;
   const threadId = thread?.id;
@@ -97,15 +112,15 @@ export function useAssistantThread(datasetId: string) {
   }).data;
 
   const handle = useCallback(
-    (event: DatasetEvent) => {
+    (event: AssistantStreamEvent) => {
       if (event.type === "assistant" || event.type === "connected") {
-        void qc.invalidateQueries({ queryKey: threadKey(datasetId) });
+        void qc.invalidateQueries({ queryKey: threadKey(subjectKey) });
         // A read in flight may have missed the change: start another after the newest held.
         if (threadId)
           void qc
             .cancelQueries({ queryKey: eventsKey(threadId) })
             .then(() => qc.refetchQueries({ queryKey: eventsKey(threadId) }));
-      } else if (event.type === "assistant.draft" && threadId) {
+      } else if (event.type === "assistant.draft" && "added" in event && threadId) {
         // A gain names its position in code points, as the server counts: one the text
         // already holds, as a snapshot read ahead of it may, changes nothing.
         qc.setQueryData<Draft | null>(draftKey(threadId), (old) => {
@@ -117,20 +132,28 @@ export function useAssistantThread(datasetId: string) {
         });
       }
     },
-    [qc, datasetId, threadId]
+    [qc, subjectKey, threadId]
   );
 
+  // An experiment's thread is known before its read returns, so a send then still lands.
+  const sendTo = "thread" in subject ? subject.thread : threadId;
   const send = useMutation({
-    mutationFn: (message: SendMessageRequest) => sendToDataset(qc, datasetId, message),
+    mutationFn: async (message: SendMessageRequest) => {
+      if (datasetId) return sendToDataset(qc, datasetId, message);
+      await apiClient.assistantThreads.assistantThreadsMessagesCreate({
+        id: sendTo!,
+        sendMessageRequest: message,
+      });
+    },
   });
   const stop = useMutation({
-    mutationFn: () => apiClient.assistantThreads.assistantThreadsStopCreate({ id: threadId! }),
+    mutationFn: () => apiClient.assistantThreads.assistantThreadsStopCreate({ id: sendTo! }),
   });
   const changeQueued = useMutation({
     mutationFn: (change: ChangeMessageRequest) =>
       apiClient.assistantThreads.assistantThreadsQueueCreate({
         changeMessageRequest: change,
-        id: threadId!,
+        id: sendTo!,
       }),
   });
 

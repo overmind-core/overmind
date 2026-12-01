@@ -1,0 +1,558 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute, useBlocker } from "@tanstack/react-router";
+import z from "zod";
+
+import apiClient from "@/client";
+import { AssistantDock } from "@/components/assistant/assistant-dock";
+import {
+  asFlow,
+  attempts,
+  type FlowDocument,
+  isActive,
+  latestSteps,
+  newNodeId,
+  removeNode,
+  runLabel,
+} from "@/components/experiments/flow";
+import { FlowInterface } from "@/components/experiments/flow-interface";
+import { RunFlow } from "@/components/experiments/run-flow";
+import { StageCanvas } from "@/components/experiments/stage-canvas";
+import { StageCard, StageReport } from "@/components/experiments/stage-card";
+import { StageResults } from "@/components/experiments/stage-results";
+import { StageSettings } from "@/components/experiments/stage-settings";
+import { ExperimentTriggers } from "@/components/experiments/triggers";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Icon } from "@/components/ui/icons";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LoadingState } from "@/components/ui/spinner";
+import { type AssistantStreamEvent, useAssistantThread } from "@/hooks/use-assistant-thread";
+import { useEventStream } from "@/hooks/use-event-stream";
+import {
+  invalidateExperiment,
+  setExperiment,
+  useExperimentQuery,
+  useExperimentRunQuery,
+  useRunActionMutation,
+  useStageCatalogQuery,
+} from "@/hooks/use-experiments";
+import { errorMessage } from "@/lib/notify";
+import { projectIdSearchSchema } from "@/lib/schemas";
+import type { ExperimentDetail, PinnedDataset } from "@/openapi";
+
+export const Route = createFileRoute("/_auth/experiments/$experimentId")({
+  component: ExperimentPage,
+  validateSearch: projectIdSearchSchema.extend({
+    /** A stage's settings (`<id>`) or its results (`result:<id>`). */
+    focus: z.string().optional(),
+    run: z.string().optional(),
+  }),
+});
+
+const sameFlow = (a: FlowDocument, b: FlowDocument) => JSON.stringify(a) === JSON.stringify(b);
+
+function ExperimentPage() {
+  const { experimentId } = Route.useParams();
+  const { projectId } = Route.useSearch();
+  const query = useExperimentQuery(experimentId);
+  if (!query.data)
+    return query.error ? (
+      <Alert className="m-4" variant="destructive">
+        {errorMessage(query.error)}
+        <Button onClick={() => void query.refetch()} size="sm" variant="outline">
+          Retry
+        </Button>
+      </Alert>
+    ) : (
+      <LoadingState fullPage label="Loading experiment" />
+    );
+  if (projectId && query.data.project !== projectId)
+    return (
+      <Alert className="m-4" variant="destructive">
+        This experiment belongs to another project.
+      </Alert>
+    );
+  return <ExperimentEditor detail={query.data} key={experimentId} />;
+}
+
+function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
+  const qc = useQueryClient();
+  const navigate = Route.useNavigate();
+  const { focus, run: runParam } = Route.useSearch();
+  const catalogQuery = useStageCatalogQuery();
+  const catalog = useMemo(
+    () => new Map((catalogQuery.data ?? []).map((kind) => [kind.kind, kind])),
+    [catalogQuery.data]
+  );
+  const latestFlow = asFlow(detail.document);
+  const [draft, setDraft] = useState<FlowDocument>(latestFlow);
+  const [base, setBase] = useState(detail.version);
+  const [history, setHistory] = useState<number | null>(null);
+  const [historyDatasets, setHistoryDatasets] = useState<PinnedDataset[]>([]);
+  const [invalid, setInvalid] = useState(false);
+  const [error, setError] = useState("");
+  const [reveal, setReveal] = useState<{ id: string; request: number }>();
+  const [replacing, setReplacing] = useState(false);
+  const shownFlow = useRef(latestFlow);
+  const dirty = history === null && !sameFlow(draft, shownFlow.current);
+
+  // A newer revision replaces a clean draft at once; a dirty one is told and keeps its edits.
+  useEffect(() => {
+    if (dirty || history !== null || detail.version === base) return;
+    shownFlow.current = asFlow(detail.document);
+    setDraft(shownFlow.current);
+    setBase(detail.version);
+  }, [detail.version, detail.document, dirty, history, base]);
+
+  const assistant = useAssistantThread({ thread: detail.thread });
+  const pinned = history === null ? detail.datasets : historyDatasets;
+  const datasetFor = useCallback(
+    (cell: unknown) => pinned.find((item) => item.cell === cell),
+    [pinned]
+  );
+  const handleAssistant = assistant.handle;
+  useEventStream<AssistantStreamEvent>(`/api/experiments/${detail.id}/stream/`, (event) => {
+    if (event.type === "experiment" || event.type === "connected")
+      invalidateExperiment(qc, detail.id);
+    if (event.type.startsWith("assistant") || event.type === "connected") handleAssistant(event);
+  });
+
+  const selectedRun = detail.runList.find((run) => run.id === runParam);
+  const latestRun = detail.runList[0];
+  const shownRun =
+    selectedRun ??
+    (!dirty && history === null && latestRun?.revision === base ? latestRun : undefined);
+  const runQuery = useExperimentRunQuery(shownRun?.id, isActive(shownRun));
+  const run = runQuery.data?.id === shownRun?.id ? runQuery.data : undefined;
+  // Every logged change moves the experiment's `updatedAt`: the run is read again with it, so
+  // a burst of stage changes ends on the run's newest state.
+  const refetchRun = runQuery.refetch;
+  const changedAt = String(detail.updatedAt);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changedAt is the signal to read again
+  useEffect(() => {
+    if (shownRun?.id) void refetchRun();
+  }, [shownRun?.id, changedAt, refetchRun]);
+  const steps = useMemo(() => latestSteps(run), [run]);
+  const locked = !!selectedRun || history !== null;
+
+  const saveRequest = useRef({ identity: "", key: "" });
+  const save = useMutation({
+    mutationFn: async () => {
+      if (invalid)
+        throw new Error("Fix invalid node settings before running or sending a message.");
+      if (!dirty) return base;
+      const sent = draft;
+      const identity = JSON.stringify([base, draft]);
+      if (saveRequest.current.identity !== identity)
+        saveRequest.current = { identity, key: crypto.randomUUID() };
+      const saved = await apiClient.experiments.experimentsReviseCreate({
+        experimentReviseRequest: {
+          document: draft,
+          expectedVersion: base,
+          requestKey: saveRequest.current.key,
+        },
+        id: detail.id,
+      });
+      const savedFlow = asFlow(saved.document);
+      shownFlow.current = savedFlow;
+      // Edits made while the save was in flight stay as unsaved changes on the new revision.
+      setDraft((current) => (current === sent ? savedFlow : current));
+      setBase(saved.version);
+      setExperiment(qc, saved);
+      return saved.version;
+    },
+    onError: (e) => setError(errorMessage(e)),
+    onSuccess: () => setError(""),
+  });
+  const runAction = useRunActionMutation(detail.id);
+
+  const load = (flow: FlowDocument, revision: number | null, datasets: PinnedDataset[] = []) => {
+    shownFlow.current = flow;
+    setDraft(flow);
+    setHistory(revision);
+    setHistoryDatasets(datasets);
+    setBase(revision ?? detail.version);
+    setInvalid(false);
+    setError("");
+  };
+  const loading = useRef(0);
+  /** False when the revision failed to load or a later request replaced this one. */
+  const loadRevision = async (number: number | null) => {
+    const request = ++loading.current;
+    if (number === null) {
+      load(asFlow(detail.document), null);
+      return true;
+    }
+    try {
+      const found = await qc.fetchQuery({
+        queryFn: () =>
+          apiClient.experiments.experimentsRetrieve({ id: detail.id, revision: number }),
+        queryKey: ["experiment", detail.id, number],
+      });
+      if (request !== loading.current) return false;
+      load(asFlow(found.document), number, found.datasets);
+      return true;
+    } catch (e) {
+      if (request === loading.current) setError(errorMessage(e));
+      return false;
+    }
+  };
+  // The URL names the run only once its revision is shown.
+  const selectRun = async (id: string | null) => {
+    const picked = detail.runList.find((item) => item.id === id);
+    if (
+      !(await loadRevision(picked && picked.revision !== detail.version ? picked.revision : null))
+    )
+      return;
+    void navigate({
+      search: (previous) => ({ ...previous, focus: undefined, run: id ?? undefined }),
+    });
+  };
+  const setFocus = useCallback(
+    (id?: string) => void navigate({ search: (previous) => ({ ...previous, focus: id }) }),
+    [navigate]
+  );
+  const select = useCallback(
+    (id: string) => setReveal((old) => ({ id, request: (old?.request ?? 0) + 1 })),
+    []
+  );
+
+  const blocker = useBlocker({
+    enableBeforeUnload: dirty || invalid,
+    shouldBlockFn: ({ current, next }) =>
+      (dirty || invalid) &&
+      (current.pathname !== next.pathname ||
+        (current.search as Record<string, unknown>).projectId !==
+          (next.search as Record<string, unknown>).projectId ||
+        (current.search as Record<string, unknown>).run !==
+          (next.search as Record<string, unknown>).run),
+    withResolver: true,
+  });
+
+  const focusedId = focus?.replace(/^result:/, "");
+  const focusedNode = draft.nodes.find((node) => node.id === focusedId);
+  const resultFocus = focus?.startsWith("result:") ?? false;
+
+  const renderStage = useCallback(
+    (id: string) => {
+      const node = draft.nodes.find((item) => item.id === id);
+      if (!node) return null;
+      return (
+        <StageCard
+          catalog={catalog}
+          dataset={datasetFor(node.settings.cell)}
+          flow={draft}
+          inRun={!!run}
+          locked={locked}
+          node={node}
+          onResults={() => setFocus(`result:${id}`)}
+          onSelect={select}
+          onSettings={() => setFocus(id)}
+          selected={focusedId === id}
+          step={steps.get(id)}
+          tries={attempts(run, id)}
+        />
+      );
+    },
+    [draft, catalog, locked, steps, run, focusedId, select, setFocus, datasetFor]
+  );
+  const renderBelow = useCallback(
+    (id: string) => {
+      const node = draft.nodes.find((item) => item.id === id);
+      return node ? (
+        <StageReport
+          node={node}
+          onInspect={() => setFocus(`result:${id}`)}
+          projectId={detail.project}
+          step={steps.get(id)}
+        />
+      ) : null;
+    },
+    [draft, steps, detail.project, setFocus]
+  );
+  const addStage = (kind: string) => {
+    const label = catalog.get(kind)?.label ?? kind;
+    const id = newNodeId(draft, kind);
+    setDraft({
+      ...draft,
+      nodes: [...draft.nodes, { id, inputs: {}, kind, notes: "", settings: {}, title: label }],
+    });
+    setFocus(id);
+  };
+  const groups = [...new Set((catalogQuery.data ?? []).map((kind) => kind.group))];
+
+  return (
+    <div className="absolute inset-0 flex overflow-clip">
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {error && (
+          <Alert className="m-3 mb-0" variant="destructive">
+            {error}
+          </Alert>
+        )}
+        {dirty && detail.version !== base && (
+          <Alert className="m-3 mb-0" variant="warning">
+            Revision {detail.version} was saved after this draft's revision {base}.
+            <Button onClick={() => setReplacing(true)} size="sm" variant="secondary">
+              Load latest
+            </Button>
+          </Alert>
+        )}
+        <div className="relative flex min-h-0 flex-1">
+          {draft.nodes.length ? (
+            <StageCanvas
+              below={renderBelow}
+              flow={draft}
+              onView={() => {}}
+              render={renderStage}
+              reveal={reveal}
+            />
+          ) : (
+            <EmptyState
+              className="m-auto"
+              description="Ask the experiment's agent to build the flow, or add a stage from the options."
+              icon={Icon.ai}
+              title="No stages yet"
+            />
+          )}
+        </div>
+        <div className="absolute top-3 right-3 z-10" hidden={!!focusedNode}>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button aria-label="Experiment options" size="icon-sm" variant="outline">
+                <Icon.settings />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="flex w-80 flex-col gap-3 p-3">
+              {locked && (
+                <p className="text-xs text-muted-foreground">
+                  {selectedRun
+                    ? `Run ${selectedRun.number} · ${runLabel(selectedRun)}`
+                    : `Revision ${history}`}{" "}
+                  · Read only
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <RunFlow
+                  disabled={save.isPending || invalid || !draft.nodes.length}
+                  experimentId={detail.id}
+                  flow={draft}
+                  onStarted={(started) => {
+                    invalidateExperiment(qc, detail.id);
+                    void navigate({
+                      search: (previous) => ({ ...previous, focus: undefined, run: started.id }),
+                    });
+                  }}
+                  previous={detail.runList.find(
+                    (item) => item.state === "completed" || item.state === "unmet"
+                  )}
+                  save={async () =>
+                    selectedRun ? selectedRun.revision : (history ?? (await save.mutateAsync()))
+                  }
+                />
+                <Button
+                  disabled={locked || !dirty || save.isPending}
+                  onClick={() => save.mutate()}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {save.isPending ? "Saving…" : "Save"}
+                </Button>
+                {shownRun && isActive(shownRun) && (
+                  <Button
+                    disabled={runAction.isPending || shownRun.state === "stopping"}
+                    onClick={() => runAction.mutate({ action: "stop", run: shownRun.id })}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Icon.stop />
+                    {shownRun.state === "stopping" ? "Stopping…" : "Stop run"}
+                  </Button>
+                )}
+                {shownRun && ["unmet", "stopped"].includes(shownRun.state) && (
+                  <Button
+                    disabled={runAction.isPending}
+                    onClick={() => runAction.mutate({ action: "retry", run: shownRun.id })}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Icon.refresh />
+                    Retry failed
+                  </Button>
+                )}
+                {dirty && <Badge variant="warning">Unsaved</Badge>}
+              </div>
+              {runAction.error && (
+                <Alert variant="destructive">{errorMessage(runAction.error)}</Alert>
+              )}
+              <Button
+                disabled={dirty || invalid || !locked}
+                onClick={() => void selectRun(null)}
+                size="sm"
+                variant={selectedRun ? "ghost" : "secondary"}
+              >
+                Return to latest
+              </Button>
+              <select
+                aria-label="Inspect run"
+                className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
+                disabled={dirty || invalid}
+                onChange={(event) => void selectRun(event.target.value || null)}
+                value={selectedRun?.id ?? ""}
+              >
+                <option value="">Inspect a run</option>
+                {detail.runList.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    r{item.revision} · {new Date(item.createdAt).toLocaleString()} ·{" "}
+                    {runLabel(item)}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Experiment revision"
+                className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
+                disabled={dirty || !!selectedRun || save.isPending}
+                onChange={(event) =>
+                  void loadRevision(
+                    event.target.value === "latest" ? null : Number(event.target.value)
+                  )
+                }
+                value={history ?? "latest"}
+              >
+                <option value="latest">r{detail.version} · Latest</option>
+                {Array.from(
+                  { length: Math.max(0, detail.version - 1) },
+                  (_, index) => detail.version - 1 - index
+                ).map((number) => (
+                  <option key={number} value={number}>
+                    r{number}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Add a stage"
+                className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
+                disabled={locked}
+                onChange={(event) => {
+                  if (event.target.value) addStage(event.target.value);
+                  event.target.value = "";
+                }}
+                value=""
+              >
+                <option value="">Add a stage</option>
+                {groups.map((group) => (
+                  <optgroup key={group} label={group}>
+                    {(catalogQuery.data ?? [])
+                      .filter((kind) => kind.group === group)
+                      .map((kind) => (
+                        <option key={kind.kind} value={kind.kind}>
+                          {kind.label}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+              <div className="flex flex-wrap gap-1">
+                <FlowInterface
+                  catalog={catalog}
+                  disabled={locked}
+                  flow={() => draft}
+                  onChange={setDraft}
+                />
+                <ExperimentTriggers
+                  disabled={history !== null}
+                  experimentId={detail.id}
+                  projectId={detail.project}
+                  triggers={detail.triggers}
+                />
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+        <Dialog
+          onOpenChange={(open) => {
+            if (!open) setFocus();
+          }}
+          open={!!focusedNode}
+        >
+          <DialogContent
+            aria-describedby={undefined}
+            showCloseButton={false}
+            size={resultFocus ? "wizard" : "sm"}
+          >
+            <DialogTitle className="sr-only">{focusedNode?.title ?? "Step settings"}</DialogTitle>
+            {focusedNode &&
+              (resultFocus ? (
+                <StageResults
+                  kind={catalog.get(focusedNode.kind)}
+                  node={focusedNode}
+                  onClose={() => setFocus()}
+                  projectId={detail.project}
+                  run={run}
+                />
+              ) : (
+                <StageSettings
+                  catalog={catalog}
+                  datasets={pinned}
+                  error={error}
+                  flow={draft}
+                  key={focusedNode.id}
+                  locked={locked}
+                  node={focusedNode}
+                  onClose={() => setFocus()}
+                  onDelete={() => {
+                    setDraft(removeNode(draft, focusedNode.id));
+                    setFocus();
+                  }}
+                  onFlowChange={setDraft}
+                  onInvalidChange={setInvalid}
+                  onSave={() => save.mutate()}
+                  projectId={detail.project}
+                  saved={!dirty}
+                  saving={save.isPending}
+                />
+              ))}
+          </DialogContent>
+        </Dialog>
+        <AssistantDock
+          assistant={assistant}
+          idle="Ask about the experiment or describe a change…"
+          label="Experiment chat"
+          placeholder="Ask about the experiment or describe a change…"
+          projectId={detail.project}
+          readOnly={locked ? "Return to the latest revision to send a message" : undefined}
+        />
+      </div>
+      <ConfirmDialog
+        confirmLabel="Load latest"
+        description={`Revision ${detail.version} replaces this draft.`}
+        onConfirm={() => {
+          setReplacing(false);
+          load(asFlow(detail.document), null);
+        }}
+        onOpenChange={setReplacing}
+        open={replacing}
+        title="Discard unsaved changes?"
+      />
+      <ConfirmDialog
+        confirmLabel="Discard and leave"
+        description="The last saved revision stays as it is."
+        onConfirm={() => {
+          setDraft(shownFlow.current);
+          setInvalid(false);
+          blocker.proceed?.();
+        }}
+        onOpenChange={(open) => {
+          if (!open) blocker.reset?.();
+        }}
+        open={blocker.status === "blocked"}
+        title="Discard unsaved changes?"
+      />
+    </div>
+  );
+}

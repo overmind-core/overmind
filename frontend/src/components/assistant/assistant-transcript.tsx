@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { useRouter } from "@tanstack/react-router";
 
 import { ScriptCode } from "@/components/datasets/notebook/script-code";
 import { Button } from "@/components/ui/button";
@@ -239,6 +241,36 @@ const STATUS_NOTE = {
   stopped: "text-muted-foreground",
 };
 
+// A mention the composer wrote as a markdown link to a Console page.
+const MENTION = /\[((?:[^\]\\]|\\.)+)\]\((\/[^\s)]*)\)/g;
+
+/** A message's text with each mention shown as a link to the record it names. */
+export function MentionText({ text }: { text: string }) {
+  const router = useRouter();
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const match of text.matchAll(MENTION)) {
+    parts.push(text.slice(at, match.index));
+    parts.push(
+      <a
+        className="text-info underline-offset-2 hover:underline"
+        href={match[2]}
+        key={match.index}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          router.history.push(match[2]);
+        }}
+      >
+        {match[1].replace(/\\(.)/g, "$1")}
+      </a>
+    );
+    at = (match.index ?? 0) + match[0].length;
+  }
+  parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
 export function AssistantTranscript({
   events,
   draft,
@@ -322,7 +354,19 @@ export function AssistantTranscript({
       >
         <div>
           {turns.map((turn) =>
-            turn.kind === "user" ? (
+            turn.kind === "user" &&
+            turn.event.payload.origin &&
+            turn.event.payload.origin !== "user" ? (
+              <article
+                aria-label={turn.event.payload.origin === "run" ? "Run notice" : "Trigger notice"}
+                className="assistant-message flex min-w-0 gap-2 text-xs text-muted-foreground"
+                data-role="notice"
+                key={turn.event.sequence}
+              >
+                <Icon.info className="mt-0.5 size-3.5 shrink-0" />
+                <p className="min-w-0 whitespace-pre-wrap">{turn.event.payload.text}</p>
+              </article>
+            ) : turn.kind === "user" ? (
               <article
                 aria-label={
                   teammates.has(turn.event.payload.user)
@@ -342,24 +386,28 @@ export function AssistantTranscript({
                   </p>
                 )}
                 <div className="assistant-user-prompt text-sm leading-relaxed">
-                  {turn.event.payload.text}
+                  <MentionText text={turn.event.payload.text} />
                 </div>
                 {turn.event.payload.cells.length > 0 && (
                   <div className="mt-1 flex flex-wrap justify-end gap-x-3 gap-y-1">
                     {turn.event.payload.cells.map((id) => {
                       const cell = cells.find((item) => item.id === id);
+                      const named = turn.event.payload.datasets?.[id];
+                      const label = cell?.title ?? named?.name;
                       return (
                         <Button
                           className="max-w-full justify-start text-muted-foreground"
-                          disabled={!cell}
+                          disabled={!label}
                           key={id}
-                          onClick={() => onSelectCell(id)}
+                          onClick={() =>
+                            cell || !named ? onSelectCell(id) : actions.onCell(id, named.dataset)
+                          }
                           size="xs"
                           variant="secondary"
                         >
                           <Icon.dataset className="size-3 text-cat-2" />
-                          <span className="truncate" title={cell?.title}>
-                            {cell?.title ?? "Dataset version"}
+                          <span className="truncate" title={label}>
+                            {label ?? "Dataset version"}
                           </span>
                         </Button>
                       );

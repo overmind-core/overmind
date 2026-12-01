@@ -296,6 +296,7 @@ untouched. Codex loads project configuration only for trusted repositories.
 | `overmind-observability` | Investigate traces, failures, latency and instrumentation gaps  |
 | `overmind-datasets`      | Prepare, verify, generate and export Data Workshop versions     |
 | `overmind-evaluations`   | Author eval matrix rows, prepare runs and compare results       |
+| `overmind-experiments`   | Build, run and steer saved flows of platform stages             |
 | `overmind-training`      | Prepare exact inputs, estimate costs and inspect fine-tuning    |
 | `overmind-inference`     | Inspect serving metrics, worker state and live routing          |
 | `overmind-integrations`  | Configure provider mappings and verify imported traces          |

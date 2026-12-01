@@ -28,6 +28,14 @@ from .datasets import (
 )
 from .decision import DecisionJob
 from .document_extraction import DocumentExtractionPage
+from .experiments import (
+    Experiment,
+    ExperimentEvent,
+    ExperimentRevision,
+    ExperimentRun,
+    ExperimentStep,
+    ExperimentTrigger,
+)
 from .feedback import Feedback
 from .finetuning import (
     DecisionPerformanceRequest,
@@ -74,6 +82,12 @@ from .training_monitoring import TrainingCheckpoint, TrainingValidationRun
 from .training_plan import TrainingPlan
 
 __all__ = [
+    "Experiment",
+    "ExperimentEvent",
+    "ExperimentRevision",
+    "ExperimentRun",
+    "ExperimentStep",
+    "ExperimentTrigger",
     "AssistantEvent",
     "AssistantInput",
     "AssistantThread",

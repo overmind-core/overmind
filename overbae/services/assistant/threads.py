@@ -43,8 +43,12 @@ def data_name(cell) -> str:
 
 
 def brief(thread) -> dict:
-    """What the dataset holds now, in JSON types: the model reads it with the user's
-    message, so its first step is work and not a lookup."""
+    """What the conversation is about now, in JSON types: the model reads it with the
+    user's message, so its first step is work and not a lookup."""
+    if thread.experiment_id is not None:
+        from overbae.services.experiments import describe  # lazy: experiments import threads
+
+        return describe.brief(thread.experiment)
     dataset = thread.dataset
     names = dataset.versions()
     source, active = dataset.source, dataset.active_cell
@@ -178,7 +182,16 @@ def queue_first_pass(dataset: Dataset, user, *, split: bool = False) -> Assistan
     return send(open_thread(dataset), user, request_key=f"{FIRST_PASS_KEY}{dataset.pk}", text=text)
 
 
-def send(thread, user, *, request_key, text, cells=(), interaction=None) -> AssistantInput:
+def send(
+    thread,
+    user,
+    *,
+    request_key,
+    text,
+    cells=(),
+    interaction=None,
+    origin=AssistantInput.Origin.USER,
+) -> AssistantInput:
     """Queue a message. The same key with the same message returns the first one."""
     cells = [str(cell) for cell in cells]
     with transaction.atomic():
@@ -200,6 +213,7 @@ def send(thread, user, *, request_key, text, cells=(), interaction=None) -> Assi
             text=text,
             cells=cells,
             interaction=interaction,
+            origin=origin,
             position=last + 1,
         )
 

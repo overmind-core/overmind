@@ -1,5 +1,6 @@
-"""The conversation's event log and its live signal. Postgres is the record; the dataset's
-event channel only tells open pages to read again, and carries a reply while it is written."""
+"""The conversation's event log and its live signal. Postgres is the record; the dataset's or
+experiment's event channel only tells open pages to read again, and carries a reply while it
+is written."""
 
 import logging
 import math
@@ -8,6 +9,7 @@ from django.db import transaction
 
 from overbae.models import AssistantEvent, AssistantThread
 from overbae.services.datasets import events
+from overbae.services.experiments import records
 
 logger = logging.getLogger(__name__)
 DRAFT_TTL_SECONDS = 300
@@ -21,11 +23,17 @@ def draft_key(thread_id) -> str:
     return f"assistant:draft:{thread_id}"
 
 
+def _channel(thread: AssistantThread) -> str:
+    if thread.experiment_id is not None:
+        return records.channel(thread.experiment_id)
+    return events.channel(thread.dataset_id)
+
+
 def changed(thread: AssistantThread) -> None:
     """Tell open pages that the conversation changed. They read Postgres on this signal, so
     it leaves only after the change is committed."""
-    dataset = thread.dataset_id
-    transaction.on_commit(lambda: events.publish(dataset, {"type": "assistant"}))
+    channel = _channel(thread)
+    transaction.on_commit(lambda: events.publish_to(channel, {"type": "assistant"}))
 
 
 def draft(thread: AssistantThread, added: str, steps: list[str], *, at: int) -> None:
@@ -45,8 +53,8 @@ def draft(thread: AssistantThread, added: str, steps: list[str], *, at: int) -> 
             pipe.execute()
     except Exception:  # noqa: BLE001 - the reply is saved whole when it ends
         logger.warning("assistant draft failed for %s", thread.pk, exc_info=True)
-    events.publish(
-        thread.dataset_id, {"type": "assistant.draft", "added": added, "at": at, "steps": steps}
+    events.publish_to(
+        _channel(thread), {"type": "assistant.draft", "added": added, "at": at, "steps": steps}
     )
 
 

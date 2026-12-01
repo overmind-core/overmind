@@ -19,6 +19,7 @@ SURFACE_SKILLS = (
     "overmind-observability",
     "overmind-datasets",
     "overmind-evaluations",
+    "overmind-experiments",
     "model-training-engineering",
     "overmind-training",
     "overmind-inference",

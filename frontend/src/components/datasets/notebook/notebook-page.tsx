@@ -63,7 +63,7 @@ export function DatasetNotebook({
     cellParam,
     dataset?.updatedAt?.getTime()
   );
-  const assistant = useAssistantThread(datasetId);
+  const assistant = useAssistantThread({ dataset: datasetId });
 
   const patch = usePatchDatasetMutation(datasetId);
   const cancel = useCancelDatasetMutation(datasetId);

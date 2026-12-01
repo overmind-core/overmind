@@ -17,6 +17,8 @@ from overbae.models import (
     EvalMatrix,
     EvalRun,
     EvalSet,
+    Experiment,
+    ExperimentRun,
     FinetuningJob,
     InferenceRequest,
     ModelActivation,
@@ -120,6 +122,16 @@ COLLECTIONS = {
     "eval_run": Collection(
         EvalRun, "name", "status", "eval-runs", "evaluations", "dataset__capability_id"
     ),
+    "experiment": Collection(Experiment, "name", None, "experiments", "experiments", None),
+    "experiment_run": Collection(
+        ExperimentRun,
+        "experiment__name",
+        "state",
+        "jobs/experiment_run",
+        "experiments",
+        None,
+        "experiment__project_id",
+    ),
     **{
         kind: Collection(model, "name", "state", f"jobs/{kind}", "training", None)
         for kind, model in model_workflows.MODELS.items()
@@ -138,6 +150,10 @@ def queryset(project, kind, payload):
         query = query.filter(status=FinetuningJob.Status.SUCCEEDED)
     if kind == "capability":
         query = query.exclude(status="deleted")
+    if kind == "experiment":
+        query = query.filter(deleted_at=None)
+    if kind == "experiment_run":
+        query = query.filter(experiment__deleted_at=None)
     if payload.search:
         condition = Q(**{f"{spec.name}__icontains": payload.search})
         if kind in {"finetune", "trained_model"}:

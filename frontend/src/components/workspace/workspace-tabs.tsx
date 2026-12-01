@@ -36,6 +36,7 @@ const GLYPHS: Record<string, typeof Icon.home> = {
   agent: Icon.agent,
   capabilities: Icon.capability,
   datasets: Icon.dataset,
+  experiments: Icon.ai,
   integrations: Icon.integrations,
   projects: Icon.project,
   settings: Icon.settings,
@@ -88,7 +89,14 @@ export function nextWorkspaceTab(tabs: readonly WorkspaceTab[], id: string) {
   return at < 0 ? undefined : (tabs[at + 1] ?? tabs[at - 1])?.id;
 }
 
-export function WorkspaceTabs({ title }: { title: string }) {
+export function WorkspaceTabs({
+  onClosed,
+  title,
+}: {
+  /** A closed tab's id, so a kept-alive Home chat can be dropped. */
+  onClosed?: (id: string) => void;
+  title: string;
+}) {
   const { location } = useRouterState();
   const { user } = useAuthContext();
   const navigate = useNavigate();
@@ -114,7 +122,7 @@ export function WorkspaceTabs({ title }: { title: string }) {
       href: location.href,
       id: active,
       pinned: active === "home",
-      title: active === "home" ? "Home" : title,
+      title: active === "home" ? "Home" : active.startsWith("chat:") ? "New chat" : title,
     }),
     [active, location.href, title]
   );
@@ -183,6 +191,7 @@ export function WorkspaceTabs({ title }: { title: string }) {
     acknowledgeLaunchedTab(id);
     if (id === active) select(nextWorkspaceTab(visible, id) ?? "home");
     setTabs(visible.filter((tab) => tab.id !== id));
+    onClosed?.(id);
   };
   // Only dataset tabs rename: the new title renames the dataset itself.
   const datasetOf = (tab: WorkspaceTab) => /^\/datasets\/([^/?#]+)/.exec(tab.href)?.[1];

@@ -22,11 +22,13 @@ import { Route as AuthIntegrationsRouteImport } from './routes/_auth/integration
 import { Route as AuthInferenceRouteImport } from './routes/_auth/inference'
 import { Route as AuthAgentRouteImport } from './routes/_auth/agent'
 import { Route as AuthProjectsIndexRouteImport } from './routes/_auth/projects.index'
+import { Route as AuthExperimentsIndexRouteImport } from './routes/_auth/experiments.index'
 import { Route as AuthEvaluationsIndexRouteImport } from './routes/_auth/evaluations.index'
 import { Route as AuthDatasetsIndexRouteImport } from './routes/_auth/datasets.index'
 import { Route as AuthCapabilitiesIndexRouteImport } from './routes/_auth/capabilities.index'
 import { Route as AuthObservabilityTraceIdRouteImport } from './routes/_auth/observability.$traceId'
 import { Route as AuthInferenceModelIdRouteImport } from './routes/_auth/inference_.$modelId'
+import { Route as AuthExperimentsExperimentIdRouteImport } from './routes/_auth/experiments.$experimentId'
 import { Route as AuthCapabilitiesCapabilityIdRouteImport } from './routes/_auth/capabilities.$capabilityId'
 import { Route as AuthProjectsProjectIdIndexRouteImport } from './routes/_auth/projects.$projectId.index'
 import { Route as AuthDatasetsDatasetIdIndexRouteImport } from './routes/_auth/datasets.$datasetId.index'
@@ -96,6 +98,11 @@ const AuthProjectsIndexRoute = AuthProjectsIndexRouteImport.update({
   path: '/projects/',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthExperimentsIndexRoute = AuthExperimentsIndexRouteImport.update({
+  id: '/experiments/',
+  path: '/experiments/',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthEvaluationsIndexRoute = AuthEvaluationsIndexRouteImport.update({
   id: '/evaluations/',
   path: '/evaluations/',
@@ -122,6 +129,12 @@ const AuthInferenceModelIdRoute = AuthInferenceModelIdRouteImport.update({
   path: '/inference/$modelId',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthExperimentsExperimentIdRoute =
+  AuthExperimentsExperimentIdRouteImport.update({
+    id: '/experiments/$experimentId',
+    path: '/experiments/$experimentId',
+    getParentRoute: () => AuthRoute,
+  } as any)
 const AuthCapabilitiesCapabilityIdRoute =
   AuthCapabilitiesCapabilityIdRouteImport.update({
     id: '/capabilities/$capabilityId',
@@ -160,11 +173,13 @@ export interface FileRoutesByFullPath {
   '/training': typeof AuthTrainingRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
+  '/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
   '/observability/$traceId': typeof AuthObservabilityTraceIdRoute
   '/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/datasets/': typeof AuthDatasetsIndexRoute
   '/evaluations/': typeof AuthEvaluationsIndexRoute
+  '/experiments/': typeof AuthExperimentsIndexRoute
   '/projects/': typeof AuthProjectsIndexRoute
   '/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
   '/datasets/$datasetId/': typeof AuthDatasetsDatasetIdIndexRoute
@@ -183,11 +198,13 @@ export interface FileRoutesByTo {
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/': typeof AuthIndexRoute
   '/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
+  '/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
   '/observability/$traceId': typeof AuthObservabilityTraceIdRoute
   '/capabilities': typeof AuthCapabilitiesIndexRoute
   '/datasets': typeof AuthDatasetsIndexRoute
   '/evaluations': typeof AuthEvaluationsIndexRoute
+  '/experiments': typeof AuthExperimentsIndexRoute
   '/projects': typeof AuthProjectsIndexRoute
   '/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
   '/datasets/$datasetId': typeof AuthDatasetsDatasetIdIndexRoute
@@ -208,11 +225,13 @@ export interface FileRoutesById {
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/_auth/': typeof AuthIndexRoute
   '/_auth/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
+  '/_auth/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/_auth/inference_/$modelId': typeof AuthInferenceModelIdRoute
   '/_auth/observability/$traceId': typeof AuthObservabilityTraceIdRoute
   '/_auth/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/_auth/datasets/': typeof AuthDatasetsIndexRoute
   '/_auth/evaluations/': typeof AuthEvaluationsIndexRoute
+  '/_auth/experiments/': typeof AuthExperimentsIndexRoute
   '/_auth/projects/': typeof AuthProjectsIndexRoute
   '/_auth/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
   '/_auth/datasets/$datasetId/': typeof AuthDatasetsDatasetIdIndexRoute
@@ -233,11 +252,13 @@ export interface FileRouteTypes {
     | '/training'
     | '/oauth/authorize'
     | '/capabilities/$capabilityId'
+    | '/experiments/$experimentId'
     | '/inference/$modelId'
     | '/observability/$traceId'
     | '/capabilities/'
     | '/datasets/'
     | '/evaluations/'
+    | '/experiments/'
     | '/projects/'
     | '/evaluations/runs/$runId'
     | '/datasets/$datasetId/'
@@ -256,11 +277,13 @@ export interface FileRouteTypes {
     | '/oauth/authorize'
     | '/'
     | '/capabilities/$capabilityId'
+    | '/experiments/$experimentId'
     | '/inference/$modelId'
     | '/observability/$traceId'
     | '/capabilities'
     | '/datasets'
     | '/evaluations'
+    | '/experiments'
     | '/projects'
     | '/evaluations/runs/$runId'
     | '/datasets/$datasetId'
@@ -280,11 +303,13 @@ export interface FileRouteTypes {
     | '/oauth/authorize'
     | '/_auth/'
     | '/_auth/capabilities/$capabilityId'
+    | '/_auth/experiments/$experimentId'
     | '/_auth/inference_/$modelId'
     | '/_auth/observability/$traceId'
     | '/_auth/capabilities/'
     | '/_auth/datasets/'
     | '/_auth/evaluations/'
+    | '/_auth/experiments/'
     | '/_auth/projects/'
     | '/_auth/evaluations/runs/$runId'
     | '/_auth/datasets/$datasetId/'
@@ -392,6 +417,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthProjectsIndexRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/experiments/': {
+      id: '/_auth/experiments/'
+      path: '/experiments'
+      fullPath: '/experiments/'
+      preLoaderRoute: typeof AuthExperimentsIndexRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/_auth/evaluations/': {
       id: '/_auth/evaluations/'
       path: '/evaluations'
@@ -425,6 +457,13 @@ declare module '@tanstack/react-router' {
       path: '/inference/$modelId'
       fullPath: '/inference/$modelId'
       preLoaderRoute: typeof AuthInferenceModelIdRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/experiments/$experimentId': {
+      id: '/_auth/experiments/$experimentId'
+      path: '/experiments/$experimentId'
+      fullPath: '/experiments/$experimentId'
+      preLoaderRoute: typeof AuthExperimentsExperimentIdRouteImport
       parentRoute: typeof AuthRoute
     }
     '/_auth/capabilities/$capabilityId': {
@@ -478,10 +517,12 @@ interface AuthRouteChildren {
   AuthTrainingRoute: typeof AuthTrainingRoute
   AuthIndexRoute: typeof AuthIndexRoute
   AuthCapabilitiesCapabilityIdRoute: typeof AuthCapabilitiesCapabilityIdRoute
+  AuthExperimentsExperimentIdRoute: typeof AuthExperimentsExperimentIdRoute
   AuthInferenceModelIdRoute: typeof AuthInferenceModelIdRoute
   AuthCapabilitiesIndexRoute: typeof AuthCapabilitiesIndexRoute
   AuthDatasetsIndexRoute: typeof AuthDatasetsIndexRoute
   AuthEvaluationsIndexRoute: typeof AuthEvaluationsIndexRoute
+  AuthExperimentsIndexRoute: typeof AuthExperimentsIndexRoute
   AuthProjectsIndexRoute: typeof AuthProjectsIndexRoute
   AuthEvaluationsRunsRunIdRoute: typeof AuthEvaluationsRunsRunIdRoute
   AuthDatasetsDatasetIdIndexRoute: typeof AuthDatasetsDatasetIdIndexRoute
@@ -497,10 +538,12 @@ const AuthRouteChildren: AuthRouteChildren = {
   AuthTrainingRoute: AuthTrainingRoute,
   AuthIndexRoute: AuthIndexRoute,
   AuthCapabilitiesCapabilityIdRoute: AuthCapabilitiesCapabilityIdRoute,
+  AuthExperimentsExperimentIdRoute: AuthExperimentsExperimentIdRoute,
   AuthInferenceModelIdRoute: AuthInferenceModelIdRoute,
   AuthCapabilitiesIndexRoute: AuthCapabilitiesIndexRoute,
   AuthDatasetsIndexRoute: AuthDatasetsIndexRoute,
   AuthEvaluationsIndexRoute: AuthEvaluationsIndexRoute,
+  AuthExperimentsIndexRoute: AuthExperimentsIndexRoute,
   AuthProjectsIndexRoute: AuthProjectsIndexRoute,
   AuthEvaluationsRunsRunIdRoute: AuthEvaluationsRunsRunIdRoute,
   AuthDatasetsDatasetIdIndexRoute: AuthDatasetsDatasetIdIndexRoute,
