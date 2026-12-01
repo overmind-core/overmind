@@ -344,12 +344,14 @@ def _deliver(thread, message) -> bool:
         ),
         None,
     )
-    # Saving a recipe updates the row, not the dataset this turn loaded.
+    # Saving a recipe or a flow revision updates the row, not the record this turn loaded.
     # A turn's publish changes these; the brief reads them fresh.
     if thread.dataset_id is not None:
         thread.dataset.refresh_from_db(
             fields=["preparation_pipeline", "intent", "train_format", "capability", "source_spec"]
         )
+    if thread.experiment_id is not None:
+        thread.experiment.refresh_from_db(fields=["name", "objective", "version"])
     now = threads.brief(thread)
     with transaction.atomic():
         # The thread first, as every queue change locks it: a stop that came after the

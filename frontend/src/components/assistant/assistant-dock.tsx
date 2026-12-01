@@ -155,6 +155,7 @@ export function AssistantDock({
     restore = false,
     onSent?: () => void
   ) => {
+    if (readOnly) return;
     const body = { cells: selected ? [selected.id] : [], interaction, text: message };
     const signature = JSON.stringify(body);
     if (request.current?.body !== signature)

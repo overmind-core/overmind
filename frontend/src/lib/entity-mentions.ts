@@ -11,21 +11,30 @@ export interface MentionRange {
 }
 
 /** The mentions that survive an edit, moved with the text around them. A mention the edit
- *  touched is dropped: identities stay only on tokens the user picked. */
+ *  touched is dropped: identities stay only on tokens the user picked. `caret`, where the
+ *  edit ends in `after`, places an edit that the text alone leaves ambiguous, such as
+ *  deleting the first of two identical mentions. */
 export function editMentionRanges<T extends { start: number; end: number }>(
   before: string,
   after: string,
-  ranges: T[]
+  ranges: T[],
+  caret?: number
 ): T[] {
+  const delta = after.length - before.length;
+  const placed =
+    caret !== undefined &&
+    caret - delta >= 0 &&
+    caret - delta <= before.length &&
+    before.slice(caret - delta) === after.slice(caret);
+  let end = placed ? caret - delta : before.length;
+  let nextEnd = placed ? caret : after.length;
   let start = 0;
-  while (start < before.length && start < after.length && before[start] === after[start]) start++;
-  let end = before.length;
-  let nextEnd = after.length;
-  while (end > start && nextEnd > start && before[end - 1] === after[nextEnd - 1]) {
+  const limit = Math.min(end, nextEnd);
+  while (start < limit && before[start] === after[start]) start++;
+  while (!placed && end > start && nextEnd > start && before[end - 1] === after[nextEnd - 1]) {
     end--;
     nextEnd--;
   }
-  const delta = after.length - before.length;
   return ranges.flatMap((range) =>
     range.end <= start
       ? [range]

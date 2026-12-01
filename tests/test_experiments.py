@@ -18,7 +18,7 @@ from overbae.models import (
     ExperimentStep,
     ExperimentTrigger,
 )
-from overbae.services.experiments import document, records, runs, stages, triggers
+from overbae.services.experiments import document, operator, records, runs, stages, triggers
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("experiments")]
 
@@ -261,7 +261,8 @@ def test_mcp_creates_edits_plans_runs_and_reads_an_experiment(setup):
         {"experiment": experiment, "plan": "0" * 64, "request_key": "stale"},
         context,
     )
-    assert stale.isError
+    assert stale.structuredContent["error"]["code"] == "invalid_input"
+    assert not ExperimentRun.objects.filter(experiment_id=experiment).exists()
     started = call_tool(
         "start_experiment_run",
         {
@@ -615,3 +616,259 @@ def test_an_evaluation_names_why_it_was_refused_or_scored_no_row(setup, monkeypa
         "No row of openai/gpt-5-mini was scored: 2 of 2 errored. 402 Insufficient credits"
     )
     assert run.state == ExperimentRun.State.UNMET
+
+
+def test_a_request_key_returns_its_run_only_for_the_same_request(setup):
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    first = runs.start(experiment, context.user, origin="console", request_key="k")
+    again = runs.start(experiment, context.user, origin="console", request_key="k")
+    assert again.pk == first.pk
+    with pytest.raises(InputValidationError, match="identifies a different run"):
+        runs.start(
+            experiment, context.user, origin="console", request_key="k", rerun_from=["check"]
+        )
+
+
+def test_a_stage_whose_worker_was_lost_before_its_receipts_is_dispatched_again(setup):
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    run = ExperimentRun.objects.create(
+        experiment=experiment,
+        revision=records.revision(experiment),
+        number=1,
+        origin="console",
+        plan=runs.plan(experiment)["fingerprint"],
+        created_by=context.user,
+        deadline=timezone.now() + timedelta(hours=1),
+    )
+    data = {"data": stages.data_value(cell)}
+    ExperimentStep.objects.create(
+        run=run, node="data", state=ExperimentStep.State.COMPLETED, outputs=data
+    )
+    ExperimentStep.objects.create(
+        run=run, node="check", state=ExperimentStep.State.RUNNING, inputs=data
+    )
+    runs.advance(run.pk)
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.COMPLETED, run.result
+    assert run.steps.get(node="check").outputs["report"]["invalid_rows"] == 0
+
+
+def test_two_flows_that_run_each_other_stop_at_the_first_repeat(setup):
+    context, _ = setup
+    first = records.create(context.project, context.user, name="First")
+    second = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [{"id": "sub", "kind": "subflow", "settings": {"experiment": str(first.pk)}}]
+        },
+    )
+    records.revise(
+        first,
+        context.user,
+        document={
+            "nodes": [{"id": "sub", "kind": "subflow", "settings": {"experiment": str(second.pk)}}]
+        },
+        expected_version=0,
+    )
+    run = runs.start(first, context.user, origin="console")
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.UNMET
+    (child,) = second.runs.all()
+    assert "a flow that runs it" in child.steps.get(node="sub").error
+    assert first.runs.count() == 1
+
+
+def test_an_iteration_reads_what_the_previous_one_produced(setup):
+    context, cell = setup
+    produced = frozen_dataset(context.project, ROWS, name="produced").active_cell
+    child = records.create(
+        context.project,
+        context.user,
+        document={
+            "parameters": [{"name": "data", "type": "data"}],
+            "nodes": [{"id": "data", "kind": "data", "settings": {"cell": str(produced.pk)}}],
+            "outputs": [{"node": "data", "port": "data"}],
+        },
+    )
+    parent = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {
+                    "id": "loop",
+                    "kind": "iterate",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {
+                        "experiment": str(child.pk),
+                        "max_iterations": 2,
+                        "until": {"metric": "accuracy", "op": ">=", "value": 0.9},
+                    },
+                },
+            ]
+        },
+    )
+    run = runs.start(parent, context.user, origin="console")
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.COMPLETED, run.result
+    iterations = child.runs.order_by("number")
+    assert [item.parameters["data"] for item in iterations] == [str(cell.pk), str(produced.pk)]
+
+
+def test_a_halt_after_the_starter_left_names_the_work_it_did_not_stop(setup):
+    context, _ = setup
+    connector = ConnectorCredential.objects.create(
+        project=context.project, name="Langfuse", connector_type="langfuse"
+    )
+    experiment = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "ingest", "kind": "ingest", "settings": {"connector": str(connector.pk)}}
+            ]
+        },
+    )
+    run = ExperimentRun.objects.create(
+        experiment=experiment,
+        revision=records.revision(experiment),
+        number=1,
+        origin="console",
+        plan=runs.plan(experiment)["fingerprint"],
+        created_by=context.user,
+        deadline=timezone.now() + timedelta(hours=1),
+    )
+    ExperimentStep.objects.create(
+        run=run,
+        node="ingest",
+        state=ExperimentStep.State.RUNNING,
+        receipts=[{"kind": "connector_sync", "id": str(connector.pk)}],
+    )
+    context.project.memberships.filter(user=context.user).delete()
+    runs.advance(run.pk)
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.STOPPED
+    assert f"connector_sync {connector.pk} was not stopped." in run.steps.get().error
+
+
+def test_flow_refuses_malformed_fields_and_a_second_reader_of_the_final_holdout():
+    data = {"id": "data", "kind": "data", "settings": {"cell": "x"}}
+    for malformed in (
+        {"nodes": 1},
+        {"outputs": 1},
+        {"nodes": [{"id": "a", "kind": []}]},
+        {"nodes": [data], "outputs": [{"node": [], "port": "data"}]},
+    ):
+        with pytest.raises(InputValidationError):
+            document.normalize(malformed)
+    split = {"id": "split", "kind": "split", "inputs": {"data": ["data.data"]}}
+    readers = [
+        {"id": name, "kind": "qualify", "inputs": {"data": ["split.final"]}}
+        for name in ("first", "second")
+    ]
+    with pytest.raises(InputValidationError, match="already reads split's final holdout"):
+        document.normalize({"nodes": [data, split, *readers]})
+
+    model = {"id": "model", "kind": "model", "settings": {"base_model": "m"}}
+    check = {"id": "check", "kind": "check_data", "inputs": {"data": "data.data"}}
+    edited = document.apply(
+        document.EMPTY, [{"set": data}, {"set": model}, {"set": check}, {"remove": "model"}]
+    )
+    assert edited["nodes"][-1]["inputs"] == {"data": ["data.data"]}
+
+
+def test_a_request_key_replays_only_the_same_create_and_save(setup):
+    context, cell = setup
+    first = records.create(context.project, context.user, name="A", request_key="k")
+    assert records.create(context.project, context.user, name="A", request_key="k") == first
+    with pytest.raises(InputValidationError, match="different experiment"):
+        records.create(context.project, context.user, name="B", request_key="k")
+
+    def options(value):
+        return {"parameters": [{"name": "options", "type": "object", "default": {"strict": value}}]}
+
+    records.revise(first, context.user, document=options(True), expected_version=0, request_key="r")
+    with pytest.raises(InputValidationError, match="different save"):
+        records.revise(
+            first, context.user, document=options(1), expected_version=0, request_key="r"
+        )
+
+
+def test_stages_refuse_remote_schema_references_and_a_trained_base_and_keep_score_sources(setup):
+    context, cell = setup
+
+    def stage(settings, inputs):
+        return stages.Stage(context.project, "s", {"id": "s"}, settings, inputs, invoke=None)
+
+    data = {"data": stages.data_value(cell)}
+    with pytest.raises(stages.StageFailedError, match="outside it"):
+        stages._check_data(stage({"schema": {"$ref": "https://example.invalid/row.json"}}, data))
+    with pytest.raises(stages.StageFailedError, match="catalogue model"):
+        stages._train(stage({}, {**data, "model": {"finetune": "f"}}))
+
+    def scores(name, value):
+        return {
+            "source": {"kind": "eval_run", "id": name},
+            "candidates": [{"label": name, "model": {"base_model": name}, "metrics": {"s": value}}],
+        }
+
+    compared = stages._compare(
+        stage({"metric": "s"}, {"scores": [scores("a", 0.4), scores("b", 0.9)]})
+    )
+    assert compared.outputs["scores"]["source"] == {"kind": "eval_run", "id": "b"}
+    assert compared.outputs["model"] == {"base_model": "b"}
+
+
+def test_the_run_end_notice_reports_each_stage_s_newest_attempt(setup):
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    run = runs.start(experiment, context.user, origin="console")
+    check = run.steps.get(node="check")
+    ExperimentStep.objects.filter(pk=check.pk).update(attempt=2)
+    ExperimentStep.objects.create(
+        run=run, node="check", attempt=1, state=ExperimentStep.State.FAILED, error="Timed out."
+    )
+    ExperimentRun.objects.filter(pk=run.pk).update(ended_at=timezone.now())
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.COMPLETED
+    assert operator.run_ended(run).text == "Run 1 completed."
+
+
+def test_a_trigger_whose_creator_left_ends_without_spending_a_send(setup):
+    context, _ = setup
+    experiment = records.create(context.project, context.user, name="Watched")
+    trigger = triggers.create(
+        experiment, context.user, kind="schedule", instruction="Look.", hours=1, max_sends=1
+    )
+    ExperimentTrigger.objects.filter(pk=trigger.pk).update(next_at=timezone.now())
+    context.project.memberships.filter(user=context.user).delete()
+    assert triggers.fire_due() == 0
+    trigger.refresh_from_db()
+    assert (trigger.sends, trigger.deleted_at is not None) == (0, True)
+    assert not AssistantInput.objects.filter(thread=experiment.assistant_thread).exists()
+
+
+def test_mcp_run_control_and_triggers_replay_a_request_key_once(setup):
+    context, cell = setup
+    experiment = records.create(
+        context.project, context.user, document=flow(cell.pk, {"required": ["missing"]})
+    )
+    run = runs.start(experiment, context.user, origin="console")
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.UNMET
+    retry = {"run": str(run.pk), "action": "retry", "request_key": "again"}
+    first = call_tool("control_experiment_run", retry, context)
+    assert not first.isError, first.structuredContent
+    assert not call_tool("control_experiment_run", retry, context).isError
+    assert run.steps.filter(node="check").count() == 2
+    changed = call_tool("control_experiment_run", {**retry, "action": "stop"}, context)
+    assert changed.structuredContent["error"]["code"] == "request_key_conflict"
+
+    trigger = {"experiment": str(experiment.pk), "instruction": "Look.", "request_key": "t"}
+    call_tool("configure_experiment_trigger", trigger, context)
+    call_tool("configure_experiment_trigger", trigger, context)
+    assert experiment.triggers.filter(deleted_at=None).count() == 1

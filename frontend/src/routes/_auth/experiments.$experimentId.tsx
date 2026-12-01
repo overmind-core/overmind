@@ -44,7 +44,7 @@ import {
 } from "@/hooks/use-experiments";
 import { errorMessage } from "@/lib/notify";
 import { projectIdSearchSchema } from "@/lib/schemas";
-import type { ExperimentDetail } from "@/openapi";
+import type { ExperimentDetail, PinnedDataset } from "@/openapi";
 
 export const Route = createFileRoute("/_auth/experiments/$experimentId")({
   component: ExperimentPage,
@@ -94,9 +94,11 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
   const [draft, setDraft] = useState<FlowDocument>(latestFlow);
   const [base, setBase] = useState(detail.version);
   const [history, setHistory] = useState<number | null>(null);
+  const [historyDatasets, setHistoryDatasets] = useState<PinnedDataset[]>([]);
   const [invalid, setInvalid] = useState(false);
   const [error, setError] = useState("");
   const [reveal, setReveal] = useState<{ id: string; request: number }>();
+  const [replacing, setReplacing] = useState(false);
   const shownFlow = useRef(latestFlow);
   const dirty = history === null && !sameFlow(draft, shownFlow.current);
 
@@ -109,7 +111,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
   }, [detail.version, detail.document, dirty, history, base]);
 
   const assistant = useAssistantThread({ thread: detail.thread });
-  const pinned = detail.datasets;
+  const pinned = history === null ? detail.datasets : historyDatasets;
   const datasetFor = useCallback(
     (cell: unknown) => pinned.find((item) => item.cell === cell),
     [pinned]
@@ -145,6 +147,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
       if (invalid)
         throw new Error("Fix invalid node settings before running or sending a message.");
       if (!dirty) return base;
+      const sent = draft;
       const identity = JSON.stringify([base, draft]);
       if (saveRequest.current.identity !== identity)
         saveRequest.current = { identity, key: crypto.randomUUID() };
@@ -156,8 +159,10 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
         },
         id: detail.id,
       });
-      shownFlow.current = asFlow(saved.document);
-      setDraft(shownFlow.current);
+      const savedFlow = asFlow(saved.document);
+      shownFlow.current = savedFlow;
+      // Edits made while the save was in flight stay as unsaved changes on the new revision.
+      setDraft((current) => (current === sent ? savedFlow : current));
       setBase(saved.version);
       setExperiment(qc, saved);
       return saved.version;
@@ -167,26 +172,47 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
   });
   const runAction = useRunActionMutation(detail.id);
 
-  const load = (flow: FlowDocument, revision: number | null) => {
+  const load = (flow: FlowDocument, revision: number | null, datasets: PinnedDataset[] = []) => {
     shownFlow.current = flow;
     setDraft(flow);
     setHistory(revision);
+    setHistoryDatasets(datasets);
     setBase(revision ?? detail.version);
+    setInvalid(false);
+    setError("");
   };
+  const loading = useRef(0);
+  /** False when the revision failed to load or a later request replaced this one. */
   const loadRevision = async (number: number | null) => {
-    if (number === null) return load(asFlow(detail.document), null);
-    const found = await qc.fetchQuery({
-      queryFn: () => apiClient.experiments.experimentsRetrieve({ id: detail.id, revision: number }),
-      queryKey: ["experiment", detail.id, number],
-    });
-    load(asFlow(found.document), number);
+    const request = ++loading.current;
+    if (number === null) {
+      load(asFlow(detail.document), null);
+      return true;
+    }
+    try {
+      const found = await qc.fetchQuery({
+        queryFn: () =>
+          apiClient.experiments.experimentsRetrieve({ id: detail.id, revision: number }),
+        queryKey: ["experiment", detail.id, number],
+      });
+      if (request !== loading.current) return false;
+      load(asFlow(found.document), number, found.datasets);
+      return true;
+    } catch (e) {
+      if (request === loading.current) setError(errorMessage(e));
+      return false;
+    }
   };
-  const selectRun = (id: string | null) => {
+  // The URL names the run only once its revision is shown.
+  const selectRun = async (id: string | null) => {
+    const picked = detail.runList.find((item) => item.id === id);
+    if (
+      !(await loadRevision(picked && picked.revision !== detail.version ? picked.revision : null))
+    )
+      return;
     void navigate({
       search: (previous) => ({ ...previous, focus: undefined, run: id ?? undefined }),
     });
-    const picked = detail.runList.find((item) => item.id === id);
-    void loadRevision(picked && picked.revision !== detail.version ? picked.revision : null);
   };
   const setFocus = useCallback(
     (id?: string) => void navigate({ search: (previous) => ({ ...previous, focus: id }) }),
@@ -272,11 +298,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
         {dirty && detail.version !== base && (
           <Alert className="m-3 mb-0" variant="warning">
             Revision {detail.version} was saved after this draft's revision {base}.
-            <Button
-              onClick={() => load(asFlow(detail.document), null)}
-              size="sm"
-              variant="secondary"
-            >
+            <Button onClick={() => setReplacing(true)} size="sm" variant="secondary">
               Load latest
             </Button>
           </Alert>
@@ -299,7 +321,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
             />
           )}
         </div>
-        <div className="absolute top-3 right-3 z-10" hidden={!!focus}>
+        <div className="absolute top-3 right-3 z-10" hidden={!!focusedNode}>
           <Popover>
             <PopoverTrigger asChild>
               <Button aria-label="Experiment options" size="icon-sm" variant="outline">
@@ -370,7 +392,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
               )}
               <Button
                 disabled={dirty || invalid || !locked}
-                onClick={() => selectRun(null)}
+                onClick={() => void selectRun(null)}
                 size="sm"
                 variant={selectedRun ? "ghost" : "secondary"}
               >
@@ -380,7 +402,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                 aria-label="Inspect run"
                 className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
                 disabled={dirty || invalid}
-                onChange={(event) => selectRun(event.target.value || null)}
+                onChange={(event) => void selectRun(event.target.value || null)}
                 value={selectedRun?.id ?? ""}
               >
                 <option value="">Inspect a run</option>
@@ -479,6 +501,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                   datasets={pinned}
                   error={error}
                   flow={draft}
+                  key={focusedNode.id}
                   locked={locked}
                   node={focusedNode}
                   onClose={() => setFocus()}
@@ -486,10 +509,8 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                     setDraft(removeNode(draft, focusedNode.id));
                     setFocus();
                   }}
-                  onFlowChange={(next, broken) => {
-                    setDraft(next);
-                    if (broken !== undefined) setInvalid(broken);
-                  }}
+                  onFlowChange={setDraft}
+                  onInvalidChange={setInvalid}
                   onSave={() => save.mutate()}
                   projectId={detail.project}
                   saved={!dirty}
@@ -507,6 +528,17 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
           readOnly={locked ? "Return to the latest revision to send a message" : undefined}
         />
       </div>
+      <ConfirmDialog
+        confirmLabel="Load latest"
+        description={`Revision ${detail.version} replaces this draft.`}
+        onConfirm={() => {
+          setReplacing(false);
+          load(asFlow(detail.document), null);
+        }}
+        onOpenChange={setReplacing}
+        open={replacing}
+        title="Discard unsaved changes?"
+      />
       <ConfirmDialog
         confirmLabel="Discard and leave"
         description="The last saved revision stays as it is."

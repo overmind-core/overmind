@@ -190,6 +190,8 @@ export function HomeComposer({
   const [references, setReferences] = useState<MentionRange[]>([]);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [landing, setLanding] = useState("");
+  // Dataset mentions still being looked up; a send waits for them.
+  const [resolving, setResolving] = useState(0);
   const lifetime = useRef(new AbortController());
   useEffect(() => {
     const controller = new AbortController();
@@ -267,6 +269,7 @@ export function HomeComposer({
   });
 
   const locked = start.isPending;
+  const attaching = resolving > 0;
   const tooMany = datasets.length + (ready.length ? 1 : 0) > MAX_DATASETS;
   const sendHint = locked
     ? landing
@@ -274,13 +277,15 @@ export function HomeComposer({
       : "Starting"
     : uploading
       ? "Uploading"
-      : tooMany
-        ? `At most ${MAX_DATASETS} datasets`
-        : !text.trim()
-          ? "No message"
-          : "Send";
+      : attaching
+        ? "Attaching"
+        : tooMany
+          ? `At most ${MAX_DATASETS} datasets`
+          : !text.trim()
+            ? "No message"
+            : "Send";
   const submit = guard(() => {
-    if (locked || uploading || tooMany || !text.trim()) return;
+    if (locked || uploading || attaching || tooMany || !text.trim()) return;
     // The name reads as typed; the message carries each mention's link.
     const name = text.trim().split("\n")[0].slice(0, 120);
     start.mutate(
@@ -398,10 +403,18 @@ export function HomeComposer({
             }}
             onMention={guard(async (entity) => {
               if (entity.group !== "Datasets") return;
-              const dataset = await apiClient.datasets.datasetsRetrieve({ id: entity.id });
-              setDatasets((held) =>
-                held.some((item) => item.id === dataset.id) ? held : [...held, dataset]
-              );
+              const attach = (dataset: Dataset) =>
+                setDatasets((held) =>
+                  held.some((item) => item.id === dataset.id) ? held : [...held, dataset]
+                );
+              const listed = project.data?.find((item) => item.id === entity.id);
+              if (listed) return attach(listed);
+              setResolving((count) => count + 1);
+              try {
+                attach(await apiClient.datasets.datasetsRetrieve({ id: entity.id }));
+              } finally {
+                setResolving((count) => count - 1);
+              }
             })}
             onPaste={(event) => {
               if (event.clipboardData.files.length) {
@@ -423,12 +436,12 @@ export function HomeComposer({
               <span className="inline-flex">
                 <Button
                   aria-label="Send"
-                  disabled={locked || uploading || tooMany || !text.trim()}
+                  disabled={locked || uploading || attaching || tooMany || !text.trim()}
                   size="icon-sm"
                   type="submit"
                   variant="secondary"
                 >
-                  {locked || uploading ? <Spinner size="sm" /> : <Icon.send />}
+                  {locked || uploading || attaching ? <Spinner size="sm" /> : <Icon.send />}
                 </Button>
               </span>
             </TooltipTrigger>

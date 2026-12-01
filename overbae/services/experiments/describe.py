@@ -2,6 +2,8 @@
 
 import json
 
+from django.db.models import Count, Prefetch
+
 from overbae.models import Experiment, ExperimentRun, ExperimentStep
 from overbae.services.experiments import document as flow
 from overbae.services.experiments import records
@@ -14,19 +16,37 @@ JOB_STATUS = {ExperimentRun.State.UNMET: "failed", ExperimentRun.State.STOPPED: 
 
 
 def experiment(found: Experiment) -> dict:
-    latest = found.runs.filter(parent=None).order_by("-number").first()
-    return {
-        "id": str(found.pk),
-        "project": str(found.project_id),
-        "name": found.name,
-        "objective": found.objective,
-        "version": found.version,
-        "running": found.runs.filter(parent=None, state__in=ACTIVE).exists(),
-        "runs": found.runs.filter(parent=None).count(),
-        "last_run": summary(latest) if latest else None,
-        "created_at": found.created_at,
-        "updated_at": found.updated_at,
+    return experiments([found])[0]
+
+
+def experiments(found: list[Experiment]) -> list[dict]:
+    """Each experiment with its top-level runs counted, in three queries for the page."""
+    top = ExperimentRun.objects.filter(experiment__in=found, parent=None)
+    counts = dict(
+        top.order_by().values("experiment").annotate(n=Count("pk")).values_list("experiment", "n")
+    )
+    running = set(top.filter(state__in=ACTIVE).values_list("experiment", flat=True))
+    latest = {
+        run.experiment_id: run
+        for run in top.select_related("revision")
+        .order_by("experiment_id", "-number")
+        .distinct("experiment_id")
     }
+    return [
+        {
+            "id": str(item.pk),
+            "project": str(item.project_id),
+            "name": item.name,
+            "objective": item.objective,
+            "version": item.version,
+            "running": item.pk in running,
+            "runs": counts.get(item.pk, 0),
+            "last_run": summary(latest[item.pk]) if item.pk in latest else None,
+            "created_at": item.created_at,
+            "updated_at": item.updated_at,
+        }
+        for item in found
+    ]
 
 
 def job_status(run: ExperimentRun) -> str:
@@ -68,7 +88,7 @@ def step(found: ExperimentStep) -> dict:
         "reused_from": str(found.reused_from_id) if found.reused_from_id else None,
         "started_at": found.started_at,
         "ended_at": found.ended_at,
-        "children": [summary(child) for child in found.children.order_by("number")],
+        "children": [summary(child) for child in found.children.all()],
     }
 
 
@@ -86,7 +106,12 @@ def run(found: ExperimentRun) -> dict:
         "created_by": found.created_by.email,
         "steps": [
             step(item)
-            for item in found.steps.select_related("reused_from").prefetch_related("children")
+            for item in found.steps.prefetch_related(
+                Prefetch(
+                    "children",
+                    queryset=ExperimentRun.objects.select_related("revision").order_by("number"),
+                )
+            )
         ],
     }
 

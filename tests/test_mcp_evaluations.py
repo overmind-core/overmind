@@ -261,3 +261,18 @@ def test_native_workshop_dataset_rejects_chat_generation_in_rest_and_mcp():
             cell=cell, mode="generate", matrix=runs.freeze_matrix(project=context.project)
         )
     assert not EvalRun.objects.filter(dataset=dataset).exists()
+
+
+def test_a_refused_target_names_its_position_and_field():
+    context = _writer()
+    dataset = _dataset(context)
+    refused = _call(
+        "check_evaluation_readiness",
+        {
+            "dataset": str(dataset.pk),
+            "targets": [{"mode": "recorded"}, {"mode": "generate", "model_ref": str(uuid.uuid4())}],
+        },
+        context,
+    )
+    fields = refused.structuredContent["error"]["fields"]
+    assert fields["targets"].startswith("targets[1].model_ref: ")

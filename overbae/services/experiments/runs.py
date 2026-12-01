@@ -39,7 +39,21 @@ CONTROL = frozenset({"condition", "join", "compare"})
 EXPERIMENT_CLIENT = "overmind experiment"
 
 
-def _identities(document: dict, parameters: dict) -> dict[str, str]:
+def _settings(project, document: dict, parameters: dict) -> dict[str, dict]:
+    """Each stage's settings with the run's parameters. A Transform's pipeline family is
+    pinned to its newest revision, so its identity names the pipeline it runs."""
+    out = {}
+    for node in document["nodes"]:
+        settings = flow.resolve(node["settings"], parameters)
+        if node["kind"] == "transform":
+            found = stages.pipeline(project, settings.get("pipeline"))
+            if found is not None:
+                settings = {**settings, "pipeline": str(found.pk)}
+        out[node["id"]] = settings
+    return out
+
+
+def _identities(document: dict, settings: dict[str, dict]) -> dict[str, str]:
     """Each stage's identity: its kind and resolved settings, and those of what it reads."""
     out: dict[str, str] = {}
     for node in flow.order(document["nodes"]):
@@ -47,8 +61,7 @@ def _identities(document: dict, parameters: dict) -> dict[str, str]:
             port: [out[flow.binding(ref)[0]] + "." + flow.binding(ref)[1] for ref in refs]
             for port, refs in node["inputs"].items()
         }
-        settings = flow.resolve(node["settings"], parameters)
-        out[node["id"]] = fingerprint([node["kind"], settings, inputs])
+        out[node["id"]] = fingerprint([node["kind"], settings[node["id"]], inputs])
     return out
 
 
@@ -77,7 +90,7 @@ def plan(
         )
         raise InputValidationError(f"Finish the flow first. {listed}")
     values = flow.run_parameters(document, parameters or {})
-    identities = _identities(document, values)
+    identities = _identities(document, _settings(experiment.project, document, values))
     unknown = set(rerun_from) - {node["id"] for node in document["nodes"]}
     if unknown:
         raise InputValidationError(f"There is no stage {sorted(unknown)[0]} to rerun from.")
@@ -180,11 +193,18 @@ def start(
     max_hours=None,
 ) -> ExperimentRun:
     """Start a run. With ``plan_fingerprint``, only if the plan is still the one reviewed.
-    The same request key returns the first run."""
-    if request_key:
-        prior = experiment.runs.filter(request_key=request_key).first()
-        if prior is not None:
-            return prior
+    The same request key with the same request returns the first run."""
+    request = {
+        "origin": origin,
+        "revision": revision,
+        "parameters": parameters or {},
+        "plan": plan_fingerprint,
+        "reuse_run": str(reuse_run or ""),
+        "rerun_from": list(rerun_from),
+    }
+    prior = _replay(experiment, request_key, request)
+    if prior is not None:
+        return prior
     reviewed = plan(
         experiment,
         revision=revision,
@@ -194,13 +214,22 @@ def start(
     )
     if plan_fingerprint and plan_fingerprint != reviewed["fingerprint"]:
         raise InputValidationError("The plan changed since it was reviewed. Review the run again.")
-    if origin == ExperimentRun.Origin.ASSISTANT:
-        _agent_budget(experiment)
     hours = max_hours or DEFAULT_HOURS
     if not 1 <= hours <= MAX_HOURS:
         raise InputValidationError(f"A run lasts 1 to {MAX_HOURS} hours.")
     with transaction.atomic():
-        Experiment.objects.select_for_update().filter(pk=experiment.pk).exists()
+        # A delete holds this lock while it stops running runs; a start waiting on it must see it.
+        if (
+            not Experiment.objects.select_for_update()
+            .filter(pk=experiment.pk, deleted_at=None)
+            .exists()
+        ):
+            raise InputValidationError("The experiment was deleted.")
+        prior = _replay(experiment, request_key, request)
+        if prior is not None:
+            return prior
+        if origin == ExperimentRun.Origin.ASSISTANT:
+            _agent_budget(experiment)
         run = ExperimentRun.objects.create(
             experiment=experiment,
             revision=records.revision(experiment, reviewed["revision"]),
@@ -223,6 +252,29 @@ def start(
         )
         _wake(run)
     return run
+
+
+def _replay(experiment, request_key: str, request: dict) -> ExperimentRun | None:
+    """The run this request key started, when the request matches what that run recorded."""
+    if not request_key:
+        return None
+    prior = experiment.runs.select_related("revision").filter(request_key=request_key).first()
+    if prior is None:
+        return None
+    try:
+        values = flow.run_parameters(prior.revision.document, request["parameters"])
+    except InputValidationError:
+        values = None
+    if (
+        request["origin"] != prior.origin
+        or request["revision"] not in (None, prior.revision.number)
+        or values != prior.parameters
+        or request["plan"] not in (None, "", prior.plan)
+        or request["reuse_run"] != str(prior.reuse_run_id or "")
+        or request["rerun_from"] != prior.rerun_from
+    ):
+        raise InputValidationError("This request key identifies a different run.")
+    return prior
 
 
 def _next_number(experiment) -> int:
@@ -285,19 +337,25 @@ def advance(run_id) -> None:
     """Move the run as far as it can go now. A second advance of the same run while one
     holds it asks the holder to go round once more, and returns."""
     key, again = f"experiment-run:{run_id}", f"experiment-run:{run_id}:again"
-    if not cache.add(key, 1, LOCK_SECONDS):
-        # The holder advances once more before it lets go: a child run that ended, or a
-        # stop, during its advance is not left for the reconciler.
-        cache.set(again, 1, LOCK_SECONDS)
-        return
-    try:
-        while True:
+    asked = False
+    while True:
+        if not cache.add(key, 1, LOCK_SECONDS):
+            if asked:
+                return
+            # The holder reads the flag after it lets go, and goes round once more: a child
+            # run that ended, or a stop, during its advance is not left for the reconciler.
+            # One more try covers a holder that let go before the flag was set.
+            cache.set(again, 1, LOCK_SECONDS)
+            asked = True
+            continue
+        asked = False
+        try:
             cache.delete(again)
             _advance(run_id)
-            if not cache.get(again):
-                break
-    finally:
-        cache.delete(key)
+        finally:
+            cache.delete(key)
+        if not cache.get(again):
+            return
 
 
 def _context(run):
@@ -367,13 +425,15 @@ def _advance(run_id) -> None:
         return
     document = run.revision.document
     nodes = flow.order(document["nodes"])
-    while _pass(run, nodes, context):
+    settings = _settings(run.experiment.project, document, run.parameters)
+    identities = _identities(document, settings)
+    while _pass(run, nodes, settings, identities, context):
         pass
     ExperimentRun.objects.filter(pk=run.pk).update(checked_at=timezone.now())
     _settle(run, nodes)
 
 
-def _pass(run, nodes, context) -> bool:
+def _pass(run, nodes, settings, identities, context) -> bool:
     """Start or read each stage once. True when something changed."""
     latest = _latest(run)
     status: dict[str, str] = {}
@@ -384,7 +444,7 @@ def _pass(run, nodes, context) -> bool:
             status[node["id"]] = step.state
             continue
         if step is not None and step.state == Step.RUNNING:
-            moved |= _observe(run, step, node, context)
+            moved |= _observe(run, step, node, settings[node["id"]], context)
             status[node["id"]] = step.state
             continue
         gathered = _gather(node, latest, status)
@@ -394,8 +454,11 @@ def _pass(run, nodes, context) -> bool:
         step = step or ExperimentStep(run=run, node=node["id"], attempt=_attempt(run, node))
         if gathered == "skipped":
             _save(step, state=Step.SKIPPED, error="Its branch was not taken.")
-        else:
-            _begin(run, step, node, gathered, context)
+        elif not _begin(
+            run, step, node, gathered, settings[node["id"]], identities[node["id"]], context
+        ):
+            # A stop was accepted: the advance it woke halts the run.
+            return False
         latest[node["id"]] = step
         status[node["id"]] = step.state
         moved = True
@@ -447,9 +510,8 @@ def _save(step: ExperimentStep, **values) -> None:
     records.changed(step.run.experiment_id, "experiment")
 
 
-def _begin(run, step, node, inputs, context) -> None:
-    settings = flow.resolve(node["settings"], run.parameters)
-    identity = _identities(run.revision.document, run.parameters)[node["id"]]
+def _begin(run, step, node, inputs, settings, identity, context) -> bool:
+    """Start the stage. False when the run no longer admits a stage."""
     step.inputs, step.identity = inputs, identity
     reuse = next(
         (
@@ -464,18 +526,31 @@ def _begin(run, step, node, inputs, context) -> None:
     )
     if earlier is not None:
         _save(step, state=Step.COMPLETED, outputs=earlier.outputs, reused_from=earlier)
-        return
-    _save(step, state=Step.RUNNING)
+        return True
+    with transaction.atomic():
+        # Holds the row ``stop`` updates: a stop either lands first and nothing starts, or
+        # after, and the halt it wakes reads this stage as running.
+        held = ExperimentRun.objects.select_for_update().filter(pk=run.pk, state=State.RUNNING)
+        if not held.exists():
+            return False
+        _save(step, state=Step.RUNNING)
     if node["kind"] in FLOWS:
         _start_flow(run, step, node, settings)
-        return
+    else:
+        _dispatch(run, step, node, settings, context)
+    return True
+
+
+def _dispatch(run, step, node, settings, context) -> None:
+    """Call the stage's tool. A stage whose worker was lost before it saved its receipts is
+    dispatched again: the attempt's request keys return the work it already started."""
     calls: list = []
     stage = stages.Stage(
         project=run.experiment.project,
         step_id=str(step.pk),
         node=node,
         settings=settings,
-        inputs=inputs,
+        inputs=step.inputs,
         invoke=_invoker(context, step, calls),
         label=f"{run.experiment.name} · {node['title']}",
     )
@@ -493,6 +568,8 @@ def _begin(run, step, node, inputs, context) -> None:
         return
     if isinstance(outcome, stages.Done):
         _save(step, state=Step.COMPLETED, outputs=outcome.outputs, calls=calls)
+    elif not outcome.receipts:
+        _save(step, state=Step.FAILED, error="The stage started no platform work.", calls=calls)
     else:
         _save(step, receipts=outcome.receipts, calls=calls)
     _logged(run, step, node)
@@ -507,16 +584,23 @@ def _logged(run, step, node) -> None:
     )
 
 
-def _observe(run, step, node, context) -> bool:
-    """Read the records a running stage waits on. True when the stage ended."""
+def _observe(run, step, node, settings, context) -> bool:
+    """Read the records a running stage waits on. True when the stage moved."""
     if node["kind"] in FLOWS:
+        if not step.children.exists() and not (node["kind"] == "map" and step.calls):
+            # Its worker was lost before the first child run was created.
+            _start_flow(run, step, node, settings)
+            return True
         try:
-            return _observe_flow(run, step, node)
+            return _observe_flow(run, step, node, settings)
         except (stages.StageFailedError, InputValidationError) as exc:
             message = getattr(exc, "message", None) or getattr(exc, "detail", str(exc))
             _save(step, state=Step.FAILED, error=message)
             _logged(run, step, node)
             return True
+    if not step.receipts:
+        _dispatch(run, step, node, settings, context)
+        return True
     calls = list(step.calls)
     invoke = _invoker(context, step, calls)
     jobs = []
@@ -548,7 +632,7 @@ def _observe(run, step, node, context) -> bool:
         project=run.experiment.project,
         step_id=str(step.pk),
         node=node,
-        settings=flow.resolve(node["settings"], run.parameters),
+        settings=settings,
         inputs=step.inputs,
         invoke=invoke,
         label=f"{run.experiment.name} · {node['title']}",
@@ -571,20 +655,24 @@ def _flow_revision(run, node, settings):
     ).first()
     if target is None:
         raise stages.StageFailedError("The experiment it runs is not one of this project's.")
-    if target.pk == run.experiment_id:
-        raise stages.StageFailedError("A flow cannot run itself as a stage.")
+    ancestor, running = run, {run.experiment_id}
+    while ancestor.parent_id:
+        ancestor = ExperimentRun.objects.get(steps=ancestor.parent_id)
+        running.add(ancestor.experiment_id)
+    if target.pk in running:
+        raise stages.StageFailedError("A flow cannot run itself or a flow that runs it.")
     revision = records.revision(target, settings.get("revision"))
     if revision is None:
         raise stages.StageFailedError("The experiment it runs has no saved revision.")
     return target, revision
 
 
-def _child_parameters(revision, step, extra: dict) -> dict:
-    """The child flow's parameters: the stage's own, and each bound input passed to a
-    parameter of the same name."""
+def _child_parameters(revision, step, extra: dict, carried=None) -> dict:
+    """The child flow's parameters: the stage's own, then each bound input passed to a
+    parameter of the same name, then what the previous iteration carried."""
     declared = {p["name"]: p for p in revision.document["parameters"]}
     values = {key: value for key, value in extra.items() if key in declared}
-    for port, value in step.inputs.items():
+    for port, value in {**step.inputs, **(carried or {})}.items():
         value = value[0] if isinstance(value, list) else value
         if port in declared:
             values[port] = value.get("cell", value) if declared[port]["type"] == "data" else value
@@ -650,8 +738,7 @@ def _child_outputs(child: ExperimentRun) -> dict:
     return out
 
 
-def _observe_flow(run, step, node) -> bool:
-    settings = flow.resolve(node["settings"], run.parameters)
+def _observe_flow(run, step, node, settings) -> bool:
     children = list(step.children.order_by("number"))
     if any(child.state in ACTIVE for child in children):
         if node["kind"] == "map":
@@ -690,7 +777,7 @@ def _observe_flow(run, step, node) -> bool:
             target, revision = _flow_revision(run, node, settings)
             carried = {key: value for key, value in outputs.items() if key in ("data", "model")}
             parameters = _child_parameters(
-                revision, step, {**(settings.get("parameters") or {}), **carried}
+                revision, step, settings.get("parameters") or {}, carried
             )
             _child(run, step, target, revision, parameters, f"Iteration {len(children) + 1}")
             return False
@@ -712,11 +799,12 @@ def _settle(run, nodes) -> None:
     if len(latest) == len(nodes) and all(
         step.state in (Step.COMPLETED, Step.SKIPPED) for step in latest.values()
     ):
-        _end(run, State.COMPLETED, "")
+        _end(run, State.COMPLETED, "", (State.RUNNING,))
         return
     failed = [step.node for step in latest.values() if step.state in (Step.FAILED, Step.CANCELLED)]
     if failed:
-        _end(run, State.UNMET, f"Stages that did not finish: {', '.join(failed)}.")
+        reason = f"Stages that did not finish: {', '.join(failed)}."
+        _end(run, State.UNMET, reason, (State.RUNNING,))
 
 
 def _halt(run, reason: str) -> None:
@@ -728,7 +816,10 @@ def _halt(run, reason: str) -> None:
         notes = []
         for child in step.children.filter(state__in=ACTIVE):
             stop(child)
-        for receipt in step.receipts if context else []:
+        for receipt in step.receipts:
+            if context is None:
+                notes.append(f"{receipt['kind']} {receipt['id']} was not stopped.")
+                continue
             cancel = stages.CANCEL.get(receipt["kind"])
             if cancel is None:
                 notes.append(f"{receipt['kind']} {receipt['id']} cannot be stopped and continues.")
@@ -739,10 +830,12 @@ def _halt(run, reason: str) -> None:
             except stages.StageFailedError as exc:
                 notes.append(f"Stopping {receipt['kind']} {receipt['id']} failed: {exc.message}")
         _save(step, state=Step.CANCELLED, error=" ".join([reason, *notes]))
-    _end(run, State.STOPPED, reason)
+    _end(run, State.STOPPED, reason, ACTIVE)
 
 
-def _end(run, state: str, reason: str) -> None:
+def _end(run, state: str, reason: str, current) -> None:
+    """End the run if it is still in one of the ``current`` states: normal settlement
+    loses to a stop accepted meanwhile."""
     latest = _latest(run)
     document = run.revision.document
     types = {
@@ -760,13 +853,13 @@ def _end(run, state: str, reason: str) -> None:
         }
         for item in document["outputs"]
     ]
-    if not ExperimentRun.objects.filter(pk=run.pk, state__in=ACTIVE).update(
-        state=state,
-        ended_at=timezone.now(),
-        result={**run.result, "outputs": outputs, "reason": reason},
+    ended_at, result = timezone.now(), {**run.result, "outputs": outputs, "reason": reason}
+    if not ExperimentRun.objects.filter(pk=run.pk, state__in=current).update(
+        state=state, ended_at=ended_at, result=result
     ):
         return
-    run.refresh_from_db()
+    # The transition written, not a reload: a retry may already have reopened the run.
+    run.state, run.ended_at, run.result = state, ended_at, result
     records.log(
         run.experiment, "run_ended", {"run": run.number, "state": state, "reason": reason}, run=run
     )

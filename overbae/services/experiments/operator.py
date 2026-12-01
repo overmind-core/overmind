@@ -2,7 +2,7 @@
 a message in the experiment's conversation. The agent reads it as any message, so it can
 explain the result, repair the flow and start again within the runs it may start alone."""
 
-from overbae.models import AssistantInput, ExperimentRun
+from overbae.models import AssistantInput, ExperimentRun, ExperimentStep
 from overbae.services.assistant import threads, turn
 
 Origin = AssistantInput.Origin
@@ -28,8 +28,10 @@ def run_ended(run: ExperimentRun):
     lines = [f"Run {run.number} {ENDED[run.state]}."]
     if run.result.get("reason"):
         lines.append(run.result["reason"])
-    for step in run.steps.filter(state__in=["failed", "cancelled"]).order_by("node"):
-        lines.append(f"- {step.node}: {step.error or step.state}")
+    # A retried stage's earlier attempts stay in the history, not in the notice.
+    for step in run.steps.order_by("node", "-attempt").distinct("node"):
+        if step.state in (ExperimentStep.State.FAILED, ExperimentStep.State.CANCELLED):
+            lines.append(f"- {step.node}: {step.error or step.state}")
     return notify(
         run.experiment,
         run.created_by,

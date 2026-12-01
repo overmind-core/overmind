@@ -271,9 +271,7 @@ class ExperimentViewSet(ProjectPipelineViewSet):
             found = found.filter(name__icontains=word)
         offset = values["offset"]
         page = found.order_by("-updated_at")[offset : offset + PAGE]
-        return Response(
-            ExperimentSerializer([describe.experiment(item) for item in page], many=True).data
-        )
+        return Response(ExperimentSerializer(describe.experiments(list(page)), many=True).data)
 
     @extend_schema(request=ExperimentCreateSerializer, responses={201: ExperimentDetailSerializer})
     def create(self, request):

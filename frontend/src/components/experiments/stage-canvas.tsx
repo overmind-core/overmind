@@ -79,18 +79,15 @@ function Canvas({
   const edges = useMemo<Edge[]>(
     () =>
       flow.nodes.flatMap((node) =>
-        Object.values(node.inputs)
-          .flat()
-          .map((ref) => {
-            const source = binding(ref).node;
-            return {
-              id: `${ref}->${node.id}`,
-              source,
-              style: { stroke: "var(--muted-foreground)", strokeWidth: 1.25 },
-              target: node.id,
-              type: "smoothstep",
-            };
-          })
+        Object.entries(node.inputs).flatMap(([port, refs]) =>
+          refs.map((ref) => ({
+            id: `${ref}->${node.id}.${port}`,
+            source: binding(ref).node,
+            style: { stroke: "var(--muted-foreground)", strokeWidth: 1.25 },
+            target: node.id,
+            type: "smoothstep",
+          }))
+        )
       ),
     [flow]
   );

@@ -27,13 +27,28 @@ function parseDefault(type: FlowParameter["type"], raw: string) {
     array: Array.isArray(value),
     boolean: typeof value === "boolean",
     integer: Number.isInteger(value),
-    model: typeof value === "object" || typeof value === "string",
+    model:
+      typeof value === "string" || (!!value && typeof value === "object" && !Array.isArray(value)),
     number: typeof value === "number",
     object: !!value && typeof value === "object" && !Array.isArray(value),
   }[type];
   if (!ok) throw new Error();
   return value;
 }
+
+/** The latest list with the popover's additions and removals applied, so a revision that
+ *  arrived while it was open keeps what the popover did not touch. */
+function merge<T>(opened: T[], edited: T[], latest: T[], id: (item: T) => string) {
+  const kept = new Set(edited.map(id));
+  const removed = new Set(opened.map(id).filter((key) => !kept.has(key)));
+  const held = new Set(opened.map(id));
+  const result = latest.filter((item) => !removed.has(id(item)));
+  for (const item of edited)
+    if (!held.has(id(item)) && !result.some((other) => id(other) === id(item))) result.push(item);
+  return result;
+}
+const parameterId = (parameter: FlowParameter) => parameter.name;
+const outputId = (output: FlowDocument["outputs"][number]) => `${output.node}.${output.port}`;
 
 /** The run parameters a flow declares and the stage outputs a run retains. */
 export function FlowInterface({
@@ -48,6 +63,7 @@ export function FlowInterface({
   onChange: (flow: FlowDocument) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState<FlowDocument>(flow);
   const [draft, setDraft] = useState<FlowDocument>(flow);
   const [name, setName] = useState("");
   const [type, setType] = useState<FlowParameter["type"]>("string");
@@ -82,7 +98,10 @@ export function FlowInterface({
     <Popover
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) setDraft(flow());
+        if (next) {
+          setOpened(flow());
+          setDraft(flow());
+        }
       }}
       open={open}
     >
@@ -223,7 +242,17 @@ export function FlowInterface({
         <Button
           disabled={disabled}
           onClick={() => {
-            onChange({ ...flow(), outputs: draft.outputs, parameters: draft.parameters });
+            const latest = flow();
+            onChange({
+              ...latest,
+              outputs: merge(opened.outputs, draft.outputs, latest.outputs, outputId),
+              parameters: merge(
+                opened.parameters,
+                draft.parameters,
+                latest.parameters,
+                parameterId
+              ),
+            });
             setOpen(false);
           }}
           size="sm"

@@ -130,7 +130,6 @@ class ExperimentRunOutput(MCPModel):
 class ControlExperimentRunInput(MCPModel):
     run: UUID
     action: Literal["stop", "retry"]
-    request_key: str = Field(min_length=1, max_length=128)
 
 
 class ConfigureExperimentTriggerInput(MCPModel):
@@ -143,7 +142,6 @@ class ConfigureExperimentTriggerInput(MCPModel):
     max_sends: int = Field(default=5, ge=1, le=100)
     capability: str | None = Field(default=None, max_length=255)
     threshold: int | None = Field(default=None, ge=1)
-    request_key: str = Field(min_length=1, max_length=128)
 
 
 class ExperimentTriggerOutput(MCPModel):

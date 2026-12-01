@@ -1,5 +1,7 @@
 """Experiments as records: create, rename, delete, save a revision, and the event log."""
 
+import hashlib
+import json
 import uuid
 
 from django.db import IntegrityError, transaction
@@ -78,15 +80,23 @@ def pinned_datasets(project, document: dict) -> list[dict]:
     return [data_value(cell) for cell in cells]
 
 
+def fingerprint(value) -> str:
+    """Canonical JSON's digest: unlike ``==``, it tells ``true`` from ``1``."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def create(project, user, *, name="", objective="", request_key="", document=None) -> Experiment:
-    """A new experiment and its conversation. The same request key returns the first one."""
+    """A new experiment and its conversation. The same request key with the same request
+    returns the first one; with a different request it is refused."""
+    asked = fingerprint({"name": name, "objective": objective, "document": document})
     if not name.strip() and objective.strip():
         name = objective.strip().splitlines()[0]
     name = name.strip()[:NAME_CHARS] or "New experiment"
     if request_key:
         prior = Experiment.objects.filter(project=project, request_key=request_key).first()
         if prior is not None:
-            return prior
+            return _replayed(prior, asked)
     try:
         with transaction.atomic():
             experiment = Experiment.objects.create(
@@ -95,13 +105,20 @@ def create(project, user, *, name="", objective="", request_key="", document=Non
                 objective=objective,
                 created_by=user,
                 request_key=request_key,
+                request_fingerprint=asked if request_key else "",
             )
             AssistantThread.objects.create(project=project, experiment=experiment)
             if document is not None:
                 revise(experiment, user, document=document, expected_version=0)
     except IntegrityError:
-        return Experiment.objects.get(project=project, request_key=request_key)
+        return _replayed(Experiment.objects.get(project=project, request_key=request_key), asked)
     return experiment
+
+
+def _replayed(prior: Experiment, asked: str) -> Experiment:
+    if prior.request_fingerprint != asked:
+        raise InputValidationError("This request key identifies a different experiment.")
+    return prior
 
 
 def rename(experiment: Experiment, name: str) -> Experiment:
@@ -118,10 +135,13 @@ def delete(experiment: Experiment) -> None:
     """Soft delete. Runs still moving are stopped first, so nothing works unseen."""
     from overbae.services.experiments import runs  # lazy: runs imports this module
 
-    for run in experiment.runs.filter(state=ExperimentRun.State.RUNNING, parent=None):
-        runs.stop(run)
-    Experiment.objects.filter(pk=experiment.pk).update(deleted_at=timezone.now())
-    experiment.triggers.filter(deleted_at=None).update(deleted_at=timezone.now())
+    with transaction.atomic():
+        # A run that starts holds this lock: it is either seen here or sees the deletion.
+        Experiment.objects.select_for_update().filter(pk=experiment.pk).exists()
+        for run in experiment.runs.filter(state=ExperimentRun.State.RUNNING, parent=None):
+            runs.stop(run)
+        Experiment.objects.filter(pk=experiment.pk).update(deleted_at=timezone.now())
+        experiment.triggers.filter(deleted_at=None).update(deleted_at=timezone.now())
 
 
 def revise(
@@ -136,7 +156,7 @@ def revise(
         if request_key:
             prior = held.revisions.filter(request_key=request_key).first()
             if prior is not None:
-                if prior.document != normalized:
+                if fingerprint(prior.document) != fingerprint(normalized):
                     raise InputValidationError("This request key identifies a different save.")
                 return prior
         if held.version != expected_version:

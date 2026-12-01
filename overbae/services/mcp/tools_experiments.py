@@ -312,8 +312,9 @@ TOOLS = (
         ExperimentOutput,
         _create_sync,
         False,
-        "overmind:data:write",
-        "free",
+        # A message starts the experiment's agent, as send_experiment_message does.
+        "overmind:train",
+        "llm",
     ),
     (
         "inspect_experiment",

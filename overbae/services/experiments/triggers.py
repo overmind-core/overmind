@@ -3,6 +3,7 @@ capability's failing traces reach a threshold within a window."""
 
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
@@ -65,6 +66,15 @@ def fire_due() -> int:
     ).select_related("experiment__project", "capability", "created_by")
     for trigger in due:
         window = timedelta(hours=trigger.hours)
+        # Claims change only the trigger as it was read: not one another worker advanced,
+        # nor one removed since.
+        observed = ExperimentTrigger.objects.filter(
+            pk=trigger.pk,
+            next_at=trigger.next_at,
+            sends=trigger.sends,
+            deleted_at=None,
+            experiment__deleted_at=None,
+        )
         if trigger.kind == Kind.FAILING_TRACES:
             failing = len(
                 health.failures(
@@ -72,7 +82,7 @@ def fire_due() -> int:
                 )
             )
             if failing < trigger.threshold:
-                ExperimentTrigger.objects.filter(pk=trigger.pk).update(next_at=now + RECHECK)
+                observed.update(next_at=now + RECHECK)
                 continue
             text = (
                 f"{failing} failing traces for {trigger.capability.name} in the last "
@@ -80,18 +90,29 @@ def fire_due() -> int:
             )
         else:
             text = trigger.instruction
-        claimed = ExperimentTrigger.objects.filter(
-            pk=trigger.pk, next_at=trigger.next_at, sends=trigger.sends
-        ).update(sends=F("sends") + 1, last_sent_at=now, next_at=now + window)
-        if not claimed:
-            continue
-        operator.notify(
-            trigger.experiment,
-            trigger.created_by,
-            origin=AssistantInput.Origin.TRIGGER,
-            text=text,
-            request_key=f"trigger:{trigger.pk}:{trigger.sends + 1}",
-        )
-        records.log(trigger.experiment, "trigger_fired", {"trigger": str(trigger.pk)})
+        # The send counts only with its queued notice: a failure rolls the claim back, and
+        # the next pass sends the same notice again.
+        with transaction.atomic():
+            if not observed.update(sends=F("sends") + 1, last_sent_at=now, next_at=now + window):
+                continue
+            queued = operator.notify(
+                trigger.experiment,
+                trigger.created_by,
+                origin=AssistantInput.Origin.TRIGGER,
+                text=text,
+                request_key=f"trigger:{trigger.pk}:{trigger.sends + 1}",
+            )
+            if queued is None:
+                # Its creator left the project: it can never send again.
+                ExperimentTrigger.objects.filter(pk=trigger.pk).update(
+                    sends=trigger.sends, last_sent_at=trigger.last_sent_at, deleted_at=now
+                )
+                records.log(
+                    trigger.experiment,
+                    "trigger_removed",
+                    {"trigger": str(trigger.pk), "reason": "Its creator left the project."},
+                )
+                continue
+            records.log(trigger.experiment, "trigger_fired", {"trigger": str(trigger.pk)})
         sent += 1
     return sent

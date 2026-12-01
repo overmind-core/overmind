@@ -15,11 +15,14 @@ Values on ports, by type:
     report       stage-specific"""
 
 import operator
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from overbae.models import (
     Cell,
@@ -197,13 +200,17 @@ def _check_data(stage: Stage):
             f"Check data reads at most {CHECK_ROWS:,} rows; this version has more."
         )
     try:
-        validator = Draft202012Validator(stage.settings.get("schema") or {})
+        # An empty registry: jsonschema's default fetches a remote $ref from the worker.
+        validator = Draft202012Validator(stage.settings.get("schema") or {}, registry=Registry())
         validator.check_schema(validator.schema)
     except SchemaError as exc:
         raise StageFailedError(f"The row schema is not valid JSON Schema: {exc.message}") from None
     invalid, errors = 0, []
     for index, row in enumerate(store.iter_rows(row_store.frame_path(cell))):
-        found = list(validator.iter_errors(row))
+        try:
+            found = list(validator.iter_errors(row))
+        except Unresolvable as exc:
+            raise StageFailedError(f"The row schema refers to {exc.ref}, outside it.") from None
         if found:
             invalid += 1
             for error in found[:3]:
@@ -217,16 +224,22 @@ def _check_data(stage: Stage):
     return Done({"data": data_value(cell), "report": report})
 
 
+def pipeline(project, named) -> DatasetPipeline | None:
+    """The pipeline a Transform names: a family's newest revision, or one revision."""
+    try:
+        named = uuid.UUID(str(named))
+    except ValueError:
+        return None
+    return (
+        DatasetPipeline.objects.filter(project=project, family=named).order_by("-revision").first()
+        or DatasetPipeline.objects.filter(project=project, pk=named).first()
+    )
+
+
 def _transform(stage: Stage):
     cell = _cell(stage)
-    named = stage.settings.get("pipeline")
-    pipeline = (
-        DatasetPipeline.objects.filter(project=stage.project, family=named)
-        .order_by("-revision")
-        .first()
-        or DatasetPipeline.objects.filter(project=stage.project, pk=named).first()
-    )
-    if pipeline is None:
+    found = pipeline(stage.project, stage.settings.get("pipeline"))
+    if found is None:
         raise StageFailedError("The pipeline is not one of this project's.")
     content = stage.invoke(
         "run_dataset_pipeline",
@@ -234,7 +247,7 @@ def _transform(stage: Stage):
             "dataset": str(cell.dataset_id),
             "source_cell": str(cell.pk),
             "source_fingerprint": cell.fingerprint,
-            "pipeline": str(pipeline.pk),
+            "pipeline": str(found.pk),
             "parameters": stage.settings.get("parameters") or {},
             "mode": "publish",
         },
@@ -267,7 +280,7 @@ def _split(stage: Stage):
 def _train(stage: Stage):
     cell = _cell(stage)
     model = stage.inputs.get("model")
-    base = _model(model)["base_model"] if model else stage.settings.get("base_model")
+    base = _model(model).get("base_model") if model else stage.settings.get("base_model")
     if not base:
         raise StageFailedError(
             "Train starts from a catalogue model; a trained model cannot be one."
@@ -505,7 +518,13 @@ def _compare(stage: Stage):
             }[report["outcome"]]
         )
     selected = report["selected"]
-    source = (_one(scores) or {}).get("source")
+    # The evaluation that measured the selected candidate, when several are compared.
+    origin = next(
+        value
+        for value in (scores if isinstance(scores, list) else [scores])
+        if value and any(candidate is selected for candidate in value.get("candidates", []))
+    )
+    source = origin.get("source")
     return Done(
         {
             "scores": {"source": source, "candidates": [selected], "comparison": report},

@@ -236,16 +236,16 @@ function useHomes(pathname: string) {
   const id = search.workspace ?? "home";
   const same = (home: HomeSearch) =>
     home.projectId === search.projectId && (home.workspace ?? "home") === id;
-  const scoped = homes.filter((home) => home.projectId === search.projectId);
   useEffect(() => {
     if (pathname === "/") setHomes((old) => (old.some(same) ? old : [...old, search]));
   });
-  const current = pathname === "/" && !scoped.some(same) ? [...scoped, search] : scoped;
+  // Every project's chats stay mounted, so a draft survives a switch to another project.
+  const current = pathname === "/" && !homes.some(same) ? [...homes, search] : homes;
   return {
     close: (tab: string) =>
       setHomes((old) => old.filter((home) => `chat:${home.workspace}` !== tab)),
     homes: current.map((home) => {
-      const active = pathname === "/" && (home.workspace ?? "home") === id;
+      const active = pathname === "/" && same(home);
       return {
         active,
         key: `${home.projectId}:${home.workspace ?? "home"}`,

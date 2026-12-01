@@ -132,12 +132,11 @@ class AssistantEventSerializer(serializers.ModelSerializer):
             # A run's or a trigger's notice is the platform's, not the sender's words.
             shown["origin"] = payload.get("origin") or AssistantInput.Origin.USER
             # The datasets a message names, for a page that does not hold their versions.
+            named = self.context.get("datasets", {})
             shown["datasets"] = {
-                str(cell): {"dataset": str(dataset), "name": name}
-                # A message's versions were checked as the project's when it was sent.
-                for cell, dataset, name in Cell.objects.filter(
-                    pk__in=payload.get("cells") or []
-                ).values_list("pk", "dataset_id", "dataset__name")
+                str(cell): named[str(cell)]
+                for cell in payload.get("cells") or []
+                if str(cell) in named
             }
             return shown
         if event.kind == AssistantEvent.Kind.ASSISTANT:
@@ -253,8 +252,23 @@ class AssistantThreadViewSet(ProjectPipelineViewSet):
         thread = self._thread(pk)
         query = EventsQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        found = thread.events.filter(sequence__gt=query.validated_data["after"])
-        return Response(AssistantEventSerializer(found, many=True).data)
+        found = list(thread.events.filter(sequence__gt=query.validated_data["after"]))
+        cells = {
+            cell
+            for event in found
+            if event.kind == AssistantEvent.Kind.USER
+            for cell in event.payload.get("cells") or []
+        }
+        datasets = {
+            str(cell): {"dataset": str(dataset), "name": name}
+            # A message's versions were checked as the project's when it was sent.
+            for cell, dataset, name in Cell.objects.filter(pk__in=cells).values_list(
+                "pk", "dataset_id", "dataset__name"
+            )
+        }
+        return Response(
+            AssistantEventSerializer(found, many=True, context={"datasets": datasets}).data
+        )
 
     @extend_schema(request=SendMessageSerializer, responses={202: AssistantInputSerializer})
     @action(detail=True, methods=["post"])

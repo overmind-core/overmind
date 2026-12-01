@@ -59,18 +59,37 @@ def _request(context: MCPContext) -> dict:
     return {"request": SimpleNamespace(user=context.user)}
 
 
-def _sentences(detail) -> str:
-    """A serializer's nested errors as its own sentences, without DRF's reprs."""
+def _sentences(detail, where: str, nested=False) -> str:
+    """A serializer's errors as its own sentences, without DRF's reprs. A nested error names
+    where it is, as ``targets[1].model_ref``; a field's own error stays plain."""
     if isinstance(detail, dict):
-        return " ".join(_sentences(value) for value in detail.values())
-    if isinstance(detail, list):
-        return " ".join(_sentences(value) for value in detail)
-    return str(detail)
+        found = [
+            _sentences(
+                value,
+                where
+                if key == "non_field_errors"
+                else f"{where}[{key}]"
+                if str(key).isdigit()
+                else f"{where}.{key}",
+                True,
+            )
+            for key, value in detail.items()
+        ]
+    elif isinstance(detail, list):
+        found = [
+            _sentences(value, f"{where}[{index}]", True)
+            if isinstance(value, dict)
+            else _sentences(value, where, nested)
+            for index, value in enumerate(detail)
+        ]
+    else:
+        return f"{where}: {detail}" if nested else str(detail)
+    return " ".join(text for text in found if text)
 
 
 def _invalid(code: str, message: str, error: DRFValidationError) -> MCPError:
     detail = error.detail if isinstance(error.detail, dict) else {"detail": error.detail}
-    fields = {str(key): _sentences(value)[:240] for key, value in detail.items()}
+    fields = {str(key): _sentences(value, str(key))[:240] for key, value in detail.items()}
     first = next(iter(fields.values()), "")
     return MCPError(code, f"{message} {first}".strip()[:500], fields=fields)
 

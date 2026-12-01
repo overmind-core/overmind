@@ -23,10 +23,12 @@ const ICONS: Record<string, (typeof Icon)[keyof typeof Icon]> = {
 
 /** The text with its mentions highlighted, drawn under a transparent textarea. */
 function Mirror({
+  ref,
   text,
   ranges,
   className,
 }: {
+  ref: Ref<HTMLDivElement>;
   text: string;
   ranges: MentionRange[];
   className?: string;
@@ -46,6 +48,7 @@ function Mirror({
         className,
         "pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words"
       )}
+      ref={ref}
     >
       {parts.map((part, index) => (
         <span className={part.mention ? "rounded-xs bg-info/15 text-info" : undefined} key={index}>
@@ -79,6 +82,12 @@ export function MentionTextarea({
   onMention?: (entity: MentionEntity) => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
+  // The textarea scrolls to its caret; the highlighted text under it scrolls with it.
+  const syncScroll = () => {
+    if (mirror.current && field.current) mirror.current.scrollTop = field.current.scrollTop;
+  };
+  useLayoutEffect(syncScroll);
   useImperativeHandle(ref, () => field.current as HTMLTextAreaElement, []);
   const [caret, setCaret] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(null);
@@ -123,7 +132,7 @@ export function MentionTextarea({
   }, [open]);
   const replace = (from: number, to: number, insert: string, entity?: MentionEntity) => {
     const next = value.slice(0, from) + insert + value.slice(to);
-    const ranges = editMentionRanges(value, next, references);
+    const ranges = editMentionRanges(value, next, references, from + insert.length);
     if (entity) ranges.push({ end: from + entity.label.length + 1, entity, start: from });
     pending.current = from + insert.length;
     onReferencesChange(ranges.sort((a, b) => a.start - b.start));
@@ -139,7 +148,7 @@ export function MentionTextarea({
   };
   return (
     <div className="relative min-w-0">
-      <Mirror className={className} ranges={references} text={value} />
+      <Mirror className={className} ranges={references} ref={mirror} text={value} />
       <textarea
         {...props}
         aria-activedescendant={open && rows.length ? `${id}-${selected}` : undefined}
@@ -152,7 +161,9 @@ export function MentionTextarea({
           props.onBlur?.(event);
         }}
         onChange={(event) => {
-          onReferencesChange(editMentionRanges(value, event.target.value, references));
+          onReferencesChange(
+            editMentionRanges(value, event.target.value, references, event.target.selectionEnd)
+          );
           onValueChange(event.target.value);
           setCaret(event.target.selectionStart);
           setActive(0);
@@ -195,6 +206,10 @@ export function MentionTextarea({
             }
           }
           onKeyDown?.(event);
+        }}
+        onScroll={(event) => {
+          syncScroll();
+          props.onScroll?.(event);
         }}
         onSelect={(event) => {
           const node = event.currentTarget;

@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { SearchableSelect } from "@/components/evaluations/searchable-select";
 import { rankedModels } from "@/components/finetuning/train/model-picker";
@@ -84,8 +84,45 @@ type Schema = {
   properties?: Record<string, Schema>;
 };
 
+// The backend reads only a single-key object as a reference.
 const isParameter = (value: unknown): value is { $parameter: string } =>
-  !!value && typeof value === "object" && "$parameter" in value;
+  !!value && typeof value === "object" && "$parameter" in value && Object.keys(value).length === 1;
+
+const formatJson = (value: unknown) => (value === undefined ? "" : JSON.stringify(value, null, 2));
+
+/** A JSON text field over a draft value. The user's text stays while it fails to parse or
+ *  still reads as the value; a value changed elsewhere replaces it. */
+function useJsonText(value: unknown, shown: unknown, onInvalid: (invalid: boolean) => void) {
+  const [edit, setEdit] = useState<{ text: string; value?: string; invalid: boolean }>();
+  const report = useRef(onInvalid);
+  report.current = onInvalid;
+  // Unmounting discards text that did not parse; the draft keeps the last valid value.
+  useEffect(() => () => report.current(false), []);
+  const current = JSON.stringify(value) ?? "";
+  const kept = edit && (edit.invalid || edit.value === current) ? edit : undefined;
+  return {
+    discard: () => {
+      setEdit(undefined);
+      onInvalid(false);
+    },
+    invalid: !!kept?.invalid,
+    /** Keeps the text and applies its value, or marks the field invalid when `parse` throws. */
+    set: (text: string, parse: (text: string) => unknown, apply: (value: unknown) => void) => {
+      let parsed: unknown;
+      try {
+        parsed = parse(text);
+      } catch {
+        setEdit({ invalid: true, text });
+        onInvalid(true);
+        return;
+      }
+      setEdit({ invalid: false, text, value: JSON.stringify(parsed) ?? "" });
+      onInvalid(false);
+      apply(parsed);
+    },
+    text: kept ? kept.text : formatJson(shown),
+  };
+}
 
 /** One settings value, edited by its schema's type. */
 function SettingInput({
@@ -94,18 +131,16 @@ function SettingInput({
   value,
   disabled,
   onChange,
+  onInvalid,
 }: {
   name: string;
   schema: Schema;
   value: unknown;
   disabled: boolean;
   onChange: (value: unknown) => void;
+  onInvalid: (invalid: boolean) => void;
 }) {
-  const [text, setText] = useState(() => {
-    const shown = value ?? schema.default;
-    return shown === undefined ? "" : JSON.stringify(shown, null, 2);
-  });
-  const [invalid, setInvalid] = useState(false);
+  const json = useJsonText(value, value ?? schema.default, onInvalid);
   if (isParameter(value))
     return (
       <span className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-border px-2 text-xs">
@@ -162,23 +197,21 @@ function SettingInput({
   return (
     <>
       <Textarea
-        aria-invalid={invalid}
+        aria-invalid={json.invalid}
         aria-label={name}
         className="min-h-24 font-mono text-xs"
         disabled={disabled}
-        onChange={(event) => {
-          setText(event.target.value);
-          try {
-            onChange(event.target.value.trim() ? JSON.parse(event.target.value) : undefined);
-            setInvalid(false);
-          } catch {
-            setInvalid(true);
-          }
-        }}
+        onChange={(event) =>
+          json.set(
+            event.target.value,
+            (text) => (text.trim() ? JSON.parse(text) : undefined),
+            onChange
+          )
+        }
         spellCheck={false}
-        value={text}
+        value={json.text}
       />
-      {invalid && <p className="text-xs text-destructive">Enter valid JSON.</p>}
+      {json.invalid && <p className="text-xs text-destructive">Enter valid JSON.</p>}
     </>
   );
 }
@@ -188,13 +221,17 @@ function SettingsFields({
   values,
   skip,
   disabled,
+  path = "",
   onChange,
+  onInvalid,
 }: {
   schema: Record<string, Schema>;
   values: Record<string, unknown>;
   skip: Set<string>;
   disabled: boolean;
+  path?: string;
   onChange: (values: Record<string, unknown>) => void;
+  onInvalid: (field: string, invalid: boolean) => void;
 }) {
   const set = (key: string, value: unknown) => {
     const next = { ...values, [key]: value };
@@ -206,11 +243,13 @@ function SettingsFields({
       {Object.entries(schema)
         .filter(([key]) => !skip.has(key))
         .map(([key, field]) =>
-          field.type === "object" && field.properties ? (
+          field.type === "object" && field.properties && !isParameter(values[key]) ? (
             <Disclosure key={key} title={field.title ?? key}>
               <SettingsFields
                 disabled={disabled}
                 onChange={(nested) => set(key, Object.keys(nested).length ? nested : undefined)}
+                onInvalid={onInvalid}
+                path={`${path}${key}.`}
                 schema={field.properties}
                 skip={new Set()}
                 values={(values[key] ?? {}) as Record<string, unknown>}
@@ -222,6 +261,7 @@ function SettingsFields({
                 disabled={disabled}
                 name={field.title ?? key}
                 onChange={(value) => set(key, value)}
+                onInvalid={(invalid) => onInvalid(`${path}${key}`, invalid)}
                 schema={field}
                 value={values[key]}
               />
@@ -246,6 +286,7 @@ function ModelField({
     <Field label="Base model">
       <SearchableSelect
         ariaLabel="Base model"
+        disabled={disabled}
         isLoading={catalog.isLoading}
         onChange={onChange}
         options={
@@ -260,7 +301,7 @@ function ModelField({
         placeholder={value || "Choose a model"}
         renderOption={(option) => <ModelOptionLabel model={option.value} name={option.label} />}
         searchPlaceholder="Search models…"
-        triggerClassName={cn(control, disabled && "pointer-events-none opacity-60")}
+        triggerClassName={control}
         value={value}
       />
       {catalog.error && <Alert variant="destructive">{catalog.error.message}</Alert>}
@@ -309,12 +350,13 @@ function DataField({
       <Field label="Dataset version">
         <SearchableSelect
           ariaLabel="Dataset version"
+          disabled={disabled}
           isLoading={datasets.isLoading}
           onChange={onChange}
           options={options}
           placeholder={value ? "Pinned version" : "Choose a dataset"}
           searchPlaceholder="Search datasets…"
-          triggerClassName={cn(control, disabled && "pointer-events-none opacity-60")}
+          triggerClassName={control}
           value={value}
         />
       </Field>
@@ -347,6 +389,7 @@ export function StageSettings({
   saving,
   error,
   onFlowChange,
+  onInvalidChange,
   onSave,
   onDelete,
   onClose,
@@ -361,24 +404,35 @@ export function StageSettings({
   saved: boolean;
   saving: boolean;
   error?: string;
-  onFlowChange: (flow: FlowDocument, invalid?: boolean) => void;
+  onFlowChange: (flow: FlowDocument) => void;
+  /** Whether a field holds text that is not yet a valid setting. */
+  onInvalidChange: (invalid: boolean) => void;
   onSave: () => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
   const kind = catalog.get(node.kind);
   const schema = (kind?.settings?.properties ?? {}) as Record<string, Schema>;
-  const [json, setJson] = useState(() => JSON.stringify(node.settings, null, 2));
+  // Fields whose text does not parse; Save waits until each is fixed or discarded.
+  const broken = useRef(new Set<string>());
   const [invalid, setInvalid] = useState(false);
+  const markInvalid = (field: string, bad: boolean) => {
+    if (broken.current.has(field) === bad) return;
+    if (bad) broken.current.add(field);
+    else broken.current.delete(field);
+    setInvalid(broken.current.size > 0);
+    onInvalidChange(broken.current.size > 0);
+  };
+  const json = useJsonText(node.settings, node.settings, (bad) => markInvalid("json", bad));
   const update = (next: Partial<FlowNode>) =>
     onFlowChange({
       ...flow,
       nodes: flow.nodes.map((item) => (item.id === node.id ? { ...item, ...next } : item)),
     });
+  // A change from a field replaces settings text that did not parse.
   const setSettings = (settings: Record<string, unknown>) => {
     update({ settings });
-    setJson(JSON.stringify(settings, null, 2));
-    setInvalid(false);
+    json.discard();
   };
   const boundModel = (node.inputs.model ?? []).length > 0;
   const showModel = node.kind === "model" || (node.kind === "train" && !boundModel);
@@ -442,6 +496,7 @@ export function StageSettings({
                   <div className="flex min-w-0 items-center gap-1" key={value || `empty-${index}`}>
                     <SearchableSelect
                       ariaLabel={`${node.title} ${port.name} input${port.many ? ` ${index + 1}` : ""}`}
+                      disabled={locked}
                       emptyMessage="No compatible outputs."
                       onChange={(next) => onFlowChange(bind(flow, node.id, port.name, next, value))}
                       options={options.filter(
@@ -449,7 +504,7 @@ export function StageSettings({
                       )}
                       placeholder="Choose an output"
                       searchPlaceholder="Search outputs…"
-                      triggerClassName={cn(control, locked && "pointer-events-none opacity-60")}
+                      triggerClassName={control}
                       value={value}
                     />
                     {value && !locked && (
@@ -487,6 +542,7 @@ export function StageSettings({
         <SettingsFields
           disabled={locked}
           onChange={setSettings}
+          onInvalid={markInvalid}
           schema={schema}
           skip={skip}
           values={node.settings}
@@ -511,36 +567,27 @@ export function StageSettings({
           )}
           <Field label="Settings JSON">
             <Textarea
-              aria-invalid={invalid}
+              aria-invalid={json.invalid}
               aria-label={`${node.title} settings`}
               className="min-h-32 font-mono text-xs"
               disabled={locked}
-              onChange={(event) => {
-                setJson(event.target.value);
-                try {
-                  const parsed = JSON.parse(event.target.value);
-                  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-                    throw new Error();
-                  setInvalid(false);
-                  onFlowChange(
-                    {
-                      ...flow,
-                      nodes: flow.nodes.map((item) =>
-                        item.id === node.id ? { ...item, settings: parsed } : item
-                      ),
-                    },
-                    false
-                  );
-                } catch {
-                  setInvalid(true);
-                  onFlowChange(flow, true);
-                }
-              }}
+              onChange={(event) =>
+                json.set(
+                  event.target.value,
+                  (text) => {
+                    const value = JSON.parse(text);
+                    if (!value || typeof value !== "object" || Array.isArray(value))
+                      throw new Error();
+                    return value;
+                  },
+                  (settings) => update({ settings: settings as Record<string, unknown> })
+                )
+              }
               spellCheck={false}
-              value={json}
+              value={json.text}
             />
           </Field>
-          {invalid && <p className="text-xs text-destructive">Enter a JSON object.</p>}
+          {json.invalid && <p className="text-xs text-destructive">Enter a JSON object.</p>}
         </Disclosure>
         {kind && kind.outputs.length > 0 && (
           <div className="flex flex-col gap-1 text-xs">

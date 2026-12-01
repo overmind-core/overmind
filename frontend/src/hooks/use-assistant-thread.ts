@@ -135,23 +135,25 @@ export function useAssistantThread(subject: AssistantSubject) {
     [qc, subjectKey, threadId]
   );
 
+  // An experiment's thread is known before its read returns, so a send then still lands.
+  const sendTo = "thread" in subject ? subject.thread : threadId;
   const send = useMutation({
     mutationFn: async (message: SendMessageRequest) => {
       if (datasetId) return sendToDataset(qc, datasetId, message);
       await apiClient.assistantThreads.assistantThreadsMessagesCreate({
-        id: threadId!,
+        id: sendTo!,
         sendMessageRequest: message,
       });
     },
   });
   const stop = useMutation({
-    mutationFn: () => apiClient.assistantThreads.assistantThreadsStopCreate({ id: threadId! }),
+    mutationFn: () => apiClient.assistantThreads.assistantThreadsStopCreate({ id: sendTo! }),
   });
   const changeQueued = useMutation({
     mutationFn: (change: ChangeMessageRequest) =>
       apiClient.assistantThreads.assistantThreadsQueueCreate({
         changeMessageRequest: change,
-        id: threadId!,
+        id: sendTo!,
       }),
   });
 

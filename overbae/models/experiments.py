@@ -19,6 +19,8 @@ class Experiment(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+"
     )
     request_key = models.CharField(max_length=128, blank=True, default="")
+    # What the keyed request asked for: a retry that asks for something else is refused.
+    request_fingerprint = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     deleted_at = models.DateTimeField(null=True, blank=True)

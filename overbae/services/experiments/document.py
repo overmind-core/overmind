@@ -33,14 +33,14 @@ def binding(text) -> tuple[str, str]:
 def normalize(document) -> dict:
     """The document with every field present, or a refusal naming its first structural
     error: an unknown stage kind or port, a binding between different types, a cycle, or a
-    read of the final holdout by a stage that is not its last evaluation."""
+    read of the final holdout by a stage that is not its one, last evaluation."""
     if not isinstance(document, dict):
         _refuse("The flow document is a JSON object.")
     unknown = set(document) - set(EMPTY)
     if unknown:
         _refuse(f"The flow document has no field {sorted(unknown)[0]}.")
     parameters = _parameters(document.get("parameters") or [])
-    nodes = [_node(raw) for raw in document.get("nodes") or []]
+    nodes = [_node(raw) for raw in _list(document, "nodes")]
     if len(nodes) > MAX_NODES:
         _refuse(f"A flow has at most {MAX_NODES} stages.")
     by_id = {}
@@ -69,16 +69,23 @@ def normalize(document) -> dict:
     order(nodes)
     _holdout(nodes, by_id)
     outputs = []
-    for raw in document.get("outputs") or []:
-        if not isinstance(raw, dict):
+    for raw in _list(document, "outputs"):
+        node, port = (raw.get("node"), raw.get("port")) if isinstance(raw, dict) else (None, None)
+        if not isinstance(node, str) or not isinstance(port, str):
             _refuse("Each retained output names a stage and its port.")
-        node, port = raw.get("node"), raw.get("port")
         if node not in by_id or KINDS[by_id[node]["kind"]].port("outputs", port) is None:
             _refuse(f"No stage output {node}.{port} to retain.")
         outputs.append({"node": node, "port": port})
     if len(outputs) > MAX_OUTPUTS:
         _refuse(f"A flow retains at most {MAX_OUTPUTS} outputs.")
     return {"parameters": parameters, "outputs": outputs, "nodes": nodes}
+
+
+def _list(document: dict, name: str) -> list:
+    value = document.get(name) or []
+    if not isinstance(value, list):
+        _refuse(f"{name} is a list.")
+    return value
 
 
 def _parameters(raw) -> list[dict]:
@@ -110,7 +117,7 @@ def _node(raw) -> dict:
     node_id, kind = raw.get("id"), raw.get("kind")
     if not isinstance(node_id, str) or not NAME.match(node_id):
         _refuse("A stage id is lowercase letters, digits and underscores, starting with a letter.")
-    if kind not in KINDS:
+    if not isinstance(kind, str) or kind not in KINDS:
         _refuse(f"{node_id}: there is no stage kind {kind!r}.")
     settings = raw.get("settings") or {}
     inputs = raw.get("inputs") or {}
@@ -175,16 +182,22 @@ def _holdout(nodes, by_id) -> None:
                 after(child, seen)
         return seen
 
+    readers: dict[str, str] = {}
     for node in nodes:
-        reads_final = any(
-            by_id[binding(ref)[0]]["kind"] == "split" and binding(ref)[1] == "final"
+        splits = {
+            binding(ref)[0]
             for sources in node["inputs"].values()
             for ref in sources
-        )
-        if not reads_final:
+            if by_id[binding(ref)[0]]["kind"] == "split" and binding(ref)[1] == "final"
+        }
+        if not splits:
             continue
         if node["kind"] != "qualify":
             _refuse(f"{node['id']}: only a Qualify stage reads the final holdout.")
+        for split in splits:
+            if split in readers:
+                _refuse(f"{node['id']}: {readers[split]} already reads {split}'s final holdout.")
+            readers[split] = node["id"]
         later = [by_id[i] for i in after(node["id"], set())]
         selecting = next((n for n in later if n["kind"] in SELECTING), None)
         if selecting is not None:
@@ -310,9 +323,18 @@ def apply(document: dict, changes: list[dict]) -> dict:
                 _refuse(f"There is no stage {gone} to remove.")
             out["nodes"] = [node for node in out["nodes"] if node["id"] != gone]
             for node in out["nodes"]:
+                inputs = node.get("inputs") or {}
+                if not isinstance(inputs, dict):
+                    continue
                 node["inputs"] = {
-                    port: [ref for ref in refs if binding(ref)[0] != gone]
-                    for port, refs in node.get("inputs", {}).items()
+                    port: [
+                        ref
+                        for ref in ([refs] if isinstance(refs, str) else refs)
+                        if binding(ref)[0] != gone
+                    ]
+                    if isinstance(refs, str | list)
+                    else refs
+                    for port, refs in inputs.items()
                 }
             out["outputs"] = [item for item in out["outputs"] if item["node"] != gone]
         elif change.get("parameters") is not None:

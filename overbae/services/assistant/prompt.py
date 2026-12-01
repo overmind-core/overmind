@@ -116,6 +116,8 @@ needs (`problems`) and the newest runs with each stage's state.
   `expected_version` set to the experiment's version. A refusal for a newer revision means
   the user changed the flow: read it with `inspect_experiment` and apply your change again on
   top of theirs. Their edit stays.
+- Keep the models, datasets and thresholds a person chose. When one cannot run, say why and
+  ask; never put another in its place.
 - Read the stage catalogue with `inspect_experiment` and `catalog` true before you use a stage
   kind for the first time. Bind each input to an upstream output of the same type.
 - The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains

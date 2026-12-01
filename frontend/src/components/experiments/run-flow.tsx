@@ -93,6 +93,8 @@ export function RunFlow({
     },
     onError: (e) => setError(errorMessage(e)),
     onSuccess: (run) => {
+      // A started run's key is spent: the next review of the same plan starts a new run.
+      request.current = { fingerprint: "", key: "" };
       setOpen(false);
       setPlan(null);
       onStarted(run);

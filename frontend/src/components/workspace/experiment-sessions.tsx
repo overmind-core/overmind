@@ -90,13 +90,14 @@ export function ExperimentSessions({ projectId, onNew }: { projectId: string; on
           <Icon.edit />
         </Button>
       </div>
-      {query.isPending ? (
-        <p className="px-2 text-xs text-muted-foreground">Loading experiments…</p>
-      ) : query.isError ? (
+      {query.isError && (
         <Button onClick={() => void query.refetch()} size="sm" variant="secondary">
           Retry loading experiments
         </Button>
-      ) : !experiments.length ? (
+      )}
+      {query.isPending ? (
+        <p className="px-2 text-xs text-muted-foreground">Loading experiments…</p>
+      ) : !query.data ? null : !experiments.length ? (
         <p className="px-2 text-xs text-muted-foreground">
           {search ? "No matching experiments" : "No experiments yet"}
         </p>

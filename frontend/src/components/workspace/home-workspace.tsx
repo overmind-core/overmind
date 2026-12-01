@@ -74,7 +74,7 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
         onOpenChange={(open) => {
           if (!open) void navigate({ search: { ...search, createProject: undefined }, to: "/" });
         }}
-        open={createProject === "new"}
+        open={active && createProject === "new"}
       />
       {!projectId ? (
         <div className="relative flex flex-1 p-6">
