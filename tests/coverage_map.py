@@ -306,6 +306,7 @@ COVERAGE_MAP: dict[str, Entry] = {
     "console-logic": Entry(
         S4,
         LOGIC,
-        "Formatters, table state, polling, upload state, charts and trajectory layout.",
+        "Formatters, table state, polling, upload state, charts, trajectory layout and the "
+        "new-account source question.",
     ),
 }
