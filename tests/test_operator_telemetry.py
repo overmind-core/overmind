@@ -50,7 +50,8 @@ AGENT_RUN = textwrap.dedent(
 
     request = SimpleNamespace(
         resolver_match=SimpleNamespace(
-            route="api/projects/<uuid:project_id>/datasets/", kwargs={"project_id": "proj-9"}
+            route="api/^projects/(?P<project_id>[^/.]+)/datasets/$",
+            kwargs={"project_id": "proj-9"},
         ),
         user=SimpleNamespace(pk=42, is_authenticated=True),
         GET={},
@@ -126,12 +127,18 @@ def test_error_logs_group_by_their_unformatted_message(sent):
     assert with_exception["job_id"] == "job-7"
 
 
-def test_an_error_logged_inside_a_view_names_its_route_user_and_project(sent):
+def test_an_error_logged_inside_a_view_names_its_route_and_project(sent):
     (custom,) = _errors(sent, "Dataset view failed for %s")
-    assert custom["route"] == "/api/projects/<uuid:project_id>/datasets/"
+    assert custom["route"] == "/api/projects/(?P<project_id>[^/.]+)/datasets/"
     assert custom["project_id"] == "proj-9"
-    assert custom["user_id"] == 42
     assert custom["release"] == "sha-test123"
+
+
+def test_the_request_names_its_user_once_the_view_has_run(sent):
+    ((_, custom),) = [
+        event for event in sent.transaction_events() if event[1].get("project_id") == "proj-9"
+    ]
+    assert custom["user_id"] == 42
 
 
 def test_a_failure_outside_any_transaction_still_reaches_new_relic(sent):

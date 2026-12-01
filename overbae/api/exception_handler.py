@@ -6,6 +6,7 @@ renders a string-arg ``ValidationError`` as a bare array. ``IntegrityError``
 (slug/name races the serializer validators cannot see) becomes 409, not 500.
 """
 
+import contextlib
 import logging
 import uuid
 
@@ -45,8 +46,10 @@ def api_exception_handler(exc, context):
         )
 
     error_id = uuid.uuid4().hex[:12]
-    # DRF has authenticated by now; the error log below carries the caller and project.
-    telemetry.annotate(**telemetry.request_attributes(context["request"]), error_id=error_id)
+    # The failure may be the database itself, and reading the user can authenticate again;
+    # the error log and the JSON response must not depend on it.
+    with contextlib.suppress(Exception):
+        telemetry.annotate(**telemetry.request_attributes(context["request"]), error_id=error_id)
     logger.exception("Unhandled API error [%s] in %s", error_id, view_name)
     data = {
         "detail": f"The server hit an unexpected error (ref {error_id}).",

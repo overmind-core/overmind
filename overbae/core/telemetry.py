@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import logging
 import os
+import re
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -129,12 +130,19 @@ def _project_id(request) -> Any:
     return project_id or request.GET.get("project_id") or request.GET.get("project")
 
 
-def request_attributes(request) -> dict[str, Any]:
-    """Route, user, project and auth kind; works on a Django or a DRF request."""
-    user = getattr(request, "user", None)
+def _route(request) -> str | None:
     match = request.resolver_match
+    if match is None:
+        return None
+    # DRF router routes anchor each part ("api/^projects/(?P<id>[^/.]+)/$"); keep inner carets.
+    return "/" + re.sub(r"(^|/)\^", r"\1", match.route).removesuffix("$")
+
+
+def request_attributes(request) -> dict[str, Any]:
+    """Route, user, project and auth kind, once DRF has authenticated the request."""
+    user = getattr(request, "user", None)
     return {
-        "route": "/" + match.route.replace("^", "").removesuffix("$") if match else None,
+        "route": _route(request),
         "user_id": user.pk if user is not None and user.is_authenticated else None,
         "project_id": _project_id(request),
         "auth_kind": _auth_kind(request),
@@ -155,5 +163,6 @@ class RequestTelemetry:
             return response
 
     def process_view(self, request, view_func, view_args, view_kwargs):
-        # Errors logged while the view runs already carry the route and URL project.
-        annotate(**request_attributes(request))
+        # Errors logged while the view runs carry the route and URL project. The user waits:
+        # reading request.user here would load the session for every token-authenticated call.
+        annotate(route=_route(request), project_id=_project_id(request))
