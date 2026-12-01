@@ -26,6 +26,7 @@ Single Django app `overbae`, project-scoped tenancy.
 - **Measured, not invented.** Missing usage, progress, scores or telemetry stay unknown or null. Never fill a percentage, a zero score, an ETA or a cost from elapsed time or a guess.
 - **Status writes use `.filter().update()`.** No Django signals fire; reload the row and wire side effects at the call site.
 - **Model IDs**: platform models (judges, generation, Jev) live in `core/model_registry.py`; the training and serving catalog lives in `modal/models.json`, read through `modal/model_registry.py`. Jev decisions go through `core/decisions.py`.
+- **Operator telemetry goes to New Relic.** `core/telemetry.py` annotates each request (`RequestTelemetry` middleware, MCP auth) and each Celery task (the `Task` base in `celery.py`) with its IDs and release, and its `LogContext` filter puts the same IDs and the New Relic trace on every JSON log line. A caught failure is an ERROR log or `report_failure`; a Celery hard time-limit kill is reported from the parent (`TaskRequest`). Health checks are left out. `tests/test_operator_telemetry.py` runs the agent against a fake collector.
 - **Modal code ships separately.** Changes under `overbae/modal/`, `modal_shared/` or `services/sft_assets/` reach running jobs only after `modal deploy`; training and serving pin immutable releases.
 
 ## Reference files

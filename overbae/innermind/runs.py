@@ -15,7 +15,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from overbae.core import async_loop
+from overbae.core import async_loop, telemetry
 from overbae.innermind import classes, comparison, dataset, generation
 from overbae.innermind.metrics import FAIL_BELOW
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalSet, FinetuningJob
@@ -316,6 +316,13 @@ def row_scores(run: EvalRun) -> dict[int, float | None]:
     }
 
 
+def _reaped(run_id, reason: str, **kwargs) -> bool:
+    failed = fail(run_id, reason, **kwargs)
+    if failed:
+        telemetry.report_failure("Evaluation run reaped", eval_run_id=run_id, reason=reason)
+    return failed
+
+
 def reap_stalled() -> int:
     now = timezone.now()
     reaped = 0
@@ -333,7 +340,7 @@ def reap_stalled() -> int:
         # A scorer that beat again since the read keeps its run.
         still = silent & Q(scoring_task_id=token)
         if started is not None and attempts >= SCORING_ATTEMPTS:
-            reaped += fail(run_id, f"scoring stopped {attempts} times", where=still)
+            reaped += _reaped(run_id, f"scoring stopped {attempts} times", where=still)
             continue
         # The dispatcher hands the run to a new scorer; the old token can no longer save.
         running.filter(still, pk=run_id).update(
@@ -344,7 +351,7 @@ def reap_stalled() -> int:
     ):
         if generation.wait_is_healthy(run_id):
             continue
-        reaped += fail(
+        reaped += _reaped(
             run_id, f"evaluation stalled for over {int(STALL.total_seconds() // 60)} minutes"
         )
     # tasks.innermind imports this module.
@@ -355,7 +362,7 @@ def reap_stalled() -> int:
     ).values_list("pk", "updated_at"):
         if updated < now - PENDING_LIMIT:
             never_started = Q(status=EvalRun.Status.PENDING, updated_at__lt=now - PENDING_LIMIT)
-            reaped += fail(run_id, "The run never started. Re-launch it.", where=never_started)
+            reaped += _reaped(run_id, "The run never started. Re-launch it.", where=never_started)
             continue
         # start() claims the run once, so a duplicate start does nothing.
         result = run_eval_run.delay(eval_run_id=str(run_id))
