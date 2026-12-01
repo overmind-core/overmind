@@ -18,6 +18,7 @@ import api, { setTokens } from "@/client";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/contexts/auth-context";
+import { datasetsSearchSchema, projectIdSearchSchema } from "@/lib/schemas";
 import {
   clearStaleWorkspaceTab,
   retainWorkspaceTab,
@@ -67,6 +68,33 @@ describe("workspace tab identity", () => {
       expect(isRedirect(error)).toBe(true);
     }
   });
+});
+
+it("drops a stale tab id from the URL in one redirect", async () => {
+  let loads = 0;
+  const root = createRootRoute();
+  const auth = createRoute({
+    beforeLoad: ({ location }) => {
+      if (++loads > 3) throw new Error("redirect loop");
+      clearStaleWorkspaceTab(location);
+    },
+    getParentRoute: () => root,
+    id: "/_auth",
+    search: { middlewares: [retainWorkspaceTab] },
+    validateSearch: projectIdSearchSchema,
+  });
+  const datasets = createRoute({
+    getParentRoute: () => auth,
+    path: "/datasets",
+    validateSearch: datasetsSearchSchema,
+  });
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ["/datasets?workspaceTab=%2Ftraining%3Aone"] }),
+    routeTree: root.addChildren([auth.addChildren([datasets])]),
+  });
+  await router.load();
+  expect(router.state.location.search).toMatchObject({ workspaceTab: "" });
+  expect(loads).toBe(2);
 });
 
 describe("workspace tab strip", () => {

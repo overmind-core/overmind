@@ -23,11 +23,16 @@ export function clearStaleWorkspaceTab(location: {
   hash: string;
 }) {
   const tab = location.search.workspaceTab;
-  if (typeof tab === "string" && !tab.startsWith(`${workspaceSection(location.pathname)}:`)) {
+  if (
+    typeof tab === "string" &&
+    tab &&
+    !tab.startsWith(`${workspaceSection(location.pathname)}:`)
+  ) {
+    // An empty id, not undefined: retainWorkspaceTab would restore the stale id when the key is absent, and loop.
     throw redirect({
       hash: location.hash,
       replace: true,
-      search: { ...location.search, workspaceTab: undefined },
+      search: { ...location.search, workspaceTab: "" },
       to: location.pathname,
     });
   }
