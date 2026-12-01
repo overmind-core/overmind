@@ -16,8 +16,13 @@
   inset-inline-start: 4px;
 }
 
+/* Hidden visually, not from the accessibility tree: the rail's icon links keep their names. */
 .shell[data-compact="true"] .label {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .shell[data-compact="true"] [data-sidebar="menu-button"] {

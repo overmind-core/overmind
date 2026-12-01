@@ -99,11 +99,21 @@ def copy_the_onboarding_prompt(console, console_url, live_api):
     }""")
     console.save_evidence("embedded-onboarding-mobile")
     console._browser.call(console._page.set_viewport_size, {"width": 1280, "height": 720})
-    console._browser.call(lambda: console._page.get_by_role("tab", name="Data", exact=True).click())
+    console._browser.call(
+        lambda: (
+            console._page.get_by_role("region", name="Get started")
+            .get_by_role("tab", name="Data", exact=True)
+            .click()
+        )
+    )
     console.sees("Create dataset")
     console.wait_until("() => !document.querySelector('[role=dialog]')")
     console._browser.call(
-        lambda: console._page.get_by_role("tab", name="Agent", exact=True).click()
+        lambda: (
+            console._page.get_by_role("region", name="Get started")
+            .get_by_role("tab", name="Agent", exact=True)
+            .click()
+        )
     )
     console.sees("Copy prompt")
 
@@ -399,7 +409,7 @@ def show_agent_changes_without_reload(console, mcp, project):
     console._browser.call(lambda: console._page.context.set_offline(False))
     console.sees("Reconnected live source")
     console.wait_until("() => window.activityDocument === 'unchanged'")
-    console.press("unread notification")
+    console.press("Notifications")
     console.sees("Reconnected live source", exact=False)
     console.save_evidence("agent-live-notifications")
 
@@ -421,9 +431,9 @@ def show_activity_and_onboarding_after_reload(console, mcp, rest, project, worke
         "create_eval_matrix_row",
         {"name": "Visible activity check", "type": "llm", "source": "The answer is grounded."},
     )
-    console.press("unread notification")
+    console.press("Notifications")
     console.sees("Visible activity check")
-    console.press("Mark read")
+    console.press("Mark all read")
     settle(worker, lambda: mcp.read("overmind://activity")["unseen_count"] == 0)
 
     console.goto(f"/?projectId={project}")
