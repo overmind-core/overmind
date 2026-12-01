@@ -94,14 +94,6 @@ code {
     letter-spacing: 0.05em;
   }
 
-  /* 22px sizes NeueBit's caps (0.5em) to the 11px caps of the top bar's 14px
-     Geist Pixel controls. */
-  .crumb-label {
-    font-family: var(--font-sidebar);
-    font-size: 22px;
-    line-height: 1;
-  }
-
   /* Tracking Geist Pixel by anything but a whole multiple of --tracking-cell
      lands glyphs off-grid; applies anywhere else that tracks this face. */
   .chip-label {
@@ -563,14 +555,12 @@ code {
      `text-[Npx]` is banned by check:design. `text-2xs` is deliberately absent —
      it sat 0.006rem from `text-xs`, which is the floor. */
 
-  /* Three steps, and nothing above them. `lg`, `xl` and `full` are deliberately
-     absent rather than aliased to something smaller, which would let an uncapped
-     name keep appearing in code while quietly meaning 3px. Bare `rounded` is
-     defined here so Tailwind can't fall through to its own 0.25rem default. */
-  --radius: 2px;
-  --radius-xs: 1px;
-  --radius-sm: 2px;
-  --radius-md: 3px;
+  /* One radius for every corner. `lg`, `xl` and `full` stay undefined, and bare
+     `rounded` is defined so Tailwind can't fall through to its own 0.25rem. */
+  --radius: 4px;
+  --radius-xs: var(--radius);
+  --radius-sm: var(--radius);
+  --radius-md: var(--radius);
 
   --shadow-2xs: var(--shadow-2xs);
   --shadow-xs: var(--shadow-xs);
@@ -1132,5 +1122,59 @@ body:has(
     ::view-transition-new(assistant-chat) {
       animation-duration: 1ms;
     }
+  }
+}
+
+/* Edge fades show that a scroll area has more content, only where the browser
+   supports scroll-driven animations. */
+@property --fade-before {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-after {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes reveal-scroll-start {
+  to {
+    --fade-before: 12px;
+  }
+}
+
+@keyframes reveal-scroll-end {
+  from {
+    --fade-after: 12px;
+  }
+}
+
+@supports (animation-timeline: scroll(self)) {
+  .scroll-fade-y {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      black var(--fade-before),
+      black calc(100% - var(--fade-after)),
+      transparent
+    );
+    animation:
+      reveal-scroll-start 1ms linear both,
+      reveal-scroll-end 1ms linear both;
+    animation-timeline: scroll(self block);
+    animation-range:
+      0 24px,
+      calc(100% - 24px) 100%;
+    scroll-padding-block: 12px;
+  }
+
+  /* A sticky table header occupies the top edge, so only the bottom fades. */
+  .scroll-fade-bottom {
+    mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-after)), transparent);
+    animation: reveal-scroll-end 1ms linear both;
+    animation-timeline: scroll(self block);
+    animation-range: calc(100% - 24px) 100%;
   }
 }

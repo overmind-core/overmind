@@ -212,7 +212,9 @@ def test_the_headline_scores_a_model_against_the_field_the_user_can_train(datase
 
     assert graded
     top = graded[0]
-    assert top["match"] >= 90
+    # A percentile against the trainable field, so its value moves with the catalog. It
+    # need not be the highest match: self-reported evidence ranks below any measured grade.
+    assert 0 < top["match"] <= 100
     assert top["match_rank"] == 1
     assert top["match_pool"] == len(graded)
     assert top["match_pool"] < len(analysis["candidates"])

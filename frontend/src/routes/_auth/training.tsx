@@ -14,6 +14,7 @@ import { PageShell } from "@/components/ui/page-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { featureFlags } from "@/lib/feature-flags";
 import { type TrainingSearch, trainingSearchSchema } from "@/lib/schemas";
+import { newWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/training")({
   beforeLoad: () => {
@@ -23,13 +24,7 @@ export const Route = createFileRoute("/_auth/training")({
   validateSearch: trainingSearchSchema,
 });
 
-const TRAINING_HEADER = (
-  <PageHeader
-    description="Fine-tune models on your own datasets."
-    icon={<Icon.finetuning className="[image-rendering:pixelated] invert" />}
-    title="Training"
-  />
-);
+const TRAINING_HEADER = <PageHeader title="Training" variant="workspace" />;
 
 function TrainingPage() {
   const search = Route.useSearch();
@@ -141,7 +136,7 @@ function TrainingPage() {
                 </Button>
               }
               filters={search}
-              onMonitorRun={(run) =>
+              onMonitorRun={(run, newTab) =>
                 navigate({
                   search: (prev) => ({
                     ...prev,
@@ -149,6 +144,7 @@ function TrainingPage() {
                     // Multi-experiment runs open in "All" mode; the run header's
                     // Experiments chips take it from there.
                     jobId: run.jobs.length === 1 ? run.jobs[0].id : undefined,
+                    ...(newTab && { workspaceTab: newWorkspaceTab("/training") }),
                   }),
                 })
               }

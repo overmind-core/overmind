@@ -48,7 +48,10 @@ function CommandPaletteInput({ className, ...props }: React.ComponentProps<typeo
 function CommandPaletteList({ className, ...props }: React.ComponentProps<typeof CommandList>) {
   return (
     <CommandList
-      className={cn("max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto", className)}
+      className={cn(
+        "max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto scroll-fade-y",
+        className
+      )}
       data-slot="command-list"
       {...props}
     />

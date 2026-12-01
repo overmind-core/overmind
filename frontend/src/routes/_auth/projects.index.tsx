@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
 
 import { CreateProjectDialog } from "@/components/create-project";
@@ -81,36 +81,18 @@ const columns: ColumnDef<ProjectRow, unknown>[] = [
     meta: { label: "Created", orderingField: "createdAt" },
     size: 160,
   },
-  {
-    cell: ({ row }) => (
-      <Button
-        aria-label={`Add member to ${row.original.name ?? "project"}`}
-        asChild
-        onClick={(e) => e.stopPropagation()}
-        size="xs"
-        variant="secondary"
-      >
-        <Link
-          onClick={() => selectProject(row.original.projectId)}
-          params={{ projectId: row.original.projectId }}
-          search={{ projectId: row.original.projectId, section: "members" }}
-          to="/projects/$projectId"
-        >
-          <Icon.addUser />
-          Add member
-        </Link>
-      </Button>
-    ),
-    enableResizing: false,
-    header: "Actions",
-    id: "actions",
-    meta: { label: "Actions" },
-    size: 140,
-  },
 ];
 
 function ProjectsPage() {
   const navigate = Route.useNavigate();
+  const openProject = (projectId: string, section?: "members") => {
+    selectProject(projectId);
+    navigate({
+      params: { projectId },
+      search: (prev) => ({ ...prev, projectId, section }),
+      to: "/projects/$projectId",
+    });
+  };
   const searchParams = Route.useSearch();
   const { sortBy, sortDirection } = searchParams;
   const { data, isLoading, error } = useProjectsList();
@@ -166,19 +148,7 @@ function ProjectsPage() {
     });
   }, [data, sortBy, sortDirection]);
 
-  const header = (
-    <PageHeader
-      actions={
-        <Button onClick={() => setCreateOpen(true)} type="button">
-          <Icon.projectAdd />
-          New project
-        </Button>
-      }
-      description="Create and manage workspace projects."
-      icon={<Icon.project aria-hidden className="size-6 shrink-0 [image-rendering:pixelated]" />}
-      title="Projects"
-    />
-  );
+  const header = <PageHeader title="Projects" variant="workspace" />;
 
   return (
     <PageShell header={header} variant="full">
@@ -195,18 +165,24 @@ function ProjectsPage() {
         onOrderingChange={handleOrderingChange}
         onPageChange={() => {}}
         onPageSizeChange={() => {}}
-        onRowClick={(project) => {
-          selectProject(project.projectId);
-          navigate({
-            params: { projectId: project.projectId },
-            search: (prev) => ({ ...prev, projectId: project.projectId }),
-            to: "/projects/$projectId",
-          });
-        }}
+        onRowClick={(project) => openProject(project.projectId)}
         ordering={ordering}
         page={1}
         pageSize={8}
+        rowActions={(project) => [
+          {
+            icon: <Icon.addUser aria-hidden />,
+            label: "Add member",
+            onSelect: () => openProject(project.projectId, "members"),
+          },
+        ]}
         storageKey="projects:table-cols"
+        toolbar={
+          <Button className="ml-auto" onClick={() => setCreateOpen(true)} type="button">
+            <Icon.projectAdd />
+            New project
+          </Button>
+        }
       />
     </PageShell>
   );

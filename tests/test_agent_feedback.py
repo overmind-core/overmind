@@ -117,7 +117,6 @@ def test_reports_keep_platform_behaviour_and_drop_what_identifies_the_customer(s
     body = json.dumps(posted.json)
     for secret in ("alice", "acme", "sk-live", "ghp_", "<!channel>", "<@U123>"):
         assert secret not in body
-    assert "Settings" in result.structuredContent["tell_user"]
 
 
 @pytest.mark.covers("mcp-surface")

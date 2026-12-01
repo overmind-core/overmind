@@ -219,17 +219,22 @@ def visible(user, project_ids, project_id=None, *, include_account=True):
     )
 
 
-def mark_seen(query, user, ids, through):
+def mark_seen(query, user, through, *, ids=None):
+    """Marks unseen feed events up to `through` as seen; `ids` limits it to those events."""
     through = min(through, timezone.now())
-    updated = 0
-    for event in query.filter(pk__in=ids, updated_at__lte=through):
-        ActivityRead.objects.update_or_create(
-            activity=event, user=user, defaults={"seen_at": through}
-        )
-        updated += 1
-    if updated:
+    events = feed_events(query, through).filter(seen=False)
+    if ids is not None:
+        events = events.filter(pk__in=ids)
+    reads = [
+        ActivityRead(activity_id=pk, user=user, seen_at=through)
+        for pk in events.values_list("pk", flat=True)
+    ]
+    ActivityRead.objects.bulk_create(
+        reads, update_conflicts=True, unique_fields=["activity", "user"], update_fields=["seen_at"]
+    )
+    if reads:
         changed(user_id=user.pk)
-    return updated
+    return len(reads)
 
 
 def update_task(project_id, kind, identity, status):
@@ -509,11 +514,13 @@ def source_ready(dataset, cell_id, user=None):
     )
 
 
+def feed_events(query, through):
+    return query.filter(updated_at__lte=through).exclude(kind__startswith="onboarding_progress_")
+
+
 def feed(query, *, offset=0, limit=25):
     observed_at = timezone.now()
-    query = query.filter(updated_at__lte=observed_at).exclude(
-        kind__startswith="onboarding_progress_"
-    )
+    query = feed_events(query, observed_at)
     count = query.count()
     events = list(query[offset : offset + limit])
     runs = dict(

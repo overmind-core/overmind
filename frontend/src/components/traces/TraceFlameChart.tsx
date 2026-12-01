@@ -1,176 +1,155 @@
 import { useMemo } from "react";
 
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { ModelOptionLabel } from "@/components/model-option-label";
+import { Icon } from "@/components/ui/icons";
 import type { SpanRow } from "@/hooks/use-traces";
+import { formatDuration } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
+import { traceWindow } from "./lib/tree-building";
 
-interface TraceFlameChartProps {
-  spans: SpanRow[] | undefined;
-  onSpanClick?: (span: SpanRow) => void;
-  selectedSpanId?: string | null;
-  height?: number;
+const GRID = "grid grid-cols-[minmax(0,1fr)_minmax(3rem,1.65fr)_3.25rem_4rem] items-center gap-2";
+const TICKS = [0, 0.25, 0.5, 0.75, 1];
+const compact = new Intl.NumberFormat(undefined, { notation: "compact" });
+
+function depthOf(span: SpanRow, byId: Map<string, SpanRow>) {
+  let depth = 0;
+  const seen = new Set<string>();
+  for (let parent = span.parentSpanId; parent && byId.has(parent) && !seen.has(parent); depth++) {
+    seen.add(parent);
+    parent = byId.get(parent)!.parentSpanId;
+  }
+  return depth;
 }
 
-export function TraceFlameChart({ spans, onSpanClick, selectedSpanId }: TraceFlameChartProps) {
-  const { rows, totalDuration } = useMemo(() => {
-    if (!spans || spans.length === 0) {
-      return { rows: [], totalDuration: 0 };
-    }
+function tone(span: SpanRow) {
+  if (span.statusCode === 2) return "text-destructive";
+  if (span.spanType === "llm_call") return "text-cat-1";
+  if (span.spanType === "tool_call") return "text-cat-2";
+  return "text-cat-4";
+}
 
-    const getSpanData = (s: SpanRow) => ({
-      duration: s.durationNano,
-      id: s.spanId,
-      name: s.name || s.scopeName || "Unnamed",
-      original: s,
-      parentId: s.parentSpanId,
-      start: s.startTimeUnixNano,
-      status: s.statusCode,
-    });
-
-    const allSpanData = spans.map(getSpanData);
-    const minStartTime = Math.min(...allSpanData.map((s) => s.start));
-    const maxEndTime = Math.max(...allSpanData.map((s) => s.start + s.duration));
-    const totalDur = (maxEndTime - minStartTime) / 1_000_000;
-
-    const spanMap = new Map(allSpanData.map((s) => [s.id, s]));
-
-    const getDepth = (spanData: (typeof allSpanData)[0]) => {
-      let depth = 0;
-      let current = spanData;
-      const seen = new Set<string>();
-      while (current.parentId && spanMap.has(current.parentId) && !seen.has(current.parentId)) {
-        seen.add(current.parentId);
-        depth++;
-        current = spanMap.get(current.parentId)!;
-      }
-      return depth;
-    };
-
-    allSpanData.sort((a, b) => a.start - b.start);
-
-    const rows = allSpanData.map((spanData) => {
-      const startMs = (spanData.start - minStartTime) / 1_000_000;
-      const durationMs = Math.max(spanData.duration / 1_000_000, 1);
-      const depth = getDepth(spanData);
-      const isError = spanData.status === 2;
-
-      return {
-        depth,
-        durationMs,
-        id: spanData.id,
-        isError,
-        name: spanData.name,
-        original: spanData.original,
-        startMs,
-      };
-    });
-
-    return { rows, totalDuration: totalDur };
+/** Spans in start order on one time axis, coloured by kind; failures in red. */
+export function TraceFlameChart({
+  onSpanClick,
+  selectedSpanId,
+  spans,
+}: {
+  onSpanClick: (span: SpanRow) => void;
+  selectedSpanId: string | null;
+  spans: SpanRow[];
+}) {
+  const timing = useMemo(() => traceWindow(spans), [spans]);
+  const rows = useMemo(() => {
+    const byId = new Map(spans.map((span) => [span.spanId, span]));
+    return [...spans]
+      .sort((a, b) => a.startTimeUnixNano - b.startTimeUnixNano)
+      .map((span) => ({ depth: depthOf(span, byId), span }));
   }, [spans]);
-
-  if (rows.length === 0) {
-    return (
-      <div className="flex items-center justify-center p-8 text-center text-sm text-muted-foreground">
-        No spans to display
-      </div>
-    );
-  }
-
-  const labelWidth = 250;
+  if (!timing || !rows.length)
+    return <p className="p-3 text-xs text-muted-foreground">No spans to display</p>;
+  const { elapsed, start } = timing;
+  const at = (ns: number) =>
+    elapsed > 0 ? Math.min(100, Math.max(0, ((ns - start) / elapsed) * 100)) : 0;
+  const selected = spans.find((span) => span.spanId === selectedSpanId);
+  const band = selected && {
+    left: at(selected.startTimeUnixNano),
+    width: at(selected.startTimeUnixNano + selected.durationNano) - at(selected.startTimeUnixNano),
+  };
 
   return (
-    <TooltipProvider>
-      <div className="w-full overflow-auto rounded-md border border-border bg-card font-mono text-xs h-full">
-        <div className="sticky top-0 z-10 flex border-b border-border/70 bg-background">
-          <div
-            className="flex shrink-0 items-center border-r border-border/70 px-3 py-2 text-xs font-semibold text-muted-foreground"
-            style={{ width: labelWidth }}
-          >
-            Span name
-          </div>
-          <div className="flex flex-1 items-center justify-between px-3 py-2 text-xs text-muted-foreground">
-            <span>0ms</span>
-            <span>{totalDuration.toFixed(0)}ms</span>
-          </div>
-        </div>
-
-        {rows.map((row, index) => {
-          const leftPercent = totalDuration > 0 ? (row.startMs / totalDuration) * 100 : 0;
-          const widthPercent =
-            totalDuration > 0 ? Math.max((row.durationMs / totalDuration) * 100, 0.5) : 100;
-          const isSelected = selectedSpanId && row.id === selectedSpanId;
-
-          return (
-            <div
+    <div aria-label="Trace waterfall" className="min-w-0 text-xs" role="region">
+      <div
+        className={cn(GRID, "sticky top-0 z-10 h-7 border-b bg-card px-2 text-muted-foreground")}
+      >
+        <span>Span</span>
+        <span className="relative h-full">
+          {TICKS.map((tick) => (
+            <span
               className={cn(
-                "flex h-7 cursor-pointer items-center border-b border-border/70 transition-colors hover:bg-wash-raised",
-                isSelected && "bg-primary/10 hover:bg-primary/15",
-                !isSelected && index % 2 === 1 && "bg-wash-subtle"
+                "absolute top-1/2 -translate-y-1/2 tabular-nums first:translate-x-0 last:-translate-x-full",
+                tick !== 0 && tick !== 1 && "-translate-x-1/2",
+                (tick === 0.25 || tick === 0.75) && "hidden lg:inline"
               )}
-              key={row.id}
-              onClick={() => onSpanClick?.(row.original)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onSpanClick?.(row.original);
-                }
-              }}
-              role="button"
-              tabIndex={0}
+              key={tick}
+              style={{ left: `${tick * 100}%` }}
             >
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div
-                    className="flex shrink-0 items-center overflow-hidden border-r border-border/70 px-3"
-                    style={{ width: labelWidth }}
-                  >
-                    <span
-                      className="truncate text-xs text-foreground"
-                      style={{
-                        fontWeight: row.depth === 0 ? 600 : 400,
-                        paddingLeft: row.depth * 12,
-                      }}
-                    >
-                      {row.depth > 0 && <span className="mr-1 text-muted-foreground">└</span>}
-                      {row.original.name}
-                    </span>
-                  </div>
-                </TooltipTrigger>
-                <TooltipContent side="right">{row.name}</TooltipContent>
-              </Tooltip>
-
-              <div className="relative flex flex-1 items-center bg-transparent px-1">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <div
-                      className={cn(
-                        "absolute h-4 rounded-sm border transition-all hover:brightness-110",
-                        row.isError
-                          ? "border-destructive/80 bg-destructive"
-                          : row.depth === 0
-                            ? "border-primary/80 bg-primary"
-                            : "border-primary/50 bg-primary/60"
-                      )}
-                      style={{
-                        left: `${leftPercent}%`,
-                        minWidth: 4,
-                        width: `${widthPercent}%`,
-                      }}
-                    />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <pre className="whitespace-pre-wrap text-left text-xs">
-                      {`${row.name}
-Start: ${row.startMs.toFixed(2)}ms
-Duration: ${row.durationMs.toFixed(2)}ms`}
-                    </pre>
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            </div>
-          );
-        })}
+              {formatDuration((elapsed * tick) / 1e6)}
+            </span>
+          ))}
+        </span>
+        <span className="text-right">Tokens</span>
+        <span className="text-right">Duration</span>
       </div>
-    </TooltipProvider>
+      {rows.map(({ depth, span }) => {
+        const left = at(span.startTimeUnixNano);
+        const failed = span.statusCode === 2;
+        const Glyph =
+          span.spanType === "llm_call"
+            ? Icon.model
+            : span.spanType === "tool_call"
+              ? Icon.tool
+              : Icon.gitBranch;
+        return (
+          <button
+            aria-pressed={span.spanId === selectedSpanId}
+            className={cn(
+              GRID,
+              "h-7 w-full rounded-sm px-2 text-left outline-none hover:bg-wash-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:bg-primary/15"
+            )}
+            key={span.spanId}
+            onClick={() => onSpanClick(span)}
+            type="button"
+          >
+            <span
+              className="flex min-w-0 items-center gap-1.5"
+              style={{ paddingLeft: Math.min(depth, 3) * 8 }}
+            >
+              {span.model ? (
+                <ModelOptionLabel model={span.model} />
+              ) : (
+                <>
+                  <Glyph aria-hidden className={cn("size-3.5 shrink-0", tone(span))} />
+                  <span className="truncate">{span.name || span.scopeName || "Unnamed"}</span>
+                </>
+              )}
+              {failed && (
+                <Icon.warning aria-label="Failed" className="size-3.5 shrink-0 text-destructive" />
+              )}
+            </span>
+            <span className={cn("relative h-full", tone(span))}>
+              {TICKS.map((tick) => (
+                <span
+                  aria-hidden
+                  className="absolute inset-y-0 w-px bg-border/60"
+                  key={tick}
+                  style={{ left: `${tick * 100}%` }}
+                />
+              ))}
+              {band && (
+                <span
+                  aria-hidden
+                  className="absolute inset-y-0 bg-primary/15"
+                  style={{ left: `${band.left}%`, width: `${band.width}%` }}
+                />
+              )}
+              <span
+                aria-hidden
+                className="absolute top-1/2 h-2 min-w-[3px] -translate-y-1/2 rounded-xs bg-current"
+                style={{
+                  left: `${left}%`,
+                  width: `${at(span.startTimeUnixNano + span.durationNano) - left}%`,
+                }}
+              />
+            </span>
+            <span className="text-right tabular-nums text-muted-foreground">
+              {span.totalTokens != null ? compact.format(span.totalTokens) : "—"}
+            </span>
+            <span className="text-right tabular-nums">
+              {span.durationNano > 0 ? formatDuration(span.durationNano / 1e6) : "—"}
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }

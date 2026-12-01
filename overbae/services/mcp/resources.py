@@ -908,6 +908,7 @@ def _eval_set_resource(project, value: str, uri: str) -> dict:
             }
             for row in rows
         ],
+        "criteria": eval_set.criteria,
         "rows_truncated": offset + len(rows) < total,
         "total": total,
         "offset": offset,

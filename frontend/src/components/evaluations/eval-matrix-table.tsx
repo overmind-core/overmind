@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { useState } from "react";
 
 import { useQueries } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import apiClient from "@/client";
 import { bindTrajectoryEvaluations } from "@/components/capability-detail/flow/bindTrajectoryEvaluations";
 import { ScriptCode } from "@/components/datasets/notebook/script-code";
+import { CriteriaCard } from "@/components/evaluations/criteria-card";
 import { EvaluationMethodBadge } from "@/components/evaluations/evaluation-method-badge";
 import { MATRIX_TYPE_LABEL } from "@/components/evaluations/matrix-row-label";
 import {
@@ -42,16 +43,8 @@ import {
 } from "@/components/ui/select";
 import { LoadingState } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useActivityHighlights } from "@/hooks/use-activity";
 import {
   useCreateEvalMatrixRowMutation,
@@ -60,6 +53,7 @@ import {
 } from "@/hooks/use-evaluations";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { errorMessage } from "@/lib/notify";
+import { cn } from "@/lib/utils";
 import type { Capability, EvalMatrix, EvalMatrixTypeEnum } from "@/openapi";
 import { evaluationName, presentEvaluations, type ScopeKind } from "./evaluation-presentation";
 
@@ -314,7 +308,7 @@ export function EvalMatrixTable({
           }
           search={
             <SearchInput
-              className="min-w-[200px] flex-1"
+              className="min-w-0 flex-1"
               label="Search evaluations"
               onChange={(e) => setSearch(e.target.value)}
               onClear={() => setSearch("")}
@@ -339,120 +333,35 @@ export function EvalMatrixTable({
             title="No evaluations match these filters"
           />
         ) : (
-          <Table
-            className="table-fixed min-w-[760px]"
-            containerClassName="overflow-hidden rounded-md border border-border bg-card"
-          >
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[44%]">Evaluation</TableHead>
-                <TableHead className="w-[28%]">Where it runs</TableHead>
-                <TableHead className="w-40">How it is scored</TableHead>
-                <TableHead className="w-32 text-right">
-                  <span className="sr-only">Actions</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {groupedRows.map(({ kind, rows: group }) => (
-                <Fragment key={kind}>
-                  <TableRow className="bg-wash-subtle/60 hover:bg-wash-subtle/60">
-                    <TableCell className="border-t border-border/70 px-3 py-2" colSpan={4}>
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`flex size-6 shrink-0 items-center justify-center rounded-sm border ${SCOPE_META[kind].tone}`}
-                        >
-                          <ScopeIcon className="size-3" kind={kind} />
-                        </span>
-                        <span className="text-sm font-medium text-foreground">
-                          {SCOPE_META[kind].label}
-                        </span>
-                        <Badge size="chip" variant="neutral">
-                          {group.length}
-                        </Badge>
-                        <span className="truncate text-xs text-muted-foreground">
-                          {SCOPE_GROUP_DETAIL[kind]}
-                        </span>
-                      </div>
-                    </TableCell>
-                  </TableRow>
+          <div className="space-y-5">
+            {groupedRows.map(({ kind, rows: group }) => (
+              <section aria-label={SCOPE_META[kind].label} className="space-y-2" key={kind}>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`flex size-6 shrink-0 items-center justify-center rounded-sm border ${SCOPE_META[kind].tone}`}
+                  >
+                    <ScopeIcon className="size-3" kind={kind} />
+                  </span>
+                  <span className="text-sm font-medium text-foreground">
+                    {SCOPE_META[kind].label}
+                  </span>
+                  <Badge size="chip" variant="neutral">
+                    {group.length}
+                  </Badge>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {SCOPE_GROUP_DETAIL[kind]}
+                  </span>
+                </div>
+                <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
                   {group.map(({ row, name, scope, target }) => (
-                    <TableRow
-                      className={
-                        highlights[`evaluation:${row.id}`] ? "activity-highlight" : undefined
-                      }
-                      key={row.id}
-                    >
-                      <TableCell className="py-2.5">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className="block min-w-0 truncate text-sm font-medium text-foreground">
-                                {name}
-                              </span>
-                              {row.enabled === false && (
-                                <Badge className="shrink-0" size="chip" variant="neutral">
-                                  Disabled
-                                </Badge>
-                              )}
-                            </div>
-                          </TooltipTrigger>
-                          <TooltipContent className="max-w-lg break-words">{name}</TooltipContent>
-                        </Tooltip>
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        {target ? (
-                          <Link
-                            className={`${badgeVariants({ size: "chip", variant: "outline" })} max-w-full gap-1.5 hover:bg-accent`}
-                            hash="trajectory"
-                            hashScrollIntoView={{
-                              behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
-                                .matches
-                                ? "instant"
-                                : "smooth",
-                              block: "start",
-                            }}
-                            onClick={(event) => {
-                              if (
-                                event.button !== 0 ||
-                                event.metaKey ||
-                                event.ctrlKey ||
-                                event.shiftKey ||
-                                event.altKey ||
-                                event.currentTarget.href !== window.location.href
-                              )
-                                return;
-                              document.getElementById("trajectory")?.scrollIntoView({
-                                behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
-                                  .matches
-                                  ? "instant"
-                                  : "smooth",
-                                block: "start",
-                              });
-                            }}
-                            params={{ capabilityId: target.capabilityId }}
-                            resetScroll={false}
-                            search={{
-                              projectId,
-                              trajectoryNode: target.nodeId,
-                            }}
-                            to="/capabilities/$capabilityId"
-                          >
-                            <ScopeIcon className="size-3" kind={target.kind} />
-                            <span className="truncate">{target.name}</span>
-                          </Link>
-                        ) : (
-                          <Badge className="max-w-full gap-1.5" size="chip" variant="neutral">
-                            <ScopeIcon className="size-3" kind={scope.kind} />
-                            <span className="truncate">{scope.label}</span>
-                          </Badge>
-                        )}
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <EvaluationMethodBadge type={row.type} />
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <div className="flex items-center justify-end gap-1">
+                    <CriteriaCard
+                      actions={
+                        <>
+                          {row.enabled === false && (
+                            <Badge className="shrink-0" size="chip" variant="neutral">
+                              Disabled
+                            </Badge>
+                          )}
                           <Button
                             aria-label={`Inspect ${name}`}
                             onClick={() => setViewing(row)}
@@ -481,14 +390,83 @@ export function EvalMatrixTable({
                               </Button>
                             }
                           />
+                        </>
+                      }
+                      className={cn(
+                        "max-h-80",
+                        highlights[`evaluation:${row.id}`] && "activity-highlight"
+                      )}
+                      criteria={[{ name, source: row.source, type: row.type }]}
+                      description={
+                        <div className="space-y-1.5">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            {target ? (
+                              <Link
+                                className={`${badgeVariants({ size: "chip", variant: "outline" })} max-w-full gap-1.5 hover:bg-accent`}
+                                hash="trajectory"
+                                hashScrollIntoView={{
+                                  behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
+                                    .matches
+                                    ? "instant"
+                                    : "smooth",
+                                  block: "start",
+                                }}
+                                onClick={(event) => {
+                                  if (
+                                    event.button !== 0 ||
+                                    event.metaKey ||
+                                    event.ctrlKey ||
+                                    event.shiftKey ||
+                                    event.altKey ||
+                                    event.currentTarget.href !== window.location.href
+                                  )
+                                    return;
+                                  document.getElementById("trajectory")?.scrollIntoView({
+                                    behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
+                                      .matches
+                                      ? "instant"
+                                      : "smooth",
+                                    block: "start",
+                                  });
+                                }}
+                                params={{ capabilityId: target.capabilityId }}
+                                resetScroll={false}
+                                search={{
+                                  projectId,
+                                  trajectoryNode: target.nodeId,
+                                }}
+                                to="/capabilities/$capabilityId"
+                              >
+                                <ScopeIcon className="size-3" kind={target.kind} />
+                                <span className="truncate">{target.name}</span>
+                              </Link>
+                            ) : (
+                              <Badge className="max-w-full gap-1.5" size="chip" variant="neutral">
+                                <ScopeIcon className="size-3" kind={scope.kind} />
+                                <span className="truncate">{scope.label}</span>
+                              </Badge>
+                            )}
+                            <EvaluationMethodBadge type={row.type} />
+                          </div>
+                          <p className="truncate">
+                            {[
+                              DEFINITION_LABEL[row.definitionSource ?? "unknown"],
+                              row.spanType,
+                              row.spanName || "All matching spans",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
                         </div>
-                      </TableCell>
-                    </TableRow>
+                      }
+                      key={row.id}
+                      name={name}
+                    />
                   ))}
-                </Fragment>
-              ))}
-            </TableBody>
-          </Table>
+                </div>
+              </section>
+            ))}
+          </div>
         )}
         <Dialog onOpenChange={(open) => !open && setCreating(false)} open={creating}>
           {creating && (

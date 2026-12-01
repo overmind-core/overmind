@@ -15,6 +15,7 @@ function PageHeader({
   icon,
   meta,
   className,
+  variant = "page",
 }: {
   title: ReactNode;
   description?: ReactNode;
@@ -24,10 +25,13 @@ function PageHeader({
   /** Chips and stats under the title. Inside the title column, so it indents with it. */
   meta?: ReactNode;
   className?: string;
+  variant?: "page" | "workspace";
 }) {
+  // The workspace tab names a section page, so its heading is for screen readers only.
+  if (variant === "workspace") return <h1 className="sr-only">{title}</h1>;
   return (
     <div
-      className={cn("flex items-start justify-between gap-4", className)}
+      className={cn("flex shrink-0 items-start justify-between gap-4", className)}
       data-slot="page-header"
     >
       <div className="min-w-0 space-y-1">

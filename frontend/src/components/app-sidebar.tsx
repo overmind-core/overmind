@@ -1,4 +1,4 @@
-import { type ComponentType, type SVGProps, useEffect, useState } from "react";
+import { type ComponentProps, type ComponentType, type SVGProps, useEffect, useState } from "react";
 
 import { Link, useRouterState, useSearch } from "@tanstack/react-router";
 
@@ -10,25 +10,29 @@ import {
   JobNotificationBadge,
   type JobNotificationBadgeTone,
 } from "@/components/job-notification-badge";
+import { ProjectSelector } from "@/components/project-selector";
+import { RunningJobsButton } from "@/components/running-jobs-button";
+import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { Kbd } from "@/components/ui/kbd";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { useUnseenSignalCountQuery } from "@/hooks/use-signals";
 import { featureFlags } from "@/lib/feature-flags";
+import { isGuestAllowedPath } from "@/lib/guest";
 import { isMac } from "@/lib/platform";
 import { buildRunningJobs, type RunningJobKind } from "@/lib/running-jobs";
 import {
@@ -36,303 +40,212 @@ import {
   kindsForPathname,
   useUnseenCompletions,
 } from "@/lib/unseen-job-completions";
-
-type IconType = ComponentType<SVGProps<SVGSVGElement>>;
-type Flag = keyof typeof featureFlags;
+import { cn } from "@/lib/utils";
+import styles from "./app-sidebar.module.css";
 
 interface NavLeaf {
-  flag: Flag | null;
-  icon: IconType;
+  flag?: keyof typeof featureFlags;
+  icon: ComponentType<SVGProps<SVGSVGElement>>;
   label: string;
   to: string;
 }
+type Badge = { count: number; tone: JobNotificationBadgeTone };
 
-const flagOn = (flag: Flag | null): boolean => flag === null || featureFlags[flag];
+const platformNav: NavLeaf[] = (
+  [
+    { icon: Icon.agent, label: "Agent", to: "/agent" },
+    { icon: Icon.observability, label: "Observability", to: "/observability" },
+    { flag: "datasets", icon: Icon.dataset, label: "Datasets", to: "/datasets" },
+    { flag: "evaluations", icon: Icon.eval, label: "Evaluations", to: "/evaluations" },
+    { flag: "finetuning", icon: Icon.training, label: "Training", to: "/training" },
+    { flag: "inference", icon: Icon.inference, label: "Inference", to: "/inference" },
+  ] satisfies NavLeaf[]
+).filter((leaf) => !leaf.flag || featureFlags[leaf.flag]);
 
-const platformNavTree: NavLeaf[] = [
-  { flag: null, icon: Icon.agent, label: "Agent", to: "/" },
-  { flag: null, icon: Icon.observability, label: "Observability", to: "/observability" },
-  { flag: "datasets", icon: Icon.dataset, label: "Datasets", to: "/datasets" },
-  { flag: "evaluations", icon: Icon.eval, label: "Evaluations", to: "/evaluations" },
-  { flag: "finetuning", icon: Icon.training, label: "Training", to: "/training" },
-  { flag: "inference", icon: Icon.inference, label: "Inference", to: "/inference" },
+/** Every destination, for the command palette. The account menu reaches the last three. */
+export const navLinks: NavLeaf[] = [
+  ...platformNav,
+  { icon: Icon.settings, label: "Settings", to: "/settings" },
+  { icon: Icon.project, label: "Projects", to: "/projects" },
+  { icon: Icon.integrations, label: "Integrations", to: "/integrations" },
 ];
 
-// Not rendered in the sidebar — Settings is the top-bar gear and Projects sits
-// in the project switcher. Kept here so `navLinks` still reaches them.
-const configNavTree: NavLeaf[] = [
-  { flag: null, icon: Icon.settings, label: "Settings", to: "/settings" },
-  { flag: null, icon: Icon.project, label: "Projects", to: "/projects" },
-  { flag: null, icon: Icon.integrations, label: "Integrations", to: "/observability/integrations" },
-];
+const isActive = (pathname: string, to: string) =>
+  pathname.startsWith(to) || (to === "/agent" && pathname.startsWith("/capabilities"));
 
-const platformNav: NavLeaf[] = platformNavTree.filter((leaf) => flagOn(leaf.flag));
-const configNav: NavLeaf[] = configNavTree.filter((leaf) => flagOn(leaf.flag));
+const JOB_ROUTE: Record<RunningJobKind, string> = { eval: "/evaluations", finetuning: "/training" };
 
-export const navLinks: NavLeaf[] = [...platformNav, ...configNav];
-
-const externalLinks = [
-  { href: "https://docs.overmindlab.ai", icon: Icon.docs, label: "Docs" },
-  { href: "https://discord.gg/TPF722ZKuj", icon: Icon.discord, label: "Discord" },
-];
-
-const isLeafActive = (pathname: string, to: string): boolean =>
-  pathname === to || (to !== "/" && pathname.startsWith(to));
-
-const JOB_KIND_ROUTE: Record<RunningJobKind, string> = {
-  eval: "/evaluations",
-  finetuning: "/training",
-};
-
-type NavJobBadge = { count: number; tone: JobNotificationBadgeTone };
-
-/** Polls the same lists as the header bell; react-query dedupes the requests. */
-function useNavJobBadges(): Record<string, NavJobBadge> {
-  const { projectId } = useSearch({ from: "/_auth" });
-  const ftQuery = useFinetuningJobsQuery(projectId);
-  const evalQuery = useAllEvalRunsQuery(projectId);
-  const unseen = useUnseenCompletions();
-  const unseenSignals =
-    useUnseenSignalCountQuery(featureFlags.signals ? projectId : undefined).data ?? 0;
-
+/** Unseen completions outrank running jobs. Shares query keys with notifications. */
+function useNavBadges(projectId: string | undefined): Record<string, Badge> {
   const running = buildRunningJobs({
-    evalRuns: evalQuery.data?.results,
-    finetuning: ftQuery.data?.results,
+    evalRuns: useAllEvalRunsQuery(projectId).data?.results,
+    finetuning: useFinetuningJobsQuery(projectId).data?.results,
   });
-
-  const runningByRoute: Record<string, number> = {};
-  for (const job of running) {
-    const route = JOB_KIND_ROUTE[job.kind];
-    runningByRoute[route] = (runningByRoute[route] ?? 0) + 1;
+  const unseen = useUnseenCompletions();
+  const signals = useUnseenSignalCountQuery(featureFlags.signals ? projectId : undefined).data;
+  const badges: Record<string, Badge> = {};
+  for (const route of Object.values(JOB_ROUTE)) {
+    const unseenCount = unseen.filter((job) => JOB_ROUTE[job.kind] === route).length;
+    const runningCount = running.filter((job) => JOB_ROUTE[job.kind] === route).length;
+    if (unseenCount) badges[route] = { count: unseenCount, tone: "success" };
+    else if (runningCount) badges[route] = { count: runningCount, tone: "running" };
   }
-
-  const unseenByRoute: Record<string, number> = {};
-  for (const job of unseen) {
-    const route = JOB_KIND_ROUTE[job.kind];
-    unseenByRoute[route] = (unseenByRoute[route] ?? 0) + 1;
-  }
-
-  const badges: Record<string, NavJobBadge> = {};
-  for (const route of new Set([...Object.keys(runningByRoute), ...Object.keys(unseenByRoute)])) {
-    const unseenCount = unseenByRoute[route] ?? 0;
-    if (unseenCount > 0) {
-      badges[route] = { count: unseenCount, tone: "success" };
-      continue;
-    }
-    const runningCount = runningByRoute[route] ?? 0;
-    if (runningCount > 0) badges[route] = { count: runningCount, tone: "running" };
-  }
-  if (unseenSignals > 0) badges["/observability"] = { count: unseenSignals, tone: "success" };
+  if (signals) badges["/observability"] = { count: signals, tone: "success" };
   return badges;
 }
 
-/** `sidebar-label` hides the chip with the text in the collapsed icon rail. */
-function NavJobCountBadge({ badge }: { badge: NavJobBadge }) {
-  return (
+function NavBadge({ badge }: { badge?: Badge }) {
+  return badge ? (
     <JobNotificationBadge
-      className="sidebar-label ml-auto shrink-0"
-      count={badge.count}
-      tone={badge.tone}
+      className={cn("sidebar-label ml-auto shrink-0", styles.label)}
+      {...badge}
+    />
+  ) : null;
+}
+
+function NavDestination({ leaf, onClick, ...props }: ComponentProps<"a"> & { leaf: NavLeaf }) {
+  const guard = useGuestGate();
+  const { isMobile, setOpenMobile } = useSidebar();
+  return (
+    <Link
+      {...props}
+      onClick={(event) => {
+        if (!isGuestAllowedPath(leaf.to)) guard()(event);
+        if (event.defaultPrevented) return;
+        onClick?.(event);
+        if (isMobile) setOpenMobile(false);
+      }}
+      search={(prev) => ({
+        projectId: prev.projectId,
+        workspaceTab: undefined,
+        ...(leaf.to === "/observability" && { view: "sessions" }),
+      })}
+      to={leaf.to}
     />
   );
 }
 
-function NavLink({
-  leaf,
-  pathname,
-  badge,
-}: {
-  leaf: NavLeaf;
-  pathname: string;
-  badge?: NavJobBadge;
-}) {
-  const { icon: Icon, label, to } = leaf;
-  const guard = useGuestGate();
-  const handleClick = to === "/" ? undefined : guard();
-  return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild isActive={isLeafActive(pathname, to)} tooltip={label}>
-        <Link
-          className="!py-2.5"
-          onClick={handleClick}
-          search={(e) => ({
-            projectId: e.projectId,
-            ...(to === "/observability" ? { view: "sessions" } : {}),
-          })}
-          to={to}
-        >
-          <Icon className="!size-[17px]" />
-          <span className="sidebar-label">{label}</span>
-          {badge ? <NavJobCountBadge badge={badge} /> : null}
-        </Link>
-      </SidebarMenuButton>
-    </SidebarMenuItem>
-  );
-}
-
-function ExternalNavLink({ href, icon: Icon, label }: (typeof externalLinks)[number]) {
-  return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild tooltip={label}>
-        <a className="!py-2.5" href={href} rel="noreferrer" target="_blank">
-          <Icon className="!size-[17px]" />
-          <span className="sidebar-label">{label}</span>
-        </a>
-      </SidebarMenuButton>
-    </SidebarMenuItem>
-  );
-}
-
-interface AppSidebarProps {
-  onSearchOpen?: () => void;
-  /** `"icon"` collapses to a 3 rem rail; focus layouts (the workshop console)
-   *  pass `"offcanvas"` to hide the sidebar entirely. */
-  collapsible?: "icon" | "offcanvas" | "none";
-}
-
-export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarProps) {
-  const { location } = useRouterState();
-  const { state, isMobile } = useSidebar();
-  // The 3 rem rail has no room for dropdown groups, so it flattens to leaves.
-  const iconOnly = state === "collapsed" && !isMobile;
+export function AppSidebar({ onSearchOpen }: { onSearchOpen: () => void }) {
+  const { projectId } = useSearch({ from: "/_auth" });
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { state, isMobile, toggleSidebar, openMobile, setOpenMobile } = useSidebar();
   const { isSignedIn, isGuest, requestUpgrade, user } = useAuthContext();
-  const navJobBadges = useNavJobBadges();
+  const badges = useNavBadges(projectId);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const clerkUserId = user?.id ?? "";
-  const userEmail = user?.email ?? "";
-  const userName = user?.name ?? "";
+  const iconOnly = state === "collapsed" && !isMobile;
+  const expanded = isMobile ? openMobile : state === "expanded";
+  const toggleLabel = expanded ? "Collapse sidebar" : "Expand sidebar";
+
   useEffect(() => {
     trackEvent("login_changed", { isSignedIn });
   }, [isSignedIn]);
+  const [userId, email, name] = [user?.id ?? "", user?.email || undefined, user?.name || undefined];
   useEffect(() => {
-    identifyUser({
-      clerkUserId,
-      email: userEmail || undefined,
-      name: userName || undefined,
-      userId: clerkUserId,
-    });
-  }, [clerkUserId, userEmail, userName]);
+    identifyUser({ clerkUserId: userId, email, name, userId });
+  }, [userId, email, name]);
   useEffect(() => {
-    const kinds = kindsForPathname(location.pathname);
+    const kinds = kindsForPathname(pathname);
     if (kinds) clearUnseenCompletionsForKinds(kinds);
-  }, [location.pathname]);
-  return (
-    <Sidebar collapsible={collapsible}>
-      {/* px-3 plus a size-8 slot matches the nav column's 12px inset
-          (SidebarContent px-1 + SidebarGroup p-2), so the collapsed rail's logo
-          lands on the same axis as the icons below it. */}
-      <SidebarHeader className="mt-2 flex h-14 shrink-0 flex-row items-center gap-2 px-3 py-0">
-        <span className="flex size-8 shrink-0 items-center justify-center">
-          <img alt="Overmind" className="size-6 object-contain" src={overmindEyeIcon} />
-        </span>
-        <button
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-wash-subtle px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 group-data-[collapsible=icon]:hidden"
-          onClick={onSearchOpen}
-          type="button"
-        >
-          <Icon.search className="!size-[17px] shrink-0" />
-          <span className="sidebar-label flex-1 truncate">Search</span>
-          <span className="sidebar-label ml-auto hidden items-center gap-1 sm:flex">
-            <kbd className="inline-flex h-5 items-center justify-center rounded-sm border border-border bg-muted px-1.5 font-mono text-xs font-medium text-foreground">
-              {isMac ? "⌘" : "Ctrl"}
-            </kbd>
-            <kbd className="inline-flex h-5 items-center justify-center rounded-sm border border-border bg-muted px-1.5 font-mono text-xs font-medium text-foreground">
-              K
-            </kbd>
-          </span>
-        </button>
-      </SidebarHeader>
+  }, [pathname]);
 
-      <SidebarContent className="px-1 py-2">
-        <SidebarGroup className="py-0">
-          <SidebarGroupContent>
-            <SidebarMenu className="gap-1.5">
-              {/* The collapsed rail has no header search field, so it exposes a
-                  Search icon here instead. */}
-              {iconOnly && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    className="!py-2.5 text-muted-foreground hover:text-foreground"
-                    onClick={onSearchOpen}
-                    tooltip="Search"
-                  >
-                    <Icon.search className="!size-[17px] shrink-0" />
-                    <span className="sidebar-label">Search</span>
+  return (
+    <Sidebar collapsible="icon">
+      <div className={cn("flex h-full min-h-0 flex-col", styles.shell)} data-compact={iconOnly}>
+        <SidebarHeader className={cn("shrink-0 items-start px-2.5 pt-4 pb-0", styles.header)}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                aria-expanded={expanded}
+                aria-label={toggleLabel}
+                className={cn("relative shrink-0", styles.brandButton)}
+                onClick={toggleSidebar}
+                size="icon"
+                variant="ghost"
+              >
+                <img
+                  alt=""
+                  className={cn("size-6 object-contain", styles.brand)}
+                  src={overmindEyeIcon}
+                />
+                <span className={cn("absolute inset-0 grid place-items-center", styles.toggle)}>
+                  {expanded ? <Icon.panelLeftClose /> : <Icon.panelLeftOpen />}
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{toggleLabel}</TooltipContent>
+          </Tooltip>
+          <SidebarMenuButton
+            aria-label="Search"
+            className={cn("min-w-0 bg-wash-subtle", styles.search)}
+            onClick={() => {
+              if (isMobile) setOpenMobile(false);
+              onSearchOpen();
+            }}
+            tooltip="Search"
+          >
+            <Icon.search className="!size-[17px]" />
+            <span className={cn("sidebar-label flex-1 truncate", styles.label)}>Search</span>
+            <Kbd className={cn("h-5 px-1.5", styles.label)}>{isMac ? "⌘ K" : "Ctrl K"}</Kbd>
+          </SidebarMenuButton>
+        </SidebarHeader>
+
+        <SidebarContent className="px-2.5 pt-1 pb-2 group-data-[collapsible=icon]:px-2">
+          <SidebarMenu aria-label="Platform" className="gap-1">
+            {platformNav.map((leaf) => {
+              const active = isActive(pathname, leaf.to);
+              return (
+                <SidebarMenuItem key={leaf.to}>
+                  <SidebarMenuButton asChild isActive={active} tooltip={leaf.label}>
+                    <NavDestination aria-current={active ? "page" : undefined} leaf={leaf}>
+                      <leaf.icon className="!size-[17px]" />
+                      <span className={cn("sidebar-label truncate", styles.label)}>
+                        {leaf.label}
+                      </span>
+                      <NavBadge badge={badges[leaf.to]} />
+                    </NavDestination>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-              )}
-              {platformNav.map((leaf) => (
-                <NavLink
-                  badge={navJobBadges[leaf.to]}
-                  key={leaf.to}
-                  leaf={leaf}
-                  pathname={location.pathname}
-                />
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+              );
+            })}
+          </SidebarMenu>
+        </SidebarContent>
 
-        {/* No divider above Resources: the gap is the separator. */}
-        <SidebarGroup className="mt-auto py-0">
-          <SidebarGroupContent>
-            <SidebarMenu className="gap-1.5">
-              {externalLinks.map((link) => (
-                <ExternalNavLink key={link.label} {...link} />
-              ))}
+        <SidebarFooter className="mx-2 mb-2 shrink-0 gap-1 px-0.5 pt-2 pb-0 group-data-[collapsible=icon]:px-0">
+          {!isGuest && <RunningJobsButton />}
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <ProjectSelector compact={iconOnly} />
+            </SidebarMenuItem>
+            {isGuest ? (
               <SidebarMenuItem>
                 <SidebarMenuButton
                   className="!py-2.5"
-                  onClick={() => setFeedbackOpen(true)}
-                  tooltip="Feedback"
+                  onClick={requestUpgrade}
+                  tooltip="Create account"
                 >
-                  <Icon.megaphone className="!size-[17px]" />
-                  <span className="sidebar-label">Feedback</span>
+                  <Icon.login className="!size-[17px]" />
+                  <span className={cn("sidebar-label", styles.label)}>Create account</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      </SidebarContent>
-
-      {/* Collapsed rail: pr-1 spans the account row across the same 32px band as
-          the size-8 nav buttons, so the avatar lands on the nav icons' axis. */}
-      <SidebarFooter className="mb-2 px-3 pb-0 pt-2 group-data-[collapsible=icon]:pr-1">
-        <SidebarMenu>
-          {isGuest ? (
+            ) : (
+              !isSignedIn && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton asChild className="!py-2.5" tooltip="Sign in">
+                    <Link to="/login">
+                      <Icon.login className="!size-[17px]" />
+                      <span className={cn("sidebar-label", styles.label)}>Sign in</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )
+            )}
             <SidebarMenuItem>
-              <SidebarMenuButton
-                className="!py-2.5"
-                onClick={requestUpgrade}
-                tooltip="Create account"
-              >
-                <Icon.login className="!size-[17px]" />
-                <span className="sidebar-label">Create account</span>
-              </SidebarMenuButton>
+              <AccountMenu onFeedback={() => setFeedbackOpen(true)} />
             </SidebarMenuItem>
-          ) : isSignedIn ? (
-            <SidebarMenuItem>
-              {/* Mirrors the header: a size-6 avatar in a 32px slot puts its
-                  centre on the logo's, and h-10 + pb-0 sit the row on the main
-                  pane's bottom-bar band. */}
-              <div className="flex items-center gap-1 rounded-md transition-colors hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
-                <AccountMenu />
-              </div>
-            </SidebarMenuItem>
-          ) : (
-            <SidebarMenuItem>
-              <SidebarMenuButton asChild tooltip="Sign in">
-                <Link className="!py-2.5" to="/login">
-                  <Icon.login className="!size-[17px]" />
-                  <span className="sidebar-label">Sign in</span>
-                </Link>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          )}
-        </SidebarMenu>
-      </SidebarFooter>
-
-      <FeedbackDialog onOpenChange={setFeedbackOpen} open={feedbackOpen} />
+          </SidebarMenu>
+        </SidebarFooter>
+        <FeedbackDialog onOpenChange={setFeedbackOpen} open={feedbackOpen} />
+      </div>
     </Sidebar>
   );
 }

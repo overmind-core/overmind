@@ -1,11 +1,24 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SearchFieldContext } from "@/components/ui/search-input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
+
+/** Page-level controls (a view switch) that every list toolbar below ends with. */
+export const PageToolbarControls = createContext<ReactNode>(null);
 
 /** Toolbars run at 32px or 36px; 28px is for controls nested inside a popover. */
 type ListToolbarSize = "default" | "lg";
@@ -103,6 +116,57 @@ export function ListToolbar({
   const searchContext = useMemo(() => ({ hint: "/", register, size }), [register, size]);
 
   useListShortcuts({ onClearFilters, searchRef, shareable });
+  const pageControls = useContext(PageToolbarControls);
+
+  // Under a page view switch the row stays one line: the primary action leads as on every
+  // list, search takes the room, the filters fold into one popover and the switch ends it.
+  if (pageControls)
+    return (
+      <div className={cn("flex w-full min-w-0 flex-col gap-3", className)}>
+        <div className="flex items-center gap-2">
+          {primary ? <div className="shrink-0">{primary}</div> : null}
+          <div className="flex min-w-0 flex-1 [&>*]:w-full">
+            {search ? (
+              <SearchFieldContext.Provider value={searchContext}>
+                {search}
+              </SearchFieldContext.Provider>
+            ) : null}
+          </div>
+          {filters ? (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button className="shrink-0" size={size} variant="secondary">
+                  <Icon.filter />
+                  Filters
+                  {hasActiveFilters && (
+                    <span
+                      aria-label="Filters applied"
+                      className="size-1.5 rounded-xs bg-primary"
+                      role="img"
+                    />
+                  )}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="flex w-64 flex-col gap-2 p-3 [&_[data-slot=select-trigger]]:w-full"
+              >
+                {filters}
+                {onClearFilters && hasActiveFilters ? (
+                  <Button onClick={onClearFilters} size="sm" variant="secondary">
+                    <Icon.undo />
+                    Clear filters
+                  </Button>
+                ) : null}
+              </PopoverContent>
+            </Popover>
+          ) : null}
+          {actions}
+          <div className="shrink-0">{pageControls}</div>
+        </div>
+        {children}
+      </div>
+    );
 
   return (
     <TooltipProvider>

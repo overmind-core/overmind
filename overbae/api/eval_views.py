@@ -24,6 +24,8 @@ from overbae.api.eval_serializers import (
     EvalSetSerializer,
     EvaluationContextReportSerializer,
     EvaluationContextRequestSerializer,
+    PythonCheckSerializer,
+    PythonSourceSerializer,
 )
 from overbae.api.evaluation_activity import (
     EvaluationActivityDatasetSerializer,
@@ -39,7 +41,7 @@ from overbae.api.filters import (
 from overbae.api.scoping import project_ids_for
 from overbae.api.serializers import ModelCatalogResponseSerializer
 from overbae.core.model_registry import model_defaults
-from overbae.innermind import comparison, generation, runs
+from overbae.innermind import comparison, deterministic, generation, runs
 from overbae.models import (
     EvalMatrix,
     EvalRun,
@@ -144,6 +146,15 @@ class EvalSetViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+    @extend_schema(request=PythonSourceSerializer, responses={200: PythonCheckSerializer})
+    @action(detail=False, methods=["post"], url_path="validate-python")
+    def validate_python(self, request):
+        """Checks a criterion's Python against the evaluator rules without saving it."""
+        source = PythonSourceSerializer(data=request.data)
+        source.is_valid(raise_exception=True)
+        error = deterministic.audit(source.validated_data["source"]) or ""
+        return Response(PythonCheckSerializer({"error": error, "valid": not error}).data)
 
     def perform_destroy(self, instance):
         capability = instance.capability

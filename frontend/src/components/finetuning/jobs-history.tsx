@@ -112,7 +112,7 @@ interface JobsHistoryProps {
   pageSize: number;
   filters: RunFilters;
   onSearchChange: (updates: Partial<RunFilters> & { page?: number; page_size?: number }) => void;
-  onMonitorRun: (run: FinetuningJobRun) => void;
+  onMonitorRun: (run: FinetuningJobRun, newTab?: boolean) => void;
   onPeekJob: (jobId: string) => void;
 }
 
@@ -329,31 +329,6 @@ export function JobsHistory({
       minSize: 120,
       size: 140,
     },
-    {
-      cell: ({ row }) => {
-        const run = row.original;
-        const single = run.jobs.length === 1 ? run.jobs[0] : null;
-        if (!single) return <span className="text-muted-foreground">—</span>;
-        return (
-          <Button
-            aria-label={`Quick peek ${groupRunName(run.jobs) || single.baseModel}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onPeekJob(single.id);
-            }}
-            size="icon-xs"
-            title="Quick peek"
-            variant="ghost"
-          >
-            <Icon.search />
-          </Button>
-        );
-      },
-      enableResizing: false,
-      header: "Peek",
-      id: "peek",
-      size: 64,
-    },
   ];
 
   const toolbar = (
@@ -475,13 +450,25 @@ export function JobsHistory({
       onPageChange={(p) => onSearchChange({ page: p })}
       onPageSizeChange={(s) => onSearchChange({ page: 1, page_size: s })}
       onRetry={() => refetch()}
-      onRowClick={onMonitorRun}
+      onRowClick={(run) => onMonitorRun(run)}
       onRowMouseEnter={(run) => {
         for (const key of finetuningUnseenKeys(run.jobs)) clearUnseenCompletion(key);
       }}
+      onRowOpenInTab={(run) => onMonitorRun(run, true)}
       ordering={ordering}
       page={page}
       pageSize={pageSize}
+      rowActions={(run) =>
+        run.jobs.length === 1
+          ? [
+              {
+                icon: <Icon.search aria-hidden />,
+                label: "Quick peek",
+                onSelect: () => onPeekJob(run.jobs[0].id),
+              },
+            ]
+          : []
+      }
       rowClassName={(run) =>
         run.jobs.some((job) => highlights[`training_job:${job.id}`])
           ? "activity-highlight"

@@ -3,8 +3,10 @@ import { toast } from "sonner";
 
 import { UsedVersionChip } from "@/components/datasets/badges";
 import { EntityRef } from "@/components/entity-ref";
+import { CriteriaCard, type Criterion } from "@/components/evaluations/criteria-card";
 import { GeneratedRunResults } from "@/components/evaluations/generated-run-results";
 import { ProbabilityEvaluationPage } from "@/components/evaluations/probability-evaluation-page";
+import { asRunSummary } from "@/components/evaluations/run-comparison";
 import { StatusBadge } from "@/components/evaluations/runs-table";
 import { HeaderStat } from "@/components/finetuning/finetuning-chrome";
 import { ModelProviderChip } from "@/components/model-provider-chip";
@@ -75,7 +77,7 @@ function EvalRunDetailPage() {
   const { data: run, isLoading, error } = useEvalRunQuery(runId);
   const group = useEvalRunGroupQuery(projectId, run?.group || undefined);
 
-  const header = <PageHeader title="Evaluations" />;
+  const header = <PageHeader title="Evaluations" variant="workspace" />;
 
   if (error && !run) {
     return (
@@ -121,6 +123,13 @@ function EvalRunDetailPage() {
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto">
           <h2 className={TITLE.card}>{groupTitle(run) || "Evaluation run"}</h2>
           <RunHeaderCard key={run.group || run.id} projectId={projectId} run={run} runs={runs} />
+          {Array.isArray(run.matrix) && run.matrix.length > 0 && (
+            <CriteriaCard
+              criteria={run.matrix as Criterion[]}
+              name="Benchmark results"
+              summary={asRunSummary(run.summary)}
+            />
+          )}
 
           {group.error && (
             <DetailErrorState error={group.error} fallback="Couldn't load the other runs." />

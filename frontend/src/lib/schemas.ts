@@ -7,6 +7,7 @@ export const projectIdSearchSchema = z.object({
   createProject: z.enum(["new"]).optional(),
   message: z.string().optional(),
   projectId: z.string().optional(),
+  workspaceTab: z.string().optional(),
 });
 
 /**
@@ -88,7 +89,12 @@ export const evaluationsSearchSchema = projectIdSearchSchema.extend({
     .optional()
     .default("all")
     .catch("all"),
-  view: z.enum(["runs", "sets", "matrix"]).optional().default("runs").catch("runs"),
+  // `matrix` was the online tab's earlier name; old links still land on it.
+  view: z
+    .preprocess((v) => (v === "matrix" ? "online" : v), z.enum(["runs", "sets", "online"]))
+    .optional()
+    .default("runs")
+    .catch("runs"),
 });
 
 export type EvaluationsSearch = z.infer<typeof evaluationsSearchSchema>;

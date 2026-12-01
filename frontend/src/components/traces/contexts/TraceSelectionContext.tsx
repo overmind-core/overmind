@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { buildSpanTree } from "../lib/tree-building";
+import type { SpanRow } from "@/hooks/use-traces";
 import { useTraceData } from "./TraceDataContext";
 
 interface TraceSelectionContextValue {
@@ -40,19 +40,20 @@ export function TraceSelectionProvider({ children }: TraceSelectionProviderProps
   const { traceId, spans } = useTraceData();
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
-  const [viewMode, setViewMode] = useState<"tree" | "timeline">("tree");
+  const [viewMode, setViewMode] = useState<"tree" | "timeline">("timeline");
 
-  // Auto-select the root span once per trace, not whenever nothing is selected:
-  // re-selecting on every null would make SpanTree's click-to-deselect impossible.
-  // The provider also stays mounted across traces.
+  // Once per trace, not whenever nothing is selected: re-selecting on every null would
+  // make click-to-deselect impossible. Opens on the first failure, else the slowest call.
   const autoSelectedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!traceId || spans.length === 0) return;
     if (autoSelectedFor.current === traceId) return;
     autoSelectedFor.current = traceId;
-    // buildSpanTree, not the raw list, so "the root" is the same span the
-    // navigation tree shows first.
-    setSelectedSpanId(buildSpanTree(spans)[0]?.id ?? null);
+    const calls = spans.filter((span) => span.spanType !== null);
+    const candidates = calls.length ? calls : spans;
+    const failed = (span: SpanRow) => span.statusCode === 2;
+    const slowest = candidates.reduce((a, b) => (b.durationNano > a.durationNano ? b : a));
+    setSelectedSpanId((candidates.find(failed) ?? spans.find(failed) ?? slowest).spanId);
   }, [traceId, spans]);
 
   const toggleCollapsed = useCallback((id: string) => {

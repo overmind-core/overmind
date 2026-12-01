@@ -133,7 +133,7 @@ function CapabilityDetailPage() {
       notify.success("Capability deleted");
       invalidateCapabilityQueries(queryClient);
       setDeleteDialogOpen(false);
-      navigate({ search: { projectId }, to: "/" });
+      navigate({ search: { projectId }, to: "/agent" });
     },
   });
 

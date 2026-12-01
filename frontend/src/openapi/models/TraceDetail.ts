@@ -20,6 +20,13 @@ import {
     TraceStatusEnumToJSON,
     TraceStatusEnumToJSONTyped,
 } from './TraceStatusEnum';
+import type { TraceReceiptCall } from './TraceReceiptCall';
+import {
+    TraceReceiptCallFromJSON,
+    TraceReceiptCallFromJSONTyped,
+    TraceReceiptCallToJSON,
+    TraceReceiptCallToJSONTyped,
+} from './TraceReceiptCall';
 import type { TraceUsage } from './TraceUsage';
 import {
     TraceUsageFromJSON,
@@ -73,6 +80,12 @@ export interface TraceDetail {
     usage: TraceUsage;
     /**
      *
+     * @type {Array<TraceReceiptCall>}
+     * @memberof TraceDetail
+     */
+    receipt?: Array<TraceReceiptCall>;
+    /**
+     *
      * @type {Array<Span>}
      * @memberof TraceDetail
      */
@@ -109,6 +122,7 @@ export function TraceDetailFromJSONTyped(json: any, ignoreDiscriminator: boolean
         'spanCount': json['span_count'],
         'traceStatus': TraceStatusEnumFromJSON(json['trace_status']),
         'usage': TraceUsageFromJSON(json['usage']),
+        'receipt': json['receipt'] == null ? undefined : ((json['receipt'] as Array<any>).map(TraceReceiptCallFromJSON)),
         'spans': ((json['spans'] as Array<any>).map(SpanFromJSON)),
     };
 }
@@ -129,6 +143,7 @@ export function TraceDetailToJSONTyped(value?: TraceDetail | null, ignoreDiscrim
         'span_count': value['spanCount'],
         'trace_status': TraceStatusEnumToJSON(value['traceStatus']),
         'usage': TraceUsageToJSON(value['usage']),
+        'receipt': value['receipt'] == null ? undefined : ((value['receipt'] as Array<any>).map(TraceReceiptCallToJSON)),
         'spans': ((value['spans'] as Array<any>).map(SpanToJSON)),
     };
 }

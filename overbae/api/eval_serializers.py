@@ -110,10 +110,56 @@ class EvalMatrixSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class JudgeOptionSerializer(serializers.Serializer):
+    label = serializers.CharField(max_length=100)
+    score = serializers.FloatField(min_value=0, max_value=1)
+
+
+class EvalCriterionSerializer(serializers.Serializer):
+    """One benchmark criterion: Python graded by ``evaluate(span)``, or a judge question
+    with its own answers and their scores."""
+
+    name = serializers.CharField(max_length=255)
+    type = serializers.ChoiceField(choices=EvalMatrix.Type.choices)
+    source = serializers.CharField(max_length=20_000)
+    output = serializers.ChoiceField(choices=["yes_no", "multiple_choice"], required=False)
+    options = JudgeOptionSerializer(many=True, required=False)
+
+    def validate(self, attrs):
+        if attrs["type"] == EvalMatrix.Type.DETERMINISTIC:
+            if problem := deterministic.audit(attrs["source"]):
+                raise serializers.ValidationError({"source": problem})
+            attrs.pop("options", None)
+            attrs.pop("output", None)
+            return attrs
+        if len(attrs["source"]) > EXPECTATION_MAX_CHARS:
+            raise serializers.ValidationError(
+                {"source": f"Question exceeds {EXPECTATION_MAX_CHARS} characters."}
+            )
+        if "output" not in attrs:
+            raise serializers.ValidationError({"output": "Choose yes/no or multiple choice."})
+        labels = [option["label"].strip() for option in attrs.get("options", [])]
+        if not 2 <= len(set(labels)) == len(labels) <= 20 or not all(labels):
+            raise serializers.ValidationError({"options": "Provide 2–20 distinct answers."})
+        if attrs["output"] == "yes_no" and labels != ["Yes", "No"]:
+            raise serializers.ValidationError({"options": "Yes/no answers are Yes and No."})
+        return attrs
+
+
+class PythonSourceSerializer(serializers.Serializer):
+    source = serializers.CharField(max_length=20_000)
+
+
+class PythonCheckSerializer(serializers.Serializer):
+    valid = serializers.BooleanField()
+    error = serializers.CharField(allow_blank=True)
+
+
 class EvalSetSerializer(serializers.ModelSerializer):
     rows = serializers.PrimaryKeyRelatedField(
         many=True, queryset=EvalMatrix.objects.all(), required=False
     )
+    criteria = EvalCriterionSerializer(many=True, required=False, allow_null=True, max_length=200)
     is_active = serializers.SerializerMethodField()
 
     class Meta:
@@ -125,6 +171,7 @@ class EvalSetSerializer(serializers.ModelSerializer):
             "name",
             "description",
             "rows",
+            "criteria",
             "is_active",
             "created_at",
             "updated_at",
@@ -149,6 +196,26 @@ class EvalSetSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"rows": f"'{row.name}' belongs to a different project or capability."}
                 )
+        # One source per benchmark: its own criteria, or the online rows it follows.
+        # Never both, so an edit cannot quietly stop a set following its rows.
+        linked = bool(
+            attrs["rows"] if "rows" in attrs else self.instance and self.instance.rows.exists()
+        )
+        owned = (
+            attrs["criteria"] is not None
+            if "criteria" in attrs
+            else bool(self.instance and self.instance.criteria is not None)
+        )
+        if linked and owned:
+            raise serializers.ValidationError(
+                {
+                    "criteria": "This benchmark follows online evaluations. Create a new one to "
+                    "give it its own criteria."
+                }
+            )
+        names = [criterion["name"] for criterion in attrs.get("criteria") or []]
+        if len(set(names)) != len(names):
+            raise serializers.ValidationError({"criteria": "Criterion names must be unique."})
         return attrs
 
 

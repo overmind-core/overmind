@@ -63,6 +63,9 @@ class ActivityQuerySerializer(serializers.Serializer):
 class ActivitySeenSerializer(serializers.Serializer):
     project = serializers.UUIDField(required=False)
     ids = serializers.ListField(child=serializers.UUIDField(), max_length=100)
+    all = serializers.BooleanField(
+        default=False, help_text="Every unseen event up to `through`; `ids` is ignored."
+    )
     through = serializers.DateTimeField()
 
 
@@ -207,6 +210,9 @@ class ActivityViewSet(viewsets.GenericViewSet):
         data.is_valid(raise_exception=True)
         values = data.validated_data
         updated = activity.mark_seen(
-            self.scoped(values.get("project")), request.user, values["ids"], values["through"]
+            self.scoped(values.get("project")),
+            request.user,
+            values["through"],
+            ids=None if values["all"] else values["ids"],
         )
         return Response(ActivitySeenResultSerializer({"updated": updated}).data)

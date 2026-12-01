@@ -32,6 +32,12 @@ export interface ActivitySeenRequest {
      */
     ids: Array<string>;
     /**
+     * Every unseen event up to `through`; `ids` is ignored.
+     * @type {boolean}
+     * @memberof ActivitySeenRequest
+     */
+    all?: boolean;
+    /**
      *
      * @type {Date}
      * @memberof ActivitySeenRequest
@@ -60,6 +66,7 @@ export function ActivitySeenRequestFromJSONTyped(json: any, ignoreDiscriminator:
 
         'project': json['project'] == null ? undefined : json['project'],
         'ids': json['ids'],
+        'all': json['all'] == null ? undefined : json['all'],
         'through': (new Date(json['through'])),
     };
 }
@@ -77,6 +84,7 @@ export function ActivitySeenRequestToJSONTyped(value?: ActivitySeenRequest | nul
 
         'project': value['project'],
         'ids': value['ids'],
+        'all': value['all'],
         'through': value['through'].toISOString(),
     };
 }

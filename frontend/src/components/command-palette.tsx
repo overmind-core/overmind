@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icons";
+import { Kbd } from "@/components/ui/kbd";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useProjectsList } from "@/hooks/use-projects";
 import { type RecentItem, useRecentItems } from "@/hooks/use-recent-items";
@@ -54,8 +55,8 @@ type PaletteRoute = { to: string; search?: Record<string, string> };
 
 // Search synonyms per route, so US and UK spellings both find the page.
 const NAV_KEYWORDS: Record<string, string[]> = {
-  "/": [
-    "home",
+  "/": ["home", "experiments", "research"],
+  "/agent": [
     "overmind",
     "capabilities",
     "alias",
@@ -95,8 +96,7 @@ const NAV_KEYWORDS: Record<string, string[]> = {
     "remove deployment",
     "model ref",
   ],
-  "/observability": ["observability", "traces", "tracing", "spans", "logs"],
-  "/observability/integrations": [
+  "/integrations": [
     "integrations",
     "connectors",
     "langsmith",
@@ -107,6 +107,7 @@ const NAV_KEYWORDS: Record<string, string[]> = {
     "delete connector",
     "remove connector",
   ],
+  "/observability": ["observability", "traces", "tracing", "spans", "logs"],
   "/projects": ["projects", "create project", "new project", "delete project", "remove project"],
   "/settings": [
     "settings",
@@ -164,7 +165,7 @@ const ACTIONS: ActionDef[] = [
     id: "action:onboarding",
     keywords: ["onboarding", "setup", "first time", "welcome", "complete setup"],
     label: "Get started",
-    to: "/",
+    to: "/agent",
   },
   {
     icon: Icon.capabilityOff,
@@ -178,7 +179,7 @@ const ACTIONS: ActionDef[] = [
     ],
     label: "Delete capability",
     projectScoped: true,
-    to: "/",
+    to: "/agent",
   },
   {
     icon: Icon.model,
@@ -186,7 +187,7 @@ const ACTIONS: ActionDef[] = [
     keywords: ["set live model", "change model", "switch model", "pin model", "make live"],
     label: "Set live model",
     projectScoped: true,
-    to: "/",
+    to: "/agent",
   },
   {
     icon: Icon.delete,
@@ -242,7 +243,7 @@ const ACTIONS: ActionDef[] = [
     ],
     label: "Disconnect connector",
     projectScoped: true,
-    to: "/observability/integrations",
+    to: "/integrations",
   },
   {
     icon: Icon.delete,
@@ -360,13 +361,14 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         <DialogOverlay />
         <DialogPrimitive.Content
           className={cn(
-            "fixed top-[20%] left-1/2 z-50 w-full max-w-[560px] -translate-x-1/2",
+            "fixed top-[20%] left-1/2 z-60 w-full max-w-[560px] -translate-x-1/2",
             "overflow-hidden rounded-md border border-border bg-popover",
             "data-[state=open]:animate-in data-[state=closed]:animate-out",
             "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
             "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
             "duration-150"
           )}
+          data-slot="dialog-content"
         >
           <DialogTitle className="sr-only">Search</DialogTitle>
           <DialogDescription className="sr-only">
@@ -678,14 +680,6 @@ function RemoveKeyHint() {
   );
 }
 
-function Kbd({ children }: { children: React.ReactNode }) {
-  return (
-    <kbd className="mr-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border bg-muted px-0.5 font-mono text-xs">
-      {children}
-    </kbd>
-  );
-}
-
 function RecentIcon({ id, type }: { id: string; type: RecentItem["type"] }) {
   const cls = "size-[15px] shrink-0 text-muted-foreground";
   if (type === "capability") return <Icon.capability className={cls} />;
@@ -701,12 +695,8 @@ function RecentIcon({ id, type }: { id: string; type: RecentItem["type"] }) {
 function RemoveHint() {
   return (
     <span className="ml-2 hidden shrink-0 items-center gap-0.5 text-xs text-muted-foreground group-data-[selected=true]:flex">
-      <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border bg-muted px-0.5 font-mono">
-        {isMac ? "⌘" : "Ctrl"}
-      </kbd>
-      <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border bg-muted px-0.5 font-mono">
-        ↵
-      </kbd>
+      <Kbd>{isMac ? "⌘" : "Ctrl"}</Kbd>
+      <Kbd>↵</Kbd>
       <span className="ml-0.5">remove</span>
     </span>
   );

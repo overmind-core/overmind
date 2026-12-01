@@ -41,9 +41,14 @@ def test_expired_session_restores_without_losing_a_draft(console, account):
 
     console._browser.call(console._page.route, "**/api/auth/me/", interrupt_first_identity)
     console.goto("/onboarding")
-    console.sees("Agent")
+    console._browser.call(
+        lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
+    )
     console._browser.call(console._page.unroute, "**/api/auth/me/")
-    console.press("Feedback")
+    console.press("Account and settings")
+    console._browser.call(
+        lambda: console._page.get_by_role("menuitem", name="Send feedback", exact=True).click()
+    )
     console.fill("#feedback-text", "Keep this unsent draft while I reconnect.")
     console._browser.call(
         console._page.evaluate,

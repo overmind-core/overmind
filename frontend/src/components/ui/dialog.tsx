@@ -5,6 +5,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { PageToolbarControls } from "@/components/ui/list-toolbar";
 import { PROSE, TITLE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 
@@ -81,7 +82,8 @@ function DialogContent({
         {...props}
       >
         <DialogCloseSlotContext.Provider value={showCloseButton}>
-          {children}
+          {/* A page's view switch belongs to the page, not to lists inside its dialogs. */}
+          <PageToolbarControls.Provider value={null}>{children}</PageToolbarControls.Provider>
         </DialogCloseSlotContext.Provider>
       </DialogPrimitive.Content>
     </DialogPortal>
@@ -138,7 +140,7 @@ function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
     <div
       // `min-h-0` lets this shrink inside the flex column; without it the body grows to
       // its content and the modal overflows the canvas.
-      className={cn("min-h-0 flex-1 overflow-y-auto px-5 py-4", className)}
+      className={cn("min-h-0 flex-1 overflow-y-auto scroll-fade-y px-5 py-4", className)}
       data-slot="dialog-body"
       {...props}
     />

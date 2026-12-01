@@ -16,18 +16,7 @@ import { TablePagination } from "@/components/ui/table-pagination";
 import { useDeployedModelsQuery } from "@/hooks/use-inference";
 import { type InferenceSearch, inferenceSearchSchema } from "@/lib/schemas";
 
-const INFERENCE_HEADER = (
-  <PageHeader
-    description="Serve, monitor and call your fine-tuned models."
-    icon={
-      <Icon.inferenceTitle
-        aria-hidden
-        className="size-6 shrink-0 [image-rendering:pixelated] invert"
-      />
-    }
-    title="Inference"
-  />
-);
+const INFERENCE_HEADER = <PageHeader title="Inference" variant="workspace" />;
 
 export const Route = createFileRoute("/_auth/inference")({
   component: InferencePage,

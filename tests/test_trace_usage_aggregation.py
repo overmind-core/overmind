@@ -572,3 +572,48 @@ def test_no_n_plus_one_query_growth_with_more_traces():
 
     # Per-page totals are one extra query, so the count must not grow with rows.
     assert many_count == few_count
+
+
+def test_receipt_lists_each_counted_call_and_sums_to_the_trace_totals():
+    client, project = _client_and_project()
+    trace_id = uuid.uuid4().hex[:32]
+    wrapper = _span(project, trace_id=trace_id, attributes={"genai.total_tokens": 330})
+    _span(
+        project,
+        trace_id=trace_id,
+        parent=wrapper.span_id,
+        attributes={
+            "genai.model": "model-a",
+            "genai.prompt_tokens": 100,
+            "genai.completion_tokens": 10,
+            "genai.cache_read_tokens": 80,
+            "genai.reasoning_tokens": 4,
+            "genai.cost": 0.02,
+        },
+    )
+    _span(
+        project,
+        trace_id=trace_id,
+        parent=wrapper.span_id,
+        attributes={"gen_ai.request.model": "model-b", "gen_ai.usage.input_tokens": 200},
+    )
+
+    body = client.get(f"{TRACES_URL}{trace_id}/", {"project_id": project.id}).json()
+
+    calls = {call["model"]: call for call in body["receipt"]}
+    assert set(calls) == {"model-a", "model-b"}
+    assert calls["model-a"] | {"span_id": None, "name": None} == {
+        "span_id": None,
+        "name": None,
+        "model": "model-a",
+        "total_tokens": 110,
+        "total_cost": 0.02,
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "cache_read_tokens": 80,
+        "cache_write_tokens": None,
+        "reasoning_tokens": 4,
+    }
+    assert calls["model-b"]["output_tokens"] is None
+    assert calls["model-b"]["total_cost"] is None
+    assert sum(call["total_tokens"] for call in calls.values()) == body["usage"]["total_tokens"]

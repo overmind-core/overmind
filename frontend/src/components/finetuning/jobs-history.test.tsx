@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 // covers: live-console
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { CellContext, ColumnDef } from "@tanstack/react-table";
 import { cleanup, render as renderComponent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { RowAction } from "@/components/ui/context-menu";
 import type { FinetuningJobList, FinetuningJobRun } from "@/openapi";
 
 const mocks = vi.hoisted(() => ({
@@ -33,30 +33,28 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-// The table isn't under test: render only the toolbar and the peek cell.
+// The table isn't under test: render only the toolbar and each row's menu actions.
 vi.mock("@/components/ui/data-table", () => ({
   DataTable: ({
-    columns,
     data,
+    rowActions,
     toolbar,
   }: {
-    columns: ColumnDef<FinetuningJobRun>[];
     data?: { count: number; results: FinetuningJobRun[] };
+    rowActions: (run: FinetuningJobRun) => RowAction[];
     toolbar: React.ReactNode;
-  }) => {
-    const peek = columns.find((c) => c.id === "peek");
-    const cell = peek?.cell as (ctx: CellContext<FinetuningJobRun, unknown>) => React.ReactNode;
-    return (
-      <div>
-        {toolbar}
-        {(data?.results ?? []).map((run) => (
-          <div key={run.runId}>
-            {cell({ row: { original: run } } as CellContext<FinetuningJobRun, unknown>)}
-          </div>
-        ))}
-      </div>
-    );
-  },
+  }) => (
+    <div>
+      {toolbar}
+      {(data?.results ?? []).flatMap((run) =>
+        rowActions(run).map((action) => (
+          <button key={`${run.runId}-${action.label}`} onClick={action.onSelect} type="button">
+            {action.label}
+          </button>
+        ))
+      )}
+    </div>
+  ),
 }));
 
 vi.mock("@tanstack/react-router", () => ({ Link: () => null, useNavigate: () => vi.fn() }));

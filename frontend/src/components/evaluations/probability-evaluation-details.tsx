@@ -9,6 +9,7 @@ import { CountChip } from "@/components/ui/count-chip";
 import { DateTime } from "@/components/ui/datetime";
 import { StatusBadge } from "@/lib/job-status";
 import type { NativeEvaluation, NativeEvaluationSuite } from "@/openapi";
+import { CancelEvaluation } from "./cancel-evaluation";
 
 type Participant = { key: string; name: string; model?: string };
 
@@ -124,6 +125,7 @@ export function ProbabilityEvaluationDetails({ plan }: { plan: NativeEvaluation 
         ) : (
           <StatusBadge fallback="queued" status={plan.state} />
         )}
+        <CancelEvaluation plan={plan} />
       </div>
     </Card>
   );

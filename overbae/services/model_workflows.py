@@ -142,7 +142,7 @@ def next_actions(kind, record):
         return training_plans.describe(record)["next_actions"]
     if kind == "native_evaluation" and record.deleted_at is not None:
         return ["get_job"]
-    if record.state == "completed":
+    if record.state in {"completed", "cancelling", "cancelled"}:
         return ["get_job"]
     if kind == "native_evaluation":
         return (
@@ -150,7 +150,7 @@ def next_actions(kind, record):
             if record.state in {"draft", "prepared"}
             else ["resume_native_evaluation"]
             if record.state in {"paused", "failed", "submission_unknown"}
-            else ["get_job", "pause_native_evaluation"]
+            else ["get_job", "pause_native_evaluation", "cancel_native_evaluation"]
         )
     if kind == "training_experiment" and record.state in {"draft", "preparation_failed"}:
         return ["prepare_training_experiment"]

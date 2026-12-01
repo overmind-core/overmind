@@ -94,10 +94,10 @@ typography:
     lineHeight: "1.5rem"
     letterSpacing: "normal"
 rounded:
-  DEFAULT: "2px"
-  xs: "1px"
-  sm: "2px"
-  md: "3px"
+  DEFAULT: "4px"
+  xs: "4px"
+  sm: "4px"
+  md: "4px"
 spacing:
   base: "0.25rem"
   card-padding: "28px"
@@ -194,7 +194,7 @@ cold, and pixel-sharp where SaaS consoles are usually soft.
 
 The constraints are the design. Standard shadow tokens resolve to `none`;
 depth comes from tonal layering and hairline borders. Confirmation dialogs
-alone use a subtle drop shadow. Corners top out at 3px. Colour is rationed: the copper
+alone use a subtle drop shadow. Every corner is 4px. Colour is rationed: the copper
 brand mark is the only saturated element in the product, and orange anywhere
 else means warning. `check:design`, `check:contrast` and `check:controls` fail
 the build on a violation.
@@ -203,7 +203,8 @@ In short:
 
 - Warm neutral throughout: near-black canvas, near-white ink, muted warm borders.
 - Flat surfaces, with a subtle drop shadow reserved for confirmation dialogs.
-- Pixel geometry: a 1px / 2px / 3px radius ramp, including the Workshop bezel and composers.
+- One 4px corner radius, including the Workshop bezel and composers.
+- Pages open as workspace tabs; Home stays pinned first.
 - Mondwest for main page titles, Geist Pixel for other content, NeueBit for navigation.
 - Sentence case everywhere; uppercase and wide tracking are banned.
 - The copper eye carries the brand, so nothing else has to.
@@ -332,8 +333,7 @@ Three self-hosted faces with three non-overlapping jobs. Mondwest appears only
 on the main page title and gives page headers a presence a SaaS console does not usually
 have. Geist Pixel is the platform default: set on `body`, so a label, table
 cell, chip, button, metric or paragraph needs no class at all. NeueBit is the
-navigation accent, scoped to two surfaces, the sidebar nav rows and the
-breadcrumb, so "you are here" is the one thing on screen in a different voice.
+navigation accent, scoped to the sidebar nav rows, so "you are here" is the one thing on screen in a different voice.
 
 Prose is a role, not a second typeface. `--font-prose` resolves to the same
 family as `--font-sans`; it stays a distinct token so reading surfaces remain
@@ -361,7 +361,9 @@ card, dialog, sheet, section and empty-state headings use Geist Pixel.
 - **Display / `title-hero`** (Geist Pixel, 400, 36px, 40px line): Hero and empty-state
   headlines. At most one per screen.
 - **Headline / `page-title`** (Mondwest, 700, ~29px, 32.4px line): The single page header.
-  Use the `PageHeader` component; never hand-roll it.
+  Use the `PageHeader` component; never hand-roll it. Section pages use
+  `variant="workspace"`: the workspace tab carries the title, so the heading is
+  screen-reader only and the page keeps its actions, count and metadata.
 - **Title / `title-section`** (Geist Pixel, 400, 20px, 28px line): A section heading within a
   page.
 - **Title-card / `title-card`** (Geist Pixel, 400, 18px, 24px line): Card, dialog, sheet and
@@ -371,8 +373,7 @@ card, dialog, sheet, section and empty-state headings use Geist Pixel.
 - **Label** (400, 12px, +0.038em): Eyebrows, table column headers, tab labels
   and stat captions, via `.pixel-label`. Regular weight on purpose: labels read
   as chrome, not emphasis.
-- **Sidebar** (400, 1.46em of the parent, +0.05em): Navigation and breadcrumb
-  labels, the NeueBit accent, and nowhere else. The active row steps to a
+- **Sidebar** (400, 1.46em of the parent, +0.05em): Navigation labels, the NeueBit accent, and nowhere else. The active row steps to a
   genuine 700 cut. NeueBit sizes itself by hand because its caps are half its
   declared size.
 - **Prose** (400, inherits size, normal tracking): Markdown, chat and assistant
@@ -428,9 +429,9 @@ interior is one card in an 8px warm gutter.
 ```
 SidebarProvider
 └─ AppSidebar (16rem expanded · 3rem icon-collapsed · 18rem mobile)
-└─ SidebarInset (bg-background, p-2)
-   └─ inner card (rounded-md border border-border bg-card)
-      ├─ header h-14 · border-b · [Toggle] [Breadcrumb … ProjectSelector] [Settings]
+└─ SidebarInset (bg-sidebar, p-2)
+   ├─ WorkspaceTabs (Home pinned, one tab per section or opened run)
+   └─ panel (rounded-b-md border border-t-0 border-border bg-card)
       └─ scroll area p-4 md:p-6 → <Outlet />
 ```
 
@@ -474,10 +475,9 @@ Responsive behaviour is modest by design: content padding scales `p-4` to `p-6`
 at `md`, card grids collapse to one column, and the sidebar becomes an 18rem
 sheet. This is a desktop-first instrument.
 
-Trace detail places a compact trace summary above a resizable desktop split:
-35% span navigator and 65% inspector by default. The navigator and inspector
-scroll independently. Mobile stacks the navigator above the inspector, reserving
-30% of the body (at least 9rem) for navigation and the remainder for span detail.
+Trace detail is one scrolling column: a compact trace summary, the span
+navigator, then the selected span's inspector, with the run receipt as a footer.
+The navigator opens on the waterfall at 240px, resizable from 112px to 640px.
 
 ### Named rules
 
@@ -531,20 +531,9 @@ a scale transform or hover lift.
 
 ## Shapes
 
-Pixels only. A corner exists to stop an edge reading as a hard cut, not to
-soften the shape. Three steps, and nothing above them:
-
-- **`rounded-xs` (1px)**: anything under ~8px: status dots, progress bars,
-  switch, slider.
-- **`rounded-sm` (2px)**: everything interactive: buttons, inputs, chips,
-  badges, tabs, menu rows.
-- **`rounded-md` (3px)**: containers only: cards, dialogs, popovers, sheets,
-  menus, and the app shell itself.
-
-The ramp is by size, not importance. An 8px dot at 2px radius is a third
-round; a card at 2px is barely nicked. Small things take a smaller corner to look
-equally sharp. A status dot is a rounded square, a progress bar has squared ends,
-and the switch is a rectangle.
+One corner: `--radius`, 4px. `rounded-xs`, `rounded-sm` and `rounded-md` all
+resolve to it. Joined surfaces keep square edges at the seam, such as the
+workspace panel under its tab strip.
 
 The pixel logic extends past radius. The sidebar's sub-item connector is drawn as
 a stepped staircase in SVG mask data rather than a smooth elbow. Icons are
@@ -556,17 +545,17 @@ diagonal pinstripe hatch for stale blocks and a low-alpha grain overlay.
 
 **The No Uncapped Alias rule.** `rounded-lg`, `rounded-xl` and `rounded-full` do
 not exist and are not aliased to something smaller on purpose. An alias lets an
-uncapped name keep appearing in code while quietly meaning 3px, and the next
+uncapped name keep appearing in code while quietly meaning 4px, and the next
 person to read it believes the name. Bare `rounded` is banned for the same
 reason: it falls through to Tailwind's own `0.25rem`, a radius no token
-controls. Arbitrary radii (`rounded-[2px]`) are the token's value written where
+controls. Arbitrary radii (`rounded-[4px]`) are the token's value written where
 the token can't reach it.
 
 ## Components
 
 ### Buttons
 
-- **Shape:** Barely nicked corners (2px), 150ms colour-only transition.
+- **Shape:** 4px corners, 150ms colour-only transition.
 - **Height ramp:** One shared control ramp: `xs` 24px, `sm` 28px, default 32px,
   `lg` 36px. `xs` is the notebook cell's scale: every bar in a cell is 32px.
   A row of controls stays aligned by giving them all the same `size`, never by
@@ -588,7 +577,7 @@ the token can't reach it.
 
 ### Inputs / fields
 
-- **Style:** Transparent fill with a 1px `--input` border, 2px radius, matching
+- **Style:** Transparent fill with a 1px `--input` border, 4px radius, matching
   the 28/32/36px control ramp.
 - **Focus:** Border shifts to `--ring` plus a 2px ring at 40%.
 - **Error:** `aria-invalid:border-destructive` only. No glow, no error pill by
@@ -596,7 +585,7 @@ the token can't reach it.
 
 ### Cards / containers
 
-- **Corner:** 3px. **Background:** `--card`. **Border:** `border-border/80`.
+- **Corner:** 4px. **Background:** `--card`. **Border:** `border-border/80`.
 - **Shadow:** None. See Elevation and depth.
 - **Padding:** `p-7` header, `px-7 pb-7 pt-0` content. Internal separation uses
   `divide-y divide-border/40` rather than padded blocks.
@@ -660,9 +649,13 @@ tones get away with a 1.65:1 border because their hue does the work.
   tracking. Transparent border and accent; the separation comes from background
   tone alone.
 - **Active row:** 8% foreground tint, a genuine 700 bitmap cut, foreground-tinted
-  icon, 2px radius.
-- **Breadcrumbs:** Chevron-separated, NeueBit, active crumb bold, inactive
-  `text-muted-foreground hover:text-foreground`.
+  icon, 4px radius.
+- **Workspace tabs:** One tab per section; detail views reuse their section's
+  tab. Home is pinned first and cannot close. Tabs reorder by drag or Alt+Arrow
+  and restore per user and project for the browser session. A running job opens
+  its own tab, outlined until viewed.
+- **Scroll fades:** Scroll areas fade at an edge that has more content
+  (`scroll-fade-y`; `scroll-fade-bottom` under a sticky table header).
 
 ### Icons
 
@@ -1094,8 +1087,7 @@ they name a symbol or quote a wire value.
   supply their semantic colours.
 - Pick one of the four title steps (`TITLE.hero` / `.page` / `.section` /
   `.card`) and let size carry the hierarchy.
-- Keep the radius ramp at `rounded-xs` (1px) for sub-8px elements,
-  `rounded-sm` (2px) for interactive, `rounded-md` (3px) for containers.
+- Use the radius classes or `--radius`; they all resolve to 4px.
 - Give every control in a row the same `size` prop so the 28/32/36px ramp
   keeps them aligned.
 - Align mixed icon/text rows with matched line boxes and `items-start`.

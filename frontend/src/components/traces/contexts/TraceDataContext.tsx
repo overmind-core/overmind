@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useContext } from "react";
 
 import type { SpanRow, TraceStatus } from "@/hooks/use-traces";
-import type { TraceUsage } from "@/openapi";
+import type { TraceReceiptCall, TraceUsage } from "@/openapi";
 
 interface TraceDataContextValue {
   traceId: string;
@@ -10,6 +10,7 @@ interface TraceDataContextValue {
   isLoading: boolean;
   traceStatus?: TraceStatus;
   usage?: TraceUsage;
+  receipt?: TraceReceiptCall[];
 }
 
 const TraceDataContext = createContext<TraceDataContextValue | null>(null);

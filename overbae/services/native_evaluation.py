@@ -55,11 +55,52 @@ def require_available(plan):
 
 
 @transaction.atomic
+def request_cancel(plan, *, user):
+    """Marks the plan cancelling; its next advance stops the provider calls and ends it."""
+    plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
+    require_available(plan)
+    if plan.state in {"completed", "cancelling", "cancelled"}:
+        return plan
+    plan.state = "cancelling"
+    plan.config = {
+        **plan.config,
+        "cancellation": {"requested_at": timezone.now().isoformat(), "by": str(user.pk)},
+    }
+    plan.save()
+    # The task module imports this service; a top-level import would be circular.
+    from overbae.tasks.native_evaluation import advance_plan
+
+    transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)))
+    return plan
+
+
+def stop_calls(plan) -> None:
+    """Cancels every unfinished provider call, best effort: a failed stop is recorded on the
+    call and the plan still ends, so a cancel can never hang on the provider."""
+    calls = {}
+    for stage, call in plan.calls.items():
+        if call.get("state") in {"completed", "failed", "cancelled"}:
+            calls[stage] = call
+            continue
+        stopped = {**call, "state": "cancelled"}
+        if call.get("id"):
+            try:
+                modal.FunctionCall.from_id(call["id"]).cancel(terminate_containers=True)
+            except Exception as exc:  # noqa: BLE001 — recorded on the call, never blocks the cancel
+                logger.warning("Provider call %s did not confirm cancellation: %s", call["id"], exc)
+                stopped["cancellation_error"] = str(exc)[:500]
+        calls[stage] = stopped
+    plan.calls = calls
+    plan.state = "cancelled"
+    plan.save()
+
+
+@transaction.atomic
 def delete(plan):
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
     if plan.deleted_at is not None:
         return
-    if plan.state not in {"draft", "prepared", "paused", "completed", "failed"}:
+    if plan.state not in {"draft", "prepared", "paused", "completed", "failed", "cancelled"}:
         raise InputValidationError(
             "Pause the evaluation before deleting it. Active or unresolved calls must also be resolved."
         )
@@ -879,9 +920,11 @@ def score(plan):
 
 
 @transaction.atomic
-def resume(plan, *, stage=None, call_id=None):
+def resume(plan, *, stage=None, call_id=None, user=None):
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
     require_available(plan)
+    if user is not None:
+        plan.config = {**plan.config, "resumed_by": str(user.pk)}
     if plan.state == "paused" and stage is None:
         plan.state, plan.error = "running", ""
         plan.save()
@@ -1067,7 +1110,14 @@ def collect_reused(plan, role, participant):
 
 
 def ready_stages(plan):
-    if plan.deleted_at is not None or plan.state in {"draft", "prepared", "paused", "completed"}:
+    if plan.deleted_at is not None or plan.state in {
+        "draft",
+        "prepared",
+        "paused",
+        "completed",
+        "cancelling",
+        "cancelled",
+    }:
         return []
     if plan.calls.get("verify_inputs", {}).get("state") != "completed":
         retry_at = plan.calls.get("verify_inputs", {}).get("retry_at")
@@ -1118,14 +1168,14 @@ def ready_stages(plan):
 def pause(plan):
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
     require_available(plan)
-    if plan.state not in {"draft", "completed"}:
+    if plan.state not in {"draft", "completed", "cancelling", "cancelled"}:
         plan.state = "paused"
         plan.save()
     return plan
 
 
 def settle(plan):
-    if plan.state == "paused":
+    if plan.state in {"paused", "cancelling", "cancelled"}:
         return
     if plan.state == "preparing" and plan.calls.get("verify_inputs", {}).get("state") in {
         "running",
@@ -1214,7 +1264,10 @@ def advance(plan_id, *, stage=None):
             )
             .get(pk=plan_id)
         )
-        if plan.deleted_at is not None:
+        if plan.deleted_at is not None or plan.state == "cancelled":
+            return
+        if plan.state == "cancelling":
+            stop_calls(plan)
             return
         failed_jobs = {
             str(job.pk): job.status

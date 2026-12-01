@@ -170,6 +170,8 @@ models/DefinitionSourceEnum.ts
 models/DeployedModel.ts
 models/DeployedModelStatusEnum.ts
 models/DeploymentProgress.ts
+models/EvalCriterion.ts
+models/EvalCriterionRequest.ts
 models/EvalJudgeModelEnum.ts
 models/EvalMatrix.ts
 models/EvalMatrixRequest.ts
@@ -262,6 +264,8 @@ models/IntentEnum.ts
 models/Interaction.ts
 models/InteractionRequest.ts
 models/JudgeModelEnum.ts
+models/JudgeOption.ts
+models/JudgeOptionRequest.ts
 models/Kind703Enum.ts
 models/LocalSessionRequest.ts
 models/MetricComparison.ts
@@ -288,6 +292,7 @@ models/NativeSamplePrediction.ts
 models/OnboardingMilestone.ts
 models/OpenThreadRequest.ts
 models/OpenrouterStatusEnum.ts
+models/OutputEnum.ts
 models/OverallComparison.ts
 models/Package.ts
 models/PackageFile.ts
@@ -369,6 +374,8 @@ models/PublicModelMarketing.ts
 models/PublicModelPricing.ts
 models/PublicTokenRefresh.ts
 models/PublicTokenRefreshRequest.ts
+models/PythonCheck.ts
+models/PythonSourceRequest.ts
 models/QuantizationEnum.ts
 models/RepositorySnapshot.ts
 models/RepositorySnapshotRequest.ts
@@ -410,6 +417,7 @@ models/TokenObtainPairRequest.ts
 models/TraceDetail.ts
 models/TraceErrorDetails.ts
 models/TraceProviderEnum.ts
+models/TraceReceiptCall.ts
 models/TraceStatusEnum.ts
 models/TraceUsage.ts
 models/TracesServicesList200Response.ts

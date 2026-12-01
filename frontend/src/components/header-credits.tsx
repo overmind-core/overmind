@@ -40,9 +40,10 @@ export function HeaderCredits() {
           <TooltipTrigger asChild>
             <span
               aria-label="Usage accrued on this account"
-              className="relative inline-flex h-8 cursor-help select-none items-center px-1 text-sm leading-none text-foreground [&_svg]:text-muted-foreground"
+              className="relative flex h-8 w-full cursor-help select-none items-center justify-between gap-2 text-sm leading-none text-foreground [&_svg]:text-muted-foreground"
               role="status"
             >
+              <span className="text-xs text-muted-foreground">Usage</span>
               <CreditsAmount usd={spent} />
             </span>
           </TooltipTrigger>
@@ -73,12 +74,13 @@ export function HeaderCredits() {
           <span
             aria-label={`Credits balance: ${detail}`}
             className={cn(
-              "relative inline-flex h-8 cursor-help select-none items-center px-1 text-sm leading-none",
+              "relative flex h-8 w-full cursor-help select-none items-center justify-between gap-2 text-sm leading-none",
               "[&_svg]:text-muted-foreground",
               out ? "text-destructive" : low ? "text-warning" : "text-foreground"
             )}
             role="status"
           >
+            <span className="text-xs text-muted-foreground">Credits</span>
             <CreditsAmount usd={balance} />
             {delta != null ? (
               /* Deliberately not aria-hidden — the role="status" parent announces

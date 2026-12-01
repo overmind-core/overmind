@@ -447,13 +447,14 @@ export interface DatasetPatch {
   active?: string | null;
 }
 
-export function usePatchDatasetMutation(id: string) {
+/** `id` here, or per call for a caller that patches several datasets. */
+export function usePatchDatasetMutation(id?: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: DatasetPatch) =>
-      apiClient.datasets.datasetsPartialUpdate({ id, patchedDatasetRequest: patch }),
+    mutationFn: ({ id: target = id, ...patch }: DatasetPatch & { id?: string }) =>
+      apiClient.datasets.datasetsPartialUpdate({ id: target!, patchedDatasetRequest: patch }),
     onError: (e) => notify.error(e, "Couldn't update dataset"),
-    onSuccess: () => invalidateDataset(qc, id),
+    onSuccess: (dataset) => invalidateDataset(qc, dataset.id),
   });
 }
 

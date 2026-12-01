@@ -13,6 +13,14 @@
  */
 
 import { mapValues } from '../runtime';
+import type { EvalCriterion } from './EvalCriterion';
+import {
+    EvalCriterionFromJSON,
+    EvalCriterionFromJSONTyped,
+    EvalCriterionToJSON,
+    EvalCriterionToJSONTyped,
+} from './EvalCriterion';
+
 /**
  *
  * @export
@@ -55,6 +63,12 @@ export interface EvalSet {
      * @memberof EvalSet
      */
     rows?: Array<string>;
+    /**
+     *
+     * @type {Array<EvalCriterion>}
+     * @memberof EvalSet
+     */
+    criteria?: Array<EvalCriterion> | null;
     /**
      *
      * @type {boolean}
@@ -104,6 +118,7 @@ export function EvalSetFromJSONTyped(json: any, ignoreDiscriminator: boolean): E
         'name': json['name'],
         'description': json['description'] == null ? undefined : json['description'],
         'rows': json['rows'] == null ? undefined : json['rows'],
+        'criteria': json['criteria'] == null ? undefined : ((json['criteria'] as Array<any>).map(EvalCriterionFromJSON)),
         'isActive': json['is_active'],
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
@@ -126,5 +141,6 @@ export function EvalSetToJSONTyped(value?: Omit<EvalSet, 'id'|'is_active'|'creat
         'name': value['name'],
         'description': value['description'],
         'rows': value['rows'],
+        'criteria': value['criteria'] == null ? undefined : ((value['criteria'] as Array<any>).map(EvalCriterionToJSON)),
     };
 }
