@@ -29,6 +29,7 @@ from overbae.models import (
     DatasetPipelineRun,
     DeployedModel,
     EvalRun,
+    EvalRunRow,
     EvalSet,
     FinetuningJob,
     NativeEvaluationPlan,
@@ -580,6 +581,16 @@ def _finished_evaluate(stage: Stage, jobs):
     found = []
     for run in EvalRun.objects.filter(pk__in=[job["id"] for job in jobs]).order_by("created_at"):
         summary = run.summary or {}
+        if summary.get("errored") and not summary.get("scored"):
+            error = (
+                EvalRunRow.objects.filter(run=run).exclude(error="").values_list("error", flat=True)
+            ).first()
+            raise StageFailedError(
+                f"No row of {run.label or run.name} was scored: "
+                f"{summary['errored']} of {summary.get('rows')} errored. {error or ''}".strip()[
+                    :1000
+                ]
+            )
         metrics = {"score": summary.get("score")}
         metrics |= {
             name: value.get("mean") for name, value in (summary.get("metrics") or {}).items()

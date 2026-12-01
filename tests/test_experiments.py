@@ -5,12 +5,15 @@ from datetime import timedelta
 import pytest
 from conftest import frozen_dataset
 from django.utils import timezone
+from factories import make_matrix_row
 from mcp_fixtures import call_tool, mcp_context
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     AssistantInput,
     ConnectorCredential,
+    EvalRun,
+    EvalRunRow,
     ExperimentRun,
     ExperimentStep,
     ExperimentTrigger,
@@ -560,3 +563,55 @@ def test_a_partition_stage_runs_the_platform_partition_and_seals_the_final_holdo
     assert [call["tool"] for call in split.calls] == ["create_data_partition"]
     assert run.steps.get(node="check").outputs["report"]["rows"] < 40
     assert run.state == ExperimentRun.State.COMPLETED
+
+
+def test_an_evaluation_names_why_it_was_refused_or_scored_no_row(setup, monkeypatch):
+    from types import SimpleNamespace
+
+    from overbae.tasks.innermind import run_eval_run
+
+    context, cell = setup
+    queued = []
+    monkeypatch.setattr(
+        run_eval_run, "delay", lambda **kwargs: queued.append(kwargs) or SimpleNamespace(id="t")
+    )
+    experiment = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {"id": "model", "kind": "model", "settings": {"base_model": "openai/gpt-5-mini"}},
+                {
+                    "id": "eval",
+                    "kind": "evaluate",
+                    "inputs": {"data": ["data.data"], "model": ["model.model"]},
+                },
+            ]
+        },
+    )
+    refused = runs.start(experiment, context.user, origin="console")
+    runs.advance(refused.pk)
+    assert refused.steps.get(node="eval").error == (
+        "The evaluation was refused. No enabled eval matrix rows apply."
+    )
+
+    make_matrix_row(context.project)
+    run = runs.start(experiment, context.user, origin="console")
+    runs.advance(run.pk)
+    evaluation = EvalRun.objects.get(pk=queued[0]["eval_run_id"])
+    for index in range(2):
+        EvalRunRow.objects.create(
+            run=evaluation, row_index=index, state="done", error="402 Insufficient credits"
+        )
+    EvalRun.objects.filter(pk=evaluation.pk).update(
+        status="completed", summary={"rows": 2, "scored": 0, "errored": 2, "score": None}
+    )
+    runs.advance(run.pk)
+    run.refresh_from_db()
+    step = run.steps.get(node="eval")
+    assert step.state == ExperimentStep.State.FAILED
+    assert step.error == (
+        "No row of openai/gpt-5-mini was scored: 2 of 2 errored. 402 Insufficient credits"
+    )
+    assert run.state == ExperimentRun.State.UNMET

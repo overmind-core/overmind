@@ -59,9 +59,18 @@ def _request(context: MCPContext) -> dict:
     return {"request": SimpleNamespace(user=context.user)}
 
 
+def _sentences(detail) -> str:
+    """A serializer's nested errors as its own sentences, without DRF's reprs."""
+    if isinstance(detail, dict):
+        return " ".join(_sentences(value) for value in detail.values())
+    if isinstance(detail, list):
+        return " ".join(_sentences(value) for value in detail)
+    return str(detail)
+
+
 def _invalid(code: str, message: str, error: DRFValidationError) -> MCPError:
     detail = error.detail if isinstance(error.detail, dict) else {"detail": error.detail}
-    fields = {str(key): str(value)[:240] for key, value in detail.items()}
+    fields = {str(key): _sentences(value)[:240] for key, value in detail.items()}
     first = next(iter(fields.values()), "")
     return MCPError(code, f"{message} {first}".strip()[:500], fields=fields)
 
@@ -339,7 +348,9 @@ def _run_sync(payload: RunEvaluationInput, context: MCPContext) -> RunEvaluation
         ) from error
     try:
         created = serializer.save(triggered_by=context.user)
-    except (runs.RunError, DRFValidationError) as error:
+    except DRFValidationError as error:
+        raise _invalid("evaluation_not_ready", "The evaluation was refused.", error) from None
+    except runs.RunError as error:
         raise MCPError("evaluation_not_ready", str(error)[:500]) from None
     rows = []
     links = []
