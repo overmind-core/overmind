@@ -46,6 +46,7 @@ describe("getModelProviderInfo", () => {
     expect(getModelProviderInfo("z-ai/glm-5.2").id).toBe("zhipu");
     expect(getModelProviderInfo("zai-org/GLM-4.7-Flash").id).toBe("zhipu");
     expect(getModelProviderInfo("mistralai/Devstral-Small-2-24B-Instruct-2512").id).toBe("mistral");
+    expect(getModelProviderInfo("thinkingmachines/Inkling-2-Mini").id).toBe("thinkingmachines");
     expect(getModelProviderInfo("thinkingmachines/Inkling-2-Mini").providerLabel).toBe(
       "Thinking Machines"
     );

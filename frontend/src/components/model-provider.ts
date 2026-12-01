@@ -30,6 +30,7 @@ export type ProviderId =
   | "qwen"
   | "stepfun"
   | "tencent"
+  | "thinkingmachines"
   | "typesafe"
   | "upstage"
   | "xai"
@@ -115,6 +116,7 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
   qwen: { id: "qwen", providerLabel: "Qwen", providerSlug: "qwen" },
   stepfun: { id: "stepfun", providerLabel: "StepFun", providerSlug: "stepfun" },
   tencent: { id: "tencent", providerLabel: "Tencent", providerSlug: "tencent" },
+  thinkingmachines: { id: "thinkingmachines", providerLabel: "Thinking Machines" },
   typesafe: { id: "typesafe", providerLabel: "TypeSafe", providerSlug: "typesafe" },
   upstage: { id: "upstage", providerLabel: "Upstage", providerSlug: "upstage" },
   xai: { id: "xai", providerLabel: "xAI", providerSlug: "xai" },
@@ -133,7 +135,6 @@ const SIMPLEICONS_SLUG_FIXES: Record<string, string> = {
     id, so the fallback badge shows the vendor name rather than the raw slug. */
 const UNKNOWN_PROVIDER_LABELS: Record<string, string> = {
   fdtnai: "Cisco",
-  thinkingmachines: "Thinking Machines",
 };
 
 const PROVIDER_ALIASES: Record<string, Exclude<ProviderId, "unknown">> = {
@@ -219,6 +220,10 @@ function inferProviderFromModelId(modelId: string): ProviderBundle | null {
 
   if (normalized === "kev" || normalized.startsWith("kev-")) {
     return PROVIDER_BY_SLUG.jaredpalmer;
+  }
+
+  if (normalized.includes("inkling")) {
+    return PROVIDER_BY_SLUG.thinkingmachines;
   }
 
   if (normalized.startsWith("grok-")) {
