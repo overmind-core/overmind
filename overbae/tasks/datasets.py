@@ -9,6 +9,8 @@ from celery import Task, shared_task
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core import telemetry
+
 logger = logging.getLogger(__name__)
 
 LAND_SOFT_LIMIT = 55 * 60
@@ -464,15 +466,24 @@ def reap_stuck_runs() -> dict[str, Any]:
             .filter(import_run__isnull=True, split_imports__isnull=True)
         )
         with transaction.atomic():
-            found = list(
-                stuck.select_for_update(skip_locked=True, of=("self",)).values_list("id", flat=True)
+            rows = list(
+                stuck.select_for_update(skip_locked=True, of=("self",)).values_list(
+                    "id", "project_id"
+                )
             )
+            found = [dataset_id for dataset_id, _ in rows]
             Dataset.objects.filter(pk__in=found, state=state).update(
                 state=Dataset.State.ERROR,
                 error="The worker stopped before this finished.",
                 updated_at=now,
             )
         ids += found
+        for dataset_id, project_id in rows:
+            telemetry.report_failure(
+                "Dataset landing reaped after its worker stopped",
+                dataset_id=dataset_id,
+                project_id=project_id,
+            )
     for dataset_id in ids:
         _emit(
             dataset_id, {"type": "run_failed", "error": "The worker stopped before this finished."}

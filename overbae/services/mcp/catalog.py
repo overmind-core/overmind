@@ -13,6 +13,7 @@ from asgiref.sync import sync_to_async
 from mcp import types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from overbae.core import telemetry
 from overbae.services.activity import mcp_succeeded
 from overbae.services.feedback import agent_reports_allowed
 from overbae.services.mcp import mutations
@@ -247,6 +248,7 @@ class ToolCatalog:
                 context = await sync_to_async(project_context, thread_sensitive=True)(
                     context, arguments.pop("project_id", None)
                 )
+                telemetry.annotate(project_id=context.project.pk, mcp_tool=name)
             request_key = (
                 arguments.pop("request_key", None) if entry.definition.receipt_supported else None
             )

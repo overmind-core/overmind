@@ -19,6 +19,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core import telemetry
 from overbae.core.llms import IncompleteCompletionError, call_llm_tools, stream_llm_tools
 from overbae.core.model_registry import TaskType, model_chain
 from overbae.models import (
@@ -129,6 +130,7 @@ def resume_lost() -> int:
         state=State.RUNNING, updated_at__lt=timezone.now() - LEASE
     ).values_list("pk", flat=True)
     for thread_id in lost:
+        telemetry.report_failure("Assistant turn lost its worker", thread_id=thread_id)
         run_turn.delay(str(thread_id))
     return len(lost)
 

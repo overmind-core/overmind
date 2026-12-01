@@ -72,6 +72,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "overbae.core.telemetry.RequestTelemetry",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -686,6 +687,7 @@ LOGGING = {
         },
     },
     "filters": {
+        "telemetry": {"()": "overbae.core.telemetry.LogContext"},
         "skip_health": {
             "()": "django.utils.log.CallbackFilter",
             "callback": lambda record: "GET /health" not in record.getMessage(),
@@ -695,6 +697,11 @@ LOGGING = {
         "console": {
             "class": "logging.StreamHandler",
             "formatter": "verbose" if DEBUG else "json",
+            "filters": ["telemetry"],
+        },
+        "newrelic_errors": {
+            "class": "overbae.core.telemetry.NewRelicErrors",
+            "level": "ERROR",
         },
     },
     "root": {
@@ -719,7 +726,7 @@ LOGGING = {
             "propagate": False,
         },
         "overbae": {
-            "handlers": ["console"],
+            "handlers": ["console", "newrelic_errors"],
             "level": os.environ.get("OVERBAE_LOG_LEVEL", "INFO"),
             "propagate": False,
         },

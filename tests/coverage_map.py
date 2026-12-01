@@ -263,6 +263,13 @@ COVERAGE_MAP: dict[str, Entry] = {
         "API responses are gzip-compressed for a client that accepts it, and an event "
         "stream is never compressed, so each event reaches the page when it is sent.",
     ),
+    "operator-telemetry": Entry(
+        S3,
+        CONTRACT,
+        "New Relic receives each request's and task's IDs and release, every caught failure "
+        "and error log as an error grouped by its message, failures from outside a "
+        "transaction, and no health-check transactions.",
+    ),
     "workspaces": Entry(
         S3,
         CONTRACT,
