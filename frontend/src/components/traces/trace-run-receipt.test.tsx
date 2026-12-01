@@ -2,6 +2,7 @@
 // covers: console-logic
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
+
 import type { TraceReceiptCall } from "@/openapi";
 import { TraceDataProvider } from "./contexts/TraceDataContext";
 import { TraceRunReceipt } from "./trace-run-receipt";

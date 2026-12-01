@@ -1,5 +1,7 @@
-import { ContextMenu as Menu } from "radix-ui";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
+
+import { ContextMenu as Menu } from "radix-ui";
+
 import { cn } from "@/lib/utils";
 
 export type RowAction = {

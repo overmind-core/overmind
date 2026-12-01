@@ -2713,9 +2713,6 @@ class DeployedModelSerializer(serializers.ModelSerializer):
     deployment_progress = serializers.SerializerMethodField()
     finetuning_job_id = serializers.UUIDField(read_only=True)
     finetuning_job_name = serializers.SerializerMethodField()
-    trained_at = serializers.DateTimeField(
-        source="finetuning_job.completed_at", read_only=True, allow_null=True, default=None
-    )
     capability_id = serializers.SerializerMethodField()
     capability_name = serializers.SerializerMethodField()
     # Aggregates annotated in DeployedModelViewSet.get_queryset (default 0/null
@@ -2753,7 +2750,6 @@ class DeployedModelSerializer(serializers.ModelSerializer):
             "deployed_at",
             "finetuning_job_id",
             "finetuning_job_name",
-            "trained_at",
             "capability_id",
             "capability_name",
             "request_count",
