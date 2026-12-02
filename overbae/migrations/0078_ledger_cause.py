@@ -31,7 +31,8 @@ def describe(row):
     prefix, _, rest = key.partition(":")
     ident = rest.split(":", 1)[0]
     metadata = row.metadata or {}
-    row.actor_id = row.user_id
+    # The owner paid for these; who started the work was not recorded.
+    row.actor_id = None if row.service in ("assistant", "workspace") else row.user_id
     if row.service == "finetuning-job" and metadata.get("job_id"):
         row.cause_kind, row.cause_id = "finetune_job", str(metadata["job_id"])
     elif prefix in _KEYED and ident:

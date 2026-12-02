@@ -222,7 +222,13 @@ def model_of(run: EvalRun) -> tuple[str | None, ModelSpec | None]:
 
 
 def run_cause(run: EvalRun) -> billing_ledger.Cause:
-    return billing_ledger.cause(run.project_id, BillingService.EVALUATION, "eval_run", run.pk)
+    return billing_ledger.cause(
+        run.project_id,
+        BillingService.EVALUATION,
+        "eval_run",
+        run.pk,
+        actor=run.triggered_by_id,
+    )
 
 
 def warm(run: EvalRun) -> None:

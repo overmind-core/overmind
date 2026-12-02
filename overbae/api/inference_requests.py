@@ -99,6 +99,7 @@ def _dedicated_systemone(request, model):
             },
             status=404,
         )
+    require_credits(row.project_id)
     started = timezone.now()
     try:
         result = serve_systemone(row, request.data)

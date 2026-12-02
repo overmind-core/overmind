@@ -126,6 +126,8 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
     charges = BillingTelemetry.objects.filter(
         cause_kind="deployed_model", cause_id=str(deployed.pk)
     )
+    if MONITORING_PERIODS[period]:
+        charges = charges.filter(timestamp__gte=timezone.now() - MONITORING_PERIODS[period])
     spent = charges.aggregate(
         total=Sum("amount"), month=Sum("amount", filter=Q(timestamp__gte=month_start))
     )

@@ -87,8 +87,8 @@ _STEP_KINDS = {
 @dataclass(frozen=True)
 class Cause:
     """What a charge is for: the project whose owner pays, the work that caused the cost,
-    and who started it. The payer is the owner when the work started; ``resolved`` fills it
-    and the experiment the work belongs to."""
+    and who started it. ``resolve`` reads the payer and the experiment the work belongs to; a
+    call priced later carries the payer read when it was answered."""
 
     project_id: str
     service: str
@@ -199,7 +199,10 @@ def charge(
                 metadata=metadata or {},
             )
     except IntegrityError:
-        logger.info("billing ledger idempotent skip key=%s", key)
+        if BillingTelemetry.objects.filter(idempotency_key=key).exists():
+            logger.info("billing ledger idempotent skip key=%s", key)
+        else:
+            logger.exception("Provider cost was not recorded and is absorbed: %s", key)
         return None
 
 

@@ -46,7 +46,7 @@ def test_usage_rows_gain_their_recorded_cause_and_balances_hold(django_db_blocke
         assert described["modal-sandbox:sb-1:2026-11-01T00:00:00"] == (
             "workspace_sandbox",
             "sb-1",
-            user.pk,
+            None,
             "sb-1",
         )
         assert described["openrouter:gen-1"][3] == "gen-1"
@@ -89,3 +89,8 @@ def test_trigger_caps_become_credits(django_db_blocker):
             Decimal("250.00"),
             None,
         ]
+
+        executor = MigrationExecutor(database)
+        executor.migrate(before)
+        old = executor.loader.project_state(before).apps.get_model("overbae", "ExperimentTrigger")
+        assert Decimal("2.50") in old.objects.values_list("max_spend_usd", flat=True)

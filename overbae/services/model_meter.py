@@ -101,7 +101,20 @@ def settle(
             return
         charge_generation(found, generation, priced, model, usage)
     except Exception:
-        logger.exception("Failed to charge OpenRouter generation %s", generation)
+        logger.exception("Charging OpenRouter generation %s failed; it is retried", generation)
+        _retry(found, generation, model, priced, usage)
+
+
+def _retry(found: Cause, generation: str, model: str, priced: Decimal | None, usage) -> None:
+    # Lazy: tasks import services.
+    from overbae.tasks.billing import price_generation
+
+    try:
+        price_generation.delay(
+            found.as_dict(), generation, model, None if priced is None else str(priced), usage
+        )
+    except Exception:
+        logger.exception("OpenRouter generation charge is lost: %s", generation)
 
 
 def charge_generation(

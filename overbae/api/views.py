@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import (
     Avg,
+    CharField,
     Count,
     Exists,
     FloatField,
@@ -109,6 +110,7 @@ from overbae.api.training_monitoring import (
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     APIToken,
+    BillingTelemetry,
     Cell,
     ConnectorCredential,
     Conversation,
@@ -1980,6 +1982,19 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         return Response({"projects": [{"id": p.id, "name": p.name} for p in projects]})
 
 
+def _serving_cost(**window):
+    """The ledger's charges for a deployed model's serving containers, in USD."""
+    charged = (
+        BillingTelemetry.objects.filter(
+            cause_kind="deployed_model", cause_id=Cast(OuterRef("pk"), CharField()), **window
+        )
+        .values("cause_id")
+        .annotate(total=-Sum("amount"))
+        .values("total")
+    )
+    return Subquery(charged)
+
+
 @extend_schema_view(
     list=extend_schema(summary="List deployed models for the current project"),
     retrieve=extend_schema(summary="Get a deployed model by ID"),
@@ -2048,11 +2063,8 @@ class DeployedModelViewSet(
                     "inference_calls__latency_ms",
                     filter=Q(inference_calls__is_cold=False, inference_calls__outcome="succeeded"),
                 ),
-                cost_total=Sum("inference_calls__cost"),
-                cost_this_month=Sum(
-                    "inference_calls__cost",
-                    filter=Q(inference_calls__created_at__gte=month_start),
-                ),
+                cost_total=_serving_cost(),
+                cost_this_month=_serving_cost(timestamp__gte=month_start),
             )
             .order_by("-created_at")
         )
