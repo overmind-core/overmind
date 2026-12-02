@@ -8,6 +8,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
 from overbae.api.scoping import project_ids_for
+from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import judge_picker_models
 from overbae.innermind import context, deterministic, generation, runs
 from overbae.innermind.definitions import DefinitionSource, definition_source
@@ -22,14 +23,15 @@ from overbae.models import (
     ModelRef,
     Project,
 )
+from overbae.services import eval_sets
 from overbae.services.activity import asset, record
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import use
 from overbae.services.datasets.lifecycle import DatasetError
+from overbae.services.eval_sets import EXPECTATION_MAX_CHARS
 from overbae.services.model_catalog import is_model_available
 
 MAX_TARGETS = 6
-EXPECTATION_MAX_CHARS = 1_000
 
 
 def require_membership(serializer, project):
@@ -126,24 +128,10 @@ class EvalCriterionSerializer(serializers.Serializer):
     options = JudgeOptionSerializer(many=True, required=False)
 
     def validate(self, attrs):
-        if attrs["type"] == EvalMatrix.Type.DETERMINISTIC:
-            if problem := deterministic.audit(attrs["source"]):
-                raise serializers.ValidationError({"source": problem})
-            attrs.pop("options", None)
-            attrs.pop("output", None)
-            return attrs
-        if len(attrs["source"]) > EXPECTATION_MAX_CHARS:
-            raise serializers.ValidationError(
-                {"source": f"Question exceeds {EXPECTATION_MAX_CHARS} characters."}
-            )
-        if "output" not in attrs:
-            raise serializers.ValidationError({"output": "Choose yes/no or multiple choice."})
-        labels = [option["label"].strip() for option in attrs.get("options", [])]
-        if not 2 <= len(set(labels)) == len(labels) <= 20 or not all(labels):
-            raise serializers.ValidationError({"options": "Provide 2–20 distinct answers."})
-        if attrs["output"] == "yes_no" and labels != ["Yes", "No"]:
-            raise serializers.ValidationError({"options": "Yes/no answers are Yes and No."})
-        return attrs
+        try:
+            return eval_sets.clean_criterion(attrs)
+        except InputValidationError as exc:
+            raise serializers.ValidationError(exc.detail) from None
 
 
 class PythonSourceSerializer(serializers.Serializer):
@@ -213,9 +201,10 @@ class EvalSetSerializer(serializers.ModelSerializer):
                     "give it its own criteria."
                 }
             )
-        names = [criterion["name"] for criterion in attrs.get("criteria") or []]
-        if len(set(names)) != len(names):
-            raise serializers.ValidationError({"criteria": "Criterion names must be unique."})
+        try:
+            eval_sets.check_names(attrs.get("criteria") or [])
+        except InputValidationError as exc:
+            raise serializers.ValidationError({"criteria": exc.detail}) from None
         return attrs
 
 

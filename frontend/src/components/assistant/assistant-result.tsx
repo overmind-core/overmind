@@ -23,9 +23,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useTableSort } from "@/hooks/use-table-sort";
 import { sessionStore } from "@/lib/storage";
 import { cn } from "@/lib/utils";
+import { EvalSetDraftReview } from "./eval-set-draft";
 import type {
   ChartNode,
   ChoicesNode,
+  EvalSetDraftNode,
   Interaction,
   Presentation,
   QuestionNode,
@@ -329,6 +331,18 @@ function ResultImage({ node }: { node: Extract<ResultNode, { type: "Image" }> })
   );
 }
 
+function Draft({ node }: { node: EvalSetDraftNode }) {
+  const { actions, call } = useResult();
+  return (
+    <EvalSetDraftReview
+      answered={actions.answered.has(answerKey(call, node.id))}
+      node={node}
+      onAnswer={(text, values) => actions.onAnswer(text, { call, id: node.id, values })}
+      sending={actions.sending}
+    />
+  );
+}
+
 function draftOf(key: string): Record<string, unknown> {
   try {
     return JSON.parse(sessionStore.get(key) ?? "{}");
@@ -608,6 +622,8 @@ function Node({ node }: { node: ResultNode }): ReactNode {
     case "Question":
     case "Choices":
       return <Question node={node} />;
+    case "EvalSetDraft":
+      return <Draft node={node} />;
     default:
       return <p className="text-xs text-muted-foreground">This part cannot be displayed.</p>;
   }

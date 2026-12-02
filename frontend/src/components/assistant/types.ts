@@ -1,3 +1,5 @@
+import type { Criterion } from "@/components/evaluations/criteria-card";
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -103,6 +105,18 @@ export type ChartNode = {
   y_label: string;
 };
 export type TableNode = { type: "Table"; title: string; data: string; columns: string[] };
+/** Built by the `draft_eval_set` tool; saving it is the person's own request. */
+export type EvalSetDraftNode = {
+  type: "EvalSetDraft";
+  id: string;
+  project: string;
+  name: string;
+  description: string;
+  criteria: Criterion[];
+  capability: string | null;
+  /** The set this draft changes; saving makes a new set beside it. */
+  amends: { id: string; name: string; criteria: Criterion[] } | null;
+};
 
 /** The components the backend validates in `services/assistant/presentation.py`. */
 export type ResultNode =
@@ -111,6 +125,7 @@ export type ResultNode =
   | ChartNode
   | ChoicesNode
   | { type: "Code"; code: string; language: string }
+  | EvalSetDraftNode
   | { type: "Details"; title: string; children: ResultNode[] }
   | { type: "Heading"; text: string }
   | { type: "Image"; title: string; image: string }

@@ -7,6 +7,7 @@ import io
 import json
 import re
 import time
+import uuid
 import zipfile
 from collections.abc import Callable
 from copy import deepcopy
@@ -17,16 +18,26 @@ from pathlib import Path
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.db.models import Q
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from overbae.core.errors import InputValidationError
-from overbae.models import AssistantThread, Cell, DatasetPipeline, DatasetPipelineRun
-from overbae.services import workspaces
+from overbae.models import (
+    AssistantEvent,
+    AssistantInput,
+    AssistantThread,
+    Cell,
+    DatasetPipeline,
+    DatasetPipelineRun,
+    EvalSet,
+)
+from overbae.services import eval_sets, workspaces
 from overbae.services.assistant import presentation
 from overbae.services.assistant.threads import data_name
 from overbae.services.datasets import partition_plans, pipeline_packages, rows
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import ASSISTANT, MCPContext, PlatformCredential
+from overbae.services.mcp.contracts.evaluations import EvalCriterionContract
 
 CATALOG_TOOLS = (
     "list_datasets",
@@ -125,6 +136,20 @@ OWN_TOOLS = {
 }
 
 
+class EvalSetDraft(BaseModel):
+    """Draft an eval set for the person to review. Nothing is saved: they edit the criteria,
+    then save or reject it, and their reply says which, with the new set's id. To change a
+    set, pass its id as `eval_set`: saving makes a new set, so earlier runs stay comparable.
+    Draft only in reply to a person's message."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=255)
+    description: str = Field(default="", max_length=2000)
+    criteria: list[EvalCriterionContract] = Field(min_length=1, max_length=200)
+    eval_set: uuid.UUID | None = None
+
+
 @dataclass(frozen=True)
 class Outcome:
     ok: bool
@@ -153,6 +178,9 @@ def specifications() -> list[dict]:
         schema["required"] = [key for key in schema.get("required", []) if key not in supplied]
         specs.append(_function(name, definition.description, schema))
     specs += [_function(name, text, schema) for name, (text, schema) in OWN_TOOLS.items()]
+    specs.append(
+        _function("draft_eval_set", EvalSetDraft.__doc__, EvalSetDraft.model_json_schema())
+    )
     specs.append(
         _function(
             "present",
@@ -448,7 +476,63 @@ def _present(turn: Turn, arguments) -> Outcome:
     return Outcome(True, {"shown": True}, presentation=document, asks=asks)
 
 
-_OWN = {"run_python": _run_python, "run_pipeline": _run_pipeline, "present": _present}
+def _draft_eval_set(turn: Turn, arguments) -> Outcome:
+    thread = turn.thread
+    origin = (
+        thread.events.filter(kind=AssistantEvent.Kind.USER)
+        .order_by("-sequence")
+        .values_list("payload__origin", flat=True)
+        .first()
+    )
+    if origin != AssistantInput.Origin.USER:
+        raise InputValidationError(
+            "A person reviews a drafted eval set: draft one in reply to a person's message."
+        )
+    try:
+        draft = EvalSetDraft.model_validate(arguments)
+    except ValidationError as exc:
+        raise InputValidationError(str(exc)) from None
+    criteria = eval_sets.clean_criteria([c.model_dump(exclude_none=True) for c in draft.criteria])
+    amends = None
+    if draft.eval_set is not None:
+        amends = EvalSet.objects.filter(project=thread.project, pk=draft.eval_set).first()
+        if amends is None:
+            raise InputValidationError("The eval set to change is not in this project.")
+    capability = amends.capability_id if amends else None
+    if EvalSet.objects.filter(
+        project=thread.project, capability_id=capability, name=draft.name
+    ).exists():
+        raise InputValidationError(f"An eval set named {draft.name} exists: choose another name.")
+    document = {
+        "root": {
+            "type": "EvalSetDraft",
+            "id": "eval_set",
+            "project": str(thread.project_id),
+            "name": draft.name,
+            "description": draft.description,
+            "criteria": criteria,
+            "capability": str(capability) if capability else None,
+            "amends": {
+                "id": str(amends.pk),
+                "name": amends.name,
+                "criteria": amends.matrix_snapshot(),
+            }
+            if amends
+            else None,
+        },
+        "data": {},
+        "images": {},
+        "cells": {},
+    }
+    return Outcome(True, {"shown": True}, presentation=document, asks=True)
+
+
+_OWN = {
+    "run_python": _run_python,
+    "run_pipeline": _run_pipeline,
+    "present": _present,
+    "draft_eval_set": _draft_eval_set,
+}
 
 
 def _compact(value):
