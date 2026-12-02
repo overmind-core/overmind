@@ -133,7 +133,6 @@ class ToolDefinition(BaseModel):
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 128,
-                "description": "An identical retry after completion returns the stored result.",
             }
         if self.project_scoped:
             schema.setdefault("properties", {})["project_id"] = {
@@ -149,27 +148,67 @@ class ToolDefinition(BaseModel):
         )
 
 
-def _compact_schema(value: Any) -> Any:
+def _compact_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Inline single-use $defs and fold nullable anyOf pairs; validation stays identical."""
+    defs = schema.get("$defs", {})
+    uses = dict.fromkeys(defs, 0)
+    _count_refs(schema, uses)
+    inline = {name for name, count in uses.items() if count == 1}
+    compacted = _compact_node({k: v for k, v in schema.items() if k != "$defs"}, defs, inline)
+    shared = {name: _compact_node(defs[name], defs, inline) for name in defs if name not in inline}
+    if shared:
+        compacted["$defs"] = shared
+    return compacted
+
+
+def _count_refs(value: Any, uses: dict[str, int]) -> None:
     if isinstance(value, list):
-        return [_compact_schema(item) for item in value]
+        for item in value:
+            _count_refs(item, uses)
+    elif isinstance(value, dict):
+        name = _def_name(value.get("$ref"))
+        if name in uses:
+            uses[name] += 1
+        for item in value.values():
+            _count_refs(item, uses)
+
+
+def _def_name(ref: Any) -> str | None:
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        return ref.removeprefix("#/$defs/")
+    return None
+
+
+def _compact_node(value: Any, defs: dict[str, Any], inline: set[str]) -> Any:
+    if isinstance(value, list):
+        return [_compact_node(item, defs, inline) for item in value]
     if not isinstance(value, dict):
         return value
 
-    compacted = {
-        key: _compact_schema(item) for key, item in value.items() if key not in _SCHEMA_NOISE_KEYS
-    }
+    name = _def_name(value.get("$ref"))
+    if name in inline:
+        siblings = {key: item for key, item in value.items() if key != "$ref"}
+        value = {**defs[name], **siblings}
+
+    compacted: dict[str, Any] = {}
+    for key, item in value.items():
+        if key in _SCHEMA_NOISE_KEYS or (key == "additionalProperties" and item is True):
+            continue
+        if key in {"properties", "$defs"}:
+            compacted[key] = {
+                field: _compact_node(child, defs, inline) for field, child in item.items()
+            }
+        else:
+            compacted[key] = _compact_node(item, defs, inline)
+
     any_of = compacted.get("anyOf")
-    if isinstance(any_of, list) and len(any_of) == 2:
-        null_schema = next((item for item in any_of if item == {"type": "null"}), None)
-        value_schema = next((item for item in any_of if item != {"type": "null"}), None)
-        if (
-            null_schema is not None
-            and isinstance(value_schema, dict)
-            and isinstance(value_schema.get("type"), str)
-        ):
+    if isinstance(any_of, list) and len(any_of) == 2 and {"type": "null"} in any_of:
+        value_schema = next(item for item in any_of if item != {"type": "null"})
+        if isinstance(value_schema, dict) and isinstance(value_schema.get("type"), str):
             compacted.pop("anyOf")
-            compacted.update(value_schema)
-            compacted["type"] = [value_schema["type"], "null"]
+            compacted = {**value_schema, **compacted, "type": [value_schema["type"], "null"]}
+            if "enum" in value_schema:
+                compacted["enum"] = [*value_schema["enum"], None]
     return compacted
 
 
