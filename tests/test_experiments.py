@@ -653,6 +653,49 @@ def test_an_evaluation_names_why_it_was_refused_or_scored_no_row(setup, monkeypa
     assert run.state == ExperimentRun.State.UNMET
 
 
+def test_model_stages_of_one_model_are_evaluated_with_their_own_settings(setup, monkeypatch):
+    from types import SimpleNamespace
+
+    from overbae.tasks.innermind import run_eval_run
+
+    context, cell = setup
+    monkeypatch.setattr(run_eval_run, "delay", lambda **kwargs: SimpleNamespace(id="t"))
+    make_matrix_row(context.project)
+    concise = {
+        "base_model": "openai/gpt-5-mini",
+        "system_prompt": "Answer in one sentence.",
+        "generation_strategy": "single_completion",
+        "max_steps": 3,
+    }
+    experiment = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {"id": "plain", "kind": "model", "settings": {"base_model": "openai/gpt-5-mini"}},
+                {"id": "concise", "kind": "model", "title": "Concise", "settings": concise},
+                {
+                    "id": "eval",
+                    "kind": "evaluate",
+                    "inputs": {"data": ["data.data"], "model": ["plain.model", "concise.model"]},
+                },
+            ]
+        },
+    )
+    run = runs.start(experiment, context.user, origin="console")
+    runs.advance(run.pk)
+
+    evaluated = {r.label: r.params for r in EvalRun.objects.filter(project=context.project)}
+    assert "system_prompt" not in evaluated["openai/gpt-5-mini"]
+    assert evaluated["openai/gpt-5-mini · Concise"] == {
+        "label": "openai/gpt-5-mini · Concise",
+        "system_prompt": "Answer in one sentence.",
+        "generation_strategy": "single_completion",
+        "max_steps": 3,
+    }
+
+
 def test_a_request_key_returns_its_run_only_for_the_same_request(setup):
     context, cell = setup
     experiment = records.create(context.project, context.user, document=flow(cell.pk))

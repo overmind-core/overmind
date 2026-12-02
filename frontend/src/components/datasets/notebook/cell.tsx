@@ -3,6 +3,12 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Handle, Position, useNodeConnections } from "@xyflow/react";
 
+import {
+  type CapabilityChoice,
+  CapabilityField,
+  CellChecks,
+  CheckChips,
+} from "@/components/datasets/notebook/cell-checks";
 import { CellLabels } from "@/components/datasets/notebook/cell-labels";
 import { CellScript } from "@/components/datasets/notebook/cell-script";
 import { Field } from "@/components/datasets/notebook/field";
@@ -30,6 +36,7 @@ export interface CellActions {
   onUse: (purpose: UsePurpose) => void;
   onExport: (fmt: "jsonl" | "csv") => void;
   onIntent: (intent: "train" | "eval", trainFormat?: "sft" | "decision") => void;
+  onCapability: (capability: string | null) => void;
 }
 
 function ExportDialog({
@@ -87,11 +94,13 @@ function ExportDialog({
 function SectionHeader({
   label,
   meta,
+  badges,
   open,
   onToggle,
 }: {
   label: string;
   meta?: string;
+  badges?: ReactNode;
   open: boolean;
   onToggle: () => void;
 }) {
@@ -109,6 +118,7 @@ function SectionHeader({
         className={cn("size-3 transition-transform duration-150", open && "rotate-90")}
       />
       <span className="pixel-label whitespace-nowrap">{label}</span>
+      {badges}
       <span className="flex-1" />
       {meta && <span className="truncate font-mono tabular-nums">{meta}</span>}
     </button>
@@ -214,24 +224,14 @@ function IntentFields({
   );
 }
 
-/** Shown only when the rows do not match the bound capability. */
-function CapabilityMismatch({ cell, name }: { cell: Cell; name: string }) {
-  const report = (cell.capabilityReport ?? {}) as { ok?: boolean; reason?: string };
-  if (!name || report.ok !== false) return null;
-  return (
-    <Field label="Capability" title={report.reason} tone="text-warning">
-      <Icon.warning className="size-3 shrink-0" />
-      <span className="truncate">Does not match {name}</span>
-    </Field>
-  );
-}
-
 export function NotebookCell({
   datasetId,
   cell,
   intent,
   trainFormat,
   capabilityName,
+  capabilityId,
+  capabilityRank,
   active,
   member,
   intentLocked,
@@ -248,6 +248,9 @@ export function NotebookCell({
   intent: string;
   trainFormat: string;
   capabilityName: string;
+  capabilityId: string | null;
+  /** Capabilities ranked by how well the dataset's rows match them. */
+  capabilityRank: CapabilityChoice[];
   active: boolean;
   /** The cell's part of a training split, named for the reader. */
   /** A cell of another dataset, such as a partition member: its name links there. */
@@ -273,6 +276,7 @@ export function NotebookCell({
   // Intermediate versions start folded so the end of the flow stays in view.
   const [tableChoice, setTableOpen] = useState<boolean | null>(null);
   const [labelsOpen, setLabelsOpen] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
   const terminal = outgoing.length === 0 || active;
   const tableOpen = tableChoice ?? (terminal || selected);
   // A table that selection opened stays open, with its filters, when selection moves on.
@@ -462,6 +466,17 @@ export function NotebookCell({
                 {labelsOpen && <CellLabels cell={cell} />}
               </div>
             )}
+            {terminal && cell.analytics?.status === "completed" && (
+              <div className="border-t border-border/70">
+                <SectionHeader
+                  badges={<CheckChips report={cell.analytics} />}
+                  label="Checks"
+                  onToggle={() => setChecksOpen((open) => !open)}
+                  open={checksOpen}
+                />
+                {checksOpen && <CellChecks report={cell.analytics} />}
+              </div>
+            )}
             {active && (
               <footer className="flex min-h-10 flex-wrap items-center gap-2 border-t border-border/70 px-2.5 py-2">
                 <IntentFields
@@ -471,7 +486,13 @@ export function NotebookCell({
                   onIntent={editable && !intentLocked ? actions.onIntent : undefined}
                   trainFormat={trainFormat}
                 />
-                <CapabilityMismatch cell={cell} name={capabilityName} />
+                <CapabilityField
+                  cell={cell}
+                  current={capabilityId}
+                  name={capabilityName}
+                  onChange={editable && !intentLocked ? actions.onCapability : undefined}
+                  ranked={capabilityRank}
+                />
                 {splitReport}
                 <span className="flex-1" />
                 {intent === "train" && (

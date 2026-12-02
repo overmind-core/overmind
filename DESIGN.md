@@ -801,11 +801,12 @@ extraction commentary stay out of this cell summary; retained provenance remains
 available through MCP.
 
 The footer has a 32px minimum height and wraps at narrow widths. First an **Active** indicator (`success` chip
-with a tick). Then a contract chip that names the first failure (**Not a
-train table**, **Does not match Research Agent**, **Intent pending**, else
-**Fits**). Its hover card gives each contract as Needs / Columns / Found / Fix
-and allows direct intent/capability changes where the dataset is not frozen. There
-is no automatic repair action; transformations are authored by the native coding agent. Then the
+with a tick). Then the **Intent** field, with a one-click **Use for …** per fitting use
+while the intent can change, and the **Capability** field: the capability's name, or
+**Does not match Research Agent** in the warning tone. Its menu switches to another
+capability, ranked by how well the rows match it, or removes it. A terminal version's
+**Checks** section header carries its warning and error chips, **+N** and **N not
+checked**. There is no automatic repair action; transformations are authored by the native coding agent. Then the
 consumers in the primary tint on the right: a train table offers **Train a
 model**; an eval table offers **Use in a training
 job** (the eval dataset that scores the job); each opens the wizard on its

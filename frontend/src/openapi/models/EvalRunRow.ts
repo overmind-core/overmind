@@ -22,7 +22,7 @@ import {
 } from './EvalRunRowStateEnum';
 
 /**
- * ``score`` and ``metrics`` are the row's newest score, passed in by the view.
+ * ``score`` and ``metrics`` are the row's score, passed in by the view.
  * @export
  * @interface EvalRunRow
  */
@@ -83,6 +83,12 @@ export interface EvalRunRow {
     readonly error: string;
     /**
      *
+     * @type {string}
+     * @memberof EvalRunRow
+     */
+    readonly scoreError: string;
+    /**
+     *
      * @type {boolean}
      * @memberof EvalRunRow
      */
@@ -134,6 +140,7 @@ export function instanceOfEvalRunRow(value: object): value is EvalRunRow {
     if (!('reference' in value) || value['reference'] === undefined) return false;
     if (!('metadata' in value) || value['metadata'] === undefined) return false;
     if (!('error' in value) || value['error'] === undefined) return false;
+    if (!('scoreError' in value) || value['scoreError'] === undefined) return false;
     if (!('degraded' in value) || value['degraded'] === undefined) return false;
     if (!('degradedReason' in value) || value['degradedReason'] === undefined) return false;
     if (!('state' in value) || value['state'] === undefined) return false;
@@ -162,6 +169,7 @@ export function EvalRunRowFromJSONTyped(json: any, ignoreDiscriminator: boolean)
         'reference': json['reference'],
         'metadata': json['metadata'],
         'error': json['error'],
+        'scoreError': json['score_error'],
         'degraded': json['degraded'],
         'degradedReason': json['degraded_reason'],
         'state': EvalRunRowStateEnumFromJSON(json['state']),
@@ -175,7 +183,7 @@ export function EvalRunRowToJSON(json: any): EvalRunRow {
     return EvalRunRowToJSONTyped(json, false);
 }
 
-export function EvalRunRowToJSONTyped(value?: Omit<EvalRunRow, 'id'|'run'|'row_index'|'source_trace_id'|'input'|'output'|'reference'|'metadata'|'error'|'degraded'|'degraded_reason'|'state'|'score'|'metrics'|'finished_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function EvalRunRowToJSONTyped(value?: Omit<EvalRunRow, 'id'|'run'|'row_index'|'source_trace_id'|'input'|'output'|'reference'|'metadata'|'error'|'score_error'|'degraded'|'degraded_reason'|'state'|'score'|'metrics'|'finished_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

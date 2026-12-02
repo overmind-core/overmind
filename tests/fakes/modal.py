@@ -693,6 +693,7 @@ class DecisionBackend:
             "input_sha256": input_sha256,
             "ready_decisions": len(rows),
             "failures_sha256": hashlib.sha256(b"").hexdigest(),
+            "instructions": (inference or {}).get("instructions", ""),
         }
 
     def _predict(self, evaluation_id, model_run, *, base_only, inference=None):

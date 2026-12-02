@@ -41,6 +41,18 @@ export function ActivityAssetLink({
   const link = { ...props, id: asset.id };
   if (asset.kind === "training_job") return toTraining(link, asset.label);
   if (asset.kind === "dataset") return toDataset(link, asset.label);
+  if (asset.kind === "experiment")
+    return (
+      <Link
+        className={className}
+        onClick={props.onClick}
+        params={{ experimentId: asset.id }}
+        search={{ projectId: props.projectId }}
+        to="/experiments/$experimentId"
+      >
+        {asset.label}
+      </Link>
+    );
   if (asset.kind === "capability")
     return (
       <Link

@@ -187,7 +187,7 @@ def test_paste_detects_shape():
 
 def test_stream_rows_rejects_unknown_extension():
     with pytest.raises(files.FileError, match="Use a CSV"):
-        list(files.iter_stream_rows(io.StringIO("x"), filename="rows.xlsx"))
+        list(files.iter_stream_rows(io.StringIO("x"), filename="rows.exe"))
 
 
 def test_query_exposes_declared_nested_columns_as_json(tmp_path):

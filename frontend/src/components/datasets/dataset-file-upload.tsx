@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
 
+import { AnimatePresence } from "motion/react";
+
 import { Attachment } from "@/components/datasets/attachment";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
@@ -50,16 +52,18 @@ export function DatasetFileUpload({
     >
       {upload.files.length > 0 && (
         <ul aria-label="Selected files" className="flex flex-wrap gap-2">
-          {upload.files.map((entry) => (
-            <Attachment
-              detailed
-              disabled={busy}
-              entry={entry}
-              key={entry.id}
-              onRemove={() => upload.remove(entry.id)}
-              onRetry={() => upload.retry(entry)}
-            />
-          ))}
+          <AnimatePresence initial={false}>
+            {upload.files.map((entry) => (
+              <Attachment
+                detailed
+                disabled={busy}
+                entry={entry}
+                key={entry.id}
+                onRemove={() => upload.remove(entry.id)}
+                onRetry={() => upload.retry(entry)}
+              />
+            ))}
+          </AnimatePresence>
         </ul>
       )}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -72,7 +76,7 @@ export function DatasetFileUpload({
           </p>
         </div>
         <input
-          accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
+          accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
           aria-label="Choose dataset files"
           className="hidden"
           disabled={busy}

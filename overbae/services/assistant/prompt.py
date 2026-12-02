@@ -123,6 +123,9 @@ needs (`problems`) and the newest runs with each stage's state.
   measured with its numbers, and open questions. People read them; the brief carries them.
 - Read the stage catalogue with `inspect_experiment` and `catalog` true before you use a stage
   kind for the first time. Bind each input to an upstream output of the same type.
+- A Suite stage scores with an eval set. When the experiment needs criteria, draft them with
+  `draft_eval_set`; a person edits and saves it. Saving makes a new set, so a run before it
+  stays comparable: bind the id their reply names. You never save a set yourself.
 - The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains
   or selects after. Every other tool refuses its rows.
 - Runs start training, evaluation, inference and data jobs that cost credits. Start one when

@@ -20,6 +20,13 @@ import {
     DecisionParticipantRequestToJSON,
     DecisionParticipantRequestToJSONTyped,
 } from './DecisionParticipantRequest';
+import type { PurposeEnum } from './PurposeEnum';
+import {
+    PurposeEnumFromJSON,
+    PurposeEnumFromJSONTyped,
+    PurposeEnumToJSON,
+    PurposeEnumToJSONTyped,
+} from './PurposeEnum';
 
 /**
  *
@@ -87,7 +94,15 @@ export interface DecisionComparisonRequestRequest {
      * @memberof DecisionComparisonRequestRequest
      */
     inference?: any | null;
+    /**
+     *
+     * @type {PurposeEnum}
+     * @memberof DecisionComparisonRequestRequest
+     */
+    purpose?: PurposeEnum;
 }
+
+
 
 /**
  * Check if a given object implements the DecisionComparisonRequestRequest interface.
@@ -122,6 +137,7 @@ export function DecisionComparisonRequestRequestFromJSONTyped(json: any, ignoreD
         'bootstrapSamples': json['bootstrap_samples'] == null ? undefined : json['bootstrap_samples'],
         'seed': json['seed'] == null ? undefined : json['seed'],
         'inference': json['inference'] == null ? undefined : json['inference'],
+        'purpose': json['purpose'] == null ? undefined : PurposeEnumFromJSON(json['purpose']),
     };
 }
 
@@ -146,5 +162,6 @@ export function DecisionComparisonRequestRequestToJSONTyped(value?: DecisionComp
         'bootstrap_samples': value['bootstrapSamples'],
         'seed': value['seed'],
         'inference': value['inference'],
+        'purpose': PurposeEnumToJSON(value['purpose']),
     };
 }

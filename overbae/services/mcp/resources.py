@@ -242,7 +242,7 @@ def pipeline_package_guide() -> dict:
 
 
 def _dataset_upload_resource(uri: str) -> dict:
-    from overbae.services.datasets import documents, files
+    from overbae.services.datasets import documents, files, spreadsheets
 
     return {
         "uri": uri,
@@ -265,8 +265,12 @@ def _dataset_upload_resource(uri: str) -> dict:
             f"CSV, TSV, JSON, JSONL, NDJSON, and Parquet uploads are capped at "
             f"{files.MAX_UPLOAD_BYTES // 1024**3} GiB. "
             f"Monolithic JSON arrays are capped at {files.JSON_ARRAY_MAX_BYTES // 1024**2} MiB "
-            "because the parser reads them whole."
+            "because the parser reads them whole. "
+            f"XLSX workbooks are capped at {spreadsheets.MAX_BYTES // 1024**2} MiB and "
+            f"{spreadsheets.MAX_EXPANDED_BYTES // 1024**2} MiB expanded."
         ),
+        "spreadsheets": "Each XLSX sheet with a header row and data lands as its own dataset. The first nonempty row is the header; formulas keep their source text and are not evaluated, dates become ISO text and durations seconds. Each row's _overmind_evidence names its sheet, row and the cells that held a formula, an error, a date or a duration. Ambiguous headers and values right of the header are refused.",
+        "column_sets": "A new dataset from several files lands each set of column names (compared ignoring case and order; value types do not split a set) as its own dataset; the first set stays the named dataset. Every landed dataset's source_spec.column_groups lists all of them. A split or an upload into an existing dataset needs files with one set of columns.",
         "chunk_bytes": files.CHUNK_BYTES,
         "command": "overmind dataset upload FILE --project-id PROJECT --json",
         "pipeline_packages": {
@@ -924,7 +928,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
     if run is None:
         raise _not_found("eval run", value)
     run = EvalRun.objects.select_related("dataset", "cell", "model_ref").get(pk=run.pk)
-    scores = comparison.latest_scores(run)
+    scores = comparison.scores_by_row(run)
     rows = list(run.rows.order_by("row_index")[:5])
     baseline = comparison.baseline_of(run.group)
     return {
@@ -947,6 +951,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
         "summary": safe_json(run.summary or {}),
         "context_checks": safe_json(eval_context.run_context_checks(run)),
         "judge_model": run.judge_model,
+        "judge_context": safe_json(run.judge_context),
         "matrix": [
             {"name": row.get("name"), "type": row.get("type")} for row in run.matrix[:_MAX_LIST]
         ],
@@ -958,6 +963,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
                 "state": row.state,
                 "output": safe_json(row.output),
                 "error": row.error[:_ERROR_CAP],
+                "score_error": row.score_error[:_ERROR_CAP],
                 "degraded": row.degraded,
                 "degraded_reason": row.degraded_reason,
                 "score": found.score

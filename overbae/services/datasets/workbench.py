@@ -823,16 +823,7 @@ def execute(run_id, *, script_executor=None):
                     updated_at=timezone.now(),
                     **declared_intent(dataset, steps[-1].get("consumer")),
                 )
-                activity.record(
-                    key=f"mcp-task:{dataset.project_id}:dataset_pipeline:{run.pk}",
-                    task_kind="dataset_pipeline",
-                    task_id=run.pk,
-                    project_id=dataset.project_id,
-                    kind="preparation_published",
-                    action="Published dataset preparation",
-                    assets=[activity.asset("dataset", dataset.pk, dataset.name)],
-                )
-                activity.update_task(dataset.project_id, "dataset_pipeline", run.pk, "completed")
+                activity.prepared(dataset)
                 if binding:
                     binding.checkpoint = run.specification["binding_checkpoint"]
                     binding.error = ""
@@ -972,6 +963,10 @@ def fail(run_id, error, *, expired_before=None, attempt=None):
             Dataset.objects.filter(pk=run.dataset_id).update(
                 state=Dataset.State.IDLE, error="", updated_at=timezone.now()
             )
+            if run.mode != "preview":
+                activity.update_task(
+                    run.dataset.project_id, "dataset_preparation", run.dataset_id, "failed"
+                )
             transaction.on_commit(
                 lambda: events.publish(run.dataset_id, {"type": "dataset_changed"})
             )

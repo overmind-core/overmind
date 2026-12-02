@@ -356,6 +356,7 @@ export * from './PublicModelMarketing';
 export * from './PublicModelPricing';
 export * from './PublicTokenRefresh';
 export * from './PublicTokenRefreshRequest';
+export * from './PurposeEnum';
 export * from './PythonCheck';
 export * from './PythonSourceRequest';
 export * from './QuantizationEnum';

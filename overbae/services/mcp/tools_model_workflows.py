@@ -510,7 +510,7 @@ def register_model_workflow_tools(catalog):
         (
             "create_native_evaluation",
             "Compare decision models",
-            "Save an immutable comparison draft without submitting provider work. Use launch_native_evaluation to run: frozen input-only suites, foundations, trained artifacts or external probability models, optional calibration, paired scoring and durable receipts.",
+            "Save an immutable comparison draft; launch_native_evaluation runs it. Frozen input-only suites; foundation, trained or external probability models; instructions make a prompt variant; paired scoring. A development purpose also reads decision training rows.",
             CreateComparisonInput,
             WorkflowOutput,
             create_comparison,

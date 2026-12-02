@@ -39,17 +39,13 @@ def classify(baseline: float | None, candidate: float | None) -> tuple[float | N
     return delta, UNCHANGED
 
 
-def latest_scores(run: EvalRun) -> dict[str, EvalScore]:
-    """The newest score per row; a re-scored row appends rather than replaces."""
-    latest: dict[str, EvalScore] = {}
-    for score in run.scores.order_by("source_id", "-created_at"):
-        latest.setdefault(score.source_id, score)
-    return latest
+def scores_by_row(run: EvalRun) -> dict[str, EvalScore]:
+    return {score.source_id: score for score in run.scores.all()}
 
 
 def compare(baseline: EvalRun, candidate: EvalRun) -> dict:
     """Scores only rows both runs scored, so a row one run skipped never moves the delta."""
-    base_rows, cand_rows = latest_scores(baseline), latest_scores(candidate)
+    base_rows, cand_rows = scores_by_row(baseline), scores_by_row(candidate)
     paired = sorted(set(base_rows) & set(cand_rows))
     scored_pairs = [
         k for k in paired if base_rows[k].score is not None and cand_rows[k].score is not None

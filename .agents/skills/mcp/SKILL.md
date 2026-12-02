@@ -47,7 +47,12 @@ for one UUID run_id against the current SDK’s ten stages. These progress recei
 stay out of the notification feed; the landing page renders their roadmap.
 The Console subscribes to `/api/activity/events/` for project-scoped snapshots
 and invalidates asset queries without page reloads. Task status changes
-update the original activity ID; transformation publication reuses that task record.
+update the original activity ID. A dataset's preparation is one row (`task_kind`
+`dataset_preparation`, `task_id` the dataset) from its first saved script or run to its
+publication; previews add no row, a failed full run marks it failed, and the next change
+after a publication opens the next row. A top-level experiment run is one row
+(`experiment_run`) that `runs.start` writes and `runs._end` closes. The platform's own
+clients (`overmind assistant`, `overmind experiment`, `overmind-transfer`) connect no agent.
 Only newly observed changes trigger the brief asset highlight. Reconnects reconcile
 the durable snapshot; onboarding receipts also advance the stream revision.
 Reads and status polls never create action notifications or mark
@@ -140,7 +145,6 @@ Follow the testing policy in AGENTS.md and the run-tests skill. A tool's happy p
 - [ ] `CONTRACT_VERSION`, the catalog, prompts, resources, the user-facing skills in `overmind/skills/` and the MCP tests change together. Regenerate the API client when the REST contract changed.
 
 Activity `sequence_key` identifies a project-scoped dataset preparation workflow:
-creation, upload, import, saved transformations, previews and publication. Pipeline
-runs resolve their dataset from the retained run record. Other edits and consumers
+creation, upload, import and the preparation row. Other edits and consumers
 remain separate. The Console connects adjacent matching events without declaring
 whole-task completion.

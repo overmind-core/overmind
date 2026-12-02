@@ -220,6 +220,8 @@ class EvalRun(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
     judge_model = models.CharField(max_length=255, blank=True, default="")
+    # Pinned at creation and kept on relaunch: decision_model, explanation_models, intent.
+    judge_context = models.JSONField(default=dict, blank=True)
 
     dataset = models.ForeignKey(
         "overbae.Dataset",
@@ -333,7 +335,10 @@ class EvalRunRow(models.Model):
     output = models.JSONField(null=True, blank=True)
     # model, cost, tokens, finish_reasons, truncated, generation_strategy.
     metadata = models.JSONField(default=dict, blank=True)
+    # Generation failed; the row has no output to score.
     error = models.TextField(blank=True, default="")
+    # Scoring failed; a later scoring attempt scores the row again.
+    score_error = models.TextField(blank=True, default="")
     # Degraded rows stay out of aggregates: a pipeline-caused 0 is not a model failure.
     degraded = models.BooleanField(default=False)
     degraded_reason = models.CharField(max_length=255, blank=True, default="")
@@ -366,7 +371,7 @@ class EvalGenerationScheduler(models.Model):
 
 
 class EvalScore(models.Model):
-    """Append-only: every scoring pass adds a row, so history is never rewritten."""
+    """Append-only for spans and trajectories; a run scores each of its rows once."""
 
     class SourceType(models.TextChoices):
         SPAN = "span"
@@ -391,9 +396,15 @@ class EvalScore(models.Model):
     class Meta:
         db_table = "eval_score"
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run", "source_id"],
+                condition=models.Q(run__isnull=False),
+                name="uniq_eval_score_run_row",
+            )
+        ]
         indexes = [
             models.Index(fields=["source_type", "source_id", "-created_at"]),
-            models.Index(fields=["run", "source_id"]),
             models.Index(fields=["project", "-created_at"]),
         ]
 

@@ -119,9 +119,12 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
 
 
 def use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_path):
-    # A file dropped on Home with no message lands in a new experiment, with no agent turn.
+    # Files dropped on Home with no message land in a new experiment, with no agent turn;
+    # files with other columns land as a dataset of their own, in a Data stage of their own.
+    labels = tmp_path / "labels.csv"
+    labels.write_text("text,label\nhello,greeting\n")
     console.goto(f"/?projectId={project}")
-    console.upload('input[aria-label="Attach dataset files"]', tickets(tmp_path))
+    console.upload('input[aria-label="Attach dataset files"]', tickets(tmp_path), labels)
     console.press("Send")
 
     def landed():
@@ -133,6 +136,14 @@ def use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_
 
     inspected = settle(worker, landed)
     dataset = inspected["id"]
+    console.wait_until("() => location.pathname.startsWith('/experiments/')")
+    experiment = console._browser.call(
+        lambda: console._page.evaluate("() => location.pathname.split('/')[2]")
+    )
+    nodes = workshop.call("inspect_experiment", {"experiment": experiment})["flow"]["nodes"]
+    assert [node["kind"] for node in nodes] == ["data", "data"], nodes
+    names = [item["name"] for item in workshop.call("list_datasets", {})["datasets"]]
+    assert "labels" in names, names
     workshop.call("update_dataset", {"dataset": dataset, "intent": "eval"})
     inspected = workshop.call("inspect_dataset", {"dataset": dataset})
     assert inspected["active"]["rows"] == 3

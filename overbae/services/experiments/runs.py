@@ -27,6 +27,7 @@ from overbae.models import (
     ExperimentRun,
     ExperimentStep,
 )
+from overbae.services import activity
 from overbae.services.experiments import describe, records, stages
 from overbae.services.experiments import document as flow
 from overbae.services.experiments.catalog import FLOWS, KINDS
@@ -44,7 +45,6 @@ AGENT_RUNS = 3
 FAILED_JOBS = frozenset({"failed", "cancelled", "deleted", "submission_unknown"})
 INPUTS = frozenset({"data", "model", "suite"})
 CONTROL = frozenset({"condition", "join", "compare"})
-EXPERIMENT_CLIENT = "overmind experiment"
 
 
 def _settings(project, document: dict, parameters: dict) -> dict[str, dict]:
@@ -268,6 +268,7 @@ def start(
             {"run": run.number, "origin": origin, "revision": reviewed["revision"]},
             run=run,
         )
+        activity.experiment_run_started(run, user)
         wake(run)
     return run
 
@@ -333,6 +334,7 @@ def retry(run: ExperimentRun, user) -> ExperimentRun:
         held.deadline = max(held.deadline, timezone.now() + timedelta(hours=DEFAULT_HOURS))
         held.result = {key: value for key, value in held.result.items() if key == "plan"}
         held.save(update_fields=["state", "ended_at", "deadline", "result"])
+        activity.update_task(held.experiment.project_id, "experiment_run", held.pk, "running")
         records.log(
             held.experiment,
             "run_retried",
@@ -377,7 +379,11 @@ def advance(run_id) -> None:
 
 
 def _context(run):
-    from overbae.services.mcp.context import MCPContext, PlatformCredential  # lazy: MCP stack
+    from overbae.services.mcp.context import (  # lazy: MCP stack
+        EXPERIMENT,
+        MCPContext,
+        PlatformCredential,
+    )
 
     project = run.experiment.project
     if not project.memberships.filter(user=run.created_by).exists():
@@ -386,7 +392,8 @@ def _context(run):
         user=run.created_by,
         token=PlatformCredential(project.pk),
         project=project,
-        client_name=EXPERIMENT_CLIENT,
+        client_name=EXPERIMENT,
+        experiment=run.experiment,
     )
 
 
@@ -889,6 +896,13 @@ def _end(run, state: str, reason: str, current) -> None:
     )
     if run.origin == ExperimentRun.Origin.ASSISTANT:
         _stop_deployments(run)
+    if not run.parent_id:
+        activity.update_task(
+            run.experiment.project_id,
+            "experiment_run",
+            run.pk,
+            {State.COMPLETED: "completed", State.UNMET: "failed"}.get(state, "cancelled"),
+        )
     if run.parent_id:
         wake(run.parent.run)
         return

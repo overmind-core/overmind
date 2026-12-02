@@ -67,6 +67,22 @@ def _text(title, default=None, description="", enum=None):
     return schema
 
 
+# How a model answers when Evaluate generates with it; Qualify reads only the system prompt.
+CANDIDATE = {
+    "system_prompt": _text(
+        "System prompt",
+        description="Evaluate replaces the dataset's system prompt with it; Qualify puts it "
+        "before each decision question.",
+    ),
+    "generation_strategy": _text(
+        "Generation",
+        enum=("replay", "single_completion"),
+        description="Replay runs the recorded tool loop; single completion answers once.",
+    ),
+    "max_steps": _number("Steps, at most", None, 1, 100, "integer"),
+    "reasoning_effort": _text("Reasoning effort", enum=("low", "medium", "high")),
+}
+
 PREDICATE = {
     "metric": _text("Metric", description="A metric the scores report, such as accuracy."),
     "op": _text("Comparison", ">=", enum=(">=", ">", "<=", "<", "==")),
@@ -106,6 +122,7 @@ KINDS = {
             settings={
                 "base_model": _text("Base model", description="A training catalogue model id."),
                 "finetune": _uuid("Trained model", "A training job of this project."),
+                **CANDIDATE,
             },
         ),
         Kind(

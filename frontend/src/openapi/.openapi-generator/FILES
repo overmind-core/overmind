@@ -401,6 +401,7 @@ models/PublicModelMarketing.ts
 models/PublicModelPricing.ts
 models/PublicTokenRefresh.ts
 models/PublicTokenRefreshRequest.ts
+models/PurposeEnum.ts
 models/PythonCheck.ts
 models/PythonSourceRequest.ts
 models/QuantizationEnum.ts

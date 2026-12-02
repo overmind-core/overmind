@@ -48,18 +48,21 @@ def current_work(datasets):
             dataset_id__in=ids, state__in=["queued", "running"]
         ).order_by("created_at")
     )
+    # Oldest first, so each dataset keeps its newest preparation's actor.
     actors = dict(
         Activity.objects.filter(
             project_id__in={dataset.project_id for dataset in datasets},
-            task_kind="dataset_pipeline",
-            task_id__in=[str(run.pk) for run in runs],
-        ).values_list("task_id", "actor_kind")
+            task_kind="dataset_preparation",
+            task_id__in=[str(run.dataset_id) for run in runs],
+        )
+        .order_by("created_at")
+        .values_list("task_id", "actor_kind")
     )
     for run in runs:
         work[str(run.dataset_id)] = {
             **run_progress(run),
             "status": run.state,
-            "actor_kind": actors.get(str(run.pk)),
+            "actor_kind": actors.get(str(run.dataset_id)),
         }
     for dataset in datasets:
         landing = (dataset.source_spec or {}).get("landing_progress") or {}

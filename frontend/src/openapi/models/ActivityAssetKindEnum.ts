@@ -18,13 +18,15 @@
  * * `capability` - capability
  * * `evaluation` - evaluation
  * * `training_job` - training_job
+ * * `experiment` - experiment
  * @export
  */
 export const ActivityAssetKindEnum = {
     dataset: 'dataset',
     capability: 'capability',
     evaluation: 'evaluation',
-    training_job: 'training_job'
+    training_job: 'training_job',
+    experiment: 'experiment'
 } as const;
 export type ActivityAssetKindEnum = typeof ActivityAssetKindEnum[keyof typeof ActivityAssetKindEnum];
 

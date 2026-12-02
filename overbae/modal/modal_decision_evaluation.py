@@ -84,6 +84,7 @@ def prepare(evaluation_id, model_run, input_sha256, *, foundation=None, inferenc
     else:
         artifact = read_artifact(model / "final")
         request = {"artifact_identity": artifact["identity"], "input_sha256": input_sha256}
+    request["instructions"] = (inference or {}).get("instructions", "")
     atomic_json(directory / "request.json", request)
     with (directory / "prepare.log").open("a") as log:
         subprocess.run(

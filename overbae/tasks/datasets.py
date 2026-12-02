@@ -305,18 +305,24 @@ def _execute_landing(
     upload_ids = source.get("uploads") or []
     try:
         if upload_ids:
-            read = landing.read_uploads(upload_ids, on_progress=file_progress, **extraction)
+            read = landing.single(
+                landing.read_uploads(upload_ids, on_progress=file_progress, **extraction)
+            )
         elif upload_id:
             filename = source.get("filename") or files.upload_filename(upload_id) or "upload"
             path = files.upload_data_path(upload_id)
             if not path.exists():
                 raise landing.LandError("The upload has expired. Start it again.")
-            read = landing.read_file(
-                path,
-                json_rows_field=source.get("json_rows_field"),
-                filename=filename,
-                on_progress=lambda detail: file_progress({"completed": 0, "total": 1, **detail}),
-                **extraction,
+            read = landing.single(
+                landing.read_file(
+                    path,
+                    json_rows_field=source.get("json_rows_field"),
+                    filename=filename,
+                    on_progress=lambda detail: file_progress(
+                        {"completed": 0, "total": 1, **detail}
+                    ),
+                    **extraction,
+                )
             )
         elif source.get("rows") is not None:
             read = landing.read_rows(list(source["rows"]), spec={"pasted": True})

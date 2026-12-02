@@ -22,7 +22,9 @@ STREAM_SECONDS = 300
 
 
 class ActivityAssetSerializer(serializers.Serializer):
-    kind = serializers.ChoiceField(choices=["dataset", "capability", "evaluation", "training_job"])
+    kind = serializers.ChoiceField(
+        choices=["dataset", "capability", "evaluation", "training_job", "experiment"]
+    )
     id = serializers.UUIDField()
     label = serializers.CharField()
 

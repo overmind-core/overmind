@@ -67,6 +67,7 @@ class ParticipantInput(MCPModel):
     model: str | None = None
     job: UUID | None = None
     served_model: str | None = None
+    instructions: str = Field(default="", max_length=8000)
 
 
 class CreateComparisonInput(MCPModel):
@@ -79,6 +80,7 @@ class CreateComparisonInput(MCPModel):
     bootstrap_samples: int = Field(default=1000, ge=2, le=10000)
     seed: int = Field(default=73491, ge=0, le=4294967295)
     inference: InferenceSettings | None = None
+    purpose: Literal["development", "final"] = "final"
 
 
 class ResumeComparisonInput(MCPModel):

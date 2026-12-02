@@ -224,6 +224,7 @@ export function DatasetNotebook({
       <div>
         <NotebookCell
           actions={{
+            onCapability: guard((capability: string | null) => patch.mutate({ capability })),
             onExport: (fmt) =>
               void downloadExport(
                 owner,
@@ -237,7 +238,9 @@ export function DatasetNotebook({
             onUse: guard(handOff),
           }}
           active={cell.id === active?.id}
+          capabilityId={dataset.capability ?? null}
           capabilityName={dataset.capabilityName ?? ""}
+          capabilityRank={Array.isArray(dataset.capabilityRank) ? dataset.capabilityRank : []}
           cell={cell}
           datasetId={owner}
           editable={editable && local}

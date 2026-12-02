@@ -63,6 +63,12 @@ export interface DecisionParticipantRequest {
      * @memberof DecisionParticipantRequest
      */
     servedModel?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof DecisionParticipantRequest
+     */
+    instructions?: string;
 }
 
 
@@ -93,6 +99,7 @@ export function DecisionParticipantRequestFromJSONTyped(json: any, ignoreDiscrim
         'job': json['job'] == null ? undefined : json['job'],
         'model': json['model'] == null ? undefined : json['model'],
         'servedModel': json['served_model'] == null ? undefined : json['served_model'],
+        'instructions': json['instructions'] == null ? undefined : json['instructions'],
     };
 }
 
@@ -113,5 +120,6 @@ export function DecisionParticipantRequestToJSONTyped(value?: DecisionParticipan
         'job': value['job'],
         'model': value['model'],
         'served_model': value['servedModel'],
+        'instructions': value['instructions'],
     };
 }

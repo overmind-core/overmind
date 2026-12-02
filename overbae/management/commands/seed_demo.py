@@ -35,7 +35,7 @@ from django.db import connection
 from django.db.models import Q
 from django.utils import timezone
 
-from overbae.innermind import comparison
+from overbae.innermind import comparison, evals
 from overbae.innermind import runs as innermind_runs
 from overbae.innermind import signals as innermind_signals
 from overbae.models import (
@@ -2941,6 +2941,10 @@ class Command(BaseCommand):
                     name=f"{name} · {label}" if len(targets) > 1 else name,
                     description=description,
                     judge_model=JUDGE,
+                    judge_context={
+                        **evals.judges(JUDGE),
+                        "intent": dataset.capability.description if dataset.capability else "",
+                    },
                     dataset=dataset,
                     cell=version,
                     max_items=n_samples,

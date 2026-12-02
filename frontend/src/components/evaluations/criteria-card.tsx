@@ -1,6 +1,7 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import apiClient from "@/client";
 import { Button } from "@/components/ui/button";
@@ -235,6 +236,21 @@ function CriterionBody({
   );
 }
 
+// Criteria carry no ids: a row keeps its key across moves, removals and an undo.
+let lastKey = 0;
+const newKey = () => `criterion-${++lastKey}`;
+
+function Preview({ criterion }: { criterion: Criterion }) {
+  return (
+    <pre className="whitespace-pre-wrap rounded-sm bg-muted p-2 text-xs leading-relaxed">
+      {[
+        criterion.source,
+        ...(criterion.options ?? []).map((option) => `${option.label}: ${option.score}`),
+      ].join("\n")}
+    </pre>
+  );
+}
+
 /** A benchmark's criteria as an accordion; editable when `onChange` is given. */
 export function CriteriaCard({
   actions,
@@ -255,21 +271,72 @@ export function CriteriaCard({
   onNameChange?: (name: string) => void;
   summary?: RunSummary;
 }) {
+  const reduce = useReducedMotion();
+  const root = useRef<HTMLDivElement>(null);
+  // A change that moves focus names its target; the render after it focuses it.
+  const focusNext = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusNext.current) return;
+    root.current?.querySelector<HTMLElement>(focusNext.current)?.focus({ preventScroll: true });
+    focusNext.current = null;
+  });
   const [open, setOpen] = useState<number | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [removed, setRemoved] = useState<{
+    criterion: Criterion;
+    index: number;
+    key: string;
+  } | null>(null);
+  const [keys, setKeys] = useState(() => criteria.map(newKey));
+  // A parent that replaces the criteria (a dialog that loads a set) starts the keys again.
+  if (keys.length !== criteria.length) setKeys(criteria.map(newKey));
+
+  const expand = (index: number) => {
+    setOpen(index);
+    setPreview(false);
+    if (onChange) focusNext.current = `[data-title="${index}"]`;
+  };
   const update = (index: number, next: Criterion) =>
     onChange?.(criteria.map((c, i) => (i === index ? next : c)));
   const move = (index: number, by: number) => {
-    const next = [...criteria];
-    [next[index], next[index + by]] = [next[index + by], next[index]];
-    onChange?.(next);
+    const swap = <T,>(items: T[]) => {
+      const next = [...items];
+      [next[index], next[index + by]] = [next[index + by], next[index]];
+      return next;
+    };
+    setKeys(swap(keys));
+    onChange?.(swap(criteria));
     setOpen(index + by);
   };
+  const remove = (index: number) => {
+    setRemoved({ criterion: criteria[index], index, key: keys[index] });
+    setKeys(keys.filter((_, i) => i !== index));
+    onChange?.(criteria.filter((_, i) => i !== index));
+    setOpen(null);
+    focusNext.current = "[data-undo]";
+  };
+  const undo = () => {
+    if (!removed) return;
+    const at = Math.min(removed.index, criteria.length);
+    setKeys([...keys.slice(0, at), removed.key, ...keys.slice(at)]);
+    onChange?.([...criteria.slice(0, at), removed.criterion, ...criteria.slice(at)]);
+    setRemoved(null);
+    expand(at);
+  };
+  const add = (type: "llm" | "deterministic") => {
+    setKeys([...keys, newKey()]);
+    onChange?.([...criteria, NEW_CRITERION[type]]);
+    setRemoved(null);
+    expand(criteria.length);
+  };
+
   return (
     <Card
       className={cn(
         "flex min-h-0 flex-col gap-0 overflow-hidden p-0 transition-colors hover:border-muted-foreground",
         className
       )}
+      ref={root}
     >
       <div className="flex min-h-8 shrink-0 items-center gap-2 p-3">
         <span className="rounded-sm bg-muted p-1">
@@ -294,111 +361,154 @@ export function CriteriaCard({
         {!criteria.length && (
           <li className="px-3 py-1.5 text-xs text-muted-foreground">No criteria</li>
         )}
-        {criteria.map((criterion, index) =>
-          open === index ? (
-            <li className="mx-2 space-y-3 rounded-sm bg-wash-subtle p-2" key={index}>
-              <div className="flex items-center gap-2">
-                {onChange ? (
-                  <Input
-                    aria-label="Criterion name"
-                    onChange={(e) => update(index, { ...criterion, name: e.target.value })}
-                    placeholder="Criterion name"
-                    size="xs"
-                    value={criterion.name}
-                  />
-                ) : (
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                    {criterion.name}
+        {criteria.map((criterion, index) => {
+          const expanded = open === index;
+          return (
+            <li
+              className={cn(expanded && "mx-2 rounded-sm bg-wash-subtle")}
+              key={keys[index] ?? index}
+            >
+              {expanded ? (
+                <div className="flex items-center gap-2 p-2">
+                  {onChange ? (
+                    <Input
+                      aria-label="Criterion name"
+                      data-title={index}
+                      onChange={(e) => update(index, { ...criterion, name: e.target.value })}
+                      placeholder="Criterion name"
+                      size="xs"
+                      value={criterion.name}
+                    />
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                      {criterion.name}
+                    </span>
+                  )}
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {criterionKind(criterion)}
                   </span>
-                )}
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {criterionKind(criterion)}
-                </span>
-                <Button onClick={() => setOpen(null)} size="xs" variant="secondary">
-                  Done
-                </Button>
-              </div>
-              <CriterionBody
-                criterion={criterion}
-                onChange={onChange && ((next) => update(index, next))}
-              />
-              {onChange && (
-                <div className="flex gap-1">
                   <Button
-                    aria-label="Move up"
-                    disabled={index === 0}
-                    onClick={() => move(index, -1)}
-                    size="icon-xs"
-                    variant="ghost"
-                  >
-                    <Icon.arrowUp />
-                  </Button>
-                  <Button
-                    aria-label="Move down"
-                    disabled={index === criteria.length - 1}
-                    onClick={() => move(index, 1)}
-                    size="icon-xs"
-                    variant="ghost"
-                  >
-                    <Icon.arrowDown />
-                  </Button>
-                  <Button
-                    className="ml-auto text-destructive"
+                    aria-expanded
                     onClick={() => {
-                      onChange(criteria.filter((_, i) => i !== index));
                       setOpen(null);
+                      focusNext.current = `[data-row="${index}"]`;
                     }}
                     size="xs"
                     variant="secondary"
                   >
-                    <Icon.delete />
-                    Remove
+                    Done
                   </Button>
                 </div>
-              )}
-            </li>
-          ) : (
-            <li key={index}>
-              <button
-                aria-expanded={false}
-                className="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-wash-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                onClick={() => setOpen(index)}
-                type="button"
-              >
-                <span className="min-w-0 flex-1">
-                  {/* A one-criterion card already shows this name as its title. */}
-                  {criterion.name !== name && (
-                    <span className="mb-0.5 block truncate text-sm font-medium">
-                      {criterion.name || "Untitled criterion"}
+              ) : (
+                <button
+                  aria-expanded={false}
+                  className="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-wash-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  data-row={index}
+                  onClick={() => expand(index)}
+                  type="button"
+                >
+                  <span className="min-w-0 flex-1">
+                    {/* A one-criterion card already shows this name as its title. */}
+                    {criterion.name !== name && (
+                      <span className="mb-0.5 block truncate text-sm font-medium">
+                        {criterion.name || "Untitled criterion"}
+                      </span>
+                    )}
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {criterion.type === "deterministic"
+                        ? "evaluate(span)"
+                        : criterion.source || "No question"}
                     </span>
-                  )}
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {criterion.type === "deterministic"
-                      ? "evaluate(span)"
-                      : criterion.source || "No question"}
                   </span>
-                </span>
-                {summary && <ScoreChip value={summary.metrics?.[criterion.name]?.mean} />}
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {criterionKind(criterion)}
-                </span>
-              </button>
+                  {summary && <ScoreChip value={summary.metrics?.[criterion.name]?.mean} />}
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {criterionKind(criterion)}
+                  </span>
+                </button>
+              )}
+              <AnimatePresence initial={false}>
+                {expanded && (
+                  <motion.div
+                    animate={{ height: "auto", opacity: 1 }}
+                    className="overflow-hidden"
+                    exit={{ height: 0, opacity: 0 }}
+                    initial={{ height: 0, opacity: 0 }}
+                    transition={{ duration: reduce ? 0 : 0.2, ease: [0.25, 1, 0.5, 1] }}
+                  >
+                    <div className="space-y-3 px-2 pb-2">
+                      <CriterionBody
+                        criterion={criterion}
+                        onChange={onChange && ((next) => update(index, next))}
+                      />
+                      {preview && <Preview criterion={criterion} />}
+                      {onChange && (
+                        <div className="flex gap-1">
+                          <Button
+                            aria-label="Move up"
+                            disabled={index === 0}
+                            onClick={() => move(index, -1)}
+                            size="icon-xs"
+                            variant="ghost"
+                          >
+                            <Icon.arrowUp />
+                          </Button>
+                          <Button
+                            aria-label="Move down"
+                            disabled={index === criteria.length - 1}
+                            onClick={() => move(index, 1)}
+                            size="icon-xs"
+                            variant="ghost"
+                          >
+                            <Icon.arrowDown />
+                          </Button>
+                          {criterion.type === "llm" && (
+                            <Button
+                              aria-expanded={preview}
+                              className="ml-auto"
+                              onClick={() => setPreview(!preview)}
+                              size="xs"
+                              variant="secondary"
+                            >
+                              Preview
+                            </Button>
+                          )}
+                          <Button
+                            className={cn(
+                              "text-destructive",
+                              criterion.type !== "llm" && "ml-auto"
+                            )}
+                            onClick={() => remove(index)}
+                            size="xs"
+                            variant="secondary"
+                          >
+                            <Icon.delete />
+                            Remove
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </li>
-          )
-        )}
+          );
+        })}
       </ul>
+      {removed && onChange && (
+        <div
+          className="flex items-center justify-end gap-2 px-3 pb-2 text-xs text-muted-foreground"
+          role="status"
+        >
+          Removed {removed.criterion.name || "criterion"}
+          <Button data-undo onClick={undo} size="xs" variant="secondary">
+            Undo
+          </Button>
+        </div>
+      )}
       {onChange && (
         <div className="flex gap-2 border-t border-border/70 p-2">
           {(["llm", "deterministic"] as const).map((type) => (
-            <Button
-              key={type}
-              onClick={() => {
-                onChange([...criteria, NEW_CRITERION[type]]);
-                setOpen(criteria.length);
-              }}
-              size="xs"
-              variant="secondary"
-            >
+            <Button key={type} onClick={() => add(type)} size="xs" variant="secondary">
               <Icon.add />
               {type === "llm" ? "Judge criterion" : "Python criterion"}
             </Button>

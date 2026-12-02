@@ -421,7 +421,7 @@ class EvalRunRowViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
                 ),
                 pk=run_id,
             )
-            ctx["scores"] = comparison.latest_scores(run)
+            ctx["scores"] = comparison.scores_by_row(run)
         return ctx
 
 

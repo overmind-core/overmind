@@ -93,7 +93,9 @@ Tests run inside a rolled-back transaction by default. Call MCP tools with `mcp_
 ## Gotchas
 
 - Backend tests need the compose `postgres` service on `localhost:5432`
-  (`TEST_POSTGRES_HOST`/`TEST_POSTGRES_PORT` override it).
+  (`TEST_POSTGRES_HOST`/`TEST_POSTGRES_PORT` override it). A second checkout running
+  suites at the same time sets its own `POSTGRES_DB` and, for journeys, its own
+  `TEST_REDIS_URL` database: otherwise the runs share and drop one test database.
 - `uv add`/`uv remove` resync the venv WITHOUT dev/test groups — pytest
   vanishes. Restore with `uv sync --group dev --group test`.
 - Compose workers restart through watchmedo on `.py` changes under `overbae/`; API containers hot-reload. A non-Python edit under `overbae/` (for example `overbae/modal/models.json`) needs `docker compose restart <worker>`. Recreate a worker after a dependency change (AGENTS.md Gotchas).
