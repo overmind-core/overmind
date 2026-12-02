@@ -304,10 +304,12 @@ def _dataset_upload_resource(uri: str) -> dict:
             "Read the receipt or repeat reservation with the identical key to resume. Publication is separate from landing."
         ),
         "multiple_files": (
-            "Use overmind dataset upload FILE1 FILE2 ... --project-id PROJECT --json to publish "
-            "one combined source version. Up to 100 ordered files and 2 GiB combined bytes "
-            "share one durable transfer receipt; per-file type limits still apply. With --dataset, "
-            "one attachment cell combines the whole batch with the preceding version. Original "
+            "Use overmind dataset upload FILE1 FILE2 ... --project-id PROJECT --json. Up to 100 "
+            "ordered files and 2 GiB combined bytes share one durable transfer receipt; per-file "
+            "type limits still apply. A new dataset lands one dataset per set of column names "
+            "(case and order ignored) and per workbook sheet, each with one source cell, listed in "
+            "source_spec.column_groups. With --dataset, the batch needs one set of columns and one "
+            "attachment cell combines it with the preceding version. Original "
             "bytes and file-row evidence remain retained. Repeat the identical command after "
             "interruption; changed file order, content or recipe conflicts under the same request key. "
             "No dataset is published until every file is verified. --json-rows-field requires a single file. "

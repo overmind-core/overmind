@@ -8,19 +8,18 @@ import { NEW_CRITERION } from "@/components/evaluations/criteria-card";
 import { draftChanges, EvalSetDraftReview } from "./eval-set-draft";
 import type { EvalSetDraftNode } from "./types";
 
-const created = vi.fn();
+const created = vi.fn((_request: unknown) =>
+  Promise.resolve({ id: "new-set", name: "Replies v2" })
+);
 vi.mock("@/client", () => ({
-  default: {
-    evalSets: {
-      evalSetsCreate: (request: unknown) => {
-        created(request);
-        return Promise.resolve({ id: "new-set", name: "Replies v2" });
-      },
-    },
-  },
+  default: { evalSets: { evalSetsCreate: (request: unknown) => created(request) } },
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  created.mockClear();
+  window.sessionStorage.clear();
+});
 
 const tone = { ...NEW_CRITERION.llm, name: "Tone", source: "Is it polite?" };
 const brief = { ...NEW_CRITERION.llm, name: "Brief", source: "Is it short?" };
@@ -43,23 +42,38 @@ it("names what a draft adds, changes and removes by criterion", () => {
   });
 });
 
-it("saves the reviewed draft as a new set and answers with its id", async () => {
-  const onAnswer = vi.fn();
+const review = (onAnswer: () => void) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <EvalSetDraftReview answered={false} node={node} onAnswer={onAnswer} sending={false} />
+      <EvalSetDraftReview
+        answered={false}
+        node={node}
+        onAnswer={onAnswer}
+        sending={false}
+        storageKey="draft-call"
+      />
     </QueryClientProvider>
   );
+
+it("compares a stored criterion by value, whatever its key order", () => {
+  const stored = Object.fromEntries(Object.entries(tone).reverse()) as typeof tone;
+  expect(draftChanges([stored], [tone]).changed).toEqual([]);
+});
+
+it("saves the reviewed draft as a new set and answers with its id", async () => {
+  const onAnswer = vi.fn();
+  review(onAnswer);
   expect(screen.getByText("Added: Brief")).toBeTruthy();
   expect(screen.getByText("Changed: Tone")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Save eval set" }));
 
   await waitFor(() =>
-    expect(onAnswer).toHaveBeenCalledWith("Saved eval set Replies v2.", {
-      name: "Replies v2",
-      saved: "new-set",
-    })
+    expect(onAnswer).toHaveBeenCalledWith(
+      "Saved eval set Replies v2.",
+      { name: "Replies v2", saved: "new-set" },
+      expect.any(Function)
+    )
   );
   expect(created).toHaveBeenCalledWith({
     evalSetRequest: expect.objectContaining({
@@ -68,4 +82,36 @@ it("saves the reviewed draft as a new set and answers with its id", async () => 
       project: "project",
     }),
   });
+});
+
+it("answers with the saved set after a lost reply instead of saving it again", async () => {
+  // The reply never reaches the queue, so the card is still unanswered when it remounts.
+  const lost = vi.fn();
+  review(lost);
+  fireEvent.click(screen.getByRole("button", { name: "Save eval set" }));
+  await waitFor(() => expect(lost).toHaveBeenCalled());
+  cleanup();
+
+  const onAnswer = vi.fn();
+  review(onAnswer);
+  fireEvent.click(screen.getByRole("button", { name: "Save eval set" }));
+
+  expect(onAnswer).toHaveBeenCalledWith(
+    "Saved eval set Replies v2.",
+    { name: "Replies v2", saved: "new-set" },
+    expect.any(Function)
+  );
+  expect(created).toHaveBeenCalledTimes(1);
+});
+
+it("locks the draft while its save is pending", async () => {
+  let finish: (set: { id: string; name: string }) => void = () => undefined;
+  created.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+  review(vi.fn());
+  expect(screen.getByLabelText("Benchmark name")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Save eval set" }));
+
+  await waitFor(() => expect(screen.queryByLabelText("Benchmark name")).toBeNull());
+  finish({ id: "new-set", name: "Replies v2" });
 });

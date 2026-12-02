@@ -21,7 +21,7 @@ from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.modelfam import resolve
 from modal_shared.preparation import processor_fingerprint as asset_fingerprint
 from modal_shared.preparation import validate_preparation_report
-from modal_shared.stacks import train_function_name
+from modal_shared.stacks import TRAIN_DECISION, TRAIN_KEV, train_function_name
 from modal_shared.training_data import file_digest
 from overbae.core.errors import InputValidationError
 from overbae.modal.decision_catalog import get as decision_catalog_model
@@ -47,6 +47,16 @@ from overbae.services.training_contract import dataset_objective
 
 def processor_fingerprint():
     return asset_fingerprint(Path(__file__).parent / "sft_assets")
+
+
+def training_stack(model: str, objective: str) -> str:
+    """The image a job prepares and trains on. A decision objective needs the qualified
+    decision encoder, so it runs on the decision runtime unless its family brings its own
+    (Kev); a foundation's chat image does not carry that encoder."""
+    if objective not in DECISION_OBJECTIVES:
+        return get_unsloth_image(model)
+    family = resolve(get_hf_base(model) or model).train_image
+    return family if family in {TRAIN_DECISION, TRAIN_KEV} else TRAIN_DECISION
 
 
 def request_preparation(
@@ -105,11 +115,7 @@ def request_preparation(
         "validation_fingerprint": validation_cell.fingerprint if validation_cell else None,
         "processor": runtime["processor"] if runtime else processor_fingerprint(),
         "data_format": runtime["data_format"],
-        "stack": (
-            resolve(get_hf_base(model) or model).train_image
-            if objective in DECISION_OBJECTIVES
-            else get_unsloth_image(model)
-        ),
+        "stack": training_stack(model, objective),
     }
     signature = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     preparation, _ = TrainingPreparation.objects.get_or_create(

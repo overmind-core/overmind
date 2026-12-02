@@ -337,8 +337,11 @@ function Draft({ node }: { node: EvalSetDraftNode }) {
     <EvalSetDraftReview
       answered={actions.answered.has(answerKey(call, node.id))}
       node={node}
-      onAnswer={(text, values) => actions.onAnswer(text, { call, id: node.id, values })}
+      onAnswer={(text, values, onSent) =>
+        actions.onAnswer(text, { call, id: node.id, values }, onSent)
+      }
       sending={actions.sending}
+      storageKey={`assistant-eval-set:${answerKey(call, node.id)}`}
     />
   );
 }

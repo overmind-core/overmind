@@ -292,6 +292,8 @@ def mcp_succeeded(name, definition, output, context):
         )
         return
     if name in {"save_dataset_pipeline", "run_dataset_pipeline"}:
+        if (output.get("run") or {}).get("mode") == "preview":
+            return
         datasets = [item for item in output_assets(output) if item["kind"] == "dataset"]
         if len(datasets) == 1:
             assets = datasets
@@ -516,7 +518,7 @@ def _preparation_key(project_id, dataset_id):
 
 def preparing(project_id, dataset_id, assets, **attribution):
     """One row for a dataset's preparation, from its first saved script or run to its
-    publication: later scripts, previews and runs move the same row."""
+    publication: later scripts and runs move the same row; a preview adds none."""
     record(
         key=_preparation_key(project_id, dataset_id),
         project_id=project_id,

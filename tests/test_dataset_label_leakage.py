@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from overbae.services.datasets import analytics
 from overbae.services.datasets.profile import profile_records
 
 pytestmark = pytest.mark.covers("data-logic")
@@ -85,3 +86,23 @@ def test_labels_without_distinct_words_are_not_searched():
     single = checks([row("refund", {"a": 1}) for _ in range(60)])
     assert single["leakage.label_in_input"]["status"] == "not_applicable"
     assert single["leakage.input_determines_label"]["status"] == "not_applicable"
+
+
+def test_an_input_past_the_tracked_fields_is_not_searched_for_its_label():
+    filler = {f"field_{i}": "x" for i in range(analytics.FIELD_LIMIT)}
+    records = [
+        row(label, {**filler, "queue": f"{label}-desk"}) for label in ["refund", "replacement"] * 60
+    ]
+    found = checks(records)
+    assert found["leakage.label_in_input"]["metrics"]["findings"] == []
+
+
+def test_inputs_with_too_many_values_leave_the_weights_check_alone():
+    records = [
+        row(label, {"order": index})
+        for index, label in enumerate(["refund", "replacement"] * (analytics.VALUE_LIMIT // 2 + 1))
+    ]
+    found = checks(records)
+    assert found["leakage.input_determines_label"]["metrics"]["unassessed_fields"] == ["order"]
+    weights = found["targets.weights"]
+    assert (weights["status"], weights["metrics"]["aggregate_overflow"]) == ("pass", False)

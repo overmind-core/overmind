@@ -121,7 +121,7 @@ class Analytics:
                 "judged_labels": set(),
                 "named": Counter(),
                 "values": {},
-                "overflow": set(),
+                "unassessed": set(),
             }
         values = state if isinstance(state, dict) else {"state": state}
         own, others = leak["own"][label], leak["others"][label]
@@ -129,7 +129,7 @@ class Analytics:
             leak["judged"] += 1
             leak["judged_labels"].add(label)
             for name, value in values.items():
-                if isinstance(value, str):
+                if isinstance(value, str) and str(name) in self.fields:
                     found = set(WORD.findall(value.lower()))
                     if found & own and not found & others:
                         leak["named"][str(name)] += 1
@@ -137,25 +137,25 @@ class Analytics:
             return
         for name, value in state.items():
             name = str(name)
-            if missing(value) or name in leak["overflow"] or name not in self.fields:
+            if missing(value) or name in leak["unassessed"] or name not in self.fields:
                 continue
             counted = leak["values"].setdefault(name, {})
             text = json.dumps(value, sort_keys=True, default=str)
             identity = text if len(text) <= 64 else hashlib.sha256(text.encode()).hexdigest()
             if identity not in counted and len(counted) >= VALUE_LIMIT:
-                leak["overflow"].add(name)
+                leak["unassessed"].add(name)
                 del leak["values"][name]
                 continue
             counted.setdefault(identity, Counter())[label] += 1
 
     def _leak_findings(self):
-        determined, named, overflow = [], [], set()
+        determined, named, unassessed = [], [], set()
         assessed = judged = False
         for key, leak in self.leaks.items():
             family = self.families[key]
             if sum(1 for count in family["counts"] if count) < 2:
                 continue
-            overflow |= leak["overflow"]
+            unassessed |= leak["unassessed"]
             for name, counted in leak["values"].items():
                 assessed = True
                 shared = [labels for labels in counted.values() if labels.total() >= SHARED_ROWS]
@@ -176,7 +176,7 @@ class Analytics:
                     named.append(
                         {"family": key, "field": name[:120], "rows": leak["judged"], "named": count}
                     )
-        return determined, named, sorted(overflow), assessed, judged
+        return determined, named, sorted(unassessed), assessed, judged
 
     def report(self):
         families = [dict(family) for family in self.families.values()]
@@ -209,12 +209,12 @@ class Analytics:
             if "first" in field and not field["varies"]:
                 constants.append(name[:120])
 
-        determined, named, overflow, assessed, judged = self._leak_findings()
+        determined, named, unassessed, assessed, judged = self._leak_findings()
         labelled = any(sum(1 for count in f["counts"] if count) > 1 for f in gold)
-        unassessed = (
-            f" {len(overflow):,} inputs with more than {VALUE_LIMIT:,} distinct values were not "
-            "assessed."
-            if overflow
+        unassessed_note = (
+            f" {len(unassessed):,} inputs with more than {VALUE_LIMIT:,} distinct values were "
+            "not assessed."
+            if unassessed
             else ""
         )
 
@@ -386,10 +386,10 @@ class Analytics:
                     for item in determined[:3]
                 )
                 + (f" And {len(determined) - 3} more inputs." if len(determined) > 3 else "")
-                + unassessed
+                + unassessed_note
                 if determined
                 else "No single input gives the label on 99% of the rows that share its value "
-                f"with at least {SHARED_ROWS - 1} others.{unassessed}"
+                f"with at least {SHARED_ROWS - 1} others.{unassessed_note}"
                 if assessed
                 else "No JSON input fields were available to compare with the labels."
                 if labelled
@@ -399,7 +399,7 @@ class Analytics:
                     "determined_share": DETERMINED_SHARE,
                     "covered_share": COVERED_SHARE,
                     "findings": determined[:20],
-                    "unassessed_fields": overflow[:20],
+                    "unassessed_fields": unassessed[:20],
                 },
             ),
             check(

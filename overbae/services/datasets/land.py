@@ -394,6 +394,13 @@ def _group(parts: list[Landing]) -> list[Landing]:
             first.extend(empty)
     landings = []
     for members in groups.values():
+        # The store matches names ignoring case: a later file writes the first file's spelling.
+        spelling = {}
+        for part in members:
+            names = part.rows.source.names
+            for name in names.values():
+                spelling.setdefault(name.lower(), name)
+            part.rows.source.names = {raw: spelling[name.lower()] for raw, name in names.items()}
         sources = [source for part in members for source in part.spec["sources"]]
         landings.append(
             Landing(

@@ -78,6 +78,14 @@ def test_a_preparation_is_one_row_from_its_first_script_to_its_publication():
     ]
 
 
+def test_a_preview_opens_no_preparation():
+    context = mcp_context(["read", "write"], client_name="codex")
+    dataset = frozen_dataset(context.project, ROWS, name="tickets")
+    job = {"kind": "dataset_pipeline", "id": "run", "status": "queued"}
+    _succeeded(context, "run_dataset_pipeline", dataset, run={"mode": "preview"}, job=job)
+    assert not Activity.objects.filter(project=context.project, kind="task_requested").exists()
+
+
 def test_an_experiment_run_is_one_row_that_ends_with_the_run(eager, monkeypatch):
     from overbae.tasks.assistant import run_turn
 
