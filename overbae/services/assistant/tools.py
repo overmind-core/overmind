@@ -252,6 +252,7 @@ def _invoke(turn: Turn, name, arguments):
         token=PlatformCredential(thread.project_id),
         project=thread.project,
         client_name=ASSISTANT,
+        experiment=thread.experiment,
     )
     return async_to_sync(CATALOG.invoke)(name, arguments, context)
 

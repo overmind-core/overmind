@@ -14,7 +14,7 @@ class InspectActivityInput(MCPModel):
 
 
 class ActivityAsset(MCPModel):
-    kind: Literal["dataset", "capability", "evaluation", "training_job"]
+    kind: Literal["dataset", "capability", "evaluation", "training_job", "experiment"]
     id: UUID
     label: str
 
