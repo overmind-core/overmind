@@ -78,9 +78,10 @@ def test_a_client_cannot_point_at_a_foreign_eval_set_or_write_measured_fields():
     capability.refresh_from_db()
     assert capability.project_id == project.id
 
-    client.patch(
+    patched = client.patch(
         f"/api/capabilities/{capability.id}/",
         {
+            "description": "Answers refund questions",
             "observed": True,
             "usage_stats": {"span_count": 9},
             "last_activity_at": "2099-01-01T00:00Z",
@@ -88,7 +89,9 @@ def test_a_client_cannot_point_at_a_foreign_eval_set_or_write_measured_fields():
         },
         format="json",
     )
+    assert patched.status_code == 200, patched.data
     capability.refresh_from_db()
+    assert capability.description == "Answers refund questions"
     assert (
         capability.observed,
         capability.usage_stats,

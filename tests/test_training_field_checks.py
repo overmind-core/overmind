@@ -202,6 +202,10 @@ def test_paired_results_exclude_unscorable_reference_instead_of_coercing_null():
         ('[TOOL_CALLS]refund[ARGS] {"id": 7}', ("refund", {"id": 7})),
         ("<function=refund>\n<parameter=id>\n7", ("refund", "\n<parameter=id>\n7")),
         ("<function=ping>\n</function>", ("ping", {})),
+        (
+            '<tool_call>{"name": "search", "arguments": {"query": "<function=refund>"}}</tool_call>',
+            ("search", {"query": "<function=refund>"}),
+        ),
         ('<tool_call>{"name": "refund", "arguments": "{id: 7"}</tool_call>', ("refund", "{id: 7")),
         ("The refund is on its way.", None),
     ],

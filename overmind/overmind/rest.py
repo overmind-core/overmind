@@ -47,7 +47,10 @@ class Api:
         except requests.RequestException:
             raise CommandError("The API connection failed.", "connection_unavailable") from None
         if 200 <= response.status_code < 300:
-            return response.json() if response.content else {}
+            try:
+                return response.json() if response.content else {}
+            except ValueError:
+                raise CommandError("The API returned a response that is not JSON.", "invalid_response") from None
         status = response.status_code
         code = {400: "refused", 401: "authentication_failed", 403: "permission_denied", 404: "not_found"}
         if 300 <= status < 400:

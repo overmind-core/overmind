@@ -187,7 +187,16 @@ def _leaf_usage_rows(rows) -> list[tuple]:
     twin-merge on that evidence. Count each call once, preferring the row that
     carries cost and model."""
     entries = list(rows)
-    child_parents = {(e[0], e[2]) for e in entries if e[2]}
+    # A child that carries only a response ID measures nothing, so its parent's report stays.
+    child_parents = {
+        (e[0], e[2])
+        for e in entries
+        if e[2]
+        and (
+            _total_tokens_from_span_attributes(e[7]) is not None
+            or _total_cost_from_span_attributes(e[7]) is not None
+        )
+    }
     kept = [e for e in entries if (e[0], e[1]) not in child_parents]
 
     def _richness(entry) -> tuple:

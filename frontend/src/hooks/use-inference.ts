@@ -41,7 +41,9 @@ export const useDeployedModelsQuery = ({
     enabled: !!projectId,
     // A new page, filter or sort keeps the previous page on screen until it arrives.
     placeholderData: (previous, query) =>
-      query?.queryKey[3] === (projectId || null) ? previous : undefined,
+      query?.queryKey[3] === (projectId || null) && query?.queryKey[4] === (capability || null)
+        ? previous
+        : undefined,
     queryFn: () =>
       apiClient.deployedModels.deployedModelsList({
         capability: capability || undefined,

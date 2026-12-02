@@ -624,16 +624,17 @@ def parse_tool_call(text):
     tagged = re.search(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.DOTALL)
     if tagged:
         body = tagged[1]
-        if "<function=" in body:
+        if re.match(r"\s*<function=", body):
             return _xml_call(body)
         start = body.find("{")
         return _json_call(body, start) if start >= 0 else None
     mistral = re.search(r"\[TOOL_CALLS\]\s*(?:([\w.-]+)\[ARGS\]\s*)?", text)
     if mistral:
         return _json_call(text, mistral.end(), name=mistral[1])
-    if "<function=" in text:
-        return _xml_call(text)
     start = re.search(r"[\[{]", text)
+    xml = text.find("<function=")
+    if xml >= 0 and (start is None or xml < start.start()):
+        return _xml_call(text)
     return _json_call(text, start.start()) if start else None
 
 
@@ -649,7 +650,10 @@ def first_tool_call(row, decode):
             start = index
         elif label == -100 and start is not None:
             call = parse_tool_call(decode(ids[start:index]))
-            if call is not None and isinstance(call["arguments"], dict):
+            # The first call is the reference even when its arguments are invalid.
+            if call is not None:
+                if not isinstance(call["arguments"], dict):
+                    return None
                 if start == 0:
                     raise ValueError("Generation requires an input-only prefix")
                 return ids[:start], ids[start:index], call

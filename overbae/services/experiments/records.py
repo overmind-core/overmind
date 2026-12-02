@@ -267,7 +267,6 @@ def revise(
     agent overwrites the other's change unseen. A person's save marks the settings they set
     as protected; the agent's save that changes one is kept as a proposal instead."""
     normalized = flow.normalize(document)
-    flow.holdout(normalized, pinned_holdouts(normalized))
     with transaction.atomic():
         held = Experiment.objects.select_for_update().get(pk=experiment.pk)
         if request_key:
@@ -276,6 +275,7 @@ def revise(
                 if fingerprint(_unmarked(prior.document)) != fingerprint(_unmarked(normalized)):
                     raise InputValidationError("This request key identifies a different save.")
                 return prior
+        flow.holdout(normalized, pinned_holdouts(normalized))
         if held.version != expected_version:
             raise InputValidationError(
                 f"Revision {held.version} was saved after revision {expected_version}. "
