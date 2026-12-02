@@ -38,9 +38,16 @@ import {
 } from '../models/index';
 
 export interface BillingLedgerListRequest {
+    causeId?: string;
+    causeKind?: string;
+    experiment?: string;
     ordering?: string;
     page?: number;
     pageSize?: number;
+    project?: string;
+    run?: string;
+    service?: string;
+    usage?: boolean;
 }
 
 export interface BillingTopupConfirmCreateRequest {
@@ -111,6 +118,18 @@ export class BillingApi extends runtime.BaseAPI {
     async billingLedgerListRaw(requestParameters: BillingLedgerListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PaginatedBillingTelemetryList>> {
         const queryParameters: any = {};
 
+        if (requestParameters['causeId'] != null) {
+            queryParameters['cause_id'] = requestParameters['causeId'];
+        }
+
+        if (requestParameters['causeKind'] != null) {
+            queryParameters['cause_kind'] = requestParameters['causeKind'];
+        }
+
+        if (requestParameters['experiment'] != null) {
+            queryParameters['experiment'] = requestParameters['experiment'];
+        }
+
         if (requestParameters['ordering'] != null) {
             queryParameters['ordering'] = requestParameters['ordering'];
         }
@@ -121,6 +140,22 @@ export class BillingApi extends runtime.BaseAPI {
 
         if (requestParameters['pageSize'] != null) {
             queryParameters['page_size'] = requestParameters['pageSize'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
+        }
+
+        if (requestParameters['run'] != null) {
+            queryParameters['run'] = requestParameters['run'];
+        }
+
+        if (requestParameters['service'] != null) {
+            queryParameters['service'] = requestParameters['service'];
+        }
+
+        if (requestParameters['usage'] != null) {
+            queryParameters['usage'] = requestParameters['usage'];
         }
 
         const headerParameters: runtime.HTTPHeaders = {};

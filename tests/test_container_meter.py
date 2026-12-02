@@ -101,3 +101,31 @@ def test_container_time_no_record_explains_is_named_and_charged_to_no_one(fake_m
     assert not BillingTelemetry.objects.exists()
     assert "unknown billing ref is absorbed" in caplog.text
     assert "tu-1" not in reports(fake_modal)
+
+
+def test_a_shared_preparation_is_charged_to_the_first_job_that_used_it(fake_modal):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from overbae.models import TrainingPreparation
+
+    owner = make_user()
+    project = make_project(member=owner)
+    cell = frozen_dataset(project, TRAIN_ROWS, name="chat", contract="train").active_cell
+    preparation = TrainingPreparation.objects.create(
+        cell=cell, signature="s" * 64, deadline=timezone.now() + timedelta(hours=1)
+    )
+    ref = f"training_preparation:{preparation.pk}"
+    reports(fake_modal)["tp-1"] = report("tp-1", 60, {ref: 60})
+    container_meter.collect()
+    (alone,) = BillingTelemetry.objects.filter(project=project)
+    assert (alone.cause_kind, alone.user_id) == ("training_preparation", owner.pk)
+
+    job = FinetuningJob.objects.create(
+        project=project, dataset=cell.dataset, base_model="Qwen/Qwen3-8B", preparation=preparation
+    )
+    reports(fake_modal)["tp-1"] = report("tp-1", 120, {ref: 120})
+    container_meter.collect()
+    used = BillingTelemetry.objects.get(project=project, cause_kind="finetune_job")
+    assert used.cause_id == str(job.pk)

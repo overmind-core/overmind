@@ -304,6 +304,8 @@ class FakeModal:
     app_logs: list[Any] = field(default_factory=list)
     worker_stats: dict[str, Any] | BaseException | None = None
     sandboxes: dict[str, FakeSandbox] = field(default_factory=dict)
+    # Items of Workspace.billing.report: cost and environment_name each.
+    billing_items: list[Any] = field(default_factory=list)
     # Files of each workspace Volume, by path in the Volume.
     volumes: dict[str, dict[str, bytes]] = field(default_factory=dict)
     full_regions: set[str] = field(default_factory=set)
@@ -392,6 +394,7 @@ class FakeModal:
             def from_context():
                 return SimpleNamespace(
                     billing=SimpleNamespace(
+                        report=_Method(lambda **_: list(cloud.billing_items)),
                         rates=_Method(
                             lambda: {
                                 "gpu_hour_cost_h100": 3.95,
@@ -399,7 +402,7 @@ class FakeModal:
                                 "cpu_hour_cost": 0.0473,
                                 "mem_gib_hour_cost": 0.008,
                             }
-                        )
+                        ),
                     )
                 )
 

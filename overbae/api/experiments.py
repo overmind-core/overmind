@@ -63,7 +63,7 @@ class ExperimentTriggerSerializer(serializers.Serializer):
     threshold = serializers.IntegerField(allow_null=True)
     sends = serializers.IntegerField()
     max_sends = serializers.IntegerField()
-    max_spend_usd = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
+    max_spend_credits = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
     next_at = serializers.DateTimeField(allow_null=True)
     last_sent_at = serializers.DateTimeField(allow_null=True)
 
@@ -93,8 +93,8 @@ class ProposalSerializer(serializers.Serializer):
 
 
 class SpendSerializer(serializers.Serializer):
-    measured_usd = serializers.FloatField()
-    unknown = serializers.ListField(child=serializers.CharField())
+    spent_credits = serializers.FloatField()
+    not_attributed = serializers.ListField(child=serializers.CharField())
 
 
 class ExperimentDetailSerializer(ExperimentSerializer):
@@ -234,8 +234,8 @@ class ExperimentTriggerInputSerializer(serializers.Serializer):
     instruction = serializers.CharField(max_length=8000)
     hours = serializers.IntegerField(min_value=1, max_value=720)
     max_sends = serializers.IntegerField(min_value=1, max_value=100)
-    max_spend_usd = serializers.DecimalField(
-        max_digits=10, decimal_places=2, min_value=Decimal("0.01"), required=False, default=None
+    max_spend_credits = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("1"), required=False, default=None
     )
     capability = serializers.UUIDField(required=False, allow_null=True, default=None)
     threshold = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)

@@ -28,6 +28,7 @@ try:
     from overmind.chassis import chassis as chassis_cmd
     from overmind.connection_cmd import connection_app
     from overmind.connector_cmd import connector_app
+    from overmind.credits_cmd import credits_app
     from overmind.dataset_cmd import dataset_app
     from overmind.experiment_cmd import experiment_app
     from overmind.finetune_cmd import finetune as finetune_cmd
@@ -89,6 +90,7 @@ def common(
 app.add_typer(skills_app, name="skills")
 app.add_typer(dataset_app, name="dataset")
 app.add_typer(experiment_app, name="experiment")
+app.add_typer(credits_app, name="credits")
 app.add_typer(connection_app, name="connection")
 app.add_typer(connector_app, name="connector")
 app.add_typer(model_app, name="model")

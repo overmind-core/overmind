@@ -1,7 +1,7 @@
 import logging
 import math
-from decimal import Decimal
 from datetime import timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 from django.conf import settings

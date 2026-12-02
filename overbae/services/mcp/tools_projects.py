@@ -140,7 +140,7 @@ def register_project_tools(catalog):
         ToolDefinition(
             name="get_credit_usage",
             title="Get project credit usage",
-            description="Page posted account-owned project charges by service and recorded training job. Pass the first page's observed_at as before on later pages. Null job attribution is unknown. Excludes unposted charges and estimates; does not enforce budgets.",
+            description="Page the project's charges in credits, grouped by service, cause (such as eval_run and its id), experiment and run; filter by any of them. The project's owner pays for every charge. Pass the first page's observed_at as before on later pages. Charges post within minutes of the provider billing them; nothing here is an estimate.",
             input_model=CreditAttributionInput,
             output_model=CreditAttributionOutput,
             read_only=True,
@@ -232,6 +232,4 @@ def register_project_tools(catalog):
 def get_credit_usage(payload, context):
     if payload.since and payload.before and payload.since >= payload.before:
         raise MCPError("invalid_input", "since must precede before.")
-    return CreditAttributionOutput(
-        **project_credit_report(context.user, context.project, **payload.model_dump())
-    )
+    return CreditAttributionOutput(**project_credit_report(context.project, **payload.model_dump()))

@@ -473,30 +473,22 @@ class TestChatCompletionsEndpoint:
         assert mock_post.call_args.kwargs["json"]["response_format"] == {"type": "json_object"}
 
     @override_settings(OPENROUTER_API_KEY="or-test", OPENROUTER_PROXY_ENABLED=True)
-    def test_a_frontier_call_is_charged_to_the_project_at_the_provider_cost(self):
+    def test_a_frontier_call_is_charged_to_the_project_at_the_provider_cost(self, fake_llm):
         u, p = _user(), _project()
         _membership(u, p)
-        mock_post = MagicMock()
-        mock_post.return_value.ok = True
-        mock_post.return_value.json.return_value = {
-            "id": "gen-frontier",
-            "model": "anthropic/claude-sonnet-5",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hi"}}],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 3, "cost": 1.23e-4},
-        }
-        with patch("overbae.api.completions._requests.post", mock_post):
-            r = _jwt_client(u).post(
-                self.URL,
-                {"model": "anthropic/claude-sonnet-5", "messages": self.MESSAGES},
-                format="json",
-            )
+        fake_llm.on(lambda r: True, {"content": "Hi", "usage": {"cost": 1.23e-4}})
+        r = _jwt_client(u).post(
+            self.URL,
+            {"model": "anthropic/claude-sonnet-5", "messages": self.MESSAGES},
+            format="json",
+        )
         assert r.status_code == status.HTTP_200_OK
-        assert mock_post.call_args.kwargs["json"]["usage"] == {"include": True}
+        assert fake_llm.requests[-1].body["usage"] == {"include": True}
         (row,) = BillingTelemetry.objects.filter(amount__lt=0)
         assert (row.project_id, row.user_id, row.actor_id) == (p.pk, u.pk, u.pk)
         assert (row.amount, row.idempotency_key) == (
             Decimal("-0.000123"),
-            "openrouter:gen-frontier",
+            f"openrouter:{r.json()['id']}",
         )
 
     @override_settings(OPENROUTER_API_KEY="or-test", OPENROUTER_PROXY_ENABLED=True)

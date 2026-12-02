@@ -14,8 +14,7 @@ from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import Case, CharField, Count, Q, Sum, Value, When
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from overbae.models import (
@@ -62,8 +61,10 @@ def credit_report(
         for row in rows
         if row["used"]
     ]
+    balance = sum((row["balance"] for row in rows), Decimal("0"))
     return {
-        "balance_credits": sum((row["balance"] for row in rows), Decimal("0")) * CREDITS_PER_USD,
+        "background_paused": get_billing().enabled and balance <= 0,
+        "balance_credits": balance * CREDITS_PER_USD,
         "granted_credits": sum((row["granted"] for row in rows), Decimal("0")) * CREDITS_PER_USD,
         "spent_credits": -sum((row["spent"] for row in rows), Decimal("0")) * CREDITS_PER_USD,
         "usage": {
@@ -73,12 +74,14 @@ def credit_report(
     }
 
 
-class InsufficientCredits(Exception):  # noqa: N818
-    """Raised when the user has no credits left for paid work."""
-
-
-# Kinds of work an experiment's steps record as receipts (services/experiments/stages.py).
-_STEP_KINDS = {"finetune_job", "eval_run", "native_evaluation", "deployment", "dataset"}
+# Causes an experiment's steps record as receipts, by receipt kind
+# (services/experiments/stages.py).
+_STEP_KINDS = {
+    "finetune_job": "finetune_job",
+    "eval_run": "eval_run",
+    "native_evaluation": "native_evaluation",
+    "deployed_model": "deployment",
+}
 
 
 @dataclass(frozen=True)
@@ -117,7 +120,7 @@ class Cause:
         elif self.kind in _STEP_KINDS:
             step = (
                 ExperimentStep.objects.filter(
-                    receipts__contains=[{"kind": self.kind, "id": self.id}]
+                    receipts__contains=[{"kind": _STEP_KINDS[self.kind], "id": self.id}]
                 )
                 .values_list("run_id", "run__experiment_id")
                 .first()
@@ -351,87 +354,63 @@ def account_payload(user: User) -> dict[str, Any]:
     }
 
 
-def charge_credits(
-    user: User,
-    amount: Decimal,
-    service: str,
-    *,
-    project_id: UUID | str | None = None,
-    idempotency_key: str | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> BillingTelemetry | None:
-    """Record usage as a negative ledger row."""
-    if amount <= 0:
-        return None
-    return append_entry(
-        user=user,
-        amount=-amount,
-        service=service,
-        project_id=project_id,
-        idempotency_key=idempotency_key,
-        metadata=metadata,
-    )
-
-
-def ensure_credits(user: User) -> None:
-    get_billing().ensure_credits(user)
-
-
 def project_credit_report(
-    user,
     project,
     *,
     since=None,
     before=None,
-    training_job=None,
-    training_experiment=None,
+    experiment=None,
+    run=None,
+    service=None,
+    cause_kind=None,
+    cause_id=None,
     offset=0,
     limit=20,
 ):
-    """Account-owned posted charges; missing attribution stays in the null group."""
+    """The project's charges, grouped by what caused them."""
     observed_at = timezone.now()
     query = BillingTelemetry.objects.filter(
-        user=user, project=project, amount__lt=0, timestamp__lte=observed_at
+        project=project, amount__lt=0, timestamp__lte=observed_at
     )
-    if since:
-        query = query.filter(timestamp__gte=since)
-    if before:
-        query = query.filter(timestamp__lt=before)
-    query = query.annotate(
-        training_job_id=Case(
-            When(
-                service=BillingService.FINETUNING_JOB, then=KeyTextTransform("job_id", "metadata")
-            ),
-            default=Value(None),
-            output_field=CharField(),
-        )
-    )
-    if training_job:
-        query = query.filter(training_job_id=str(training_job))
-    if training_experiment:
-        jobs = FinetuningJob.objects.filter(
-            project=project, group_id=training_experiment
-        ).values_list("id", flat=True)
-        query = query.filter(training_job_id__in=[str(pk) for pk in jobs])
+    filters = {
+        "timestamp__gte": since,
+        "timestamp__lt": before,
+        "experiment_id": experiment,
+        "run_id": run,
+        "service": service,
+        "cause_kind": cause_kind,
+        "cause_id": cause_id,
+    }
+    query = query.filter(**{key: value for key, value in filters.items() if value is not None})
     grouped = (
-        query.values("service", "training_job_id")
+        query.values("service", "cause_kind", "cause_id", "experiment_id", "run_id")
         .annotate(spent_credits=-Sum("amount") * CREDITS_PER_USD, entries=Count("pk"))
-        .order_by("service", "training_job_id")
+        .order_by("service", "cause_kind", "cause_id", "experiment_id", "run_id")
     )
     total = grouped.count()
     spent = -query.aggregate(amount=Sum("amount", default=Decimal("0")))["amount"] * CREDITS_PER_USD
+    groups = [
+        {
+            **group,
+            "experiment_id": str(group["experiment_id"]) if group["experiment_id"] else None,
+            "run_id": str(group["run_id"]) if group["run_id"] else None,
+        }
+        for group in grouped[offset : offset + limit]
+    ]
     return {
         "project_id": str(project.pk),
         "observed_at": observed_at,
         "since": since,
         "before": before,
         "spent_credits": spent,
-        "groups": list(grouped[offset : offset + limit]),
+        "groups": groups,
         "total_groups": total,
         "next_offset": offset + limit if offset + limit < total else None,
         "limitations": [
-            "Posted charges owned by this connection's account only; not all project members' spending.",
-            "Unposted charges and provider estimates are excluded; no hard spending cap.",
-            "Only recorded training job attribution is resolved. Other services and historical missing job metadata remain unattributed; experiment filtering includes only linked training charges, not a complete experiment bill.",
+            "A running container's charge grows each minute; a model call whose cost the "
+            "provider reports later posts once it is priced.",
+            "Storage and compute on Overmind's own servers are included and not charged.",
+            "No spending cap: work a person or agent starts needs a balance above zero, and "
+            "background work pauses at zero.",
         ],
     }

@@ -1,13 +1,13 @@
-"""Credit gate for user-initiated paid work.
+"""Credit gate for paid work a person or agent starts.
 
-Binary: any positive balance passes, whatever the job costs. ``completions.py``
-gates separately to answer in OpenAI's error shape; background work (webhooks,
-cron, OTLP ingest, reconcilers) is never gated.
+The project's owner pays, so their balance must be above zero, whatever the work costs;
+a negative balance is allowed and shown. ``completions.py`` gates separately to answer in
+OpenAI's error shape. Background work pauses at zero instead (``billing_ledger.can_spend``).
 """
 
 from rest_framework.exceptions import APIException
 
-from overbae.services.billing_ledger import InsufficientCredits, ensure_credits
+from overbae.services.billing_ledger import can_spend
 
 __all__ = ["PaymentRequired", "require_credits"]
 
@@ -18,8 +18,7 @@ class PaymentRequired(APIException):
     default_code = "insufficient_credits"
 
 
-def require_credits(user) -> None:
-    try:
-        ensure_credits(user)
-    except InsufficientCredits as exc:
-        raise PaymentRequired() from exc
+def require_credits(project) -> None:
+    """``project`` is a project or its id."""
+    if not can_spend(getattr(project, "pk", project)):
+        raise PaymentRequired()

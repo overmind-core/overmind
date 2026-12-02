@@ -52,7 +52,7 @@ export function ExperimentTriggers({
           instruction,
           kind,
           maxSends: sends,
-          maxSpendUsd: cap.trim() ? cap.trim() : undefined,
+          maxSpendCredits: cap.trim() ? cap.trim() : undefined,
           threshold: kind === "failing_traces" ? threshold : null,
         },
         id: experimentId,
@@ -97,7 +97,8 @@ export function ExperimentTriggers({
                   </span>
                   <span className="block text-muted-foreground">
                     {trigger.sends} of {trigger.maxSends} sent
-                    {trigger.maxSpendUsd && ` · stops at USD ${trigger.maxSpendUsd} measured`}
+                    {trigger.maxSpendCredits &&
+                      ` · stops at ${Number(trigger.maxSpendCredits).toLocaleString("en-US")} credits charged`}
                     {trigger.sends >= trigger.maxSends
                       ? " · ended"
                       : trigger.nextAt
@@ -196,9 +197,9 @@ export function ExperimentTriggers({
                 value={sends}
               />
             </Field>
-            <Field label="Measured spend, at most (USD)">
+            <Field label="Charged credits, at most">
               <Input
-                aria-label="Measured spend, at most (USD)"
+                aria-label="Charged credits, at most"
                 inputMode="decimal"
                 onChange={(event) => setCap(event.target.value)}
                 placeholder="No cap"

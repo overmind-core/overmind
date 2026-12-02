@@ -37,3 +37,12 @@ def collect_container_meters():
     from overbae.services import container_meter
 
     return {"charged": container_meter.collect()}
+
+
+@shared_task(name="overbae.tasks.billing.check_provider_bills")
+def check_provider_bills():
+    """Compare the ledger with what Modal and OpenRouter billed this environment; read-only."""
+    # Lazy: services import tasks.
+    from overbae.services import provider_check
+
+    return {"results": provider_check.check()}

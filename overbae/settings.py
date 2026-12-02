@@ -453,6 +453,7 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
     "overbae.tasks.billing.price_generation": {"queue": "io"},
     "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
+    "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
     "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     # An advance calls platform tools and reads their records: short, network-bound work.
     "overbae.tasks.experiments.advance_run": {"queue": "io"},
@@ -571,6 +572,11 @@ CELERY_BEAT_SCHEDULE = {
         "task": "overbae.tasks.billing.collect_container_meters",
         "schedule": 60.0,
         "options": {"expires": 55.0},
+    },
+    # Read-only: alerts when the ledger and the providers' bills differ by more than 2%.
+    "check-provider-bills": {
+        "task": "overbae.tasks.billing.check_provider_bills",
+        "schedule": 86400.0,
     },
     "bill-workspaces": {
         "task": "overbae.tasks.assistant.bill_workspaces",

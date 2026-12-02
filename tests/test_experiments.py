@@ -1143,7 +1143,7 @@ def test_notes_are_written_with_a_save_and_read_back_with_the_spend(setup):
     assert not noted.isError, noted.structuredContent
     read = call_tool("inspect_experiment", {"experiment": str(experiment.pk)}, context)
     assert read.structuredContent["notes"] == "Plan: check rows."
-    assert read.structuredContent["spend"] == {"measured_usd": 0.0, "unknown": []}
+    assert read.structuredContent["spend"] == {"spent_credits": 0.0, "not_attributed": []}
     from overbae.services.experiments import describe
 
     experiment.refresh_from_db()
@@ -1250,7 +1250,8 @@ def test_a_coding_agent_has_its_own_kernel_that_a_delete_forgets(setup, monkeypa
 def test_unattended_runs_stop_at_a_triggers_spend_cap_and_a_person_starts_them_again(setup):
     from decimal import Decimal
 
-    from overbae.services.assistant import log, threads
+    from overbae.models import BillingTelemetry
+    from overbae.services.assistant import threads
 
     context, cell = setup
     experiment = records.create(context.project, context.user, document=flow(cell.pk))
@@ -1261,14 +1262,20 @@ def test_unattended_runs_stop_at_a_triggers_spend_cap_and_a_person_starts_them_a
         instruction="Improve it.",
         hours=24,
         max_sends=4,
-        max_spend_usd=Decimal("0.30"),
+        max_spend_credits=Decimal("30"),
     )
     thread = experiment.assistant_thread
-    # Exactly the cap: 0.3 as a float is below Decimal("0.30"), and must not slip under it.
-    log.append(thread, "assistant", {"text": "", "calls": [], "usage": {"response_cost": 0.3}})
+    # Exactly the cap, charged to the experiment on the ledger.
+    BillingTelemetry.objects.create(
+        user=context.user,
+        project=context.project,
+        experiment=experiment,
+        amount="-0.30",
+        service="assistant",
+    )
     notice = {"request_key": "t", "text": "Improve it.", "origin": AssistantInput.Origin.TRIGGER}
     threads.send(thread, context.user, **notice)
-    with pytest.raises(InputValidationError, match="spend cap of \\$0.30"):
+    with pytest.raises(InputValidationError, match="spend cap of 30"):
         runs.start(experiment, context.user, origin=ExperimentRun.Origin.ASSISTANT)
     # Past its cap the trigger sends nothing: a send starts paid agent turns.
     ExperimentTrigger.objects.filter(experiment=experiment).update(next_at=timezone.now())

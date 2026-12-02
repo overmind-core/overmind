@@ -48,7 +48,6 @@ from overbae.models import (
     DeployedModel,
 )
 from overbae.services import billing_ledger, model_meter
-from overbae.services.billing_ledger import InsufficientCredits, ensure_credits
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
 from overbae.services.inference_client import (
     CONTEXT_BUDGET_MESSAGE,
@@ -390,11 +389,6 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    try:
-        ensure_credits(request.user)
-    except InsufficientCredits:
-        return _credits_required_response()
-
     extra: dict = {}
     for key in ("top_p", "frequency_penalty", "presence_penalty"):
         val = data.get(key)
@@ -533,6 +527,9 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
                 },
                 status=status.HTTP_404_NOT_FOUND,
             )
+    # The model's project owner pays for its serving time.
+    if not billing_ledger.can_spend(deployed.project_id):
+        return _credits_required_response()
 
     if deployed.status != DeployedModel.Status.READY:
         return Response(
@@ -758,6 +755,8 @@ def _dedicated_chat(request, model_id: str, data: dict, started_at):
             },
             status=status.HTTP_404_NOT_FOUND,
         )
+    if not billing_ledger.can_spend(row.project_id):
+        return _credits_required_response()
     if data.get("stream"):
         return _dedicated_chat_stream(request, row, data, started_at)
     try:

@@ -219,8 +219,8 @@ class EvaluationContextSuggestionContract(MCPModel):
     context_window: int
     max_output_tokens: int
     reserved_output_tokens: int
-    estimated_cost_usd: float | None
-    cost_delta_usd: float | None
+    estimated_credits: float | None
+    credits_delta: float | None
 
 
 class EvaluationContextCheckContract(MCPModel):
@@ -240,7 +240,7 @@ class EvaluationContextCheckContract(MCPModel):
     estimated: bool
     status: Literal["fits", "warning", "unknown"]
     message: str
-    estimated_cost_usd: float | None = None
+    estimated_credits: float | None = None
     cost_basis: str = ""
     suggestions: list[EvaluationContextSuggestionContract] = Field(
         default_factory=list, max_length=3
@@ -255,8 +255,8 @@ class EvaluationJudgeOptionContract(MCPModel):
     context_window: int | None
     max_output_tokens: int | None
     reserved_output_tokens: int
-    estimated_cost_usd: float | None
-    cost_delta_usd: float | None
+    estimated_credits: float | None
+    credits_delta: float | None
 
 
 class CreditReadinessContract(MCPModel):

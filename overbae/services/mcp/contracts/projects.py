@@ -62,20 +62,29 @@ class GetCreditBalanceOutput(MCPModel):
     observed_at: datetime
     since: datetime | None
     usage: CreditUsage
+    background_paused: bool = Field(
+        description="Scoring, signals and scheduled work wait until the balance is above zero."
+    )
 
 
 class CreditAttributionInput(MCPModel):
     since: AwareDatetime | None = None
     before: AwareDatetime | None = None
-    training_job: UUID | None = None
-    training_experiment: UUID | None = None
+    experiment: UUID | None = None
+    run: UUID | None = None
+    service: str | None = Field(default=None, max_length=32)
+    cause_kind: str | None = Field(default=None, max_length=32)
+    cause_id: str | None = Field(default=None, max_length=64)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
 
 
 class CreditAttributionRow(MCPModel):
     service: str
-    training_job_id: str | None
+    cause_kind: str
+    cause_id: str
+    experiment_id: str | None
+    run_id: str | None
     spent_credits: Decimal
     entries: int
 
@@ -90,7 +99,5 @@ class CreditAttributionOutput(MCPModel):
     total_groups: int
     next_offset: int | None
     credits_per_usd: Literal[100] = 100
-    scope: Literal["connection_account_posted_project_charges"] = (
-        "connection_account_posted_project_charges"
-    )
+    scope: Literal["project_charges"] = "project_charges"
     limitations: list[str]

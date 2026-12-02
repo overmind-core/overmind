@@ -24,21 +24,21 @@ export interface Spend {
      * @type {number}
      * @memberof Spend
      */
-    measuredUsd: number;
+    spentCredits: number;
     /**
      *
      * @type {Array<string>}
      * @memberof Spend
      */
-    unknown: Array<string>;
+    notAttributed: Array<string>;
 }
 
 /**
  * Check if a given object implements the Spend interface.
  */
 export function instanceOfSpend(value: object): value is Spend {
-    if (!('measuredUsd' in value) || value['measuredUsd'] === undefined) return false;
-    if (!('unknown' in value) || value['unknown'] === undefined) return false;
+    if (!('spentCredits' in value) || value['spentCredits'] === undefined) return false;
+    if (!('notAttributed' in value) || value['notAttributed'] === undefined) return false;
     return true;
 }
 
@@ -52,8 +52,8 @@ export function SpendFromJSONTyped(json: any, ignoreDiscriminator: boolean): Spe
     }
     return {
 
-        'measuredUsd': json['measured_usd'],
-        'unknown': json['unknown'],
+        'spentCredits': json['spent_credits'],
+        'notAttributed': json['not_attributed'],
     };
 }
 
@@ -68,7 +68,7 @@ export function SpendToJSONTyped(value?: Spend | null, ignoreDiscriminator: bool
 
     return {
 
-        'measured_usd': value['measuredUsd'],
-        'unknown': value['unknown'],
+        'spent_credits': value['spentCredits'],
+        'not_attributed': value['notAttributed'],
     };
 }

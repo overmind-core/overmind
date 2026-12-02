@@ -714,8 +714,8 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
     def native_evaluation(self, request, id=None):
         from overbae.api.credit_gate import require_credits
 
-        require_credits(request.user)
         job = self.get_object()
+        require_credits(job.project_id)
         body = NativeEvaluationRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         cells = Cell.objects.select_related("dataset").filter(dataset__project_id=job.project_id)
@@ -781,7 +781,7 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
         from overbae.tasks.finetuning import run_finetuning
 
         def admit_new_training():
-            require_credits(self.request.user)
+            require_credits(serializer.validated_data["project"])
 
         serializer.context["admit_new_training"] = admit_new_training
         job = serializer.save(triggered_by=self.request.user)
@@ -1019,7 +1019,7 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
                 inspect_preparation.delay(str(prep.pk))
             job.refresh_from_db()
             return Response(FinetuningJobSerializer(job).data)
-        require_credits(request.user)
+        require_credits(job.project_id)
         try:
             retry_training_preparation(job)
             reset_before_evals_for_retry(job)
@@ -2079,7 +2079,7 @@ class DeployedModelViewSet(
                 {"detail": "No associated finetuning job."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        require_credits(request.user)
+        require_credits(instance.project_id)
         try:
             if instance.status in ("failed", "deleted"):
                 retry_deployment(instance.pk)
@@ -2129,7 +2129,7 @@ class DeployedModelViewSet(
                 {"detail": "Training job has no usable checkpoint — retry the training job first."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        require_credits(request.user)
+        require_credits(instance.project_id)
         try:
             retry_deployment(instance.pk)
         except InputValidationError as exc:

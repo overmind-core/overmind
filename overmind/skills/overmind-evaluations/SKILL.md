@@ -167,7 +167,7 @@ eval set (default: the capability's active set) and the proposed `targets`. Read
 `ready`, the matrix summary, credit availability and advisory `context_checks` for
 candidate models and the judge. Context warnings and unknown limits never change
 `ready` or require approval; report them without blocking launch. Present
-`suggestions`, `estimated_cost_usd`, `cost_delta_usd` and `cost_basis` during setup:
+`suggestions`, `estimated_credits`, `credits_delta` and `cost_basis` during setup:
 they are full-reserved-output budgets for one dataset pass, not total-run quotes or
 quality predictions. Never switch models automatically.
 

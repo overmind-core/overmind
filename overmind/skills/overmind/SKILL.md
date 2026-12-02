@@ -188,7 +188,7 @@ group's owning skill carries its workflow.
 - Recovery: `inspect_jobs`, `inspect_mutation`.
 - Observability: `inspect_capability_health`, `query_failures`, `query_traces`, `get_job`.
 - Signals: `list_signals`, `set_signal_subscription`.
-- Credits: `get_credit_usage` pages account-owned posted project charges by service and recorded training job; experiment filters cover linked training charges only. Null attribution and unposted charges remain unknown. `get_credit_balance` reports account balance and usage by service, with `since` for task budgets. Read the `credit_reporting` field of `overmind://interface/current` for scope and budget limits.
+- Credits: `get_credit_usage` pages the project's charges by service, cause (such as `eval_run` and its id), experiment and run; the project's owner pays for every charge, at the provider's price. `get_credit_balance` reports account balance, which can be negative, usage by service and `background_paused`, with `since` for task budgets. `overmind credits balance` and `overmind credits usage` read the same from a shell. Read the `credit_reporting` field of `overmind://interface/current` for scope and budget limits.
 - Instrumentation: `get_instrumentation_plan`, `verify_instrumentation`.
 - Datasets: `list_datasets`, `inspect_dataset`, `query_dataset`,
   `start_dataset`, `create_dataset_from_traces`, `create_dataset_from_llm_calls`,

@@ -8,12 +8,10 @@ from django.urls import reverse
 from factories import auth_client, make_project, make_user
 
 from overbae.models import BillingService, BillingTelemetry
+from overbae.services import billing_ledger
 from overbae.services.billing_ledger import (
     SIGNUP_CREDITS_USD,
-    InsufficientCredits,
     balance_usd,
-    charge_credits,
-    ensure_credits,
     grant_signup_credits,
     granted_usd,
 )
@@ -21,6 +19,21 @@ from overbae.services.billing_ledger import (
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("ledger")]
 
 User = get_user_model()
+
+
+def spend(user, usd, key):
+    """A provider cost of the user's own project, as the meters write it."""
+    project = make_project(member=user)
+    found = billing_ledger.cause(project.pk, BillingService.INFERENCE, "api_key", key)
+    return billing_ledger.charge(
+        found,
+        usd,
+        key=key,
+        resource="openrouter m",
+        quantity=Decimal(1),
+        unit="generation",
+        unit_usd=usd,
+    )
 
 
 def test_signup_grants_exactly_50_credits_once():
@@ -39,7 +52,7 @@ def test_signup_grants_exactly_50_credits_once():
     assert balance_usd(user) == SIGNUP_CREDITS_USD
 
 
-def test_charge_credits_reduces_balance_and_entry_gate():
+def test_charges_reduce_the_balance_below_zero_and_close_the_start_gate():
     user = User.objects.create_user(
         email="deduct@example.com",
         password="x",
@@ -47,32 +60,16 @@ def test_charge_credits_reduces_balance_and_entry_gate():
     )
     assert balance_usd(user) == SIGNUP_CREDITS_USD
 
-    charge_credits(
-        user,
-        Decimal("3.5"),
-        BillingService.INFERENCE,
-        idempotency_key="inf-1",
-    )
+    spend(user, Decimal("3.5"), "inf-1")
     assert balance_usd(user) == Decimal("46.5")
 
-    charge_credits(
-        user,
-        Decimal("46.5"),
-        BillingService.INFERENCE,
-        idempotency_key="inf-2",
-    )
+    spend(user, Decimal("46.5"), "inf-2")
     assert balance_usd(user) == Decimal("0")
 
-    with pytest.raises(InsufficientCredits):
-        ensure_credits(user)
+    assert not billing_ledger.can_spend(user.owned_projects.first().pk)
 
     # Post-hoc debit still records full amount (ledger truth).
-    charge_credits(
-        user,
-        Decimal("1"),
-        BillingService.INFERENCE,
-        idempotency_key="inf-3",
-    )
+    spend(user, Decimal("1"), "inf-3")
     assert balance_usd(user) == Decimal("-1")
     # Usage never shrinks the granted total (progress-bar denominator).
     assert granted_usd(user) == SIGNUP_CREDITS_USD
@@ -89,19 +86,9 @@ def test_ledger_lists_own_entries_newest_first():
         password="x",
         clerk_user_id="clerk_ledger_other",
     )
-    charge_credits(
-        user,
-        Decimal("1.25"),
-        BillingService.INFERENCE,
-        idempotency_key="ledger-inf-1",
-    )
+    spend(user, Decimal("1.25"), "ledger-inf-1")
     # Other user's row must not appear.
-    charge_credits(
-        other,
-        Decimal("9"),
-        BillingService.INFERENCE,
-        idempotency_key="ledger-inf-other",
-    )
+    spend(other, Decimal("9"), "ledger-inf-other")
 
     r = auth_client(user).get(reverse("billing-ledger"))
     assert r.status_code == 200

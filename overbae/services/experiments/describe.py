@@ -3,17 +3,17 @@
 import json
 from decimal import Decimal
 
-from django.db.models import Count, Prefetch
+from django.db.models import Count, Prefetch, Sum
 
 from overbae.models import (
+    BillingTelemetry,
     Cell,
-    EvalRunRow,
     Experiment,
     ExperimentRun,
     ExperimentStep,
-    FinetuningJob,
 )
 from overbae.services.assistant import threads
+from overbae.services.billing_ledger import CREDITS_PER_USD
 from overbae.services.datasets import partition_plans
 from overbae.services.experiments import document as flow
 from overbae.services.experiments import records
@@ -180,43 +180,21 @@ def _pinned(project, document) -> list[dict]:
 
 
 def spend(found: Experiment, since=None) -> dict:
-    """What the experiment's work cost as measured, in USD, and the parts no record prices:
-    an unmeasured part is named, never estimated."""
-    unknown, total = set(), Decimal(0)
-    events = found.assistant_thread.events.all()
-    roots = found.runs.filter(parent=None).values_list("pk", flat=True)
-    steps = ExperimentStep.objects.filter(run__in=records.run_tree(roots))
+    """What the ledger charged to the experiment, in credits, and the costs of its work that
+    are charged to the project rather than to one experiment."""
+    rows = BillingTelemetry.objects.filter(experiment=found, amount__lt=0)
     if since is not None:
-        events, steps = events.filter(created_at__gte=since), steps.filter(started_at__gte=since)
-    if events.filter(kind="tool_result", payload__name="run_python").exists():
-        unknown.add("workspace time")
-    for cost in events.filter(kind__in=["assistant", "summary"]).values_list(
-        "payload__usage__response_cost", flat=True
-    ):
-        if isinstance(cost, int | float):
-            total += Decimal(str(cost))
-        else:
-            unknown.add("agent calls priced later")
-    receipts = [
-        r for found_receipts in steps.values_list("receipts", flat=True) for r in found_receipts
-    ]
-    jobs = [r["id"] for r in receipts if r.get("kind") == "finetune_job"]
-    for cost in FinetuningJob.objects.filter(pk__in=jobs).values_list("cost_usd", flat=True):
-        if cost is None:
-            unknown.add("training not priced yet")
-        else:
-            total += cost
-    runs = [r["id"] for r in receipts if r.get("kind") == "eval_run"]
-    if runs:
-        unknown.add("evaluation judging")
-        for cost in EvalRunRow.objects.filter(run__in=runs).values_list(
-            "metadata__cost", flat=True
-        ):
-            if isinstance(cost, int | float):
-                total += Decimal(str(cost))
-    named = {"native_evaluation": "decision evaluation", "deployment": "serving"}
-    unknown |= {named[r["kind"]] for r in receipts if r.get("kind") in named}
-    return {"measured_usd": float(round(total, 4)), "unknown": sorted(unknown)}
+        rows = rows.filter(timestamp__gte=since)
+    total = rows.aggregate(total=Sum("amount"))["total"] or Decimal(0)
+    events = found.assistant_thread.events.all()
+    if since is not None:
+        events = events.filter(created_at__gte=since)
+    # The workspace is the project's, shared by its experiments.
+    shared = events.filter(kind="tool_result", payload__name="run_python").exists()
+    return {
+        "spent_credits": float(round(-total * CREDITS_PER_USD, 2)),
+        "not_attributed": ["workspace time"] if shared else [],
+    }
 
 
 def triggers(found: Experiment) -> list[dict]:
@@ -230,7 +208,7 @@ def triggers(found: Experiment) -> list[dict]:
             "threshold": trigger.threshold,
             "sends": trigger.sends,
             "max_sends": trigger.max_sends,
-            "max_spend_usd": trigger.max_spend_usd,
+            "max_spend_credits": trigger.max_spend_credits,
             "next_at": trigger.next_at,
             "last_sent_at": trigger.last_sent_at,
         }

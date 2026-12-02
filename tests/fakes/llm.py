@@ -164,6 +164,8 @@ class FakeLLM:
     catalog_reads: list[dict[str, str]] = field(default_factory=list)
     # What OpenRouter billed for each generation id; one not listed is not priced yet.
     generations: dict[str, float] = field(default_factory=dict)
+    # What OpenRouter billed this key this month (GET /key).
+    key_usage_monthly: float = 0.0
 
     def catalog(self) -> list[dict[str, Any]]:
         from overbae.core.model_registry import OPENROUTER_MODEL_SLUGS
@@ -360,6 +362,9 @@ class FakeLLM:
                 "answers": answers,
                 "usage": {"input_tokens": 10, "output_tokens": 1, "cost": self.decision_cost},
             }
+            return 200, {"content-type": "application/json"}, json.dumps(payload).encode()
+        if method == "GET" and url.rstrip("/").endswith("/key"):
+            payload = {"data": {"usage_monthly": self.key_usage_monthly}}
             return 200, {"content-type": "application/json"}, json.dumps(payload).encode()
         if method == "GET" and "/generation?" in url:
             generation = parse_qs(urlsplit(url).query).get("id", [""])[0]

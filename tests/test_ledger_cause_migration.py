@@ -57,3 +57,35 @@ def test_usage_rows_gain_their_recorded_cause_and_balances_hold(django_db_blocke
             Decimal("0.5"),
         )
         assert new.objects.aggregate(total=Sum("amount"))["total"] == Decimal("44.24")
+
+
+def test_trigger_caps_become_credits(django_db_blocker):
+    before = [("overbae", "0079_metered_container")]
+    after = [("overbae", "0080_trigger_cap_credits")]
+    with scratch_database(django_db_blocker) as database:
+        executor = MigrationExecutor(database)
+        executor.migrate(before)
+        state = executor.loader.project_state(before).apps
+        user = state.get_model("overbae", "User").objects.create(email="cap@example.com")
+        project = state.get_model("overbae", "Project").objects.create(name="P", slug="cap")
+        experiment = state.get_model("overbae", "Experiment").objects.create(
+            project=project, created_by=user, name="E"
+        )
+        trigger = state.get_model("overbae", "ExperimentTrigger")
+        for cap in (Decimal("2.50"), None):
+            trigger.objects.create(
+                experiment=experiment,
+                kind="schedule",
+                instruction="Go.",
+                max_sends=1,
+                hours=24,
+                max_spend_usd=cap,
+                created_by=user,
+            )
+        executor = MigrationExecutor(database)
+        executor.migrate(after)
+        new = executor.loader.project_state(after).apps.get_model("overbae", "ExperimentTrigger")
+        assert sorted(new.objects.values_list("max_spend_credits", flat=True), key=str) == [
+            Decimal("250.00"),
+            None,
+        ]

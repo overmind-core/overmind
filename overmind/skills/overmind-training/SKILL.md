@@ -337,7 +337,7 @@ Pass the same explicit train/validation/evaluation cell IDs and evaluation choic
 
 For a native decision checkpoint, use `schedule_native_evaluation` with separate frozen calibration and final decision cells. This authorizes paid paired unchanged-base/candidate evaluation after verified checkpoint completion. Poll `get_job(kind=native_evaluation)` and follow its links. References stay local; known incompatible inputs remain visible in coverage. Calibration is frozen before final results. Report raw and calibrated metrics, source slices, paired confidence intervals and regressions separately from training loss.
 
-An unknown native forecast is not a zero-dollar quote. GPU ledger spend excludes unreported preparation, CPU/memory, evaluation and storage. Compare measured work and forecast ranges without describing them as a spending cap. Native checkpoints are probability artifacts and do not enter chat deployment or activation.
+An unknown native forecast is not a zero-dollar quote. A job's charges cover its preparation, base download, training and publication containers (GPU, CPU and memory at Modal's rates), also for failed and cancelled jobs; read them with `get_credit_usage(cause_kind="finetune_job")`. Storage is included. Compare measured work and forecast ranges without describing them as a spending cap. Native checkpoints are probability artifacts and do not enter chat deployment or activation.
 
 ## Develop models from data
 

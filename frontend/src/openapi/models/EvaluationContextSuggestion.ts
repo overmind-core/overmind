@@ -54,13 +54,13 @@ export interface EvaluationContextSuggestion {
      * @type {number}
      * @memberof EvaluationContextSuggestion
      */
-    estimatedCostUsd: number | null;
+    estimatedCredits: number | null;
     /**
      *
      * @type {number}
      * @memberof EvaluationContextSuggestion
      */
-    costDeltaUsd: number | null;
+    creditsDelta: number | null;
 }
 
 /**
@@ -72,8 +72,8 @@ export function instanceOfEvaluationContextSuggestion(value: object): value is E
     if (!('contextWindow' in value) || value['contextWindow'] === undefined) return false;
     if (!('maxOutputTokens' in value) || value['maxOutputTokens'] === undefined) return false;
     if (!('reservedOutputTokens' in value) || value['reservedOutputTokens'] === undefined) return false;
-    if (!('estimatedCostUsd' in value) || value['estimatedCostUsd'] === undefined) return false;
-    if (!('costDeltaUsd' in value) || value['costDeltaUsd'] === undefined) return false;
+    if (!('estimatedCredits' in value) || value['estimatedCredits'] === undefined) return false;
+    if (!('creditsDelta' in value) || value['creditsDelta'] === undefined) return false;
     return true;
 }
 
@@ -92,8 +92,8 @@ export function EvaluationContextSuggestionFromJSONTyped(json: any, ignoreDiscri
         'contextWindow': json['context_window'],
         'maxOutputTokens': json['max_output_tokens'],
         'reservedOutputTokens': json['reserved_output_tokens'],
-        'estimatedCostUsd': json['estimated_cost_usd'],
-        'costDeltaUsd': json['cost_delta_usd'],
+        'estimatedCredits': json['estimated_credits'],
+        'creditsDelta': json['credits_delta'],
     };
 }
 
@@ -113,7 +113,7 @@ export function EvaluationContextSuggestionToJSONTyped(value?: EvaluationContext
         'context_window': value['contextWindow'],
         'max_output_tokens': value['maxOutputTokens'],
         'reserved_output_tokens': value['reservedOutputTokens'],
-        'estimated_cost_usd': value['estimatedCostUsd'],
-        'cost_delta_usd': value['costDeltaUsd'],
+        'estimated_credits': value['estimatedCredits'],
+        'credits_delta': value['creditsDelta'],
     };
 }

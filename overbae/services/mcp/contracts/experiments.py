@@ -60,7 +60,10 @@ class InspectExperimentOutput(MCPModel):
     run: dict[str, Any] | None = None
     triggers: list[dict[str, Any]]
     notes: str
-    spend: dict[str, Any] = Field(description="Measured spend and the parts not measured.")
+    spend: dict[str, Any] = Field(
+        description="Credits the ledger charged to this experiment, and the costs charged to "
+        "its project but not to one experiment."
+    )
     proposals: list[dict[str, Any]] = Field(description="Changes awaiting a person.")
     catalog: list[dict[str, Any]] | None = None
     resource_links: list[ResourceLinkContract]
@@ -154,8 +157,12 @@ class ConfigureExperimentTriggerInput(MCPModel):
     instruction: str = Field(default="", max_length=8000)
     hours: int = Field(default=24, ge=1, le=720)
     max_sends: int = Field(default=5, ge=1, le=100)
-    max_spend_usd: Decimal | None = Field(
-        default=None, gt=0, max_digits=10, decimal_places=2, description="Stops unattended runs."
+    max_spend_credits: Decimal | None = Field(
+        default=None,
+        ge=1,
+        max_digits=12,
+        decimal_places=2,
+        description="Credits; stops unattended runs.",
     )
     capability: str | None = Field(default=None, max_length=255)
     threshold: int | None = Field(default=None, ge=1)

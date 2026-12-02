@@ -66,10 +66,10 @@ def resolve(ref: str, function: str = "") -> billing_ledger.Cause | None:
             if job is not None:
                 return resolve(f"finetune_job:{job.pk}")
             preparation = (
-                TrainingPreparation.objects.filter(pk=ident).select_related("cell").first()
+                TrainingPreparation.objects.filter(pk=ident).select_related("cell__dataset").first()
             )
             return preparation and billing_ledger.cause(
-                preparation.cell.project_id, service.FINETUNING_JOB, kind, preparation.pk
+                preparation.cell.dataset.project_id, service.FINETUNING_JOB, kind, preparation.pk
             )
         if kind == "base_model":
             asked = cache.get(BASE_FETCH_KEY.format(ident))
@@ -193,7 +193,7 @@ def charge_report(report: dict, card: dict) -> bool:
             billing_ledger.accrue(
                 found,
                 usd * share,
-                key=f"modal:{report['container']}:{ref}"[:255],
+                key=f"modal:{report['container']}:{found.ref}"[:255],
                 resource=_resource(report),
                 seconds=wall * share,
                 provider_ref=report["container"],

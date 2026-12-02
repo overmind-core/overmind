@@ -51,12 +51,6 @@ export interface InferenceMetrics {
      * @type {number}
      * @memberof InferenceMetrics
      */
-    costRecordedRequestCount: number;
-    /**
-     *
-     * @type {number}
-     * @memberof InferenceMetrics
-     */
     failedRequestCount: number;
     /**
      *
@@ -174,7 +168,6 @@ export interface InferenceMetrics {
 export function instanceOfInferenceMetrics(value: object): value is InferenceMetrics {
     if (!('dedicatedUsage' in value) || value['dedicatedUsage'] === undefined) return false;
     if (!('lastRequestAt' in value) || value['lastRequestAt'] === undefined) return false;
-    if (!('costRecordedRequestCount' in value) || value['costRecordedRequestCount'] === undefined) return false;
     if (!('failedRequestCount' in value) || value['failedRequestCount'] === undefined) return false;
     if (!('coldRequestCount' in value) || value['coldRequestCount'] === undefined) return false;
     if (!('endToEndP50Ms' in value) || value['endToEndP50Ms'] === undefined) return false;
@@ -209,7 +202,6 @@ export function InferenceMetricsFromJSONTyped(json: any, ignoreDiscriminator: bo
 
         'dedicatedUsage': DedicatedUsageFromJSON(json['dedicated_usage']),
         'lastRequestAt': (json['last_request_at'] == null ? null : new Date(json['last_request_at'])),
-        'costRecordedRequestCount': json['cost_recorded_request_count'],
         'failedRequestCount': json['failed_request_count'],
         'coldRequestCount': json['cold_request_count'],
         'endToEndP50Ms': json['end_to_end_p50_ms'],
@@ -245,7 +237,6 @@ export function InferenceMetricsToJSONTyped(value?: InferenceMetrics | null, ign
 
         'dedicated_usage': DedicatedUsageToJSON(value['dedicatedUsage']),
         'last_request_at': value['lastRequestAt'] == null ? value['lastRequestAt'] : value['lastRequestAt'].toISOString(),
-        'cost_recorded_request_count': value['costRecordedRequestCount'],
         'failed_request_count': value['failedRequestCount'],
         'cold_request_count': value['coldRequestCount'],
         'end_to_end_p50_ms': value['endToEndP50Ms'],

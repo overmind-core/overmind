@@ -34,7 +34,6 @@ from overbae.models import (
 from overbae.models.assistant import STALE
 from overbae.services import billing_ledger, model_meter, workspaces
 from overbae.services.assistant import log, presentation, prompt, threads, tools
-from overbae.services.billing_ledger import InsufficientCredits, ensure_credits
 from overbae.services.datasets import heartbeat
 
 logger = logging.getLogger(__name__)
@@ -327,9 +326,7 @@ def _answer(thread, deadline: float) -> None:
         if payer is None:
             _status(thread, "failed", "The project has no owner to charge.")
             return
-        try:
-            ensure_credits(payer)
-        except InsufficientCredits:
+        if not billing_ledger.can_spend(thread.project_id):
             _status(thread, "failed", "Paused: credits needed. Add credits to continue.")
             return
         if not warmed:

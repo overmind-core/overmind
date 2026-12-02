@@ -190,12 +190,12 @@ def _agent_budget(experiment: Experiment) -> None:
         )
     if asked is not None and asked.origin == AssistantInput.Origin.USER:
         return
-    for trigger in experiment.triggers.filter(deleted_at=None, max_spend_usd__isnull=False):
-        spent = Decimal(str(describe.spend(experiment, since=trigger.created_at)["measured_usd"]))
-        if spent >= trigger.max_spend_usd:
+    for trigger in experiment.triggers.filter(deleted_at=None, max_spend_credits__isnull=False):
+        spent = Decimal(str(describe.spend(experiment, since=trigger.created_at)["spent_credits"]))
+        if spent >= trigger.max_spend_credits:
             raise InputValidationError(
-                f"The trigger's spend cap of ${trigger.max_spend_usd} is reached "
-                f"(${spent:.2f} measured). Ask the user before starting another run."
+                f"The trigger's spend cap of {trigger.max_spend_credits} credits is reached "
+                f"({spent:.2f} charged). Ask the user before starting another run."
             )
 
 

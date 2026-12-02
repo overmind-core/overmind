@@ -119,7 +119,7 @@ class DecisionJobViewSet(
         def admit_new_training():
             from overbae.api.credit_gate import require_credits
 
-            require_credits(request.user)
+            require_credits(project)
 
         try:
             job = decision_jobs.create(

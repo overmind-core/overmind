@@ -56,7 +56,7 @@ export interface ExperimentTriggerInputRequest {
      * @type {string}
      * @memberof ExperimentTriggerInputRequest
      */
-    maxSpendUsd?: string;
+    maxSpendCredits?: string;
     /**
      *
      * @type {string}
@@ -98,7 +98,7 @@ export function ExperimentTriggerInputRequestFromJSONTyped(json: any, ignoreDisc
         'instruction': json['instruction'],
         'hours': json['hours'],
         'maxSends': json['max_sends'],
-        'maxSpendUsd': json['max_spend_usd'] == null ? undefined : json['max_spend_usd'],
+        'maxSpendCredits': json['max_spend_credits'] == null ? undefined : json['max_spend_credits'],
         'capability': json['capability'] == null ? undefined : json['capability'],
         'threshold': json['threshold'] == null ? undefined : json['threshold'],
     };
@@ -119,7 +119,7 @@ export function ExperimentTriggerInputRequestToJSONTyped(value?: ExperimentTrigg
         'instruction': value['instruction'],
         'hours': value['hours'],
         'max_sends': value['maxSends'],
-        'max_spend_usd': value['maxSpendUsd'],
+        'max_spend_credits': value['maxSpendCredits'],
         'capability': value['capability'],
         'threshold': value['threshold'],
     };

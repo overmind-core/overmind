@@ -80,7 +80,7 @@ export interface ExperimentTrigger {
      * @type {string}
      * @memberof ExperimentTrigger
      */
-    maxSpendUsd: string | null;
+    maxSpendCredits: string | null;
     /**
      *
      * @type {Date}
@@ -109,7 +109,7 @@ export function instanceOfExperimentTrigger(value: object): value is ExperimentT
     if (!('threshold' in value) || value['threshold'] === undefined) return false;
     if (!('sends' in value) || value['sends'] === undefined) return false;
     if (!('maxSends' in value) || value['maxSends'] === undefined) return false;
-    if (!('maxSpendUsd' in value) || value['maxSpendUsd'] === undefined) return false;
+    if (!('maxSpendCredits' in value) || value['maxSpendCredits'] === undefined) return false;
     if (!('nextAt' in value) || value['nextAt'] === undefined) return false;
     if (!('lastSentAt' in value) || value['lastSentAt'] === undefined) return false;
     return true;
@@ -133,7 +133,7 @@ export function ExperimentTriggerFromJSONTyped(json: any, ignoreDiscriminator: b
         'threshold': json['threshold'],
         'sends': json['sends'],
         'maxSends': json['max_sends'],
-        'maxSpendUsd': json['max_spend_usd'],
+        'maxSpendCredits': json['max_spend_credits'],
         'nextAt': (json['next_at'] == null ? null : new Date(json['next_at'])),
         'lastSentAt': (json['last_sent_at'] == null ? null : new Date(json['last_sent_at'])),
     };
@@ -158,7 +158,7 @@ export function ExperimentTriggerToJSONTyped(value?: ExperimentTrigger | null, i
         'threshold': value['threshold'],
         'sends': value['sends'],
         'max_sends': value['maxSends'],
-        'max_spend_usd': value['maxSpendUsd'],
+        'max_spend_credits': value['maxSpendCredits'],
         'next_at': value['nextAt'] == null ? value['nextAt'] : value['nextAt'].toISOString(),
         'last_sent_at': value['lastSentAt'] == null ? value['lastSentAt'] : value['lastSentAt'].toISOString(),
     };

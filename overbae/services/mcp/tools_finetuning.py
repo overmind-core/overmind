@@ -197,7 +197,7 @@ def _require_credits(context: MCPContext) -> None:
     from overbae.api.credit_gate import PaymentRequired, require_credits
 
     try:
-        require_credits(context.user)
+        require_credits(context.project)
     except PaymentRequired as error:
         raise MCPError(
             "insufficient_credits", "This operation requires available credits."
@@ -1013,6 +1013,7 @@ def _prepare_training_sync(payload, context):
     )
     if cell is None or (validation is not None and validation.active_cell is None):
         raise MCPError("dataset_not_ready", "Select completed dataset versions.")
+    _require_credits(context)
     try:
         prep = begin_preparation(
             cell,

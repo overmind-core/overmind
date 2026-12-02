@@ -18,15 +18,15 @@ function setup(overrides: Partial<TrainWizard> = {}) {
         checks: [{ configuredModel: "small", model: "small", role: "judge", status: "warning" }],
         judgeModels: [
           {
-            costDeltaUsd: 0,
-            estimatedCostUsd: 1,
+            creditsDelta: 0,
+            estimatedCredits: 1,
             model: "small",
             name: "Small judge",
             status: "warning",
           },
           {
-            costDeltaUsd: 1,
-            estimatedCostUsd: 2,
+            creditsDelta: 1,
+            estimatedCredits: 2,
             model: "large",
             name: "Large judge",
             status: "fits",
@@ -66,13 +66,13 @@ it("prefills the saved judge and labels every option without disabling uncertain
   openOptions();
   const fitting = screen.getByRole("option", { name: /Large judge/ });
   expect(within(fitting).getByText(/Fits estimated context/)).toBeTruthy();
-  expect(fitting.textContent).toContain("+$1.00");
+  expect(fitting.textContent).toContain("Estimate 2 credits (+1 credits)");
   const small = screen.getByRole("option", { name: /Small judge.*Context too small/ });
   expect(small.getAttribute("aria-disabled")).not.toBe("true");
   expect(small.className).toContain("text-muted-foreground");
   const unknown = screen.getByRole("option", { name: /Unknown judge/ });
   expect(unknown.textContent).toContain("Context unverified");
-  expect(unknown.textContent).toContain("Cost unavailable");
+  expect(unknown.textContent).toContain("Estimate unavailable");
   expect(unknown.getAttribute("aria-disabled")).not.toBe("true");
   expect(unknown.classList.contains("text-muted-foreground")).toBe(false);
   fireEvent.click(fitting);
