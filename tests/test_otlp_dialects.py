@@ -284,11 +284,16 @@ def test_spans_that_cannot_be_stored_are_rejected_without_losing_the_batch():
                 attributes=[{"key": "note", "value": {"stringValue": "a\x00b"}}],
             ),
             span(traceId=trace_id, spanId=uuid.uuid4().hex[:16], name="a\x00b"),
+            span(
+                traceId=trace_id,
+                spanId=uuid.uuid4().hex[:16],
+                attributes=[{"key": "type", "value": {"stringValue": "a\x00b"}}],
+            ),
         ],
     )
 
     assert response.status_code == 200, response.content
-    assert (response.json()["spans_ingested"], response.json()["spans_rejected"]) == (1, 5)
+    assert (response.json()["spans_ingested"], response.json()["spans_rejected"]) == (1, 6)
     assert list(Span.objects.filter(project=project).values_list("span_id", flat=True)) == [good_id]
 
 

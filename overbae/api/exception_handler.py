@@ -42,7 +42,7 @@ def api_exception_handler(exc, context):
     # A lookup with a value its column cannot hold, such as ``filter(pk="not-a-uuid")``.
     if isinstance(exc, DjangoValidationError):
         return Response(
-            {"detail": " ".join(exc.messages), "code": "invalid"},
+            {"detail": "A value in this request is not valid.", "code": "invalid"},
             status=status.HTTP_400_BAD_REQUEST,
         )
 

@@ -547,7 +547,14 @@ def process_span(span_id: str, project_id: str | None = None):
 
     with transaction.atomic():
         capability = _resolve_capability(project, resource_attrs, overmind_tags)
-        if capability is None:
+        named = any(
+            attrs.get(key)
+            for attrs in (resource_attrs, overmind_tags)
+            for key in (oc_attrs.CAPABILITY_ID, oc_attrs.CAPABILITY_NAME)
+        )
+        # Only a span that names no capability joins its trace's: one that names another
+        # stays unbound rather than bound to the wrong one.
+        if capability is None and not named:
             capability = _find_existing_capability_for_trace(span.trace_id, project)
         if capability is not None:
             dirty = _record_cli_version(capability, span.scope_version)
@@ -809,6 +816,7 @@ def otlp_traces(request):
 
 _TEXT_FIELDS = (
     "name",
+    "span_type",
     "operation",
     "status_message",
     "service_name",

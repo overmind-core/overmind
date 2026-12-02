@@ -783,6 +783,9 @@ class CapabilitySerializer(serializers.ModelSerializer):
         return build_capability_flow(obj)
 
     def validate_project(self, value):
+        # A capability stays in its project: its spans, eval sets and models live there.
+        if self.instance is not None and value != self.instance.project:
+            raise serializers.ValidationError("A capability cannot move to another project.")
         return _validate_project_ownership(self, value)
 
     def validate_active_model(self, value):

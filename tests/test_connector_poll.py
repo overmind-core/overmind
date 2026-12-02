@@ -582,6 +582,13 @@ def test_a_member_cannot_sync_config_or_remap_into_a_project_they_cannot_reach(c
         format="json",
     )
     assert remap.status_code == 403
+    # New credentials start a sync into every target, so they need the same reach.
+    rotate = client.patch(
+        reverse("connectorcredential-detail", args=[credential.id]),
+        {"api_key": "pk-new", "api_secret": "sk-new"},
+        format="json",
+    )
+    assert rotate.status_code == 403
     assert credential.configs.count() == 1
 
 

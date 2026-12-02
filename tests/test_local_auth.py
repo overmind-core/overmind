@@ -146,6 +146,8 @@ def test_local_sign_in_attempts_are_limited_per_address():
             "/api/auth/local/",
             {"email": "target@ops.local", "password": f"guess-{n:04d}"},
             format="json",
+            # A client can send any forwarded-for value: the count follows the address tried.
+            HTTP_X_FORWARDED_FOR=f"203.0.113.{n}",
         ).status_code
         for n in range(11)
     ]

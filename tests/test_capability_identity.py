@@ -142,6 +142,19 @@ def test_identity_less_spans_join_the_trace_capability_only_when_unambiguous():
     assert _bound(project, {}, trace_id=trace_id) is None
 
 
+def test_a_span_naming_another_capability_does_not_join_its_trace_capability():
+    project = make_project()
+    first = _capability(project, "First")
+    trace_id = uuid.uuid4().hex
+    _bound(project, {"overmind.capability.id": str(first.id)}, trace_id=trace_id)
+
+    # Unknown here, so unbound: never folded into the capability the trace began with.
+    unknown = {"overmind.capability.id": str(uuid.uuid4())}
+    assert _bound(project, unknown, trace_id=trace_id) is None
+    assert _bound(project, {"overmind.capability.name": "Other"}, trace_id=trace_id) is None
+    assert _bound(project, {}, trace_id=trace_id) == first
+
+
 def test_resolve_capability_follows_renames():
     from overbae.services.entity_resolution import resolve_capability
 

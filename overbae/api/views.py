@@ -798,11 +798,14 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
             return
         FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
 
+    @transaction.atomic
     def perform_destroy(self, instance):
         # A run still working holds a GPU and meters it; deleting the row would orphan both.
-        if not instance.is_terminal and instance.status != FinetuningJob.Status.AWAITING_LAUNCH:
+        # Read under the row lock: a retry may have queued it since the page loaded.
+        held = FinetuningJob.objects.select_for_update().get(pk=instance.pk)
+        if not held.is_terminal and held.status != FinetuningJob.Status.AWAITING_LAUNCH:
             raise drf_serializers.ValidationError({"detail": "Cancel the run before deleting it."})
-        instance.delete()
+        held.delete()
 
     @extend_schema(
         summary="List training runs — whole runs per page",
@@ -1631,6 +1634,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         data = serializer.validated_data
         rotated = bool(data.get("api_key") or data.get("api_secret"))
         from overbae.services.connectors import get_adapter, registered_sources
+
+        # New credentials or a new host start a sync, which writes into every import target.
+        if {"api_key", "api_secret", "base_url"} & set(data):
+            self._importing_credential()
 
         if rotated and instance.connector_type in registered_sources():
             from copy import copy

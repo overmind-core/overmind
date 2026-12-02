@@ -101,7 +101,11 @@ def test_page_sorts_filters_and_indexes(table):
         store.page(table, sort="nope")
     with pytest.raises(store.StoreError):
         store.page(table, filters=[{"field": "score", "op": "regex", "value": "x"}])
-    for refused in (["score"], [{"field": "score", "op": "gt", "value": "high"}]):
+    for refused in (
+        ["score"],
+        [{"field": "score", "op": "gt", "value": "high"}],
+        [{"field": "score", "op": "gt", "value": 10**309}],
+    ):
         with pytest.raises(store.StoreError):
             store.page(table, filters=refused)
 

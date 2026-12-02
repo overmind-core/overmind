@@ -276,3 +276,15 @@ def test_a_snapshot_that_cannot_be_stored_as_given_is_refused(client, capabiliti
     response = client.post("/api/v1/sync", _snapshot(capabilities), format="json")
     assert response.status_code == 400
     assert not Capability.objects.filter(project_id=PROJECT_ID).exists()
+
+
+@pytest.mark.django_db
+def test_two_blocks_that_name_one_capability_by_slug_and_by_id_are_refused(client):
+    first = client.post("/api/v1/sync", _snapshot([_cap()]), format="json")
+    assert first.status_code == 200, first.data
+    cap = Capability.objects.get(project_id=PROJECT_ID)
+    twice = [_cap(), _cap(id=str(cap.id), slug="renamed", name="Renamed")]
+    response = client.post("/api/v1/sync", _snapshot(twice), format="json")
+    assert response.status_code == 400
+    cap.refresh_from_db()
+    assert cap.name == "Support Agent"

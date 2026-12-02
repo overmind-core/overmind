@@ -12,6 +12,7 @@ from overbae.core.model_registry import TaskType, model_chain, resolve_model
 from overbae.innermind import deterministic, evidence
 from overbae.innermind.metrics import REASON_BELOW, Metric
 from overbae.models import EvalMatrix, Span
+from overbae.services.transcripts.envelope import MAX_EXPECTATIONS
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +57,15 @@ def matches(row: EvalMatrix, span: Span) -> bool:
 def expectation_rows(span: Span) -> list[EvalMatrix]:
     return [
         EvalMatrix(name=expectation, type=EvalMatrix.Type.LLM, source=expectation)
-        for expectation in dict.fromkeys(
-            [
-                *evidence.read_expectations(span.attributes or {}),
-                *evidence.declared_constraints(span),
-            ]
-        )
+        # Each one is a judge call the platform pays for: the cap holds for both sources.
+        for expectation in list(
+            dict.fromkeys(
+                [
+                    *evidence.read_expectations(span.attributes or {}),
+                    *evidence.declared_constraints(span),
+                ]
+            )
+        )[:MAX_EXPECTATIONS]
     ]
 
 

@@ -14,6 +14,7 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core.errors import InputValidationError
 from overbae.innermind import default_set
 from overbae.models import Capability, Project
 from overbae.services.activity import repository_synced
@@ -159,6 +160,9 @@ def apply_snapshot(project: Project, snapshot: dict) -> list[Capability]:
     applied: list[Capability] = []
     for data in incoming:
         existing = _resolve(project, data)
+        # One block by slug and another by id can name the same row: the last would win.
+        if existing is not None and existing.pk in seen:
+            raise InputValidationError("Two capability blocks name the same capability.")
         created = existing is None
         remounted = (
             existing is not None

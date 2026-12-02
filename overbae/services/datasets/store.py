@@ -502,7 +502,7 @@ def _filter_sql(filters: list[dict[str, Any]], names: set[str]) -> tuple[str, li
             symbol = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
             try:
                 number = float(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise StoreError(f"Filter {op!r} compares with a number.") from None
             clauses.append(f"TRY_CAST({col} AS DOUBLE) {symbol} ?")
             params.append(number)

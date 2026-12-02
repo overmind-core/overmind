@@ -65,6 +65,18 @@ def test_a_client_cannot_point_at_a_foreign_eval_set_or_write_measured_fields():
     )
     assert refused.status_code == 400
     assert "active_eval_set" in refused.json()
+    # Nor by moving the capability to the eval set's project in the same request.
+    ProjectMembership.objects.create(
+        user=User.objects.get(project_memberships__project=project), project=other
+    )
+    moved = client.patch(
+        f"/api/capabilities/{capability.id}/",
+        {"project": str(other.id), "active_eval_set": str(foreign.id)},
+        format="json",
+    )
+    assert moved.status_code == 400
+    capability.refresh_from_db()
+    assert capability.project_id == project.id
 
     client.patch(
         f"/api/capabilities/{capability.id}/",

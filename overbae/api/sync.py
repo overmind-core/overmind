@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from overbae.api.authentication import APITokenBackend
 from overbae.api.scoping import project_ids_for
+from overbae.core.errors import InputValidationError
 from overbae.innermind import checks
 from overbae.models import APIToken, Project
 from overbae.services.sync import apply_snapshot, snapshot_of
@@ -147,7 +148,10 @@ class SyncView(APIView):
         project = _project_for(request, data["project_id"])
         if isinstance(project, Response):
             return project
-        applied = apply_snapshot(project, data)
+        try:
+            applied = apply_snapshot(project, data)
+        except InputValidationError as exc:
+            raise serializers.ValidationError({"capabilities": exc.detail}) from exc
         return Response(SyncSnapshotSerializer(snapshot_of(project, capabilities=applied)).data)
 
 

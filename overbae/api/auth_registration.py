@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 
 from django.db import transaction
@@ -6,7 +7,7 @@ from rest_framework import serializers, status
 from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle
+from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -28,10 +29,16 @@ class InvalidCredentials(APIException):
     default_code = "authentication_failed"
 
 
-class LocalSessionThrottle(AnonRateThrottle):
-    # Each attempt checks a password: the limit is what stops guessing one.
+class LocalSessionThrottle(SimpleRateThrottle):
+    # Each attempt checks a password: the limit is what stops guessing one. It counts per
+    # address tried, which a client cannot vary the way it can a forwarded-for header.
     rate = "10/minute"
     scope = "local_session"
+
+    def get_cache_key(self, request, view):
+        email = str(request.data.get("email") or "").strip().lower()
+        ident = hashlib.sha256(email.encode()).hexdigest() if email else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
 class LocalSessionSerializer(serializers.Serializer):

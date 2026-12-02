@@ -56,7 +56,7 @@ def validate_numbers(hyperparameters):
         raw = hyperparameters[key]
         try:
             value = float(raw) if not isinstance(raw, bool) else math.nan
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             value = math.nan
         if (
             not math.isfinite(value)
