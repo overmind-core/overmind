@@ -58,7 +58,7 @@ export interface AssistantThread {
      * @type {string}
      * @memberof AssistantThread
      */
-    readonly experiment: string | null;
+    readonly experiment: string;
     /**
      *
      * @type {AssistantThreadStateEnum}

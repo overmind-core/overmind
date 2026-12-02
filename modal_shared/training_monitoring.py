@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import math
@@ -32,7 +33,13 @@ def capabilities(provider):
     return {
         "schedule_modes": ["adaptive", "steps", "epoch", "off"] if controlled else ["off"],
         "loss_metrics": controlled,
-        "generation_checks": ["classification", "exact_match", "json_schema", "json_fields"]
+        "generation_checks": [
+            "classification",
+            "exact_match",
+            "json_schema",
+            "json_fields",
+            "tool_calls",
+        ]
         if provider == "modal"
         else [],
         "native_decisions": provider == "modal",
@@ -40,7 +47,10 @@ def capabilities(provider):
         "optimizer_resume": "native_latest_state_only" if provider == "modal" else "not_qualified",
         "runtime_qualification": "release_specific; CPU fixtures do not qualify GPU execution",
         "limitations": [
-            "Generation references come from the final supervised answer, not tool execution",
+            "Generation references come from the final supervised answer; tool_calls uses the "
+            "first supervised turn that calls a tool. Tools never execute",
+            "tool_calls reads Hermes, Llama and Mistral JSON calls and Qwen XML calls; a turn in "
+            "another format is unscorable",
             "Metered judges, challenge suites and declared slice sampling are not supported",
             "Monitoring overhead target is not a spend limit",
         ]
@@ -109,8 +119,8 @@ def resolve_policy(value, *, has_development, provider):
         raise ValueError("Step monitoring requires interval_steps")
     if policy["mode"] != "steps" and policy["interval_steps"] is not None:
         raise ValueError("interval_steps requires steps mode")
-    if policy["selection"] not in {"last", "development_loss"}:
-        raise ValueError("Select last or development_loss")
+    if policy["selection"] not in {"last", "development_loss", "generation"}:
+        raise ValueError("Select last, development_loss or generation")
     if policy["failure_policy"] not in {"continue", "stop"}:
         raise ValueError("failure_policy must be continue or stop")
     generation = policy["generation"]
@@ -131,9 +141,11 @@ def resolve_policy(value, *, has_development, provider):
             "exact_match",
             "json_schema",
             "json_fields",
+            "tool_calls",
         }:
             raise ValueError(
-                "Generation probes support classification, exact_match, json_schema or json_fields"
+                "Generation probes support classification, exact_match, json_schema, json_fields "
+                "or tool_calls"
             )
         if generation["normalization"] not in {"none", "strip", "strip_thinking"}:
             raise ValueError("Unknown output normalization")
@@ -174,7 +186,15 @@ def resolve_policy(value, *, has_development, provider):
                 )
         elif fields is not None:
             raise ValueError("fields requires json_fields generation")
+        if generation["kind"] == "tool_calls" and (
+            generation.get("schema") is not None or generation.get("labels") is not None
+        ):
+            raise ValueError(
+                "tool_calls compares the first tool call; it takes no schema or labels"
+            )
         policy["generation"] = generation
+    if policy["selection"] == "generation" and generation is None:
+        raise ValueError("Generation selection requires a generation probe")
     early = policy["early_stopping"]
     if early is not None:
         if not isinstance(early, dict) or set(early) - {"patience", "min_delta", "warmup_checks"}:
@@ -553,6 +573,119 @@ def score_json_fields(prediction, reference, fields):
     }
 
 
+def _tool_call(name, arguments):
+    if not isinstance(name, str) or not name:
+        return None
+    if isinstance(arguments, str):
+        # Arguments that do not parse stay a string, which scores as invalid.
+        with contextlib.suppress(ValueError, RecursionError):
+            arguments = _json_document(arguments)
+    return {"name": name, "arguments": arguments}
+
+
+def _json_call(text, start, name=None):
+    decoder = json.JSONDecoder(
+        object_pairs_hook=_json_object, parse_float=Decimal, parse_constant=_invalid_constant
+    )
+    try:
+        value, _ = decoder.raw_decode(text, start)
+    except (ValueError, RecursionError):
+        return None
+    if name is not None:
+        return _tool_call(name, value)
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get("function"), dict):
+        value = value["function"]
+    return _tool_call(value.get("name"), value.get("arguments", value.get("parameters")))
+
+
+def _xml_call(text):
+    found = re.search(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", text, re.DOTALL)
+    if not found:
+        return None
+    parameters = re.findall(r"<parameter=([^>\s]+)>(.*?)</parameter>", found[2], re.DOTALL)
+    if len(parameters) != found[2].count("<parameter="):
+        # A cut-off parameter leaves the arguments a string, which scores as invalid.
+        return _tool_call(found[1], found[2])
+    arguments = {}
+    for key, raw in parameters:
+        try:
+            arguments[key] = _json_document(raw.strip("\n"))
+        except (ValueError, RecursionError):
+            arguments[key] = raw.strip("\n")
+    return _tool_call(found[1], arguments)
+
+
+def parse_tool_call(text):
+    """The first tool call in a model's native output, or None for any other format."""
+    tagged = re.search(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.DOTALL)
+    if tagged:
+        body = tagged[1]
+        if re.match(r"\s*<function=", body):
+            return _xml_call(body)
+        start = body.find("{")
+        return _json_call(body, start) if start >= 0 else None
+    mistral = re.search(r"\[TOOL_CALLS\]\s*(?:([\w.-]+)\[ARGS\]\s*)?", text)
+    if mistral:
+        return _json_call(text, mistral.end(), name=mistral[1])
+    start = re.search(r"[\[{]", text)
+    xml = text.find("<function=")
+    if xml >= 0 and (start is None or xml < start.start()):
+        return _xml_call(text)
+    return _json_call(text, start.start()) if start else None
+
+
+def first_tool_call(row, decode):
+    """The prefix before the first supervised turn that calls a tool, that turn's tokens and
+    its call; None when no supervised turn calls one. ``decode`` must keep the call markup."""
+    ids, labels = row["input_ids"], row["labels"]
+    if len(ids) != len(labels):
+        raise ValueError("Token and label lengths differ")
+    start = None
+    for index, label in enumerate([*labels, -100]):
+        if label != -100 and start is None:
+            start = index
+        elif label == -100 and start is not None:
+            call = parse_tool_call(decode(ids[start:index]))
+            # The first call is the reference even when its arguments are invalid.
+            if call is not None:
+                if not isinstance(call["arguments"], dict):
+                    return None
+                if start == 0:
+                    raise ValueError("Generation requires an input-only prefix")
+                return ids[:start], ids[start:index], call
+            start = None
+    return None
+
+
+def score_tool_call(prediction, reference):
+    if reference is None:
+        return {
+            "scorer": "tool_calls:1",
+            "scoring_status": "unscorable",
+            "passed": None,
+            "reason": "reference_has_no_tool_call",
+        }
+    predicted = parse_tool_call(prediction)
+    name = predicted is not None and predicted["name"] == reference["name"]
+    valid = predicted is not None and isinstance(predicted["arguments"], dict)
+    return {
+        "scorer": "tool_calls:1",
+        "scoring_status": "completed",
+        "passed": name and valid,
+        "tool_call": {
+            "name": predicted["name"] if predicted else None,
+            "name_correct": name,
+            "arguments_valid": valid,
+            "arguments_equal": valid
+            and _json_equal(predicted["arguments"], reference["arguments"]),
+        },
+    }
+
+
 def contract_metrics(examples, policy):
     completed = [item for item in examples if item.get("status") == "completed"]
 
@@ -575,5 +708,12 @@ def contract_metrics(examples, policy):
                 [(item.get("fields") or {}).get(pointer, {}) for item in completed], len(examples)
             )
             for pointer in policy["fields"]
+        }
+    if policy["kind"] == "tool_calls":
+        result["scorer"] = "tool_calls:1"
+        calls = [item["tool_call"] for item in completed if type(item.get("passed")) is bool]
+        result["tool_call"] = {
+            key: sum(call[key] for call in calls) / len(calls) if calls else None
+            for key in ("name_correct", "arguments_valid", "arguments_equal")
         }
     return result

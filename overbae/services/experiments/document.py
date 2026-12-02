@@ -9,6 +9,7 @@ A saved revision may be unfinished; ``problems`` lists what a run needs first.""
 
 import math
 import re
+import uuid
 from copy import deepcopy
 
 from overbae.core.errors import InputValidationError
@@ -140,6 +141,7 @@ def _node(raw) -> dict:
     inputs = raw.get("inputs") or {}
     if not isinstance(settings, dict) or not isinstance(inputs, dict):
         _refuse(f"{node_id}: settings and inputs are JSON objects.")
+    _settings(node_id, KINDS[kind], settings)
     bound = {}
     for port, sources in inputs.items():
         sources = [sources] if isinstance(sources, str) else sources
@@ -163,6 +165,53 @@ def _node(raw) -> dict:
             }
         ),
     }
+
+
+SETTING_TYPES = {
+    "string": ("text", lambda v: isinstance(v, str)),
+    "number": ("a number", lambda v: isinstance(v, int | float) and not isinstance(v, bool)),
+    "integer": ("a whole number", lambda v: isinstance(v, int) and not isinstance(v, bool)),
+    "boolean": ("true or false", lambda v: isinstance(v, bool)),
+    "object": ("a JSON object", lambda v: isinstance(v, dict)),
+    "array": ("a list", lambda v: isinstance(v, list)),
+}
+
+
+def _settings(node_id: str, kind, settings: dict) -> None:
+    """Each setting against the catalogue's schema. A missing setting is left to ``problems``,
+    so a draft saves; null and blank text mean unset, and a ``$parameter`` is typed by its
+    parameter."""
+    for key, value in settings.items():
+        if key not in kind.settings:
+            _refuse(f"{node_id}: {kind.label} has no setting {key}.")
+        _setting(node_id, key, value, kind.settings[key])
+
+
+def _setting(node_id: str, path: str, value, schema: dict) -> None:
+    if value is None or value == "" or (isinstance(value, dict) and set(value) == {"$parameter"}):
+        return
+    noun, check = SETTING_TYPES[schema["type"]]
+    if not check(value):
+        _refuse(f"{node_id}: {path} takes {noun}.")
+    if "enum" in schema and value not in schema["enum"]:
+        _refuse(f"{node_id}: {path} is one of {', '.join(map(str, schema['enum']))}.")
+    if "minimum" in schema and value < schema["minimum"]:
+        _refuse(f"{node_id}: {path} is at least {schema['minimum']}.")
+    if "maximum" in schema and value > schema["maximum"]:
+        _refuse(f"{node_id}: {path} is at most {schema['maximum']}.")
+    if "maxItems" in schema and len(value) > schema["maxItems"]:
+        _refuse(f"{node_id}: {path} lists at most {schema['maxItems']}.")
+    if schema.get("format") == "uuid":
+        try:
+            uuid.UUID(value)
+        except ValueError:
+            _refuse(f"{node_id}: {path} takes an id.")
+    for index, item in enumerate(value) if "items" in schema else ():
+        _setting(node_id, f"{path}[{index}]", item, schema["items"])
+    for key, item in value.items() if "properties" in schema else ():
+        if key not in schema["properties"]:
+            _refuse(f"{node_id}: {path} has no setting {key}.")
+        _setting(node_id, f"{path}.{key}", item, schema["properties"][key])
 
 
 def upstream(node) -> list[str]:
@@ -192,9 +241,16 @@ def order(nodes) -> list[dict]:
     return out
 
 
-def _holdout(nodes, by_id) -> None:
-    """The final holdout is read once, by a qualify stage that nothing trains or selects
-    after."""
+def holdout(document: dict, pinned: dict[str, str]) -> None:
+    """The holdout rule over Data stages that pin a final holdout too: ``pinned`` maps
+    each such stage to its version, which only the database knows."""
+    _holdout(document["nodes"], {node["id"]: node for node in document["nodes"]}, pinned)
+
+
+def _holdout(nodes, by_id, pinned=None) -> None:
+    """A final holdout, a Partition's or one a Data stage pins, is read once, by a qualify
+    stage that nothing trains or selects after."""
+    pinned = pinned or {}
     downstream: dict[str, set[str]] = {node["id"]: set() for node in nodes}
     for node in nodes:
         for source in upstream(node):
@@ -207,22 +263,25 @@ def _holdout(nodes, by_id) -> None:
                 after(child, seen)
         return seen
 
+    def read(ref):
+        source, port = binding(ref)
+        if by_id[source]["kind"] == "split" and port == "final":
+            return f"{source}'s final holdout"
+        if source in pinned:
+            return f"the final holdout {pinned[source]}"
+        return None
+
     readers: dict[str, str] = {}
     for node in nodes:
-        splits = {
-            binding(ref)[0]
-            for sources in node["inputs"].values()
-            for ref in sources
-            if by_id[binding(ref)[0]]["kind"] == "split" and binding(ref)[1] == "final"
-        }
-        if not splits:
+        holdouts = {read(ref) for sources in node["inputs"].values() for ref in sources} - {None}
+        if not holdouts:
             continue
         if node["kind"] != "qualify":
             _refuse(f"{node['id']}: only a Qualify stage reads the final holdout.")
-        for split in splits:
-            if split in readers:
-                _refuse(f"{node['id']}: {readers[split]} already reads {split}'s final holdout.")
-            readers[split] = node["id"]
+        for name in holdouts:
+            if name in readers:
+                _refuse(f"{node['id']}: {readers[name]} already reads {name}.")
+            readers[name] = node["id"]
         later = [by_id[i] for i in after(node["id"], set())]
         selecting = next((n for n in later if n["kind"] in SELECTING), None)
         if selecting is not None:

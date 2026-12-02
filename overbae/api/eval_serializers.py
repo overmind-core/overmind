@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import judge_picker_models
+from overbae.core.utils import fingerprint
 from overbae.innermind import context, deterministic, generation, runs
 from overbae.innermind.definitions import DefinitionSource, definition_source
 from overbae.models import (
@@ -346,6 +347,12 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
     description = serializers.CharField(required=False, allow_blank=True, default="")
     max_items = serializers.IntegerField(required=False, min_value=0, default=0)
     sampling = serializers.FloatField(required=False, min_value=0.0, max_value=1.0, default=1.0)
+    request_key = serializers.CharField(
+        max_length=128,
+        required=False,
+        help_text="Project-scoped. An identical retry returns the same group; a changed "
+        "request under the same key is refused.",
+    )
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
@@ -366,9 +373,32 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                 raise serializers.ValidationError({"dataset": reason})
         return attrs
 
-    def save(self, **kwargs) -> dict:
-        """One run per target in one group; each is launched once committed."""
+    def save(self, gate=None, **kwargs) -> dict:
+        """One run per target in one group; each is launched once committed. ``gate``
+        runs only before new runs are created, so a keyed replay never hits it."""
         data = self.validated_data
+        key = data.get("request_key", "")
+        asked = fingerprint({k: v for k, v in self.initial_data.items() if k != "request_key"})
+        with transaction.atomic():
+            if key:
+                # Serializes keyed creates so two identical retries cannot both create.
+                Project.objects.select_for_update().get(pk=data["project"].pk)
+                prior = list(
+                    EvalRun.objects.filter(project=data["project"], request_key=key)
+                    .select_related("dataset__capability", "cell")
+                    .order_by("created_at")
+                )
+                if prior:
+                    if prior[0].request_fingerprint != asked:
+                        raise serializers.ValidationError(
+                            {"request_key": "This key already identifies a different evaluation."}
+                        )
+                    return {"group": prior[0].group, "runs": prior}
+            if gate:
+                gate()
+            return self._create(data, key, asked, **kwargs)
+
+    def _create(self, data, key, asked, **kwargs) -> dict:
         matrix = self.matrix()
         if not matrix:
             raise serializers.ValidationError({"eval_set": "No enabled eval matrix rows apply."})
@@ -400,6 +430,8 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                     judge_model=data["judge_model"],
                     max_items=data["max_items"],
                     sampling=data["sampling"],
+                    request_key=key,
+                    request_fingerprint=asked if key else "",
                     **kwargs,
                 )
                 runs.launch(run)

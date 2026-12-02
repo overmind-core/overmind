@@ -18,7 +18,7 @@ from overbae.models import (
     ExperimentRun,
     ExperimentStep,
 )
-from overbae.services.datasets import events
+from overbae.services.datasets import events, partition_plans
 from overbae.services.experiments import document as flow
 from overbae.services.experiments.stages import data_value
 
@@ -122,6 +122,19 @@ def dataset_links(project_id) -> dict[str, dict]:
             entry = links.setdefault(dataset, {"made_by": None, "used_in": []})
             entry["used_in"].append({"experiment": str(experiment), "name": names[experiment]})
     return links
+
+
+def pinned_holdouts(document: dict, settings: dict | None = None) -> dict[str, str]:
+    """The Data stages that pin a final holdout, by stage id: from the saved settings, or
+    from a run's resolved ``settings``."""
+    pins = {}
+    for node in document["nodes"]:
+        if node["kind"] == "data":
+            cell = (settings or {}).get(node["id"], node["settings"]).get("cell")
+            if isinstance(cell, str) and (found := _uuids([cell])):
+                pins[node["id"]] = str(found[0])
+    sealed = set(map(str, partition_plans.sealed(pins.values())))
+    return {node: cell for node, cell in pins.items() if cell in sealed}
 
 
 def run_tree(roots) -> list:
@@ -262,6 +275,7 @@ def revise(
                 if fingerprint(_unmarked(prior.document)) != fingerprint(_unmarked(normalized)):
                     raise InputValidationError("This request key identifies a different save.")
                 return prior
+        flow.holdout(normalized, pinned_holdouts(normalized))
         if held.version != expected_version:
             raise InputValidationError(
                 f"Revision {held.version} was saved after revision {expected_version}. "

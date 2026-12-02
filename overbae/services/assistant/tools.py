@@ -137,15 +137,20 @@ OWN_TOOLS = {
 
 
 class EvalSetDraft(BaseModel):
-    """Draft an eval set for the person to review. Nothing is saved: they edit the criteria,
-    then save or reject it, and their reply says which, with the new set's id. To change a
-    set, pass its id as `eval_set`: saving makes a new set, so earlier runs stay comparable.
-    Draft only in reply to a person's message."""
+    """Show a proposed eval set to the person. They edit the criteria, then save or reject
+    it, and their reply says which, with the new set's id. To change a set, pass its id as
+    `eval_set`: saving makes a new set, so earlier runs stay comparable. Draft only in reply
+    to a person's message."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=255)
-    description: str = Field(default="", max_length=2000)
+    description: str = Field(
+        default="",
+        max_length=2000,
+        description="What the set measures and on which data. Saved with the set as written: "
+        "leave out that it is a draft or under review.",
+    )
     criteria: list[EvalCriterionContract] = Field(min_length=1, max_length=200)
     eval_set: uuid.UUID | None = None
 

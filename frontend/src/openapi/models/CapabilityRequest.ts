@@ -13,14 +13,6 @@
  */
 
 import { mapValues } from '../runtime';
-import type { CapabilityStatusEnum } from './CapabilityStatusEnum';
-import {
-    CapabilityStatusEnumFromJSON,
-    CapabilityStatusEnumFromJSONTyped,
-    CapabilityStatusEnumToJSON,
-    CapabilityStatusEnumToJSONTyped,
-} from './CapabilityStatusEnum';
-
 /**
  *
  * @export
@@ -69,12 +61,6 @@ export interface CapabilityRequest {
      * @memberof CapabilityRequest
      */
     cliVersion?: string;
-    /**
-     *
-     * @type {CapabilityStatusEnum}
-     * @memberof CapabilityRequest
-     */
-    status?: CapabilityStatusEnum;
     /**
      *
      * @type {any}
@@ -149,8 +135,6 @@ export interface CapabilityRequest {
     benchmarkModel?: string | null;
 }
 
-
-
 /**
  * Check if a given object implements the CapabilityRequest interface.
  */
@@ -177,7 +161,6 @@ export function CapabilityRequestFromJSONTyped(json: any, ignoreDiscriminator: b
         'entrypointFn': json['entrypoint_fn'] == null ? undefined : json['entrypoint_fn'],
         'model': json['model'] == null ? undefined : json['model'],
         'cliVersion': json['cli_version'] == null ? undefined : json['cli_version'],
-        'status': json['status'] == null ? undefined : CapabilityStatusEnumFromJSON(json['status']),
         'footprint': json['footprint'] == null ? undefined : json['footprint'],
         'inputSchema': json['input_schema'] == null ? undefined : json['input_schema'],
         'outputFields': json['output_fields'] == null ? undefined : json['output_fields'],
@@ -211,7 +194,6 @@ export function CapabilityRequestToJSONTyped(value?: CapabilityRequest | null, i
         'entrypoint_fn': value['entrypointFn'],
         'model': value['model'],
         'cli_version': value['cliVersion'],
-        'status': CapabilityStatusEnumToJSON(value['status']),
         'footprint': value['footprint'],
         'input_schema': value['inputSchema'],
         'output_fields': value['outputFields'],

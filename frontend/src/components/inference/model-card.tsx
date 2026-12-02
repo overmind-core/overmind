@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { GraphTooltip } from "@/components/ui/graph-tooltip";
 import { Icon } from "@/components/ui/icons";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   useModelActivityQuery,
   useModelLiveQuery,
@@ -159,6 +160,29 @@ export function InferenceModelCard({
   );
 }
 
+const QUICK_METRICS = ["Requests", "Success rate", "Latency · p50", "Generation speed"];
+
+/** Holds a card's place while the first page loads: the header row, then the four metrics. */
+export function InferenceModelCardSkeleton() {
+  return (
+    <Card aria-hidden className="overflow-hidden">
+      <div className="flex items-center gap-3 border-b border-border/70 px-4 py-2">
+        <Skeleton className="h-8 w-56" />
+        <Skeleton className="h-5 w-20" />
+        <Skeleton className="ml-auto h-8 w-32" />
+      </div>
+      <div className="grid grid-cols-2 divide-x divide-border/70 md:grid-cols-4">
+        {QUICK_METRICS.map((label) => (
+          <div className="min-w-0 px-4 py-3" key={label}>
+            <p className="text-xs text-muted-foreground">{label}</p>
+            <Skeleton className="mt-2 h-8 w-full" />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 const integer = (value: number) => value.toLocaleString();
 const percent = (value: number) => `${value.toFixed(1)}%`;
 const latency = (value: number) => `${Math.round(value)} ms`;
@@ -212,9 +236,13 @@ function QuickMetrics({ modelId }: { modelId: string }) {
             <span>24h</span>
           </div>
           <div className="mt-2 flex items-center gap-3">
-            <span className="shrink-0 text-sm tabular-nums">
-              {item.value == null ? "—" : item.format(item.value)}
-            </span>
+            {metrics.isPending ? (
+              <Skeleton aria-hidden className="h-5 w-12 shrink-0" />
+            ) : (
+              <span className="shrink-0 text-sm tabular-nums">
+                {item.value == null ? "—" : item.format(item.value)}
+              </span>
+            )}
             <div aria-label={`${item.label} trend`} className="h-8 min-w-0 flex-1" role="img">
               {points.some((point) => point[item.key] != null) ? (
                 <ResponsiveContainer height="100%" width="100%">
@@ -240,13 +268,11 @@ function QuickMetrics({ modelId }: { modelId: string }) {
                     />
                   </LineChart>
                 </ResponsiveContainer>
+              ) : activity.isPending ? (
+                <Skeleton aria-hidden className="h-full w-full" />
               ) : (
                 <span className="text-xs text-muted-foreground">
-                  {activity.isPending
-                    ? "Loading"
-                    : activity.error
-                      ? "Unavailable"
-                      : "No measurements"}
+                  {activity.error ? "Unavailable" : "No measurements"}
                 </span>
               )}
             </div>

@@ -26,6 +26,12 @@ def atomic_json(path, value):
     os.replace(temporary, path)
 
 
+def probe_pass_rate(checkpoint):
+    generation = checkpoint["metrics"].get("generation") or {}
+    rate = generation.get("pass_rate", generation.get("accuracy"))
+    return rate if type(rate) in {int, float} and math.isfinite(rate) else None
+
+
 def freeze_run_files(run_dir, policy):
     root = Path(run_dir)
     rows = {}
@@ -213,6 +219,7 @@ class Monitor:
             generation_due = (
                 final
                 or step == 0
+                or self.policy["selection"] == "generation"
                 or (self.schedule.checks + 1) % self.policy["generation_every"] == 0
             )
             if self.policy["generation"] and generation_due:
@@ -353,13 +360,26 @@ class Monitor:
             if item["state"] == "available"
             and item.get("verification", {}).get("reload_verified") is True
         ]
+        if self.policy["selection"] == "generation":
+            candidates = [item for item in candidates if probe_pass_rate(item) is not None]
         if not candidates:
             return
-        selected = (
-            min(candidates, key=lambda item: (item["metrics"]["eval_loss"], item["step"]))
-            if self.policy["selection"] == "development_loss"
-            else max(candidates, key=lambda item: item["step"])
-        )
+        if self.policy["selection"] == "development_loss":
+            selected = min(
+                candidates, key=lambda item: (item["metrics"]["eval_loss"], item["step"])
+            )
+        elif self.policy["selection"] == "generation":
+            # Equal pass rates fall back to the lower development loss, then the earlier step.
+            selected = max(
+                candidates,
+                key=lambda item: (
+                    probe_pass_rate(item),
+                    -item["metrics"]["eval_loss"],
+                    -item["step"],
+                ),
+            )
+        else:
+            selected = max(candidates, key=lambda item: item["step"])
         self.data["selected_checkpoint"] = selected["key"]
         for item in self.data["checkpoints"]:
             item["selected"] = item["key"] == selected["key"]

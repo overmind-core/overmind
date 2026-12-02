@@ -118,7 +118,7 @@ export interface Capability {
      * @type {CapabilityStatusEnum}
      * @memberof Capability
      */
-    status?: CapabilityStatusEnum;
+    readonly status: CapabilityStatusEnum;
     /**
      *
      * @type {boolean}
@@ -259,6 +259,7 @@ export function instanceOfCapability(value: object): value is Capability {
     if (!('flow' in value) || value['flow'] === undefined) return false;
     if (!('name' in value) || value['name'] === undefined) return false;
     if (!('slug' in value) || value['slug'] === undefined) return false;
+    if (!('status' in value) || value['status'] === undefined) return false;
     if (!('observed' in value) || value['observed'] === undefined) return false;
     if (!('activeModelActivatedAt' in value) || value['activeModelActivatedAt'] === undefined) return false;
     if (!('firstApplicationRequestAt' in value) || value['firstApplicationRequestAt'] === undefined) return false;
@@ -294,7 +295,7 @@ export function CapabilityFromJSONTyped(json: any, ignoreDiscriminator: boolean)
         'entrypointFn': json['entrypoint_fn'] == null ? undefined : json['entrypoint_fn'],
         'model': json['model'] == null ? undefined : json['model'],
         'cliVersion': json['cli_version'] == null ? undefined : json['cli_version'],
-        'status': json['status'] == null ? undefined : CapabilityStatusEnumFromJSON(json['status']),
+        'status': CapabilityStatusEnumFromJSON(json['status']),
         'observed': json['observed'],
         'footprint': json['footprint'] == null ? undefined : json['footprint'],
         'inputSchema': json['input_schema'] == null ? undefined : json['input_schema'],
@@ -323,7 +324,7 @@ export function CapabilityToJSON(json: any): Capability {
     return CapabilityToJSONTyped(json, false);
 }
 
-export function CapabilityToJSONTyped(value?: Omit<Capability, 'id'|'activation'|'dataset_size'|'flow'|'slug'|'observed'|'active_model_activated_at'|'first_application_request_at'|'last_application_request_at'|'usage_stats'|'last_activity_at'|'created_at'|'updated_at'|'previous_active_model'> | null, ignoreDiscriminator: boolean = false): any {
+export function CapabilityToJSONTyped(value?: Omit<Capability, 'id'|'activation'|'dataset_size'|'flow'|'slug'|'status'|'observed'|'active_model_activated_at'|'first_application_request_at'|'last_application_request_at'|'usage_stats'|'last_activity_at'|'created_at'|'updated_at'|'previous_active_model'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
@@ -337,7 +338,6 @@ export function CapabilityToJSONTyped(value?: Omit<Capability, 'id'|'activation'
         'entrypoint_fn': value['entrypointFn'],
         'model': value['model'],
         'cli_version': value['cliVersion'],
-        'status': CapabilityStatusEnumToJSON(value['status']),
         'footprint': value['footprint'],
         'input_schema': value['inputSchema'],
         'output_fields': value['outputFields'],

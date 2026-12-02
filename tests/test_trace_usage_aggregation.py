@@ -119,6 +119,74 @@ def test_helper_counts_cross_scope_twin_spans_once():
     assert totals["model"] == "gpt-5.4"
 
 
+def test_response_ids_decide_twins_when_both_reports_carry_one():
+    """The same response ID is one call even when the two instrumentors count tokens
+    differently; different IDs are two calls despite equal totals and overlap."""
+    _, project = _client_and_project()
+    trace_id = uuid.uuid4().hex[:32]
+    root = _span(project, trace_id=trace_id)
+    reports = [
+        ("openinference.langchain", "resp-1", 930, 0, 5_000),
+        ("opentelemetry.instrumentation.openai.v1", "resp-1", 900, 100, 4_900),
+        ("openinference.langchain", "resp-2", 500, 6_000, 9_000),
+        ("opentelemetry.instrumentation.openai.v1", "resp-3", 500, 6_100, 8_900),
+    ]
+    for scope, response, tokens, start, end in reports:
+        span = _span(
+            project,
+            trace_id=trace_id,
+            parent=root.span_id,
+            scope=scope,
+            attributes={"gen_ai.usage.total_tokens": tokens, "gen_ai.response.id": response},
+        )
+        Span.objects.filter(span_id=span.span_id).update(start_time_ns=start, end_time_ns=end)
+    totals = trace_usage_totals([project.id], [trace_id])[trace_id]
+    assert totals["total_tokens"] == 900 + 500 + 500
+
+
+def test_one_response_keeps_every_fact_and_an_id_less_twin_stands_for_one_call():
+    """Reports of one response keep its tokens and its cost whichever span carries
+    each; an ID-less framework span overlapping two responses absorbs only one."""
+    _, project = _client_and_project()
+    trace_id = uuid.uuid4().hex[:32]
+    root = _span(project, trace_id=trace_id)
+    reports = [
+        ("openinference.langchain", {"gen_ai.response.id": "resp-1", "genai.cost": 0.03}, 0, 5_000),
+        (
+            "opentelemetry.instrumentation.openai.v1",
+            {"gen_ai.response.id": "resp-1", "gen_ai.usage.total_tokens": 700},
+            100,
+            4_900,
+        ),
+        (
+            "openinference.langchain",
+            {"gen_ai.usage.total_tokens": 500, "genai.cost": 0.01},
+            6_000,
+            9_000,
+        ),
+        (
+            "opentelemetry.instrumentation.openai.v1",
+            {"gen_ai.response.id": "resp-2", "gen_ai.usage.total_tokens": 500},
+            6_100,
+            8_900,
+        ),
+        (
+            "opentelemetry.instrumentation.openai.v1",
+            {"gen_ai.response.id": "resp-3", "gen_ai.usage.total_tokens": 500},
+            6_200,
+            8_800,
+        ),
+    ]
+    for scope, attributes, start, end in reports:
+        span = _span(
+            project, trace_id=trace_id, parent=root.span_id, scope=scope, attributes=attributes
+        )
+        Span.objects.filter(span_id=span.span_id).update(start_time_ns=start, end_time_ns=end)
+    totals = trace_usage_totals([project.id], [trace_id])[trace_id]
+    assert totals["total_tokens"] == 700 + 500 + 500
+    assert totals["total_cost"] == pytest.approx(0.03 + 0.01)
+
+
 def test_helper_counts_sequential_identical_calls_separately():
     """Two identical calls that do NOT overlap in time are two real calls."""
     _, project = _client_and_project()

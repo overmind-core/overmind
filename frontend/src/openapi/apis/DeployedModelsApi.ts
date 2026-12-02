@@ -1236,6 +1236,7 @@ export type DeployedModelsListDeploymentTypeEnum = typeof DeployedModelsListDepl
  * @export
  */
 export const DeployedModelsListStatusEnum = {
+    cancelled: 'cancelled',
     deleted: 'deleted',
     deleting: 'deleting',
     deploying: 'deploying',

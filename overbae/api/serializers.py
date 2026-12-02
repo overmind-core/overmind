@@ -172,27 +172,32 @@ def _usage_values(queryset, group_field: str):
     )
 
 
+def _response_id(attrs: dict | None) -> str | None:
+    value = (attrs or {}).get("gen_ai.response.id")
+    return value if isinstance(value, str) and value else None
+
+
 def _leaf_usage_rows(rows) -> list[tuple]:
     """Double instrumentation (a framework instrumentor beside a provider one)
     reports the same call twice: as parent and child, or — because each
     instrumentor keeps its own context chain — as two spans anywhere in the
-    tree, from different scopes, with the same token total and overlapping
-    windows. Count each call once, preferring the row that carries cost and
-    model. Rows without a scope name never twin-merge: their identity is
-    unknowable."""
+    tree. Two spans that both carry a provider response ID are one call exactly
+    when the IDs match. Otherwise twins come from different scopes, with the same
+    token total and overlapping windows; rows without a scope name never
+    twin-merge on that evidence. Count each call once, preferring the row that
+    carries cost and model."""
     entries = list(rows)
-    child_parents = {(e[0], e[2]) for e in entries if e[2]}
+    # A child that carries only a response ID measures nothing, so its parent's report stays.
+    child_parents = {
+        (e[0], e[2])
+        for e in entries
+        if e[2]
+        and (
+            _total_tokens_from_span_attributes(e[7]) is not None
+            or _total_cost_from_span_attributes(e[7]) is not None
+        )
+    }
     kept = [e for e in entries if (e[0], e[1]) not in child_parents]
-
-    twins: dict[tuple, list[tuple[int, tuple]]] = {}
-    solo: list[tuple[int, tuple]] = []
-    for idx, entry in enumerate(kept):
-        group, _sid, _parent, trace, scope, _start, _end, attrs = entry
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None and scope:
-            twins.setdefault((group, trace, tokens), []).append((idx, entry))
-        else:
-            solo.append((idx, entry))
 
     def _richness(entry) -> tuple:
         attrs = entry[7]
@@ -203,14 +208,56 @@ def _leaf_usage_rows(rows) -> list[tuple]:
             end - start,
         )
 
-    surviving = list(solo)
+    calls: dict[tuple, tuple[int, tuple]] = {}
+    candidates: list[tuple[int, tuple]] = []
+    for idx, entry in enumerate(kept):
+        response = _response_id(entry[7])
+        if response is None:
+            candidates.append((idx, entry))
+            continue
+        key = (entry[0], entry[3], response)
+        if key not in calls:
+            calls[key] = (idx, entry)
+            continue
+        first, prior = calls[key]
+        best, other = (entry, prior) if _richness(entry) < _richness(prior) else (prior, entry)
+        # A duplicate may report the tokens and the other the cost: keep both facts.
+        calls[key] = (min(idx, first), (*best[:7], {**(other[7] or {}), **(best[7] or {})}))
+    candidates.extend(calls.values())
+
+    twins: dict[tuple, list[tuple[int, tuple]]] = {}
+    surviving: list[tuple[int, tuple]] = []
+    for idx, entry in candidates:
+        group, _sid, _parent, trace, scope, _start, _end, attrs = entry
+        tokens = _total_tokens_from_span_attributes(attrs)
+        if tokens is not None and scope:
+            twins.setdefault((group, trace, tokens), []).append((idx, entry))
+        else:
+            surviving.append((idx, entry))
+
     for bucket in twins.values():
         keep: list[tuple[int, tuple]] = []
+        # An ID-less span stands for one call, so it absorbs at most one response ID.
+        absorbed: dict[int, str] = {}
         for idx, entry in sorted(bucket, key=lambda pair: _richness(pair[1])):
             scope, start, end = entry[4], entry[5] or 0, entry[6] or 0
-            if any(k[4] != scope and start < (k[6] or 0) and (k[5] or 0) < end for _i, k in keep):
-                continue
-            keep.append((idx, entry))
+            response = _response_id(entry[7])
+            twin = next(
+                (
+                    i
+                    for i, k in keep
+                    if k[4] != scope
+                    and start < (k[6] or 0)
+                    and (k[5] or 0) < end
+                    and not (response and _response_id(k[7]))
+                    and not (response and i in absorbed)
+                ),
+                None,
+            )
+            if twin is None:
+                keep.append((idx, entry))
+            elif response:
+                absorbed[twin] = response
         surviving.extend(keep)
 
     surviving.sort(key=lambda pair: pair[0])
@@ -742,6 +789,8 @@ class CapabilitySerializer(serializers.ModelSerializer):
             "slug",
             "created_at",
             "updated_at",
+            # Scans, sync and DELETE own the lifecycle.
+            "status",
             # Measured by ingest; ``observed`` decides whether a scan may retire the row.
             "usage_stats",
             "last_activity_at",

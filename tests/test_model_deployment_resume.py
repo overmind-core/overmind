@@ -139,7 +139,7 @@ def test_cancellation_during_poll_cannot_publish_ready(deployed, fake_modal):
 
     warming(deployed, fake_modal, state="done", on_get=cancel_job)
     advance(deployed)
-    assert deployed.status == "failed"
+    assert deployed.status == "cancelled"
     assert deployed.deployed_at is None
     deployed.finetuning_job.refresh_from_db()
     assert deployed.finetuning_job.status == "cancelled"

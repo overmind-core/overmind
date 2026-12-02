@@ -72,6 +72,7 @@ def test_catalog_is_dataset_independent_and_returns_complete_model_metadata():
         "exact_match",
         "json_schema",
         "json_fields",
+        "tool_calls",
     ]
     assert output["monitoring"]["runtime_qualification"] != "gpu_qualified"
     assert output["has_tool_calling"] is False

@@ -201,7 +201,7 @@ objective; both tools share the same durable training lifecycle.
 Freeze `hyperparameters.monitoring` with the rest of the recipe. Modal supports loss
 monitoring with adaptive/steps/epoch/off schedules; discover current
 provider capabilities from the model catalogue. Modal also accepts explicit
-classification labels, exact matching, JSON Schema and `json_fields` generation probes. The
+classification labels, exact matching, JSON Schema, `json_fields` and `tool_calls` generation probes. The
 agent supplies task semantics; the platform never invents labels or a success
 rubric. Metered judges, challenge suites and declared-strata sampling are not
 available in this monitoring contract. Native decisions use their typed metrics.
@@ -214,10 +214,16 @@ not a schema/field hybrid. Missing or invalid references are unscorable, while
 missing/wrong predictions fail. Inspect per-field coverage and complete-example
 pass rates separately. The scorer never infers fields or executes tools.
 
+For tool-use data, declare `generation={kind:"tool_calls"}`. It generates the first
+supervised turn that calls a tool and passes when the call names the reference tool
+with arguments that parse as an object; argument equality is reported beside it. A row
+with no parseable reference call is unscorable. `selection="generation"` keeps the
+verified checkpoint with the best probe pass rate and runs the probe at every check.
+
 Default monitoring uses initial, fixed-sample periodic and full final development
 checks. Samples freeze during Modal transfer before GPU dispatch, not during
 token preparation. Adaptive scheduling changes timing only; the overhead target
-is not a spend cap. Set `selection=development_loss` or `early_stopping` only when
+is not a spend cap. Set `selection=development_loss`, `selection=generation` or `early_stopping` only when
 the user authorises that decision rule. Required checks fail closed. Modal training
 attempts keep the 24-hour function timeout. `runtime_limit_seconds` does not shorten
 that call or change optimizer steps; CPU preparation, storage and other costs remain

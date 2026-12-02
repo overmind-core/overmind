@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 
+import jsonschema
 import pytest
 from mcp_fixtures import EXPECTED_TOOL_NAMES, MAX_MANIFEST_BYTES
 
+from overbae.services.mcp.annotations import SPEC_DEFAULTS
 from overbae.services.mcp.catalog import CATALOG
 
 pytestmark = pytest.mark.covers("mcp-surface")
@@ -150,8 +152,32 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
             definition.async_mode,
         ) == (read_only, idempotent, open_world, cost_class, async_mode)
 
-        tool = definition.as_mcp_tool()
-        assert tool.annotations.readOnlyHint is read_only
-        assert tool.annotations.destructiveHint is False
-        assert tool.annotations.idempotentHint is idempotent
-        assert tool.annotations.openWorldHint is open_world
+        hints = {
+            **SPEC_DEFAULTS,
+            **definition.as_mcp_tool().annotations.model_dump(exclude_none=True),
+        }
+        assert hints == {
+            "readOnlyHint": read_only,
+            "destructiveHint": False,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        }
+
+
+def test_compact_schema_inlines_definitions_and_keeps_validation():
+    tools = {tool.name: tool for tool in CATALOG.tools(frozenset({"read", "write"}))}
+    assert not any("$ref" in json.dumps(tool.inputSchema) for tool in tools.values())
+
+    validator = jsonschema.Draft202012Validator(tools["start_finetune"].inputSchema)
+    accepted = {
+        "dataset": "d",
+        "base_model": "m",
+        "monitoring": {"failure_policy": None, "early_stopping": {"patience": 2}},
+    }
+    assert list(validator.iter_errors(accepted)) == []
+    for refused in (
+        {**accepted, "monitoring": {"early_stopping": {"patience": 2, "made_up": 1}}},
+        {**accepted, "monitoring": {"failure_policy": "sometimes"}},
+        {**accepted, "monitoring": {"early_stopping": {"patience": 0}}},
+    ):
+        assert list(validator.iter_errors(refused))

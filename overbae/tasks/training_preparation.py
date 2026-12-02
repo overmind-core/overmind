@@ -1,4 +1,5 @@
 from celery import shared_task
+from django.db.models import Q
 
 from overbae.models import TrainingPreparation
 from overbae.services import operational_progress
@@ -7,9 +8,11 @@ from overbae.services.training_preparation import advance, sync_setup_jobs
 
 @shared_task
 def reconcile():
-    for preparation in TrainingPreparation.objects.filter(
-        state__in=["queued", "starting", "running"]
-    ).values_list("id", flat=True)[:100]:
+    live = Q(state__in=["queued", "starting", "running"])
+    unstopped = Q(state="cancelled") & ~Q(remote_id="")
+    for preparation in TrainingPreparation.objects.filter(live | unstopped).values_list(
+        "id", flat=True
+    )[:100]:
         inspect_preparation.delay(str(preparation))
 
 

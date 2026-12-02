@@ -305,7 +305,8 @@ def usage(plan, participant, role):
     entries = DecisionProviderRequest.objects.filter(plan=plan, participant=participant, role=role)
     counts = dict(entries.values("state").annotate(count=Count("id")).values_list("state", "count"))
     measured = 0.0
-    unknown = tokens = 0
+    unknown = 0
+    tokens = 0
     for entry in entries.only("usage", "attempts").iterator():
         attempts = entry.attempts or [{"usage": entry.usage}]
         for attempt in attempts:
@@ -313,7 +314,9 @@ def usage(plan, participant, role):
             cost = stats.get("response_cost")
             measured += cost or 0
             unknown += cost is None
-            tokens += (stats.get("prompt_tokens") or 0) + (stats.get("completion_tokens") or 0)
+            pair = (stats.get("prompt_tokens"), stats.get("completion_tokens"))
+            # One attempt without a reported count makes the total unknown, not smaller.
+            tokens = None if tokens is None or None in pair else tokens + sum(pair)
     return {
         "requests": counts,
         "recorded_cost_usd": measured,

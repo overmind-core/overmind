@@ -19,8 +19,7 @@ class ThreadQuerySet(models.QuerySet):
 
 class AssistantThread(models.Model):
     """An experiment's conversation, shared by the project's members. The event log is the
-    record: no process holds state between turns. ``dataset`` is unused since every
-    conversation became an experiment's; a later migration drops it."""
+    record: no process holds state between turns."""
 
     class State(models.TextChoices):
         IDLE = "idle"
@@ -29,11 +28,8 @@ class AssistantThread(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
     objects = ThreadQuerySet.as_manager()
-    dataset = models.OneToOneField(
-        "overbae.Dataset", on_delete=models.CASCADE, null=True, related_name="assistant_thread"
-    )
     experiment = models.OneToOneField(
-        "overbae.Experiment", on_delete=models.CASCADE, null=True, related_name="assistant_thread"
+        "overbae.Experiment", on_delete=models.CASCADE, related_name="assistant_thread"
     )
     state = models.CharField(max_length=16, choices=State, default=State.IDLE)
     # Counts turns. A turn writes only while it is the newest, so a turn that was taken
@@ -43,14 +39,6 @@ class AssistantThread(models.Model):
     # A running turn moves this at every step: a turn that stopped moving was interrupted.
     updated_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        constraints = [
-            models.CheckConstraint(
-                condition=models.Q(dataset__isnull=True) ^ models.Q(experiment__isnull=True),
-                name="assistant_thread_one_subject",
-            )
-        ]
 
 
 class AssistantEvent(models.Model):

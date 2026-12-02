@@ -34,6 +34,7 @@ import {
   useModelMetricsQuery,
 } from "@/hooks/use-inference";
 import { TITLE } from "@/lib/typography";
+import { cn } from "@/lib/utils";
 import type { InferenceActivityPoint } from "@/openapi";
 
 const PERIODS: { value: InferencePeriod; label: string; granularity: "minute" | "hour" | "day" }[] =
@@ -59,6 +60,8 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
   const metrics = metricsQuery.data;
   const points = activityQuery.data?.points ?? [];
   const loading = metricsQuery.isPending;
+  // A new period or source keeps the previous measurements visible, dimmed, until it loads.
+  const stale = metricsQuery.isPlaceholderData || activityQuery.isPlaceholderData;
   const error = metricsQuery.error ?? activityQuery.error;
   const refresh = () => {
     void metricsQuery.refetch();
@@ -128,7 +131,10 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
           fallback="Couldn't load inference performance."
         />
       ) : (
-        <>
+        <div
+          aria-busy={stale}
+          className={cn("space-y-4 transition-opacity", stale && "opacity-60")}
+        >
           <Card className="overflow-hidden">
             <div className="grid grid-cols-2 divide-x divide-border/70 lg:grid-cols-4">
               <Metric
@@ -254,9 +260,9 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
               </Tabs>
             </Card>
           ) : null}
-        </>
+          {metrics ? <ModelUsage metrics={metrics} /> : null}
+        </div>
       )}
-      {metrics ? <ModelUsage metrics={metrics} /> : null}
     </section>
   );
 }

@@ -304,6 +304,14 @@ def retry_baseline_deployments(job: FinetuningJob) -> None:
             _reset(row)
 
 
+def stop_for_cancelled_job(job_id) -> None:
+    """The controller stops the deployment and its remote call on its next tick, not after a
+    backoff."""
+    DeployedModel.objects.filter(finetuning_job_id=job_id, status__in=ACTIVE_STATUSES).update(
+        deployment_next_poll_at=timezone.now()
+    )
+
+
 def retry_deployment(deployment_id) -> DeployedModel:
     with transaction.atomic():
         job_id = DeployedModel.objects.values_list("finetuning_job_id", flat=True).get(
@@ -658,14 +666,16 @@ def _save(deployed: DeployedModel, **values) -> bool:
 
 def _finish(deployed: DeployedModel, *, error: str = "") -> None:
     now = timezone.now()
+    status = "failed" if error else "ready"
     with transaction.atomic():
         if deployed.finetuning_job_id:
             job = FinetuningJob.objects.select_for_update().get(pk=deployed.finetuning_job_id)
             if job.status in ("failed", "cancelled"):
                 error = "Deployment stopped: training job is " + job.status + "."
+                status = job.status
         _save(
             deployed,
-            status="failed" if error else "ready",
+            status=status,
             status_changed_at=now,
             error_message=error,
             deployment_dispatching=deployed.deployment_dispatching or not deployed.deployment_stage,
@@ -980,7 +990,7 @@ def advance_deployment(deployment_id) -> None:
         ).update(
             deployment_call_id=call_id,
             deployment_dispatching=False,
-            deployment_cancel_pending=Q(status__in=("failed", "deleting", "deleted")),
+            deployment_cancel_pending=Q(status__in=("failed", "cancelled", "deleting", "deleted")),
         )
     except Exception:
         logger.exception(

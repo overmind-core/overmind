@@ -68,6 +68,8 @@ class TransferServer:
                     ]
                 }
             })
+        if method == "GET" and url.endswith("/api/datasets/dataset-1/"):
+            return Response({"state": "error", "error": "Source landing stopped; retained bytes are available."})
         if "/readiness/" in url:
             return Response({
                 "protocol_version": 1,
@@ -122,10 +124,6 @@ class TransferServer:
 
     def close(self):
         pass
-
-    def get(self, url, **kwargs):
-        assert url.endswith("/api/datasets/dataset-1/")
-        return Response({"state": "error", "error": "Source landing stopped; retained bytes are available."})
 
 
 def test_batch_upload_retries_a_lost_chunk_and_completion_without_republishing(tmp_path, monkeypatch):

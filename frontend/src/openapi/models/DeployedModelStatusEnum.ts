@@ -20,6 +20,7 @@
  * * `warming` - Warming
  * * `ready` - Ready
  * * `failed` - Failed
+ * * `cancelled` - Cancelled
  * * `deleting` - Deleting
  * * `deleted` - Deleted
  * @export
@@ -31,6 +32,7 @@ export const DeployedModelStatusEnum = {
     warming: 'warming',
     ready: 'ready',
     failed: 'failed',
+    cancelled: 'cancelled',
     deleting: 'deleting',
     deleted: 'deleted'
 } as const;

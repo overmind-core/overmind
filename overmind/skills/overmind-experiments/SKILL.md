@@ -28,8 +28,14 @@ Start with `list_projects`; pass `project_id` on every call from an account conn
 1. `delete_experiment` deletes an experiment the user asked to delete: its running runs stop
    and its triggers end.
 
-The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains
-or selects after. The flow refuses any other reader, and every read tool refuses its rows.
+A save checks each stage's settings against the catalogue: an unknown key, a wrong type, a
+value outside its range or choices is refused with the stage and key named. Null, blank
+text and `{"$parameter": …}` are accepted for any setting. A missing required setting still
+saves; `problems` lists it until a run.
+
+The final holdout of a Partition stage, or a Data stage that pins one, is read once, by a
+Qualify stage that nothing trains or selects after. The flow refuses any other reader, at
+save and at plan for a version a parameter supplies, and every read tool refuses its rows.
 
 A setting a person chose is protected: the experiment's Console agent cannot change it; its
 change is kept as a proposal the person applies. Your edits count as a person's.
@@ -72,3 +78,11 @@ results as Data Workshop pipelines; the kernel is scratch.
 - `configure_experiment_trigger` sends an instruction to that agent every N hours, or when a
   capability's failing traces within N hours reach a threshold, up to `max_sends` times, and
   no unattended run past `max_spend_usd` of measured spend; `enabled` false ends one.
+
+## From scripts
+
+`overmind experiment` drives the same records over the REST API, with `--json` on every
+command: `list`, `show EXPERIMENT`, `create --flow FILE`, `revise EXPERIMENT --flow FILE`,
+`plan EXPERIMENT --param name=value`, `start EXPERIMENT --plan FINGERPRINT [--watch]`,
+`status RUN [--watch]`, `stop RUN` and `message EXPERIMENT TEXT`. `--watch` exits 1 unless
+the run completed. A refused save prints the platform's reason.

@@ -5,6 +5,7 @@ import pytest
 from conftest import frozen_dataset
 
 from modal_shared.decision_inference import input_digest
+from overbae.core import decisions as decisions_core
 from overbae.models import DecisionProviderRequest, Project
 from overbae.services import decision_providers, native_evaluation
 from overbae.services.decision_providers import interpret_response
@@ -196,3 +197,25 @@ def test_external_resume_verifies_changed_input_chunk_without_resubmitting():
         pytest.raises(ValueError, match="chunk"),
     ):
         decision_providers.external_step(plan, "final", participant)
+
+
+@pytest.mark.covers("measured-facts")
+def test_an_unreported_token_count_leaves_the_usage_total_unknown():
+    plan, _, request = fixture()
+    reported = decisions_core.response_usage(payload(), 0.1)
+    unreported = decisions_core.response_usage({**payload(), "usage": {"cost": 0.002}}, 0.1)
+    assert (reported["prompt_tokens"], reported["completion_tokens"]) == (20, 10)
+    assert (unreported["prompt_tokens"], unreported["completion_tokens"]) == (None, None)
+    record = DecisionProviderRequest.objects.create(
+        plan=plan,
+        participant="external",
+        role="final",
+        input_sha256=input_digest(request),
+        state="completed",
+        attempts=[{"usage": reported}],
+    )
+    totals = decision_providers.usage(plan, "external", "final")
+    assert (totals["tokens"], totals["requests"]) == (30, {"completed": 1})
+    record.attempts = [{"usage": reported}, {"usage": {"response_cost": None}}]
+    record.save()
+    assert decision_providers.usage(plan, "external", "final")["tokens"] is None
