@@ -24,6 +24,8 @@ from overbae.models import BillingService, DecisionProviderRequest, FinetuningJo
 from overbae.services import evaluation_inputs
 from overbae.services.billing_ledger import charge_llm_usage
 
+MAX_INSTRUCTIONS = 8000
+
 
 class SubmissionUnknownError(RuntimeError):
     pass
@@ -96,8 +98,14 @@ def qualify_participants(project, selected):
             "job",
             "model",
             "served_model",
+            "instructions",
         }:
             raise InputValidationError("Unknown participant fields")
+        instructions = participant.get("instructions", "")
+        if not isinstance(instructions, str) or len(instructions) > MAX_INSTRUCTIONS:
+            raise InputValidationError(
+                f"Participant instructions are text of at most {MAX_INSTRUCTIONS} characters"
+            )
         key = participant.get("key", "")
         if (
             not isinstance(key, str)
@@ -115,7 +123,10 @@ def qualify_participants(project, selected):
             or kind not in {"foundation", "trained", "external"}
         ):
             raise InputValidationError("Choose a named foundation, trained or external participant")
+        # A prompt variant is its own participant: the instructions are part of its identity.
         reference = {"key": key, "name": name, "kind": kind}
+        if instructions:
+            reference["instructions"] = instructions
         if kind == "external":
             model = participant.get("model")
             served = participant.get("served_model", "")
@@ -161,10 +172,11 @@ def qualify_participants(project, selected):
     return result
 
 
-def question(request):
+def question(request, instructions=""):
     decision_request(request)
     kind, options = request["kind"], request["options"]
-    result = {"type": kind, "instructions": request["question"]}
+    text = f"{instructions}\n\n{request['question']}" if instructions else request["question"]
+    result = {"type": kind, "instructions": text}
     if kind == "score":
         if len(options) > 10:
             raise InputValidationError(
@@ -378,7 +390,7 @@ def external_step(plan, role, participant):
             body = {
                 "model": participant.get("served_model") or participant["model"],
                 "state": request["state"],
-                "questions": {"decision": question(request)},
+                "questions": {"decision": question(request, participant.get("instructions", ""))},
             }
             futures[executor.submit(decisions.request_once, body)] = (record, request)
         errors = []

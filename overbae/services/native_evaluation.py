@@ -32,6 +32,7 @@ from overbae.models import (
 )
 from overbae.services.compute_costs import estimate_usage
 from overbae.services.datasets import heartbeat, paths, rows, use
+from overbae.services.datasets.examples import prepare_native_record
 from overbae.services.decision_benchmark_scoring import compare_suite, records
 from overbae.services.decision_calibration import fit_decision_calibration
 from overbae.services.decision_providers import (
@@ -46,6 +47,7 @@ from overbae.services.training_release import current
 
 logger = logging.getLogger(__name__)
 
+PURPOSES = ("development", "final")
 TEMPERATURES = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
 
@@ -136,6 +138,40 @@ def runtime():
     }
 
 
+def training_decisions(cell) -> bool:
+    report = (cell.intent_report or {}).get("train") or {}
+    return bool(report.get("ok")) and report.get("format") == "decision"
+
+
+def check_suite(cell, purpose):
+    """A final measurement reads a readable evaluation dataset of native decisions; a
+    development one also reads decision training rows, whose targets are the references."""
+    if purpose == "development" and training_decisions(cell):
+        return
+    if purpose == "final" and cell.dataset.intent != "eval":
+        raise InputValidationError("A final evaluation reads an evaluation dataset")
+    if not cell.fits("eval")[0]:
+        raise InputValidationError("Select a technically readable evaluation version")
+    evaluation = (cell.intent_report or {}).get("eval", {})
+    if evaluation.get("input_type") != "decision" or any(
+        k != "decision" and v for k, v in evaluation.get("input_types", {}).items()
+    ):
+        raise InputValidationError(
+            "Evaluation suites must contain native decision inputs and separate references."
+        )
+
+
+def suite_example(row):
+    """A row's decision request and its reference, from evaluation or training rows."""
+    if isinstance(row.input, dict) and "decision" in row.input:
+        return row.input["decision"], row.expected_output
+    decision = row.extra.get("decision")
+    if not isinstance(decision, dict):
+        return None, row.expected_output
+    example = prepare_native_record({}, dict(decision), "eval")
+    return example["input"]["decision"], example["expected_output"]
+
+
 @transaction.atomic
 def create_plan(
     project,
@@ -151,24 +187,19 @@ def create_plan(
     inference=None,
     job=None,
     triggered_by=None,
+    purpose="final",
 ):
     if calibration_cell is not None and calibration_cell.id == final_cell.id:
         raise InputValidationError("Calibration and final suites must be separate frozen cells.")
     suites = {"final": final_cell}
     if calibration_cell is not None:
         suites = {"calibration": calibration_cell, **suites}
+    if purpose not in PURPOSES:
+        raise InputValidationError("Choose a development or final evaluation")
     for cell in suites.values():
         if cell.dataset.project_id != project.pk:
             raise InputValidationError("Evaluation suites must belong to this project.")
-        if cell.dataset.intent != "eval" or not cell.fits("eval")[0]:
-            raise InputValidationError("Select a technically readable evaluation version")
-        evaluation = (cell.intent_report or {}).get("eval", {})
-        if evaluation.get("input_type") != "decision" or any(
-            k != "decision" and v for k, v in evaluation.get("input_types", {}).items()
-        ):
-            raise InputValidationError(
-                "Evaluation suites must contain native decision inputs and separate references."
-            )
+        check_suite(cell, purpose)
     if (
         type(bootstrap_samples) is not int
         or not 2 <= bootstrap_samples <= 10000
@@ -201,6 +232,7 @@ def create_plan(
     if baseline not in {p["key"] for p in selected}:
         raise InputValidationError("Choose one of the participants as the baseline")
     config = {
+        "purpose": purpose,
         "runtime": existing.config["runtime"]
         if existing
         else runtime()
@@ -320,12 +352,17 @@ def participants(plan):
     return plan.config["participants"]
 
 
+def preparation_identity(participant):
+    """Participants share prepared inputs when they run one model with one prompt."""
+    return participant.get("job") or participant["key"], participant.get("instructions", "")
+
+
 def preparation_groups(plan):
     groups = {}
     for participant in participants(plan):
         if participant["kind"] == "external" or participant["key"] in plan.config.get("reuse", {}):
             continue
-        identity = participant.get("job") or participant["key"]
+        identity = preparation_identity(participant)
         if identity not in groups:
             key = "prepare" if not groups else "prepare_" + participant["key"]
             groups[identity] = (key, participant)
@@ -339,7 +376,7 @@ def provider_stage(plan, stage):
         if key == action:
             return role, participant, True, action
     participant = next(p for p in participants(plan) if p["key"] == key)
-    group = groups.get(participant.get("job") or key)
+    group = groups.get(preparation_identity(participant))
     return role, participant, False, group[0] if group else None
 
 
@@ -376,7 +413,7 @@ def write_suite(plan, role):
             (staging / "failures.jsonl").open("w") as failures,
         ):
             for row in rows.iter_rows(cell):
-                request = row.input.get("decision") if isinstance(row.input, dict) else None
+                request, reference = suite_example(row)
                 benchmark = str(
                     row.extra.get("benchmark") or row.extra.get("source") or cell.dataset.name
                 )
@@ -385,7 +422,7 @@ def write_suite(plan, role):
                     n = len(request["options"])
                     score_decision(
                         request,
-                        row.expected_output,
+                        reference,
                         {"probabilities": [1 / n] * n, "log_probabilities": [-math.log(n)] * n},
                     )
                     identity = {"key": str(row.index), "input_sha256": input_digest(request)}
@@ -397,7 +434,7 @@ def write_suite(plan, role):
                                 "decisions": 1,
                                 "source_row": row.index,
                                 "input": request,
-                                "reference": row.expected_output,
+                                "reference": reference,
                                 "error": str(exc),
                             }
                         )
@@ -419,7 +456,7 @@ def write_suite(plan, role):
                             "query": str(
                                 row.extra.get("query") or request.get("question") or "decision"
                             ),
-                            "reference": row.expected_output,
+                            "reference": reference,
                             "metadata": row.extra.get("metadata") or {},
                         }
                     )
@@ -614,7 +651,10 @@ def submit(plan, stage):
             model_run,
             digest_file(source),
             foundation=None if model else participant,
-            inference=plan.config["inference"],
+            inference={
+                **plan.config["inference"],
+                "instructions": participant.get("instructions", ""),
+            },
         ).object_id
     function = modal.Function.from_name(
         selected["app"], "predict", environment_name=selected["environment"]
@@ -629,6 +669,8 @@ def submit(plan, stage):
 
 def collect(plan, stage, receipt):
     role, participant, preparing, group = provider_stage(plan, stage)
+    if preparing and receipt.get("instructions", "") != participant.get("instructions", ""):
+        raise InputValidationError("Prepared instructions differ from the frozen participant")
     native_label = "base" if participant["kind"] == "foundation" else "candidate"
     filename = "failures.jsonl" if preparing else f"{native_label}.jsonl"
     checksum = receipt["failures_sha256" if preparing else "predictions_sha256"]
@@ -649,7 +691,7 @@ def collect(plan, stage, receipt):
         for arm in participants(plan):
             if (
                 arm["kind"] != "external"
-                and preparation_groups(plan)[arm.get("job") or arm["key"]][0] == group
+                and preparation_groups(plan)[preparation_identity(arm)][0] == group
             ):
                 with replacing(directory(plan, role) / f"{arm['key']}.failures.jsonl") as copy:
                     shutil.copyfile(target, copy)

@@ -59,6 +59,7 @@ def main(directory, model_directory):
             tokenizer,
             prepared["context_length"],
             encode_record,
+            instructions=request["instructions"],
         )
     atomic_json(
         directory / "preparation.json",

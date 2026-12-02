@@ -67,10 +67,12 @@ def _text(title, default=None, description="", enum=None):
     return schema
 
 
-# How a model answers when Evaluate generates with it, and the instructions Qualify gives it.
+# How a model answers when Evaluate generates with it; Qualify reads only the system prompt.
 CANDIDATE = {
     "system_prompt": _text(
-        "System prompt", description="Replaces the dataset's system prompt for this model."
+        "System prompt",
+        description="Evaluate replaces the dataset's system prompt with it; Qualify puts it "
+        "before each decision question.",
     ),
     "generation_strategy": _text(
         "Generation",

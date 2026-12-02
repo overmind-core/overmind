@@ -374,18 +374,22 @@ def _system(stage: Stage):
 
 def _participant(index: int, model: dict) -> dict:
     model = _model(model)
+    instructions = (model.get("params") or {}).get("system_prompt", "")
+    variant = {"instructions": instructions} if instructions else {}
     if model.get("finetune"):
         return {
             "key": f"candidate-{index}",
-            "name": f"Trained {index}",
+            "name": (model.get("label") or f"Trained {index}")[:255],
             "kind": "trained",
             "job": model["finetune"],
+            **variant,
         }
     return {
         "key": f"candidate-{index}",
-        "name": model["base_model"][:255],
+        "name": (model.get("label") or model["base_model"])[:255],
         "kind": "foundation",
         "model": model["base_model"],
+        **variant,
     }
 
 
@@ -406,6 +410,7 @@ def _qualify(stage: Stage):
             "participants": participants,
             "baseline": "baseline",
             "bootstrap_samples": stage.settings.get("bootstrap_samples") or 1000,
+            "purpose": "final",
         },
     )
     evaluation = str(created["workflow"]["id"])

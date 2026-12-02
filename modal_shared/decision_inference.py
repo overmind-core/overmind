@@ -11,7 +11,9 @@ def input_digest(request):
     ).hexdigest()
 
 
-def prepare_requests(records, output, failures, tokenizer, context_length, encode_record):
+def prepare_requests(
+    records, output, failures, tokenizer, context_length, encode_record, *, instructions=""
+):
     encoder = DecisionEncoder(tokenizer, encode_record)
     keys = set()
     report = {"ready_decisions": 0, "failed_decisions": 0, "tokens": 0, "max_tokens": 0}
@@ -27,6 +29,9 @@ def prepare_requests(records, output, failures, tokenizer, context_length, encod
         if digest != record["input_sha256"]:
             raise ValueError("Benchmark input checksum differs")
         identity = {"key": key, "input_sha256": digest}
+        if instructions:
+            # The input keeps its own identity, so prompt variants pair on the same rows.
+            request = {**request, "question": f"{instructions}\n\n{request['question']}"}
         try:
             prepared = encoder.request(request)
         except ValueError as exc:

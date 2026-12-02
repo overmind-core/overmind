@@ -105,6 +105,7 @@ class DecisionParticipantSerializer(serializers.Serializer):
     job = serializers.UUIDField(required=False)
     model = serializers.CharField(max_length=255, required=False)
     served_model = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    instructions = serializers.CharField(max_length=8000, required=False, allow_blank=True)
 
 
 class DecisionComparisonRequestSerializer(serializers.Serializer):
@@ -118,6 +119,7 @@ class DecisionComparisonRequestSerializer(serializers.Serializer):
     bootstrap_samples = serializers.IntegerField(min_value=2, max_value=10000, default=1000)
     seed = serializers.IntegerField(min_value=0, max_value=4294967295, default=73491)
     inference = serializers.JSONField(required=False)
+    purpose = serializers.ChoiceField(choices=["development", "final"], default="final")
 
 
 class EvaluationResumeSerializer(serializers.Serializer):
