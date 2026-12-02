@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react";
 
+import { motion, useReducedMotion } from "motion/react";
+
 import { FileTypeIcon, fileTypeAppearance } from "@/components/file-type-icon";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
@@ -36,10 +38,12 @@ export function Attachment({
   const isImage = /\.(png|jpe?g|webp)$/i.test(entry.file.name);
   const [preview, setPreview] = useState<string | null>(null);
   const isPdf = /\.pdf$/i.test(entry.file.name);
+  const reduce = useReducedMotion();
   useEffect(() => {
     if (!isImage && !isPdf) return;
     let url: string | undefined;
     let gone = false;
+    const drawing = new AbortController();
     const show = (made: string) => {
       if (gone) URL.revokeObjectURL(made);
       else {
@@ -49,9 +53,10 @@ export function Attachment({
     };
     if (isImage) show(URL.createObjectURL(entry.file));
     // A PDF that cannot be drawn keeps the file icon.
-    else void pdfThumbnail(entry.file).then(show, () => undefined);
+    else void pdfThumbnail(entry.file, drawing.signal).then(show, () => undefined);
     return () => {
       gone = true;
+      drawing.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [entry.file, isImage, isPdf]);
@@ -66,7 +71,8 @@ export function Attachment({
   const appearance = fileTypeAppearance(entry.file.name);
   const type = entry.file.name.replace(/\.gz$/i, "").split(".").at(-1)?.toUpperCase();
   return (
-    <li
+    <motion.li
+      animate={{ opacity: 1, x: 0 }}
       className={cn(
         "flex h-8 min-w-0 max-w-full items-center rounded-sm bg-control pr-1 sm:max-w-72",
         detailed && "h-auto w-full gap-2 border border-border bg-muted py-1.5 sm:max-w-none",
@@ -74,6 +80,10 @@ export function Attachment({
           "assistant-attachment relative h-9 w-44 max-w-44 shrink-0 rounded-md border border-border bg-card pr-1 sm:max-w-44",
         entry.status === "error" && "border-destructive/40 bg-destructive/10 text-destructive"
       )}
+      exit={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
+      initial={{ opacity: 0, x: reduce ? 0 : 10 }}
+      layout={!reduce}
+      transition={{ duration: reduce ? 0 : 0.2, ease: [0.4, 0, 0.2, 1] }}
     >
       <Popover>
         <PopoverTrigger
@@ -97,9 +107,7 @@ export function Attachment({
               ]
             )}
           >
-            {compact && !preview ? (
-              <appearance.icon className="size-3.5" />
-            ) : working ? (
+            {working ? (
               <Spinner className="size-3.5" />
             ) : entry.status === "error" ? (
               <Icon.warning className="size-3.5 text-destructive" />
@@ -116,6 +124,8 @@ export function Attachment({
                 onError={() => setPreview(null)}
                 src={preview}
               />
+            ) : compact ? (
+              <appearance.icon className="size-3.5" />
             ) : (
               <FileTypeIcon className="size-3.5" filename={entry.file.name} />
             )}
@@ -222,6 +232,6 @@ export function Attachment({
       >
         <Icon.close />
       </Button>
-    </li>
+    </motion.li>
   );
 }

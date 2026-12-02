@@ -1,5 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 
+import { AnimatePresence } from "motion/react";
+
 import apiClient from "@/client";
 import { Attachment } from "@/components/datasets/attachment";
 import { SOURCE_KIND_LABEL } from "@/components/datasets/badges";
@@ -195,15 +197,17 @@ export function SourceLanding({
             </p>
             {upload.files.length > 0 && (
               <ul aria-label="Selected files" className="flex flex-wrap gap-2">
-                {upload.files.map((file) => (
-                  <Attachment
-                    disabled={attach.isPending}
-                    entry={file}
-                    key={file.id}
-                    onRemove={() => upload.remove(file.id)}
-                    onRetry={() => upload.retry(file)}
-                  />
-                ))}
+                <AnimatePresence initial={false}>
+                  {upload.files.map((file) => (
+                    <Attachment
+                      disabled={attach.isPending}
+                      entry={file}
+                      key={file.id}
+                      onRemove={() => upload.remove(file.id)}
+                      onRetry={() => upload.retry(file)}
+                    />
+                  ))}
+                </AnimatePresence>
               </ul>
             )}
             <input

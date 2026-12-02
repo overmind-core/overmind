@@ -1044,10 +1044,6 @@ body:has(
     scrollbar-width: thin;
   }
 
-  .assistant-attachment {
-    animation: assistant-attachment-in 220ms ease-out both;
-  }
-
   @media (hover: hover) and (pointer: fine) {
     .assistant-attachment-remove {
       opacity: 0;
@@ -1055,23 +1051,6 @@ body:has(
     .assistant-attachment:hover .assistant-attachment-remove,
     .assistant-attachment:focus-within .assistant-attachment-remove {
       opacity: 1;
-    }
-  }
-
-  @keyframes assistant-attachment-in {
-    from {
-      opacity: 0;
-      transform: translateX(10px);
-    }
-    to {
-      opacity: 1;
-      transform: translateX(0);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .assistant-attachment {
-      animation: none;
     }
   }
 

@@ -1,6 +1,7 @@
 import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence } from "motion/react";
 
 import apiClient from "@/client";
 import { MentionTextarea } from "@/components/assistant/mention-textarea";
@@ -373,16 +374,18 @@ export function HomeComposer({
                 </Button>
               </li>
             ))}
-            {upload.files.map((entry) => (
-              <Attachment
-                compact
-                disabled={locked}
-                entry={entry}
-                key={entry.id}
-                onRemove={() => upload.remove(entry.id)}
-                onRetry={() => upload.retry(entry)}
-              />
-            ))}
+            <AnimatePresence initial={false}>
+              {upload.files.map((entry) => (
+                <Attachment
+                  compact
+                  disabled={locked}
+                  entry={entry}
+                  key={entry.id}
+                  onRemove={() => upload.remove(entry.id)}
+                  onRetry={() => upload.retry(entry)}
+                />
+              ))}
+            </AnimatePresence>
           </ul>
         )}
         <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-2 p-2">
