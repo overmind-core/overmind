@@ -4,6 +4,7 @@ from django.utils import timezone
 from factories import make_project, make_user
 
 from modal_shared.stacks import TRAIN_FUNCTION_NAMES
+from overbae.core.errors import InputValidationError
 from overbae.models import DeployedModel, FinetuningJob
 from overbae.services import deployment, training_preparation, training_release
 from overbae.services.training_cancellation import cancel
@@ -41,6 +42,26 @@ def test_cancel_stops_the_preparation_and_a_new_request_starts_it_again(setup, f
     again = training_preparation.begin_preparation(cell, MODEL, 4096, user=user)
     assert again.pk == prep.pk and again.state == "queued"
     assert again.training_jobs.exclude(status="cancelled").get().status == "preprocessing"
+
+
+def test_an_unacknowledged_cancel_is_retried_before_the_preparation_starts_again(setup, fake_modal):
+    user, cell, prep, job = setup
+    training_preparation.advance(prep.pk)
+    [call] = prepare_calls(fake_modal)
+    call.unreachable = ConnectionError("modal offline")
+
+    cancel(job)
+
+    prep.refresh_from_db()
+    assert (prep.state, prep.remote_id, call.state) == ("cancelled", call.object_id, "pending")
+    with pytest.raises(InputValidationError):
+        training_preparation.begin_preparation(cell, MODEL, 4096, user=user)
+    call.unreachable = None
+    training_preparation.advance(prep.pk)
+    prep.refresh_from_db()
+    assert (prep.remote_id, call.state) == ("", "cancelled")
+    again = training_preparation.begin_preparation(cell, MODEL, 4096, user=user)
+    assert again.pk == prep.pk and again.state == "queued"
 
 
 def test_a_preparation_another_job_waits_on_keeps_running(setup, fake_modal):

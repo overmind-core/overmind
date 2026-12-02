@@ -83,6 +83,8 @@ class FakeCall:
         return self.result
 
     def _cancel(self, *args, **kwargs) -> None:
+        if self.unreachable is not None:
+            raise self.unreachable
         self.cloud.cancelled.append((self.object_id, kwargs))
         if self.state == "pending":
             self.state = "cancelled"

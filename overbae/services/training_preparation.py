@@ -137,6 +137,10 @@ def request_preparation(
         },
     )
     if preparation.state == "cancelled":
+        if preparation.remote_id and not stop_remote(preparation):
+            raise InputValidationError(
+                "The cancelled preprocessing call has not stopped yet. Try again shortly."
+            )
         # A cancelled preparation stopped its remote call; a new request starts it again.
         TrainingPreparation.objects.filter(pk=preparation.pk, state="cancelled").update(
             state="queued",
@@ -162,14 +166,26 @@ def cancel_for_job(job) -> TrainingPreparation | None:
         prep.state = "cancelled"
         prep.save(update_fields=["state", "touched_at"])
     if prep.remote_id:
-        try:
-            modal.FunctionCall.from_id(prep.remote_id).cancel()
-        except NotFoundError:
-            pass
-        except Exception:
-            logger.warning("Preparation %s remote cancel was not acknowledged", prep.pk)
+        stop_remote(prep)
     operational_progress.preparation(prep)
     return prep
+
+
+def stop_remote(prep) -> bool:
+    """Cancels a cancelled preparation's remote call and forgets it once Modal acknowledges.
+    An unacknowledged cancel keeps the call id, so the reconciler tries again."""
+    try:
+        modal.FunctionCall.from_id(prep.remote_id).cancel()
+    except NotFoundError:
+        pass
+    except Exception:
+        logger.warning("Preparation %s remote cancel was not acknowledged", prep.pk)
+        return False
+    TrainingPreparation.objects.filter(
+        pk=prep.pk, state="cancelled", remote_id=prep.remote_id
+    ).update(remote_id="")
+    prep.remote_id = ""
+    return True
 
 
 def retry_preparation(preparation):
@@ -405,6 +421,8 @@ def advance(preparation_id):
             .get(pk=preparation_id)
         )
         if prep.state in {"ready", "incompatible", "failed", "cancelled"}:
+            if prep.state == "cancelled" and prep.remote_id:
+                stop_remote(prep)
             return
         if prep.deadline <= now:
             prep.report = {"retryable": prep.state == "queued" or bool(prep.remote_id)}
