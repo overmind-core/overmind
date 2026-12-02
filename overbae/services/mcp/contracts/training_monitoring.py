@@ -6,7 +6,7 @@ from overbae.services.mcp.contracts.common import MCPModel
 
 
 class GenerationProbe(MCPModel):
-    kind: Literal["classification", "exact_match", "json_schema", "json_fields"]
+    kind: Literal["classification", "exact_match", "json_schema", "json_fields", "tool_calls"]
     labels: list[str] | None = None
     sample: StrictInt = Field(default=256, ge=1, le=10000)
     max_new_tokens: StrictInt = Field(default=128, ge=1, le=4096)
@@ -35,6 +35,6 @@ class TrainingMonitoringPolicy(MCPModel):
     max_checks: StrictInt = Field(default=12, ge=1, le=100)
     generation_every: StrictInt = Field(default=3, ge=1, le=100)
     generation: GenerationProbe | None = None
-    selection: Literal["last", "development_loss"] = "last"
+    selection: Literal["last", "development_loss", "generation"] = "last"
     early_stopping: EarlyStopPolicy | None = None
     failure_policy: Literal["continue", "stop"] | None = None

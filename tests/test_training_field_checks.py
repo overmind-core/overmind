@@ -7,7 +7,14 @@ from django.urls import reverse
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
-from modal_shared.training_monitoring import paired_generation_metrics, resolve_policy
+from modal_shared.training_monitoring import (
+    contract_metrics,
+    first_tool_call,
+    paired_generation_metrics,
+    parse_tool_call,
+    resolve_policy,
+    score_tool_call,
+)
 from modal_shared.training_monitoring_runtime import Monitor
 from overbae.models import APIToken, Dataset, FinetuningJob, Project, ProjectMembership, User
 from overbae.services import training_monitoring
@@ -174,6 +181,70 @@ def test_paired_results_exclude_unscorable_reference_instead_of_coercing_null():
         }
     ]
     assert paired_generation_metrics(rows, rows, seed=42)["paired"] == 0
+
+
+@pytest.mark.parametrize(
+    "output,call",
+    [
+        (
+            '<think>\n\n</think>\n\n<tool_call>\n{"name": "refund", "arguments": {"id": 7}}\n'
+            "</tool_call>",
+            ("refund", {"id": 7}),
+        ),
+        (
+            "<tool_call>\n<function=refund>\n<parameter=id>\n7\n</parameter>\n</function>\n"
+            "</tool_call>",
+            ("refund", {"id": 7}),
+        ),
+        ('{"name": "refund", "parameters": {"id": 7}}', ("refund", {"id": 7})),
+        ('[TOOL_CALLS][{"name": "refund", "arguments": "{\\"id\\": 7}"}]', ("refund", {"id": 7})),
+        ('[TOOL_CALLS]refund[ARGS]{"id": 7}', ("refund", {"id": 7})),
+        ('<tool_call>{"name": "refund", "arguments": "{id: 7"}</tool_call>', ("refund", "{id: 7")),
+        ("The refund is on its way.", None),
+    ],
+)
+def test_the_first_tool_call_is_read_from_each_native_format(output, call):
+    parsed = parse_tool_call(output)
+    assert (parsed and (parsed["name"], parsed["arguments"])) == call
+
+
+def test_tool_call_probe_scores_the_first_call_turn_and_leaves_rows_without_one_unscorable():
+    # Token ids are characters, so the fake tokenizer decodes the ids it is given.
+    def decode(ids):
+        return "".join(chr(i) for i in ids)
+
+    def row(*turns):
+        ids, labels = [], []
+        for text, supervised in turns:
+            ids += [ord(c) for c in text]
+            labels += [ord(c) if supervised else -100 for c in text]
+        return {"input_ids": ids, "labels": labels}
+
+    call = '<tool_call>{"name": "refund", "arguments": {"id": 7}}</tool_call>'
+    prompt, answer, reference = first_tool_call(
+        row(("user: refund 7\n", False), ("Checking.", True), ("\n", False), (call, True)), decode
+    )
+    assert decode(prompt).endswith("Checking.\n")
+    assert decode(answer) == call
+    assert first_tool_call(row(("user: hi\n", False), ("Hello.", True)), decode) is None
+
+    wrong = call.replace("refund", "cancel")
+    scores = [score_tool_call(output, reference) for output in (call, wrong, "No call.")]
+    assert [score["passed"] for score in scores] == [True, False, False]
+    assert scores[1]["tool_call"] == {
+        "name": "cancel",
+        "name_correct": False,
+        "arguments_valid": True,
+        "arguments_equal": True,
+    }
+    unscorable = score_tool_call("anything", None)
+    assert (unscorable["passed"], unscorable["scoring_status"]) == (None, "unscorable")
+    examples = [{"status": "completed", **score} for score in [*scores, unscorable]]
+    metrics = contract_metrics([*examples, {"status": "failed"}], {"kind": "tool_calls"})
+    assert (metrics["scored"], metrics["unscorable"], metrics["technical_errors"]) == (3, 1, 1)
+    assert metrics["pass_rate"] == pytest.approx(1 / 3)
+    assert metrics["tool_call"]["name_correct"] == pytest.approx(1 / 3)
+    assert metrics["tool_call"]["arguments_valid"] == pytest.approx(2 / 3)
 
 
 @pytest.mark.parametrize("extra", [{"schema": {}}, {"labels": ["yes", "no"]}])

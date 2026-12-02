@@ -374,3 +374,42 @@ def test_completed_measurements_are_durable_before_slow_generation_or_checkpoint
     assert result["state"] == "failed"
     assert result["metrics"]["generation"]["accuracy"] == 1
     assert "checkpoint write interrupted" in result["error"]["message"]
+
+
+def test_generation_selection_probes_every_check_and_keeps_the_best_passing_checkpoint(tmp_path):
+    with pytest.raises(ValueError, match="generation probe"):
+        resolve_policy({"selection": "generation"}, has_development=True, provider="modal")
+    with pytest.raises(ValueError, match="tool_calls"):
+        resolve_policy(
+            {"generation": {"kind": "tool_calls", "labels": ["a", "b"]}},
+            has_development=True,
+            provider="modal",
+        )
+    rows = [{"key": str(i), "input_ids": [1, 2], "labels": [-100, 2]} for i in range(4)]
+    policy = resolve_policy(
+        {"generation": {"kind": "exact_match"}, "selection": "generation", "generation_every": 5},
+        has_development=True,
+        provider="modal",
+    )
+    assert policy["failure_policy"] == "stop"
+    monitor = Monitor(tmp_path, policy, rows, rows, total_steps=40, attempt=1)
+    passing = {10: 2, 20: 3, 30: 1}
+    losses = {10: 0.9, 20: 0.7, 30: 0.5}
+    for step in (10, 20, 30):
+        monitor.check(
+            step,
+            evaluate=lambda indices, split, step=step: {"eval_loss": losses[step]},
+            generate=lambda indices, step=step: [
+                {"row": i, "status": "completed", "passed": n < passing[step]}
+                for n, i in enumerate(indices)
+            ],
+            save_checkpoint=lambda step, metrics: {
+                "identity": str(step),
+                "state": "available",
+                "metrics": metrics,
+                "verification": {"reload_verified": True},
+            },
+        )
+    checks = monitor.summary()["checks"]
+    assert all(check["metrics"]["generation"]["expected"] == 4 for check in checks)
+    assert monitor.summary()["selected_checkpoint"] == "1:20"

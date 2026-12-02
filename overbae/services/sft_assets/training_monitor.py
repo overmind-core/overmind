@@ -17,9 +17,11 @@ from transformers import TrainerCallback
 
 from modal_shared.training_monitoring import (
     fingerprint,
+    first_tool_call,
     generation_tokens,
     resolve_policy,
     score_json_fields,
+    score_tool_call,
 )
 from modal_shared.training_monitoring_runtime import Monitor, atomic_json
 from modal_shared.training_telemetry import read_telemetry, record_stage
@@ -204,61 +206,13 @@ class TrainingMonitorCallback(TrainerCallback):
         return metrics
 
     def generate(self, indices):
-        policy = self.policy["generation"]
-        model = self.trainer.model
-        device = model.get_input_embeddings().weight.device
         examples = []
-        eos_ids = model.generation_config.eos_token_id or self.tokenizer.eos_token_id
-        eos_ids = {eos_ids} if isinstance(eos_ids, int) else set(eos_ids or [])
         for ordinal, index in enumerate(indices):
             row = self.development_rows[index]
             record = {"row": index, "key": row["key"], "status": "failed"}
             started = time.monotonic()
             try:
-                prompt, answer = generation_tokens(row)
-                if len(prompt) + policy["max_new_tokens"] > int(os.environ["MAX_LENGTH"]):
-                    raise ValueError("Generation output reservation exceeds the pinned context")
-                tensor = torch.tensor([prompt], dtype=torch.long, device=device)
-                with torch.inference_mode():
-                    output = model.generate(
-                        input_ids=tensor,
-                        attention_mask=torch.ones_like(tensor),
-                        max_new_tokens=policy["max_new_tokens"],
-                        do_sample=False,
-                        pad_token_id=self.tokenizer.pad_token_id,
-                        use_cache=True,
-                    )
-                tokens = output[0, len(prompt) :].tolist()
-                output_text = self.tokenizer.decode(tokens, skip_special_tokens=True)
-                reference = self.tokenizer.decode(answer, skip_special_tokens=True)
-                prediction = normalize_output(output_text, policy["normalization"])
-                reference = normalize_output(reference, policy["normalization"])
-                finish_reason = "stop" if tokens and tokens[-1] in eos_ids else "length"
-                record.update(
-                    input=self.tokenizer.decode(prompt),
-                    output=output_text,
-                    reference=reference,
-                    prediction=prediction,
-                    input_tokens=len(prompt),
-                    output_tokens=len(tokens),
-                    finish_reason=finish_reason,
-                    status="completed" if finish_reason == "stop" else "failed",
-                )
-                if finish_reason != "stop":
-                    record["error"] = {
-                        "code": "output_limit",
-                        "message": "Generation exhausted its output reservation",
-                    }
-                if policy["kind"] == "exact_match":
-                    record["passed"] = prediction == reference
-                elif policy["kind"] == "json_schema":
-                    try:
-                        jsonschema.validate(json.loads(prediction), policy["schema"])
-                        record["passed"] = True
-                    except (json.JSONDecodeError, jsonschema.ValidationError):
-                        record["passed"] = False
-                elif policy["kind"] == "json_fields":
-                    record.update(score_json_fields(prediction, reference, policy["fields"]))
+                self.generate_example(row, record)
             except Exception as exc:
                 record["error"] = {"code": type(exc).__name__, "message": str(exc)}
             record["latency_seconds"] = time.monotonic() - started
@@ -271,6 +225,71 @@ class TrainingMonitorCallback(TrainerCallback):
                 unit="examples",
             )
         return examples
+
+    def generate_example(self, row, record):
+        policy = self.policy["generation"]
+        model = self.trainer.model
+        tool_calls = policy["kind"] == "tool_calls"
+        # Tool-call markup can be special tokens, and the scorer reads it.
+        skip_special = not tool_calls
+        if tool_calls:
+            found = first_tool_call(
+                row, lambda ids: self.tokenizer.decode(ids, skip_special_tokens=False)
+            )
+            if found is None:
+                record.update(status="completed", **score_tool_call("", None))
+                return
+            prompt, answer, reference_call = found
+        else:
+            prompt, answer = generation_tokens(row)
+        if len(prompt) + policy["max_new_tokens"] > int(os.environ["MAX_LENGTH"]):
+            raise ValueError("Generation output reservation exceeds the pinned context")
+        eos_ids = model.generation_config.eos_token_id or self.tokenizer.eos_token_id
+        eos_ids = {eos_ids} if isinstance(eos_ids, int) else set(eos_ids or [])
+        device = model.get_input_embeddings().weight.device
+        tensor = torch.tensor([prompt], dtype=torch.long, device=device)
+        with torch.inference_mode():
+            output = model.generate(
+                input_ids=tensor,
+                attention_mask=torch.ones_like(tensor),
+                max_new_tokens=policy["max_new_tokens"],
+                do_sample=False,
+                pad_token_id=self.tokenizer.pad_token_id,
+                use_cache=True,
+            )
+        tokens = output[0, len(prompt) :].tolist()
+        output_text = self.tokenizer.decode(tokens, skip_special_tokens=skip_special)
+        reference = self.tokenizer.decode(answer, skip_special_tokens=skip_special)
+        prediction = normalize_output(output_text, policy["normalization"])
+        reference = normalize_output(reference, policy["normalization"])
+        finish_reason = "stop" if tokens and tokens[-1] in eos_ids else "length"
+        record.update(
+            input=self.tokenizer.decode(prompt),
+            output=output_text,
+            reference=reference,
+            prediction=prediction,
+            input_tokens=len(prompt),
+            output_tokens=len(tokens),
+            finish_reason=finish_reason,
+            status="completed" if finish_reason == "stop" else "failed",
+        )
+        if finish_reason != "stop":
+            record["error"] = {
+                "code": "output_limit",
+                "message": "Generation exhausted its output reservation",
+            }
+        if policy["kind"] == "exact_match":
+            record["passed"] = prediction == reference
+        elif policy["kind"] == "json_schema":
+            try:
+                jsonschema.validate(json.loads(prediction), policy["schema"])
+                record["passed"] = True
+            except (json.JSONDecodeError, jsonschema.ValidationError):
+                record["passed"] = False
+        elif policy["kind"] == "json_fields":
+            record.update(score_json_fields(prediction, reference, policy["fields"]))
+        elif tool_calls:
+            record.update(score_tool_call(prediction, reference_call))
 
     def reload_checkpoint(self, directory):
         model = self.trainer.model
@@ -347,9 +366,9 @@ class TrainingMonitorCallback(TrainerCallback):
         selected = next(
             (item for item in self.monitor.data["checkpoints"] if item.get("selected")), None
         )
-        if self.policy["selection"] == "development_loss":
+        if self.policy["selection"] != "last":
             if selected is None:
-                raise ValueError("Development checkpoint selection has no verified checkpoint")
+                raise ValueError("Checkpoint selection has no verified, scored checkpoint")
             self.reload_checkpoint(self.run_dir / selected["manifest"]["path"])
         if self.policy["final"]:
             self.run_check(selected["step"] if selected else state.global_step, final=True)
