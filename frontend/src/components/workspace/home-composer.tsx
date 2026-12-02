@@ -278,6 +278,11 @@ export function HomeComposer({
         })
       ).then((found) => found.flat());
       setLanding("");
+      // The upload's sets of columns are known only once it lands.
+      if (cells.length > MAX_DATASETS)
+        throw new Error(
+          `The attached data is ${cells.length} datasets. A message takes at most ${MAX_DATASETS}.`
+        );
       const experiment = await apiClient.experiments.experimentsCreate({
         experimentCreateRequest: { cells, message, name, project: projectId, requestKey: step.key },
       });

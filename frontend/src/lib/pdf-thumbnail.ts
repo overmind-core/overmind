@@ -8,7 +8,10 @@ export async function pdfThumbnail(file: File, signal?: AbortSignal): Promise<st
   const pdfjs = await import("pdfjs-dist");
   signal?.throwIfAborted();
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-  const task = pdfjs.getDocument({ data: await file.arrayBuffer() });
+  const data = await file.arrayBuffer();
+  // An abort during the read fired before the listener below exists.
+  signal?.throwIfAborted();
+  const task = pdfjs.getDocument({ data });
   const stop = () => void task.destroy();
   signal?.addEventListener("abort", stop, { once: true });
   try {
