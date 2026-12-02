@@ -54,20 +54,21 @@ def test_a_shared_container_divides_its_time_by_requests_and_idle_goes_to_the_la
     a, b = make_project(member=make_user()), make_project(member=make_user())
     DeployedModel.objects.create(project=a, model_id="ft-a")
     DeployedModel.objects.create(project=b, model_id="ft-b")
-    refs = {"served_model:ft-a": 30, "served_model:ft-b": 90}
-    reports(fake_modal)["ta-1"] = report("ta-1", 60, refs)
+    # B served more, A last: the idle minute after is A's.
+    refs, last = {"served_model:ft-a": 30, "served_model:ft-b": 90}, "served_model:ft-a"
+    reports(fake_modal)["ta-1"] = report("ta-1", 60, refs, last_ref=last)
     container_meter.collect()
-    reports(fake_modal)["ta-1"] = report("ta-1", 120, refs)
+    reports(fake_modal)["ta-1"] = report("ta-1", 120, refs, last_ref=last)
     container_meter.collect()
 
-    assert spent(a) == pytest.approx(cost(60) / 4, abs=Decimal("1e-6"))
-    assert spent(b) == pytest.approx(cost(60) * 3 / 4 + cost(60), abs=Decimal("1e-6"))
-    row = BillingTelemetry.objects.get(project=b)
+    assert spent(a) == pytest.approx(cost(60) / 4 + cost(60), abs=Decimal("1e-6"))
+    assert spent(b) == pytest.approx(cost(60) * 3 / 4, abs=Decimal("1e-6"))
+    row = BillingTelemetry.objects.get(project=a)
     assert (row.user_id, row.cause_kind, row.unit, row.quantity) == (
-        b.owner_id,
+        a.owner_id,
         "deployed_model",
         "second",
-        Decimal(105),
+        Decimal(75),
     )
     assert row.provider_ref == "ta-1" and row.resource.startswith("modal H100 x1")
 
@@ -129,3 +130,18 @@ def test_a_shared_preparation_is_charged_to_the_first_job_that_used_it(fake_moda
     container_meter.collect()
     used = BillingTelemetry.objects.get(project=project, cause_kind="finetune_job")
     assert used.cause_id == str(job.pk)
+
+
+def test_a_container_that_reports_again_after_a_gap_is_charged_for_the_gap(fake_modal):
+    project = make_project(member=make_user())
+    DeployedModel.objects.create(project=project, model_id="ft-gap")
+    ref = "served_model:ft-gap"
+    silent = report("tg-1", 60, {ref: 60}, last_ref=ref)
+    silent["seen_at"] -= 600
+    reports(fake_modal)["tg-1"] = silent
+    container_meter.collect()
+    assert "tg-1" not in reports(fake_modal)
+
+    reports(fake_modal)["tg-1"] = report("tg-1", 720, {ref: 60}, last_ref=ref)
+    container_meter.collect()
+    assert spent(project) == pytest.approx(cost(720), abs=Decimal("1e-6"))

@@ -159,8 +159,6 @@ def charge_report(report: dict, card: dict) -> bool:
                 "charged_until": _when(report["started_at"]),
             },
         )
-        if state.finished:
-            return True
         done = state.charged
         wall = Decimal(str(report["wall_seconds"])) - Decimal(str(done.get("wall", 0)))
         if wall <= 0:
@@ -174,7 +172,7 @@ def charge_report(report: dict, card: dict) -> bool:
             for ref, seconds in (report.get("refs") or {}).items()
         }
         served = {ref: seconds for ref, seconds in served.items() if seconds > 0}
-        idle = state.last_ref or report.get("last_ref") or report.get("default_ref")
+        idle = report.get("last_ref") or state.last_ref or report.get("default_ref")
         if not served and not idle and not report.get("stopped"):
             return False
         total = sum(served.values())
@@ -185,11 +183,14 @@ def charge_report(report: dict, card: dict) -> bool:
         )
         if not shares:
             logger.error("Container time with no billing ref is absorbed: %s", report["container"])
+        charged_jobs = set()
         for ref, share in shares.items():
             found = resolve(ref, report.get("function", ""))
             if found is None:
                 logger.error("Container time for an unknown billing ref is absorbed: %s", ref)
                 continue
+            if found.kind == "finetune_job":
+                charged_jobs.add(found.id)
             billing_ledger.accrue(
                 found,
                 usd * share,
@@ -205,8 +206,7 @@ def charge_report(report: dict, card: dict) -> bool:
                     "memory_gib_seconds": float(memory * share),
                 },
             )
-        jobs = [ref.split(":", 1)[1] for ref in shares if ref.startswith("finetune_job:")]
-        for job in jobs:
+        for job in charged_jobs:
             billing_ledger.mirror_job_spend(job)
         state.charged = {
             "wall": report["wall_seconds"],
@@ -214,7 +214,7 @@ def charge_report(report: dict, card: dict) -> bool:
             "memory": report["memory_gib_seconds"],
             "refs": report.get("refs") or {},
         }
-        state.last_ref = (max(served, key=served.get) if served else idle or "")[:255]
+        state.last_ref = (report.get("last_ref") or idle or "")[:255]
         state.charged_until = seen
         state.finished = bool(report.get("stopped"))
         state.save()

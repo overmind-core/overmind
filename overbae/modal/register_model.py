@@ -562,6 +562,7 @@ class RegisterAPIServer:
         )
         return fn.remote(
             job_id=cache_key,
+            billing_ref=f"finetune_job:{job_id}" if job_id else f"served_model:{model_id}",
             model_id=model_id,
             is_lora=is_lora,
             base_model_path=base_model_path,
@@ -615,6 +616,7 @@ class RegisterAPIServer:
         print(f"[RegisterAPI] Dispatching base {model_id} to {tier} worker")
         return fn.remote(
             job_id=model_id,
+            billing_ref=f"served_model:{model_id}",
             model_id=model_id,
             is_lora=False,
             base_model_path=None,
@@ -1298,7 +1300,7 @@ _FP8_WORKER_KWARGS = {
 
 @app.function(gpu="L40S", cpu=8.0, memory=65536, **_FP8_WORKER_KWARGS)
 @modal.concurrent(max_inputs=1)
-@container_meter.metered(lambda job_id, **_: f"finetune_job:{job_id}", cpu=8.0, memory_gib=64)
+@container_meter.metered(lambda billing_ref="", **_: billing_ref, cpu=8.0, memory_gib=64)
 def prepare_fp8(
     *,
     job_id: str,
@@ -1308,6 +1310,7 @@ def prepare_fp8(
     base_model: str = "",
     quantize: bool = True,
     source_dir: str = "",
+    billing_ref: str = "",
 ) -> dict:
     """Merge+FP8 for models up to ~34B."""
     return _prepare_fp8_body(
@@ -1323,7 +1326,7 @@ def prepare_fp8(
 
 @app.function(gpu="H200", cpu=16.0, memory=196608, **_FP8_WORKER_KWARGS)
 @modal.concurrent(max_inputs=1)
-@container_meter.metered(lambda job_id, **_: f"finetune_job:{job_id}", cpu=16.0, memory_gib=192)
+@container_meter.metered(lambda billing_ref="", **_: billing_ref, cpu=16.0, memory_gib=192)
 def prepare_fp8_large(
     *,
     job_id: str,
@@ -1333,6 +1336,7 @@ def prepare_fp8_large(
     base_model: str = "",
     quantize: bool = True,
     source_dir: str = "",
+    billing_ref: str = "",
 ) -> dict:
     """Merge+FP8 for >34B models — 141 GB VRAM keeps llmcompressor off the CPU."""
     return _prepare_fp8_body(

@@ -93,21 +93,26 @@ def _memory_gib():
 class ContainerMeter:
     def __init__(self):
         self.lock = threading.Lock()
-        self.container = os.environ.get("MODAL_TASK_ID", "")
-        self.started_at = time.time()
         self.function = ""
         self.gpu, self.gpu_count = None, 0
         self.cpu, self.memory_gib = DEFAULT_CPU, DEFAULT_MEMORY_GIB
         self.default_ref = None
-        self.refs = {}
         self.active = {}
+        self.thread = None
+        self._start()
+
+    def _start(self):
+        """This container's identity and zero counters. A container restored from a memory
+        snapshot runs this again: the snapshot holds another container's identity and time."""
+        self.container = os.environ.get("MODAL_TASK_ID", "")
+        self.started_at = time.time()
+        self.refs = {}
         self.last_ref = None
         self.cpu_core_seconds = 0.0
         self.memory_gib_seconds = 0.0
         self.measured = True
         self.sampled_at = time.monotonic()
         self.cpu_seen = _cpu_seconds()
-        self.thread = None
 
     def configure(self, function, *, cpu=None, memory_gib=None, ref=None):
         """Name the container's function, its CPU and memory request, and the ref its idle
@@ -117,6 +122,8 @@ class ContainerMeter:
             self.cpu = cpu if cpu is not None else self.cpu
             self.memory_gib = memory_gib if memory_gib is not None else self.memory_gib
             self.default_ref = ref or self.default_ref
+            if self.container != os.environ.get("MODAL_TASK_ID", ""):
+                self._start()
             if self.thread is None and self.container:
                 self.gpu, self.gpu_count = gpus()
                 self.thread = threading.Thread(target=self._run, daemon=True)
@@ -141,6 +148,9 @@ class ContainerMeter:
                     self.last_ref = ref
 
     def _sample(self):
+        if self.container != os.environ.get("MODAL_TASK_ID", ""):
+            self._start()
+            return
         now = time.monotonic()
         elapsed, self.sampled_at = now - self.sampled_at, now
         cpu, memory = _cpu_seconds(), _memory_gib()
@@ -148,7 +158,8 @@ class ContainerMeter:
             # Billed at the request alone, which is below what Modal bills for heavier use.
             self.measured = False
         used = cpu - self.cpu_seen if cpu is not None and self.cpu_seen is not None else 0.0
-        self.cpu_seen = cpu if cpu is not None else self.cpu_seen
+        # A failed read restarts the baseline: the request already covered that interval.
+        self.cpu_seen = cpu
         self.cpu_core_seconds += max(self.cpu * elapsed, used)
         self.memory_gib_seconds += max(self.memory_gib, memory or 0.0) * elapsed
 
