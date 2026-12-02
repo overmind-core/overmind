@@ -44,3 +44,40 @@ def test_each_dataset_conversation_becomes_an_experiment_that_reads_the_dataset(
         assert (empty.experiment.name, empty.experiment.version) == ("Prepare Upload", 0)
         # The first pass that waited for its source would run unasked in the experiment.
         assert empty.inputs.get().state == "removed"
+
+
+def test_a_dataset_conversation_left_after_the_first_pass_moves_before_its_column_goes(
+    django_db_blocker,
+):
+    before = [("overbae", "0074_eval_judge_context_and_one_score_per_row")]
+    after = [("overbae", "0075_drop_assistant_thread_dataset")]
+    with scratch_database(django_db_blocker) as database:
+        executor = MigrationExecutor(database)
+        executor.migrate(before)
+        state = executor.loader.project_state(before).apps
+        user = state.get_model("overbae", "User").objects.create(email="maya@example.com")
+        project = state.get_model("overbae", "Project").objects.create(name="P", slug="p")
+        dataset = state.get_model("overbae", "Dataset").objects.create(
+            project=project, name="Refunds", created_by=user
+        )
+        cell = state.get_model("overbae", "Cell").objects.create(
+            dataset=dataset, position=0, state="ok", fingerprint="f0"
+        )
+        experiment = state.get_model("overbae", "Experiment").objects.create(
+            project=project, name="Kept", created_by=user
+        )
+        threads = state.get_model("overbae", "AssistantThread").objects
+        late = threads.create(project=project, dataset=dataset)
+        kept = threads.create(project=project, experiment=experiment)
+
+        executor = MigrationExecutor(database)
+        executor.migrate(after)
+        state = executor.loader.project_state(after).apps
+        threads = state.get_model("overbae", "AssistantThread").objects
+        moved = threads.select_related("experiment").get(pk=late.pk)
+
+        assert moved.experiment.name == "Prepare Refunds"
+        assert moved.experiment.revisions.get().document["nodes"][0]["settings"] == {
+            "cell": str(cell.pk)
+        }
+        assert threads.get(pk=kept.pk).experiment_id == experiment.pk

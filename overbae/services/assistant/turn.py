@@ -196,8 +196,7 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             .select_related("project", "experiment")
             .get(pk=thread_id)
         )
-        if thread.experiment is None or thread.experiment.deleted_at is not None:
-            # A deleted experiment's turn ends; a thread without one has no subject.
+        if thread.experiment.deleted_at is not None:
             if thread.state == State.RUNNING:
                 _interrupt(thread)
             return None, False
