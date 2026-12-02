@@ -62,9 +62,7 @@ def usage(
     ]
     text = "\n".join(lines) or "No charges."
     if rows.get("next"):
-        options = {"--project-id": project_id, "--experiment": experiment, "--service": service}
-        kept = "".join(f" {flag} {value}" for flag, value in options.items() if value)
-        text += f"\nMore: overmind credits usage{kept} --page {page + 1}"
+        text += f"\nMore: run the same command with --page {page + 1}."
     emit(rows, text, as_json)
 
 

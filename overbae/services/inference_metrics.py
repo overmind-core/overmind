@@ -139,7 +139,7 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
         spent = charges.aggregate(total=Sum("amount"))["total"]
         our_cost = -spent if spent is not None else None
     our_cost = float(our_cost) if our_cost is not None else None
-    month_cost = billing_ledger.window_spend(charges, month_start)
+    month_cost = billing_ledger.window_spend(charges, month_start) if source == "all" else None
     # Savings vs the capability's original (frontier) model — price the same
     # tokens at that model's OpenRouter rate and subtract our GPU-time cost.
     job = deployed.finetuning_job if deployed.finetuning_job_id else None

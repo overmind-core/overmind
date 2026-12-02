@@ -2,6 +2,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
+import time_machine
 from django.utils import timezone
 
 from overbae.models import BillingTelemetry, DedicatedDeployment, DeployedModel, Project, User
@@ -77,6 +78,8 @@ def test_model_cost_counts_shared_and_dedicated_time_inside_the_period():
             ended_at=now,
         )
     # Half the shared row ran inside the last day, all of the dedicated one.
-    assert model_metrics(model, period="24h")["cost"] == pytest.approx(6)
-    assert model_metrics(model, period="all")["cost"] == pytest.approx(8)
-    assert model_metrics(model, period="24h", source="application")["cost"] is None
+    with time_machine.travel(now, tick=False):
+        assert model_metrics(model, period="24h")["cost"] == pytest.approx(6)
+        assert model_metrics(model, period="all")["cost"] == pytest.approx(8)
+        application = model_metrics(model, period="24h", source="application")
+    assert application["cost"] is None and application["cost_this_month"] is None
