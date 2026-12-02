@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
-from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from conftest import drain_stream
@@ -12,11 +13,12 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from modal_shared.container_meter import STORE
 from overbae.core.errors import InputValidationError
 from overbae.models import BillingTelemetry, DedicatedDeployment, InferenceCall, Project, User
 from overbae.models.billing import BillingService
 from overbae.models.inference import DeployedModel
-from overbae.services import dedicated, inference_requests
+from overbae.services import container_meter, dedicated, inference_requests
 from overbae.services.provider_pricing import refresh_rates
 from tests.fakes.modal import open_chat_tunnel
 
@@ -59,7 +61,7 @@ def _ok(**_kwargs):
 def test_missing_rate_refuses_start_and_a_second_start_conflicts(fake_modal):
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     deployed = _ready(project)
     with pytest.raises(InputValidationError, match="price is unavailable"):
         dedicated.start(deployed, user, gpu_type="L4")
@@ -73,7 +75,7 @@ def test_missing_rate_refuses_start_and_a_second_start_conflicts(fake_modal):
 def test_stopped_deployment_can_restart_with_its_saved_configuration(fake_modal):
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     deployed = _ready(project)
     fake_modal.deploy("overmind-dedicated", "H100_vllm_dedicated.infer", _ok)
     row = dedicated.start(
@@ -110,10 +112,10 @@ def test_stopped_deployment_can_restart_with_its_saved_configuration(fake_modal)
 
 
 @pytest.mark.covers("ledger")
-def test_running_replicas_are_metered_and_idle_replicas_are_not(fake_modal):
+def test_the_containers_meter_dedicated_time_and_the_deployment_shows_it(fake_modal):
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     deployed = _ready(project)
     fake_modal.deploy("overmind-dedicated", "H100_vllm_dedicated.infer", _ok)
     fake_modal.worker_stats = {"num_total_runners": 2, "backlog": 0, "num_running_inputs": 0}
@@ -122,32 +124,39 @@ def test_running_replicas_are_metered_and_idle_replicas_are_not(fake_modal):
     dedicated.advance(str(row.id))
     row.refresh_from_db()
     assert row.status == DedicatedDeployment.Status.ONLINE
-    DedicatedDeployment.objects.filter(pk=row.pk).update(
-        last_billed_at=timezone.now() - timedelta(minutes=2)
-    )
-    dedicated.advance(str(row.id))
-    charges = BillingTelemetry.objects.filter(service=BillingService.DEDICATED_INFERENCE)
-    assert charges.count() == 1
-    assert charges.get().amount < 0
-    row.refresh_from_db()
-    assert row.accrued_credits > 0
-    assert row.running_replicas == 2
+    assert not BillingTelemetry.objects.filter(service=BillingService.DEDICATED_INFERENCE).exists()
 
-    fake_modal.worker_stats = {"num_total_runners": 0, "backlog": 0, "num_running_inputs": 0}
-    DedicatedDeployment.objects.filter(pk=row.pk).update(
-        last_billed_at=timezone.now() - timedelta(minutes=3),
-        next_poll_at=timezone.now(),
-    )
+    now = time.time()
+    fake_modal.dictionaries.setdefault(("", STORE), {})["td-1"] = {
+        "container": "td-1",
+        "function": "H100_vllm_dedicated",
+        "gpu": "H100",
+        "gpu_count": 1,
+        "cpu": 8,
+        "memory_gib": 64,
+        "started_at": now - 120,
+        "seen_at": now,
+        "wall_seconds": 120,
+        "cpu_core_seconds": 960,
+        "memory_gib_seconds": 7680,
+        "refs": {},
+        "last_ref": f"served_model:{row.served_model_id}",
+        "default_ref": f"served_model:{row.served_model_id}",
+        "stopped": False,
+    }
+    container_meter.collect()
+    (charge,) = BillingTelemetry.objects.filter(service=BillingService.DEDICATED_INFERENCE)
+    assert (charge.user_id, charge.actor_id, charge.quantity) == (user.pk, user.pk, 120)
+    DedicatedDeployment.objects.filter(pk=row.pk).update(next_poll_at=timezone.now())
     dedicated.advance(str(row.id))
-    assert BillingTelemetry.objects.filter(service=BillingService.DEDICATED_INFERENCE).count() == 1
     row.refresh_from_db()
-    assert row.running_replicas == 0
+    assert row.accrued_credits == (-charge.amount * 100).quantize(Decimal("0.01"))
 
 
 def test_gpu_change_scales_the_previous_gpu_to_zero(fake_modal):
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     deployed = _ready(project)
     fake_modal.deploy("overmind-dedicated", "H100_vllm_dedicated.infer", _ok)
     row = dedicated.start(deployed, user, gpu_type="H100", min_replicas=1, max_replicas=1)
@@ -171,7 +180,7 @@ def test_gpu_change_scales_the_previous_gpu_to_zero(fake_modal):
 def test_dedicated_chat_skips_per_request_billing_and_appears_in_the_model_list(fake_modal):
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     from overbae.models import ProjectMembership
 
     ProjectMembership.objects.create(user=user, project=project)
@@ -212,7 +221,7 @@ def test_dedicated_chat_skips_per_request_billing_and_appears_in_the_model_list(
 def test_dedicated_chat_streams_tokens_before_the_reply_finishes(fake_modal):
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     from overbae.models import ProjectMembership
 
     ProjectMembership.objects.create(user=user, project=project)
@@ -276,7 +285,7 @@ def test_dedicated_list_returns_the_latest_row_for_each_model():
     from overbae.models import ProjectMembership
 
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     ProjectMembership.objects.create(user=user, project=project)
     other = Project.objects.create(name="Other", slug=f"p-{uuid.uuid4().hex[:8]}")
     first = _ready(project)
@@ -314,7 +323,7 @@ def test_dedicated_list_returns_the_latest_row_for_each_model():
 def test_failed_warmup_releases_the_remote_floor_before_becoming_terminal(fake_modal):
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="Failure cleanup")
+    project = Project.objects.create(owner=user, name="Failure cleanup")
     deployed = _ready(project)
     fake_modal.deploy(
         "overmind-dedicated", "H100_vllm_dedicated.infer", lambda **kwargs: {"status": 503}
@@ -345,7 +354,7 @@ def test_failed_warmup_releases_the_remote_floor_before_becoming_terminal(fake_m
 @pytest.mark.covers("work-once")
 def test_a_dedicated_request_is_read_back_from_its_saved_call(fake_modal):
     user = _user()
-    project = Project.objects.create(name="Dedicated request")
+    project = Project.objects.create(owner=user, name="Dedicated request")
     model = _ready(project)
     refresh_rates()
     row = dedicated.start(model, user, gpu_type="H100")
@@ -372,7 +381,7 @@ def test_a_dedicated_request_is_read_back_from_its_saved_call(fake_modal):
 @pytest.mark.covers("work-once")
 def test_dedicated_unknown_acknowledgement_is_never_replayed(fake_modal):
     user = _user()
-    project = Project.objects.create(name="Unknown dedicated acknowledgement")
+    project = Project.objects.create(owner=user, name="Unknown dedicated acknowledgement")
     model = _ready(project)
     refresh_rates()
     row = dedicated.start(model, user, gpu_type="H100")
@@ -400,7 +409,7 @@ def test_deleting_a_model_shuts_its_dedicated_pool_down(fake_modal, scripted):
     scripted("http://inference.test").reply(200, json_body={})
     refresh_rates()
     user = _user()
-    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(owner=user, name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     ProjectMembership.objects.create(user=user, project=project)
     deployed = _ready(project)
     fake_modal.deploy("overmind-dedicated", "H100_vllm_dedicated.infer", _ok)

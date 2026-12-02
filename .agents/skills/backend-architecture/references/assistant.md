@@ -12,7 +12,7 @@ The Console's assistant is a second author beside a customer's coding agent, and
 - A message is delivered with `threads.brief` (`describe.brief`): the flow, the agent's notes, the runs, and for the first versions the flow pins (`describe.BRIEF_DATASETS`) `threads.dataset_brief`: the dataset's intent, the linked capability's contract, the split sibling, its pipeline, the version's `data/<cell>.parquet` path, `fit`, exact `duplicate_rows` and a column profile (`store.frame_profile`, cached per frame). It is attached again only when it changed or a summary replaced the message that carried it.
 - When a reply's prompt passes `ASSISTANT_COMPACT_TOKENS`, the turn appends a `summary` of all but the last `COMPACT_KEEP` events. A model call reads the newest summary and the events after it; the transcript keeps everything. The cut never separates a tool call from its result.
 - Stop sets `stop_requested`, drops queued messages and stops the conversation's kernel at once (`tasks/assistant.stop_kernel`), so a cell that runs answers. The turn sees the flag at its next step. Jobs the turn started continue.
-- Tools run with the project access of the newest message's sender, checked before each model call. The project's `owner` pays (gate and charges): a turn of a project without one fails. A reply and its charge are saved in one transaction; billing details are under Workspaces.
+- Tools run with the project access of the newest message's sender, checked before each model call. The project's `owner` pays (gate and charges): a turn of a project without one fails. Its model calls are charged by the model meter (`references/auth-and-billing.md`); workspace billing is under Workspaces.
 
 ## Tools
 

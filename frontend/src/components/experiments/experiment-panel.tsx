@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import apiClient from "@/client";
 import { Button } from "@/components/ui/button";
+import { CreditsAmount } from "@/components/ui/credits";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { invalidateExperiment } from "@/hooks/use-experiments";
@@ -70,9 +71,10 @@ export function ProposalCards({ detail }: { detail: ExperimentDetail }) {
   );
 }
 
-/** What the work cost as measured, the parts no record prices, and the agent's notes. */
+/** What the ledger charged to the experiment, the costs charged to its project instead, and
+ *  the agent's notes. */
 export function NotesAndSpend({ detail }: { detail: ExperimentDetail }) {
-  const { measuredUsd, unknown } = detail.spend;
+  const { notAttributed, spentCredits } = detail.spend;
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -86,9 +88,13 @@ export function NotesAndSpend({ detail }: { detail: ExperimentDetail }) {
       >
         <section className="space-y-1">
           <p className="font-medium">Spend</p>
-          <p className="tabular-nums">${measuredUsd.toFixed(2)} measured</p>
-          {unknown.length > 0 && (
-            <p className="text-muted-foreground">Not measured: {unknown.join(", ")}</p>
+          <p className="tabular-nums">
+            <CreditsAmount usd={spentCredits / 100} /> charged
+          </p>
+          {notAttributed.length > 0 && (
+            <p className="text-muted-foreground">
+              Charged to the project: {notAttributed.join(", ")}
+            </p>
           )}
         </section>
         <section className="space-y-1">

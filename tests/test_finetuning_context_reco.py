@@ -33,7 +33,7 @@ CELERY_PATH = "overbae.tasks.finetuning.run_finetuning.apply_async"
 
 def _setup() -> tuple[User, Project, Capability]:
     u = make_user()
-    p = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    p = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}", owner=u)
     ProjectMembership.objects.create(user=u, project=p)
     slug = f"a-{uuid.uuid4().hex[:8]}"
     a = Capability.objects.create(project=p, name=slug, slug=slug)

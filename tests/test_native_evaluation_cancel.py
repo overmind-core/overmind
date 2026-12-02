@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 @pytest.fixture
 def running(monkeypatch):
     user = User.objects.create_user(email="cancel-evaluation@example.com")
-    project = Project.objects.create(name="Cancel", slug="cancel")
+    project = Project.objects.create(name="Cancel", slug="cancel", owner=user)
     ProjectMembership.objects.create(project=project, user=user)
     dataset = frozen_dataset(
         project,

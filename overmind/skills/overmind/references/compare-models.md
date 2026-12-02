@@ -23,7 +23,7 @@ agent.
 1. **Check readiness and cost.** Call `check_evaluation_readiness` with the
    dataset, its cell and these `targets`: one `recorded` target with
    `is_baseline: true`, and one `generate` target per candidate with its
-   `model_name` and a `label`. Show `ready`, `estimated_cost_usd` and the context
+   `model_name` and a `label`. Show `ready`, `estimated_credits` and the context
    warnings. `suggestions` lists models with room for longer rows; offer them, do
    not add them yourself. Wait for the user to approve the spend.
 1. **Run.** Call `run_evaluation` with the same targets and a stable

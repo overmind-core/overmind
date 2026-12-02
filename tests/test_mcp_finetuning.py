@@ -36,7 +36,9 @@ def _context(*, permission: str | list[str] = "read") -> MCPContext:
         password="pw",
         clerk_user_id=f"clerk_{uuid.uuid4().hex}",
     )
-    project = Project.objects.create(name="Fine tuning", slug=f"ft-{uuid.uuid4().hex[:8]}")
+    project = Project.objects.create(
+        name="Fine tuning", slug=f"ft-{uuid.uuid4().hex[:8]}", owner=user
+    )
     ProjectMembership.objects.create(user=user, project=project)
     permissions = [permission] if isinstance(permission, str) else permission
     token = APIToken(scope={"scope": "project", "permission": permissions})

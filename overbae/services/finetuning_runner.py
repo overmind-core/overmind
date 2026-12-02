@@ -19,7 +19,9 @@ from typing import Any, ClassVar
 
 from django.conf import settings
 
+from modal_shared.container_meter import REF_ENV
 from modal_shared.decisions import DECISION_OBJECTIVES
+from overbae.services import container_meter
 from overbae.services.finetuning_policy import (
     TrainingPlan,
     derive_training_plan,
@@ -902,6 +904,7 @@ class ModalRunner(BaseFinetuningRunner):
             "preparing_base_model",
             "Checking base model weights and downloading missing files",
         )
+        container_meter.note_base_fetch(env["MODEL_ID"], f"finetune_job:{job.pk}")
         base = self._await_base_model(env["MODEL_ID"])
         if training_kind == "lora":
             from overbae.services.deployment import start_serving_snapshot  # noqa: PLC0415
@@ -926,7 +929,10 @@ class ModalRunner(BaseFinetuningRunner):
         options.update(profile_options(hp))
         training_submission.dispatching(job, run_id)
         call = train_fn.with_options(**options).spawn(
-            run_id=run_id, env=env, gpu_type=gpu_type, gpu_count=gpu_count
+            run_id=run_id,
+            env={**env, REF_ENV: f"finetune_job:{job.pk}"},
+            gpu_type=gpu_type,
+            gpu_count=gpu_count,
         )
 
         remote_id = f"{run_id}:{call.object_id}"

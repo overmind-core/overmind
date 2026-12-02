@@ -9,14 +9,14 @@ from datetime import UTC, timedelta
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from overbae.core.errors import InputValidationError
-from overbae.models import BillingService, DedicatedDeployment, DeployedModel
+from overbae.models import BillingTelemetry, DedicatedDeployment, DeployedModel
 from overbae.services import dedicated_progress, dedicated_runtime
-from overbae.services.billing_ledger import balance_usd, charge_credits
+from overbae.services.billing_ledger import balance_usd
 from overbae.services.billing_provider import commercial_billing_enabled
 from overbae.services.dedicated_offer import credits_per_hour, hourly_usd, offers, serving_shape
 from overbae.services.dedicated_offer import gpu_names_for as offered_gpus
@@ -130,10 +130,13 @@ def _quote(gpu_type: str):
     return price, credits, parsed
 
 
-def _require_floor(user, price: Decimal, minimum: int) -> None:
-    if not commercial_billing_enabled() or minimum < 1 or user is None:
+def _require_floor(project, price: Decimal, minimum: int) -> None:
+    """The project's owner pays: their balance must cover a first minute."""
+    if not commercial_billing_enabled() or minimum < 1:
         return
-    if balance_usd(user) < dedicated_runtime.minute_usd(price, minimum):
+    if project.owner_id is None or balance_usd(project.owner_id) < dedicated_runtime.minute_usd(
+        price, minimum
+    ):
         raise InputValidationError(BALANCE_TOO_LOW)
 
 
@@ -155,7 +158,7 @@ def start(
         min_replicas, max_replicas, scale_to_zero, idle_shutdown_seconds
     )
     price, credits, fetched = _quote(gpu_type)
-    _require_floor(user, price, minimum)
+    _require_floor(deployed.project, price, minimum)
     try:
         return DedicatedDeployment.objects.create(
             project_id=deployed.project_id,
@@ -205,7 +208,7 @@ def update(
     if gpu != row.gpu_type:
         dedicated_runtime.release(row, row.gpu_type)
         price, credits, fetched = _quote(gpu)
-        _require_floor(row.started_by, price, minimum)
+        _require_floor(row.project, price, minimum)
     DedicatedDeployment.objects.filter(pk=row.pk).update(
         gpu_type=gpu,
         min_replicas=minimum,
@@ -243,31 +246,20 @@ def due():
 
 
 def _meter(row: DedicatedDeployment, now) -> None:
-    if row.last_billed_at is None or row.started_by_id is None:
-        return
-    minutes = int((now - row.last_billed_at).total_seconds() // 60)
-    if minutes <= 0:
-        return
-    replicas = row.running_replicas
-    if replicas:
-        usd = dedicated_runtime.minute_usd(row.rate_usd_per_gpu_hour, replicas) * minutes
-        charged = charge_credits(
-            row.started_by,
-            usd,
-            BillingService.DEDICATED_INFERENCE,
-            project_id=row.project_id,
-            idempotency_key=f"dedicated:{row.id}:{row.last_billed_at.isoformat()}",
-            metadata={"replicas": replicas, "minutes": minutes, "gpu_type": row.gpu_type},
-        )
-        if charged is not None:
-            row.accrued_credits += (usd * 100).quantize(Decimal("0.01"))
-    row.last_billed_at = row.last_billed_at + timedelta(minutes=minutes)
+    """What the deployment's containers were charged so far, from the ledger
+    (services/container_meter.py charges them)."""
+    spent = BillingTelemetry.objects.filter(
+        cause_kind="dedicated_deployment", cause_id=str(row.pk)
+    ).aggregate(total=Sum("amount"))["total"]
+    row.accrued_credits = (-(spent or Decimal(0)) * 100).quantize(Decimal("0.01"))
+    row.last_billed_at = now
 
 
 def _broke(row: DedicatedDeployment) -> bool:
-    if not commercial_billing_enabled() or row.running_replicas < 1 or row.started_by_id is None:
+    if not commercial_billing_enabled() or row.running_replicas < 1:
         return False
-    return balance_usd(row.started_by) < dedicated_runtime.minute_usd(
+    owner = row.project.owner_id
+    return owner is None or balance_usd(owner) < dedicated_runtime.minute_usd(
         row.rate_usd_per_gpu_hour, row.running_replicas
     )
 
@@ -283,7 +275,7 @@ def advance(deployment_id: str) -> None:
     with transaction.atomic():
         row = (
             DedicatedDeployment.objects.select_for_update(of=("self",))
-            .select_related("deployed_model", "started_by")
+            .select_related("deployed_model", "started_by", "project")
             .filter(pk=deployment_id)
             .first()
         )

@@ -450,8 +450,10 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
     "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
     "overbae.tasks.assistant.remove_workspace": {"queue": "assistant"},
-    "overbae.tasks.assistant.charge_generation": {"queue": "assistant"},
     "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
+    "overbae.tasks.billing.price_generation": {"queue": "io"},
+    "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
+    "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
     "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     # An advance calls platform tools and reads their records: short, network-bound work.
     "overbae.tasks.experiments.advance_run": {"queue": "io"},
@@ -563,6 +565,17 @@ CELERY_BEAT_SCHEDULE = {
     },
     "sweep-guest-workspaces": {
         "task": "overbae.tasks.guest_cleanup.sweep_guest_workspaces",
+        "schedule": 86400.0,
+    },
+    # Modal containers report every minute; each collection charges what they reported.
+    "collect-container-meters": {
+        "task": "overbae.tasks.billing.collect_container_meters",
+        "schedule": 60.0,
+        "options": {"expires": 55.0},
+    },
+    # Read-only: alerts when the ledger and the providers' bills differ by more than 2%.
+    "check-provider-bills": {
+        "task": "overbae.tasks.billing.check_provider_bills",
         "schedule": 86400.0,
     },
     "bill-workspaces": {

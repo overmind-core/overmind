@@ -5,15 +5,31 @@ from decimal import Decimal
 import pytest
 from django.contrib.auth import get_user_model
 from django.urls import reverse
-from factories import auth_client
+from factories import auth_client, make_project
 
 from overbae.models import BillingService, BillingTelemetry
-from overbae.services.billing_ledger import charge_credits, grant_signup_credits
+from overbae.services import billing_ledger
+from overbae.services.billing_ledger import grant_signup_credits
 from overbae.services.billing_provider import get_billing
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("ledger")]
 
 User = get_user_model()
+
+
+def spend(user, usd, key):
+    """A provider cost of the user's own project, as the meters write it."""
+    project = make_project(member=user)
+    found = billing_ledger.cause(project.pk, BillingService.INFERENCE, "api_key", key)
+    return billing_ledger.charge(
+        found,
+        usd,
+        key=key,
+        resource="openrouter m",
+        quantity=Decimal(1),
+        unit="generation",
+        unit_usd=usd,
+    )
 
 
 def _make_user(slug: str) -> User:
@@ -39,12 +55,7 @@ def test_uncapped_skips_signup_grant(uncapped):
 
 def test_uncapped_me_and_spend_routes(uncapped):
     user = _make_user("uncapped-api")
-    charge_credits(
-        user,
-        Decimal("2"),
-        BillingService.INFERENCE,
-        idempotency_key="inf-api",
-    )
+    spend(user, Decimal("2"), "inf-api")
     client = auth_client(user)
 
     me = client.get(reverse("user-me"))

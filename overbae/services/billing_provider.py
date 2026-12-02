@@ -24,15 +24,11 @@ def commercial_billing_enabled() -> bool:
 class Billing(Protocol):
     enabled: bool
 
-    def ensure_credits(self, user: User) -> None: ...
     def grant_signup_credits(self, user: User) -> BillingTelemetry | None: ...
 
 
 class UncappedBilling:
     enabled = False
-
-    def ensure_credits(self, user: User) -> None:
-        return
 
     def grant_signup_credits(self, user: User) -> BillingTelemetry | None:
         return None
@@ -40,13 +36,6 @@ class UncappedBilling:
 
 class StripeBilling:
     enabled = True
-
-    def ensure_credits(self, user: User) -> None:
-        # Lazy import: billing_ledger imports this module.
-        from overbae.services.billing_ledger import InsufficientCredits, balance_usd
-
-        if balance_usd(user) <= 0:
-            raise InsufficientCredits("Insufficient credits.")
 
     def grant_signup_credits(self, user: User) -> BillingTelemetry | None:
         # Lazy import: billing_ledger imports this module.

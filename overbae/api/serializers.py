@@ -1,6 +1,7 @@
 import logging
 import math
 from datetime import timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 from django.conf import settings
@@ -43,7 +44,7 @@ from overbae.models import (
     User,
     UserOnboarding,
 )
-from overbae.services.billing_ledger import MAX_TOPUP_USD, MIN_TOPUP_USD
+from overbae.services.billing_ledger import CREDITS_PER_USD, MAX_TOPUP_USD, MIN_TOPUP_USD
 from overbae.services.codebase.flow import (
     build_capability_flow,
     capability_input_keys,
@@ -2792,6 +2793,10 @@ class BillingAccountSerializer(serializers.Serializer):
     credits_usd = serializers.DecimalField(max_digits=12, decimal_places=4)
     credits_granted_usd = serializers.DecimalField(max_digits=12, decimal_places=4)
     credits_spent_usd = serializers.DecimalField(max_digits=12, decimal_places=4)
+    balance_credits = serializers.DecimalField(max_digits=16, decimal_places=2)
+    spent_credits = serializers.DecimalField(max_digits=16, decimal_places=2)
+    # Scoring, signals and scheduled work of the account's projects wait for a top-up.
+    background_paused = serializers.BooleanField()
 
 
 class CreditTopUpConfirmationSerializer(serializers.Serializer):
@@ -2800,28 +2805,53 @@ class CreditTopUpConfirmationSerializer(serializers.Serializer):
 
 
 class BillingTelemetrySerializer(serializers.ModelSerializer):
-    """One credits ledger row for the authenticated user."""
+    """One credits ledger row for the authenticated user: a provider cost at its price, with
+    what caused it and who started it."""
 
     project_id = serializers.UUIDField(allow_null=True, read_only=True)
     project_name = serializers.CharField(source="project.name", allow_null=True, read_only=True)
     # Append-only receipts can outlive the service that created them.
     service = serializers.CharField(read_only=True)
     service_label = serializers.SerializerMethodField()
+    experiment_id = serializers.UUIDField(allow_null=True, read_only=True)
+    run_id = serializers.UUIDField(allow_null=True, read_only=True)
+    actor_email = serializers.EmailField(source="actor.email", allow_null=True, read_only=True)
+    credits = serializers.SerializerMethodField()
+    unit_credits = serializers.SerializerMethodField()
 
     def get_service_label(self, obj) -> str:
         label = obj.get_service_display()
         return obj.service.replace("-", " ").capitalize() if label == obj.service else label
+
+    def get_credits(self, obj) -> Decimal:
+        return obj.amount * CREDITS_PER_USD
+
+    def get_unit_credits(self, obj) -> Decimal | None:
+        return None if obj.unit_usd is None else obj.unit_usd * CREDITS_PER_USD
 
     class Meta:
         model = BillingTelemetry
         fields = [
             "id",
             "amount",
+            "credits",
             "timestamp",
             "service",
             "service_label",
             "project_id",
             "project_name",
+            "cause_kind",
+            "cause_id",
+            "experiment_id",
+            "run_id",
+            "actor_email",
+            "resource",
+            "quantity",
+            "unit",
+            "unit_credits",
+            "provider_ref",
+            "started_at",
+            "ended_at",
         ]
 
 
@@ -2943,7 +2973,6 @@ class InferenceMetricsSerializer(serializers.Serializer):
 
     dedicated_usage = DedicatedUsageSerializer()
     last_request_at = serializers.DateTimeField(allow_null=True)
-    cost_recorded_request_count = serializers.IntegerField()
     failed_request_count = serializers.IntegerField()
     cold_request_count = serializers.IntegerField()
     end_to_end_p50_ms = serializers.FloatField(allow_null=True)

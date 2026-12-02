@@ -20,7 +20,6 @@ from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
 from overbae.models import FinetuningJob
 from overbae.services import operational_progress, training_monitoring, training_submission
-from overbae.services.compute_costs import record_training_charge
 from overbae.services.finetuning_runner import get_runner
 from overbae.services.training_preparation import for_job, preparation_error
 from overbae.tasks.training_preparation import inspect_preparation
@@ -180,13 +179,6 @@ def _record_event(job, event_type: str, message: str = "", data: dict | None = N
     )
 
 
-def _charge_modal_finetuning(job) -> None:
-    try:
-        record_training_charge(job)
-    except Exception:  # noqa: BLE001 — billing must not change training outcome
-        logger.exception("Failed to charge Modal finetuning job %s", job.pk)
-
-
 def _transition(job, status: str, *, message: str = "", error: str = "") -> None:
     from overbae.models import FinetuningJob
     from overbae.services.finetuning_runner import sanitize_job_error
@@ -214,12 +206,6 @@ def _transition(job, status: str, *, message: str = "", error: str = "") -> None
         message=message or f"→ {status}",
         data={"status": status, **({"error": error} if error else {})},
     )
-    if status in {
-        FinetuningJob.Status.SUCCEEDED,
-        FinetuningJob.Status.FAILED,
-        FinetuningJob.Status.CANCELLED,
-    }:
-        _charge_modal_finetuning(job)
 
 
 def _remote_id(job) -> str:
@@ -428,7 +414,6 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
         message="Fine-tuning completed — deploying model",
         data={"status": FinetuningJob.Status.DEPLOYING},
     )
-    _charge_modal_finetuning(job)
     try:
         from overbae.services.finetuning_eval import tick_job_evals
 

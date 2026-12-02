@@ -21,8 +21,7 @@ from overbae.modal.model_registry import (
     get_unsloth_image,
 )
 from overbae.models import BillingService, DecisionProviderRequest, FinetuningJob
-from overbae.services import evaluation_inputs
-from overbae.services.billing_ledger import charge_llm_usage
+from overbae.services import billing_ledger, evaluation_inputs, model_meter
 
 MAX_INSTRUCTIONS = 8000
 
@@ -289,18 +288,6 @@ def complete_response(record, request, participant):
     record.save()
 
 
-def meter_attempts(record):
-    for index, attempt in enumerate(record.attempts):
-        charge_llm_usage(
-            record.plan.triggered_by,
-            attempt.get("usage"),
-            service=BillingService.EVALUATION,
-            project_id=record.plan.project_id,
-            idempotency_key=f"decision-evaluation:{record.pk}:{index}",
-            metadata={"plan": str(record.plan_id), "participant": record.participant},
-        )
-
-
 def usage(plan, participant, role):
     entries = DecisionProviderRequest.objects.filter(plan=plan, participant=participant, role=role)
     counts = dict(entries.values("state").annotate(count=Count("id")).values_list("state", "count"))
@@ -366,7 +353,6 @@ def external_step(plan, role, participant):
             record.save()
             continue
         if record.state == "received":
-            meter_attempts(record)
             complete_response(record, row["decision"], participant)
         elif record.state not in {"completed", "failed", "incompatible"}:
             try:
@@ -376,6 +362,13 @@ def external_step(plan, role, participant):
                 record.save()
                 continue
             pending[record.pk] = (record, row["decision"])
+    found = billing_ledger.cause(
+        plan.project_id,
+        BillingService.EVALUATION,
+        "native_evaluation",
+        plan.pk,
+        actor=plan.triggered_by_id,
+    )
     with ThreadPoolExecutor(max_workers=plan.config["inference"]["concurrency"]) as executor:
         futures = {}
         for record, request in pending.values():
@@ -395,7 +388,10 @@ def external_step(plan, role, participant):
                 "state": request["state"],
                 "questions": {"decision": question(request, participant.get("instructions", ""))},
             }
-            futures[executor.submit(decisions.request_once, body)] = (record, request)
+            futures[executor.submit(model_meter.carried(decisions.request_once, found), body)] = (
+                record,
+                request,
+            )
         errors = []
         for future in as_completed(futures):
             record, request = futures[future]
@@ -409,7 +405,6 @@ def external_step(plan, role, participant):
                     outcome="received",
                 )
                 record.save()
-                meter_attempts(record)
                 complete_response(record, request, participant)
             except decisions.DecisionError as exc:
                 code = exc.stats.get("status_code")
@@ -445,7 +440,6 @@ def external_step(plan, role, participant):
                 )
                 record.error = exc.reason
                 record.save()
-                meter_attempts(record)
                 if record.state == "retryable":
                     errors.append(RetryableEvaluationError(exc.reason))
             except Exception as exc:

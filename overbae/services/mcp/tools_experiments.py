@@ -8,7 +8,7 @@ from django.db import transaction
 
 from overbae.core.errors import InputValidationError
 from overbae.models import Experiment, ExperimentRun
-from overbae.services import workspaces
+from overbae.services import billing_ledger, workspaces
 from overbae.services.assistant import threads, tools, turn
 from overbae.services.datasets import partition_plans
 from overbae.services.entity_resolution import resolve_capability
@@ -298,7 +298,7 @@ def _trigger_sync(
             max_sends=payload.max_sends,
             capability=capability.pk if capability else None,
             threshold=payload.threshold,
-            max_spend_usd=payload.max_spend_usd,
+            max_spend_credits=payload.max_spend_credits,
         )
     except InputValidationError as exc:
         raise _refused(exc) from None
@@ -311,6 +311,8 @@ def _run_python_sync(payload: RunPythonInput, context: MCPContext) -> RunPythonO
     """A coding agent explores the project's data in place: its own kernel in the
     experiment's workspace, offline, with the versions it names copied in read-only."""
     found = _experiment(context, payload.experiment)
+    if not billing_ledger.can_spend(context.project.pk):
+        raise MCPError("insufficient_credits", "Running code requires available credits.")
     versions = sorted({str(version) for version in payload.versions})
     try:
         run = tools.run_cell(

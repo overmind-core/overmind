@@ -4,7 +4,6 @@ import pytest
 
 from overbae.services import provider_pricing
 from overbae.services.compute_costs import estimate_usage
-from overbae.services.inference_pricing import gpu_usd_per_second
 
 pytestmark = pytest.mark.covers("ledger")
 
@@ -23,7 +22,7 @@ def test_current_workspace_rates_drive_costs_without_historical_charges(monkeypa
     assert card["status"] == "current"
     assert card["fetched_at"] and card["source"] == "modal.Workspace.billing.rates"
     monkeypatch.setattr(provider_pricing, "current_rates", lambda: card)
-    assert gpu_usd_per_second("H100") == 0.002
+    assert provider_pricing.gpu_rate(card, "H100") == 0.002
     result = estimate_usage(
         [
             {
@@ -49,7 +48,7 @@ def test_unavailable_or_invalid_rates_do_not_fall_back_to_static_prices(monkeypa
     assert failed["status"] == "unavailable" and failed["rates"] == {}
     assert "private" not in str(failed)
     monkeypatch.setattr(provider_pricing, "current_rates", lambda: failed)
-    assert gpu_usd_per_second("H100") is None
+    assert provider_pricing.gpu_rate(failed, "H100") is None
     monkeypatch.setattr(
         provider_pricing,
         "fetch_rates",

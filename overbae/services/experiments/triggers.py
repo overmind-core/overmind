@@ -11,6 +11,7 @@ from django.utils import timezone
 from overbae.core.errors import InputValidationError
 from overbae.innermind import health
 from overbae.models import AssistantInput, Capability, ExperimentTrigger
+from overbae.services import billing_ledger
 from overbae.services.experiments import describe, operator, records
 
 Kind = ExperimentTrigger.Kind
@@ -30,7 +31,7 @@ def create(
     max_sends,
     capability=None,
     threshold=None,
-    max_spend_usd=None,
+    max_spend_credits=None,
 ) -> ExperimentTrigger:
     if kind not in Kind.values:
         raise InputValidationError("A trigger runs on a schedule or on failing traces.")
@@ -53,7 +54,7 @@ def create(
         capability=found,
         threshold=threshold if found else None,
         max_sends=max_sends,
-        max_spend_usd=max_spend_usd,
+        max_spend_credits=max_spend_credits,
         next_at=now + timedelta(hours=hours) if kind == Kind.SCHEDULE else now,
         created_by=user,
     )
@@ -86,10 +87,12 @@ def fire_due() -> int:
             deleted_at=None,
             experiment__deleted_at=None,
         )
-        cap = trigger.max_spend_usd
+        cap = trigger.max_spend_credits
         spent = describe.spend(trigger.experiment, trigger.created_at) if cap else None
-        if cap is not None and Decimal(str(spent["measured_usd"])) >= cap:
-            # Past its spend cap a trigger sends nothing: a send starts paid agent turns.
+        capped = cap is not None and Decimal(str(spent["spent_credits"])) >= cap
+        if capped or not billing_ledger.can_spend(trigger.experiment.project_id):
+            # Past its spend cap, or with no credits left, a trigger sends nothing: a send
+            # starts paid agent turns. It sends again after a top-up.
             observed.update(next_at=now + window)
             continue
         if trigger.kind == Kind.FAILING_TRACES:

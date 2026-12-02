@@ -191,9 +191,9 @@ class ExperimentTrigger(models.Model):
     )
     threshold = models.PositiveIntegerField(null=True, blank=True)
     max_sends = models.PositiveSmallIntegerField()
-    # Unattended work stops once the experiment's measured spend since the trigger was made
-    # reaches this; unmeasured parts are not counted.
-    max_spend_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    # Unattended work stops once the credits the ledger charged to the experiment since the
+    # trigger was made reach this.
+    max_spend_credits = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     sends = models.PositiveSmallIntegerField(default=0)
     next_at = models.DateTimeField(null=True, blank=True)
     last_sent_at = models.DateTimeField(null=True, blank=True)

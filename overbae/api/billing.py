@@ -4,10 +4,12 @@ import logging
 
 import stripe
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Case, F, Value, When
 from django.db.models.functions import Concat, Replace, Substr, Upper
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
+from rest_framework import serializers as drf_serializers
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -63,6 +65,11 @@ class BillingLedgerView(generics.ListAPIView):
 
     @extend_schema(
         summary="List billing ledger entries",
+        parameters=[
+            OpenApiParameter(name, str, required=False)
+            for name in ("project", "experiment", "run", "service", "cause_kind", "cause_id")
+        ]
+        + [OpenApiParameter("usage", bool, required=False, description="Only charges")],
         responses={200: BillingTelemetrySerializer(many=True)},
     )
     def get(self, request, *args, **kwargs):
@@ -73,8 +80,23 @@ class BillingLedgerView(generics.ListAPIView):
         if isinstance(self.request.auth, APIToken) and not self.request.auth.is_account_scoped:
             # A project key reads its project's entries, not the whole account's.
             rows = rows.filter(project_id__in=self.request.auth.allowed_project_ids())
+        query = self.request.query_params
+        filters = {
+            "project_id": query.get("project"),
+            "experiment_id": query.get("experiment"),
+            "run_id": query.get("run"),
+            "service": query.get("service"),
+            "cause_kind": query.get("cause_kind"),
+            "cause_id": query.get("cause_id"),
+        }
+        try:
+            rows = rows.filter(**{key: value for key, value in filters.items() if value})
+        except DjangoValidationError:
+            raise drf_serializers.ValidationError("A filter names no valid id.") from None
+        if query.get("usage") in ("true", "1"):
+            rows = rows.filter(amount__lt=0)
         return (
-            rows.select_related("project")
+            rows.select_related("project", "actor")
             .annotate(
                 service_name=Case(
                     *[

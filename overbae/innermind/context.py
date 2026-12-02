@@ -45,7 +45,8 @@ def token_cost(entry: dict, input_tokens: int, output_tokens: int) -> float | No
         not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0 for rate in rates
     ):
         return None
-    return round((input_tokens * rates[0] + output_tokens * rates[1]) / 1_000_000, 6)
+    # Credits, 100 to the dollar, at the provider's published token rates.
+    return round((input_tokens * rates[0] + output_tokens * rates[1]) / 10_000, 4)
 
 
 def judge_model_options(checks: list[dict]) -> list[dict]:
@@ -54,7 +55,7 @@ def judge_model_options(checks: list[dict]) -> list[dict]:
         return []
     catalog, available = fetch_model_catalog()
     entries = {entry["id"]: entry for entry in catalog}
-    current_costs = [check.get("estimated_cost_usd") for check in judges]
+    current_costs = [check.get("estimated_credits") for check in judges]
     current_cost = sum(current_costs) if all(cost is not None for cost in current_costs) else None
     options = []
     for name in judge_picker_models():
@@ -95,8 +96,8 @@ def judge_model_options(checks: list[dict]) -> list[dict]:
                 "context_window": context,
                 "max_output_tokens": limit,
                 "reserved_output_tokens": output,
-                "estimated_cost_usd": cost,
-                "cost_delta_usd": round(cost - current_cost, 6)
+                "estimated_credits": cost,
+                "credits_delta": round(cost - current_cost, 6)
                 if cost is not None and current_cost is not None
                 else None,
             }
@@ -113,9 +114,9 @@ def suggest_models(
     variant_models: list[str] | None = None,
 ) -> dict:
     result = {
-        "estimated_cost_usd": None,
+        "estimated_credits": None,
         "cost_basis": (
-            "USD at published token rates, using all checked rows and the full reserved output "
+            "An estimate in credits (100 = $1) at published token rates, using all checked rows and the full reserved output "
             "for one dataset pass per model or judge. Excludes retries, extra tool turns, "
             "caching, hosting and training. Actual usage and provider rates may differ."
         ),
@@ -125,7 +126,7 @@ def suggest_models(
     catalog, available = fetch_model_catalog()
     entries = {entry["id"]: entry for entry in catalog}
     current = entries.get(pricing_slug(check["model"]), {}) if not custom else {}
-    result["estimated_cost_usd"] = budget_cost(current, inputs, check["reserved_output_tokens"])
+    result["estimated_credits"] = budget_cost(current, inputs, check["reserved_output_tokens"])
     if check["status"] == "fits":
         return result
     if not inputs or not available or not openrouter_configured():
@@ -164,7 +165,7 @@ def suggest_models(
         ):
             continue
         cost = budget_cost(entry, inputs, output)
-        current_cost = result["estimated_cost_usd"]
+        current_cost = result["estimated_credits"]
         result["suggestions"].append(
             {
                 "model": name,
@@ -172,8 +173,8 @@ def suggest_models(
                 "context_window": context,
                 "max_output_tokens": output_limit,
                 "reserved_output_tokens": output,
-                "estimated_cost_usd": cost,
-                "cost_delta_usd": round(cost - current_cost, 6)
+                "estimated_credits": cost,
+                "credits_delta": round(cost - current_cost, 6)
                 if cost is not None and current_cost is not None
                 else None,
             }

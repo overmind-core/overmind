@@ -111,29 +111,34 @@ def test_batch_status_cursor_reports_changes_and_isolated_errors():
     assert third["jobs"][0]["job"]["status"] == "failed"
 
 
-def test_project_spend_preserves_unattributed_charges_and_account_isolation():
-    job_id = str(uuid4())
+def test_project_spend_groups_by_cause_across_services_and_stays_in_the_project():
+    job_id, run_id = str(uuid4()), str(uuid4())
 
     context, other = mcp_context(), mcp_context()
-    for user, project, amount, metadata in [
-        (context.user, context.project, "-2", {"job_id": job_id}),
-        (context.user, context.project, "-3", {}),
-        (other.user, context.project, "-100", {}),
-        (context.user, other.project, "-100", {}),
+    for project, amount, service, kind, cause in [
+        (context.project, "-2", "finetuning-job", "finetune_job", job_id),
+        (context.project, "-3", "evaluation", "eval_run", run_id),
+        (context.project, "-1", "evaluation", "eval_run", run_id),
+        (other.project, "-100", "evaluation", "eval_run", run_id),
     ]:
         BillingTelemetry.objects.create(
-            user=user,
+            user=project.owner,
             project=project,
             amount=Decimal(amount),
-            service="finetuning-job",
-            metadata=metadata,
+            service=service,
+            cause_kind=kind,
+            cause_id=cause,
         )
     result = call(context, "get_credit_usage", limit=1)
-    assert Decimal(result["spent_credits"]) == 500
+    assert Decimal(result["spent_credits"]) == 600
     assert result["total_groups"] == 2
     assert result["next_offset"] == 1
-    filtered = call(context, "get_credit_usage", training_job=job_id)
-    assert Decimal(filtered["spent_credits"]) == 200
+    filtered = call(context, "get_credit_usage", cause_kind="eval_run", cause_id=run_id)
+    (group,) = filtered["groups"]
+    assert (Decimal(group["spent_credits"]), group["entries"]) == (400, 2)
+    assert (
+        Decimal(call(context, "get_credit_usage", service="finetuning-job")["spent_credits"]) == 200
+    )
 
 
 def test_lineage_keeps_missing_pins_unknown_and_returns_deployment_identity():

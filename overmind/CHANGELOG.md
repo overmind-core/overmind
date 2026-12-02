@@ -8,6 +8,9 @@ entries here cover the SDK surface.
 
 ### Added
 
+- `overmind credits balance` prints the account's credit balance, which can be negative, and
+  the credits spent. `overmind credits usage` lists each charge with its cause, quantity times
+  unit price and credits, filtered by `--project-id`, `--experiment` and `--service`.
 - `overmind experiment` drives experiments from scripts over the REST API: `list`, `show`,
   `create --flow FILE`, `revise`, `plan`, `start`, `status`, `stop` and `message`, with
   `--json` on every command. `start --watch` and `status --watch` wait for the run and exit 1 unless it

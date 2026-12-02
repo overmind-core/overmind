@@ -12,6 +12,8 @@ from pydantic import BaseModel
 from overbae.core.llms import RETRY_DEADLINE_INTERACTIVE, call_llm
 from overbae.core.model_registry import TaskType as ModelTask
 from overbae.core.model_registry import model_chain, resolve_model
+from overbae.models import BillingService
+from overbae.services import billing_ledger, model_meter
 from overbae.services.benchmarks.taxonomy import TaskType
 from overbae.services.codebase.flow import build_capability_flow
 from overbae.services.judging import decisions
@@ -122,24 +124,29 @@ def classify_capability_task(capability) -> str:
         )
 
     metadata = {}
+    # Inside a cause, such as an assistant turn that asked, the call is that cause's.
+    found = model_meter.current() or billing_ledger.cause(
+        capability.project_id, BillingService.FINETUNING_JOB, "capability", capability.id
+    )
     try:
-        outcome = decisions.invoke(
-            context,
-            {
-                "task_type": decisions.decision_question(
-                    _SYSTEM,
-                    {
-                        **dict(TaskType.choices),
-                        "unknown": "The primary objective is not established.",
-                    },
-                )
-            },
-            convert=lambda answers: _Classification(task_type=answers["task_type"].choice),
-            fallback=fallback,
-            project_id=str(capability.project_id),
-            workload="capability_task_classification",
-            contract="capability_task@1",
-        )
+        with model_meter.billed(found):
+            outcome = decisions.invoke(
+                context,
+                {
+                    "task_type": decisions.decision_question(
+                        _SYSTEM,
+                        {
+                            **dict(TaskType.choices),
+                            "unknown": "The primary objective is not established.",
+                        },
+                    )
+                },
+                convert=lambda answers: _Classification(task_type=answers["task_type"].choice),
+                fallback=fallback,
+                project_id=str(capability.project_id),
+                workload="capability_task_classification",
+                contract="capability_task@1",
+            )
         task_type = str(outcome.parsed.task_type)
         metadata = outcome.stats.get("decision", {})
     except Exception:  # noqa: BLE001 — missing context or provider leaves models ungraded

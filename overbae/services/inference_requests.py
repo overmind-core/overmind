@@ -307,13 +307,11 @@ def finalize(request_id):
                 or ((request.completed_at or timezone.now()) - request.created_at).total_seconds()
                 * 1000,
                 request.is_cold,
-                user=request.user,
                 request_id=request.pk,
                 outcome=request.state,
                 error_code=request.error_code,
                 source=request.payload.get("source", "mcp"),
                 requested_model=request.payload.get("model_id") or "",
-                bill=not request.payload.get("dedicated_id"),
             )
 
 

@@ -2,9 +2,7 @@ import logging
 from datetime import timedelta
 from uuid import UUID
 
-import httpx
 from celery import shared_task
-from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
@@ -13,10 +11,6 @@ logger = logging.getLogger(__name__)
 # A workspace holds copies of customer data: one its project has not used for this long is
 # deleted, files and all. The next cell creates it again and copies in what it reads.
 IDLE_WORKSPACE = timedelta(days=7)
-
-
-class NotPricedError(Exception):
-    """The provider has not priced the generation yet."""
 
 
 @shared_task(name="overbae.tasks.assistant.run_turn")
@@ -69,37 +63,6 @@ def remove_workspace(project_id):
     from overbae.services import workspaces
 
     workspaces.provider().remove(project_id)
-
-
-@shared_task(
-    name="overbae.tasks.assistant.charge_generation",
-    autoretry_for=(NotPricedError, httpx.HTTPError),
-    retry_backoff=30,
-    max_retries=12,
-)
-def charge_generation(user_id, project_id, generation):
-    """Charge a model call of the assistant whose usage carried no cost, at what the provider
-    billed for its generation."""
-    from overbae.models import BillingService, Project, User
-    from overbae.services import billing_ledger
-
-    cost = billing_ledger.generation_cost(generation)
-    if cost is None:
-        raise NotPricedError(generation)
-    with transaction.atomic():
-        # The project may be deleted by now; the charge stays its owner's. Its row is held
-        # until the charge is written, so a delete waits for it.
-        held = (
-            Project.objects.select_for_update().filter(pk=project_id).values_list("pk", flat=True)
-        )
-        billing_ledger.charge_credits(
-            User.objects.get(pk=user_id),
-            cost,
-            BillingService.ASSISTANT,
-            project_id=project_id if list(held) else None,
-            idempotency_key=f"openrouter:{generation}",
-            metadata={"generation": generation},
-        )
 
 
 @shared_task(name="overbae.tasks.assistant.bill_workspaces")

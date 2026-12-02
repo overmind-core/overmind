@@ -215,8 +215,8 @@ class EvaluationContextSuggestionSerializer(serializers.Serializer):
     context_window = serializers.IntegerField()
     max_output_tokens = serializers.IntegerField()
     reserved_output_tokens = serializers.IntegerField()
-    estimated_cost_usd = serializers.FloatField(allow_null=True)
-    cost_delta_usd = serializers.FloatField(allow_null=True)
+    estimated_credits = serializers.FloatField(allow_null=True)
+    credits_delta = serializers.FloatField(allow_null=True)
 
 
 class EvaluationContextCheckSerializer(serializers.Serializer):
@@ -236,7 +236,7 @@ class EvaluationContextCheckSerializer(serializers.Serializer):
     estimated = serializers.BooleanField()
     status = serializers.CharField()
     message = serializers.CharField(allow_blank=True)
-    estimated_cost_usd = serializers.FloatField(allow_null=True, default=None)
+    estimated_credits = serializers.FloatField(allow_null=True, default=None)
     cost_basis = serializers.CharField(allow_blank=True, default="")
     suggestions = EvaluationContextSuggestionSerializer(many=True, default=list)
     suggestion_note = serializers.CharField(allow_blank=True, default="")
@@ -395,7 +395,7 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                         )
                     return {"group": prior[0].group, "runs": prior}
             if gate:
-                gate()
+                gate(data["project"])
             return self._create(data, key, asked, **kwargs)
 
     def _create(self, data, key, asked, **kwargs) -> dict:

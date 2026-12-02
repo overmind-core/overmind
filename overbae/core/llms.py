@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
@@ -26,10 +27,12 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
+from modal_shared import container_meter
 from modal_shared.context_budget import INCOMPLETE_FINISH_REASONS
 from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import routing_headers as _modal_routing_headers
 from overbae.core.model_registry import (
+    OPENROUTER_BASE_URL,
     PROVIDERS,
     Provider,
     TaskType,
@@ -40,6 +43,7 @@ from overbae.core.model_registry import (
     resolve_model,
 )
 from overbae.models import DeployedModel
+from overbae.services import model_meter
 
 logger = logging.getLogger(__name__)
 
@@ -184,11 +188,13 @@ def _model_spec_client_and_name(spec: ModelSpec) -> tuple[AsyncOpenAI, str, str]
         if not api_key:
             raise RuntimeError(f"{spec.api_key_env} is required for custom model '{spec.model_id}'")
         base, query_items = _split_base_url(spec.base_url)
-        header_items = (
-            _inference_routing_header_items(spec.model_id)
-            if spec.api_key_env == "INFERENCE_API_KEY"
-            else ()
-        )
+        header_items = ()
+        if spec.api_key_env == "INFERENCE_API_KEY":
+            header_items = _inference_routing_header_items(spec.model_id)
+            # The serving container charges this call's seconds to the caller's cause.
+            found = model_meter.current()
+            if found is not None:
+                header_items = (*header_items, (container_meter.REF_HEADER, found.ref))
         return (
             _openai_compatible_client(base, api_key, query_items, header_items),
             spec.model_id,
@@ -269,12 +275,29 @@ class CompletionDeadlineExceededError(TimeoutError):
     """The total completion budget expired, even if the server kept sending bytes."""
 
 
+def _is_openrouter(client: AsyncOpenAI | OpenAI) -> bool:
+    return urlsplit(str(client.base_url)).hostname == urlsplit(OPENROUTER_BASE_URL).hostname
+
+
+def _settle(response: Any, fallback_model: str) -> None:
+    """Charge an answered OpenRouter request to the caller's billing cause."""
+    usage = getattr(response, "usage", None)
+    model_meter.settle(
+        getattr(response, "id", None),
+        _usage_value(usage, "cost", None),
+        model=getattr(response, "model", None) or fallback_model,
+        prompt_tokens=_usage_value(usage, "prompt_tokens", None),
+        completion_tokens=_usage_value(usage, "completion_tokens", None),
+    )
+
+
 async def _create_completion(
     client: AsyncOpenAI,
     completion_kwargs: dict,
     request_kwargs: dict,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
+    answered: list | None = None,
 ):
     async def _once():
         started = time.monotonic()
@@ -284,6 +307,8 @@ async def _create_completion(
             if isinstance(exc.__cause__, SoftTimeLimitExceeded):
                 raise exc.__cause__ from None
             raise
+        if answered is not None:
+            answered.append(response)
         response_ms = (time.monotonic() - started) * 1000
         with suppress(AttributeError, TypeError):
             object.__setattr__(response, "_response_ms", response_ms)
@@ -311,19 +336,32 @@ def _do_openai_completion(
     # Each chat owns its client and loop. Cached asynchronous clients cannot be
     # reused across worker threads or across the loops of successive calls.
     budget = retry_deadline if retry_deadline > 0 else _REQUEST_TIMEOUT
+    # Every answer the provider sent is billed, also one a later step rejects. A request
+    # that timed out after it was sent has no generation id to charge: that cost is ours.
+    answered: list = []
 
     async def complete():
         try:
             async with client, asyncio.timeout(budget):
                 return await _create_completion(
-                    client, completion_kwargs, request_kwargs, retry_deadline, max_attempts
+                    client,
+                    completion_kwargs,
+                    request_kwargs,
+                    retry_deadline,
+                    max_attempts,
+                    answered,
                 )
         except TimeoutError as exc:
             raise CompletionDeadlineExceededError(
                 f"Completion deadline exceeded after {budget:g}s"
             ) from exc
 
-    return asyncio.run(complete())
+    try:
+        return asyncio.run(complete())
+    finally:
+        if _is_openrouter(client):
+            for response in answered:
+                _settle(response, str(completion_kwargs.get("model", "")))
 
 
 class EmbeddingUnavailableError(RuntimeError):
@@ -564,6 +602,7 @@ def call_llm(
                 preferences = _provider_preferences(completion_kwargs)
                 if preferences:
                     extra_body["provider"] = preferences
+            if _is_openrouter(client):
                 completion_kwargs["extra_body"] = extra_body
 
             response = _do_openai_completion(
@@ -735,12 +774,11 @@ def stream_llm_tools(
     model: str | None = None,
     fallback_models: list[str] | None = None,
     on_progress: Callable[[str, list[dict]], None] | None = None,
-    on_generation: Callable[[str], None] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict]:
     """:func:`call_llm_tools`, streamed. ``on_progress`` receives the text so far and the
     tool calls as far as they are written; an exception it raises ends the stream and
-    propagates. ``on_generation`` receives the provider's generation id once the stream
-    starts: the provider bills a stream that started, also one cut off later.
+    propagates. The provider bills a stream that started, also one cut off later: it is
+    charged once its generation is priced.
 
     Never retried: a stream that started may already be billed.
     """
@@ -765,8 +803,6 @@ def stream_llm_tools(
                     usage, served = chunk.usage or usage, chunk.model or served
                     if generation is None and chunk.id:
                         generation = chunk.id
-                        if on_generation is not None:
-                            on_generation(generation)
                     for choice in chunk.choices:
                         finish = choice.finish_reason or finish
                         text += choice.delta.content or ""
@@ -808,6 +844,9 @@ def stream_llm_tools(
                 timer.cancel()
     except openai.OpenAIError as exc:
         raise RuntimeError(f"Error calling LLM: {exc}") from exc
+    finally:
+        if generation is not None:
+            _settle(SimpleNamespace(id=generation, usage=usage, model=served), selected)
     text, tool_calls = text.strip(), [calls[index] for index in sorted(calls)]
     stats = _tool_call_stats(
         usage, served, selected, (time.monotonic() - started) * 1000, generation

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import modal
 
+from modal_shared import container_meter
 from modal_shared.decision_artifact import read_artifact
 from modal_shared.decisions import decision_request
 from modal_shared.images.serve import dedicated_sglang_kev_image, dedicated_vllm_image
@@ -110,6 +111,10 @@ def _decision_worker(cls_name, *, engine="vllm"):
 
         @modal.enter()
         def load(self):
+            # One container serves one artifact for its whole life.
+            container_meter.METER.configure(
+                cls_name, ref=f"decision_weights:{self.weights_path or self.base_repo}"
+            )
             self.work = Path(tempfile.mkdtemp(prefix="decision-serving-"))
             log_path = self.work / "worker.log"
             self.log = log_path.open("w")

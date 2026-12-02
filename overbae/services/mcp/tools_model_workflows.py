@@ -138,7 +138,7 @@ def create_comparison(payload, context):
 
 
 def launch_comparison(payload, context):
-    require_credits(context.user)
+    require_credits(context.project)
     plan = native_evaluation.launch(
         workflow(context, "native_evaluation", payload.evaluation), user=context.user
     )
@@ -146,6 +146,7 @@ def launch_comparison(payload, context):
 
 
 def resume_comparison(payload, context):
+    require_credits(context.project)
     plan = native_evaluation.resume(
         workflow(context, "native_evaluation", payload.evaluation),
         stage=payload.stage,
@@ -177,7 +178,7 @@ def save_training_plan(payload, context):
 
 
 def launch_experiment(payload, context):
-    require_credits(context.user)
+    require_credits(context.project)
     experiment = training_experiments.launch(
         workflow(context, "training_experiment", payload.experiment),
         user=context.user,
@@ -187,6 +188,7 @@ def launch_experiment(payload, context):
 
 
 def prepare_experiment(payload, context):
+    require_credits(context.project)
     return output(
         "training_experiment",
         training_experiments.request_preparation(
@@ -205,6 +207,7 @@ def create_profile(payload, context):
 
 
 def prepare_comparison(payload, context):
+    require_credits(context.project)
     return output(
         "native_evaluation",
         native_evaluation.prepare(workflow(context, "native_evaluation", payload.evaluation)),
@@ -257,7 +260,7 @@ def list_workflows(payload, context):
 
 
 def create_performance(payload, context):
-    require_credits(context.user)
+    require_credits(context.project)
     plan = workflow(context, "native_evaluation", payload.evaluation)
     run = decision_performance.create(plan, **payload.model_dump(exclude={"evaluation"}))
     if run.state == "queued":
@@ -266,6 +269,7 @@ def create_performance(payload, context):
 
 
 def resume_performance(payload, context):
+    require_credits(context.project)
     run = workflow(context, "decision_performance", payload.performance_run)
     if run.state != "failed":
         raise ValueError("Only stopped measurements can be resumed")

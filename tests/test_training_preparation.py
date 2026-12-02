@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from conftest import TRAIN_ROWS, frozen_dataset
 from django.utils import timezone
+from factories import make_project, make_user
 from modal.exception import NotFoundError
 from rest_framework.test import APIClient
 
@@ -51,7 +52,7 @@ def preparation_volume(monkeypatch):
 @pytest.fixture
 def cell(settings):
     settings.FINETUNING_BACKEND = "modal"
-    project = Project.objects.create(name="Prep", slug="prep")
+    project = make_project("Prep", member=make_user())
     return frozen_dataset(project, TRAIN_ROWS, contract="train").active_cell
 
 

@@ -21,10 +21,21 @@ export function useCommercialBilling() {
   return { enabled: me?.billingEnabled === true, ready: isSuccess };
 }
 
-export function useBillingLedgerQuery(page = 1, pageSize = 25, ordering?: string) {
+export interface LedgerFilters {
+  project?: string;
+  experiment?: string;
+  service?: string;
+}
+
+export function useBillingLedgerQuery(
+  page = 1,
+  pageSize = 25,
+  ordering?: string,
+  filters: LedgerFilters = {}
+) {
   return useQuery({
-    queryFn: () => api.billing.billingLedgerList({ ordering, page, pageSize }),
-    queryKey: [...billingLedgerQueryKey, page, pageSize, ordering],
+    queryFn: () => api.billing.billingLedgerList({ ordering, page, pageSize, ...filters }),
+    queryKey: [...billingLedgerQueryKey, page, pageSize, ordering, filters],
   });
 }
 
@@ -36,7 +47,7 @@ export function useBillingLedgerQuery(page = 1, pageSize = 25, ordering?: string
 export function useCredits() {
   const { enabled } = useCommercialBilling();
   const { data, isLoading } = useBillingAccount();
-  const balanceUsd = data ? Math.max(0, Number(data.creditsUsd) || 0) : undefined;
+  const balanceUsd = data ? Number(data.creditsUsd) || 0 : undefined;
   return {
     balanceUsd,
     hasCredits: !enabled || balanceUsd === undefined || balanceUsd > 0,

@@ -77,7 +77,7 @@ results as Data Workshop pipelines; the kernel is scratch.
   `inspect_experiment`, and write your own with `revise_experiment` and `notes`.
 - `configure_experiment_trigger` sends an instruction to that agent every N hours, or when a
   capability's failing traces within N hours reach a threshold, up to `max_sends` times, and
-  no unattended run past `max_spend_usd` of measured spend; `enabled` false ends one.
+  no unattended run once the experiment's charges reach `max_spend_credits`; `enabled` false ends one.
 
 ## From scripts
 

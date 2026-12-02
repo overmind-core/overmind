@@ -12,7 +12,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from overbae.models import InferenceCall, Project, ProjectMembership, User
+from overbae.models import BillingTelemetry, InferenceCall, Project, ProjectMembership, User
 from overbae.models.inference import DeployedModel
 from overbae.services.inference_client import InferenceClientError
 
@@ -39,6 +39,9 @@ def _project() -> Project:
 
 def _membership(user: User, project: Project) -> None:
     ProjectMembership.objects.create(user=user, project=project)
+    # Its first member created it, and pays for its work.
+    if project.owner_id is None:
+        Project.objects.filter(pk=project.pk).update(owner=user)
 
 
 def _deployed_model(
@@ -469,37 +472,37 @@ class TestChatCompletionsEndpoint:
         assert r.status_code == status.HTTP_200_OK
         assert mock_post.call_args.kwargs["json"]["response_format"] == {"type": "json_object"}
 
-    @pytest.mark.parametrize(
-        ("usage", "estimated", "expected_amount"),
-        [
-            # OpenRouter's own cost wins, so the catalog estimate is never reached.
-            ({"prompt_tokens": 10, "completion_tokens": 5, "cost": 1.23e-4}, None, "0.000123"),
-            ({"prompt_tokens": 10, "completion_tokens": 5}, 0.0005, "0.0005"),
-            # No known price is an honest absence, never a fabricated zero.
-            ({"prompt_tokens": 10, "completion_tokens": 5}, None, None),
-        ],
-    )
-    def test_charge_frontier_usage_pricing(self, usage, estimated, expected_amount):
-        from overbae.api.completions import _charge_frontier_usage
-        from overbae.models import BillingService
+    @override_settings(OPENROUTER_API_KEY="or-test", OPENROUTER_PROXY_ENABLED=True)
+    def test_a_frontier_call_is_charged_to_the_project_at_the_provider_cost(self, fake_llm):
+        u, p = _user(), _project()
+        _membership(u, p)
+        fake_llm.on(lambda r: True, {"content": "Hi", "usage": {"cost": 1.23e-4}})
+        r = _jwt_client(u).post(
+            self.URL,
+            {"model": "anthropic/claude-sonnet-5", "messages": self.MESSAGES},
+            format="json",
+        )
+        assert r.status_code == status.HTTP_200_OK
+        assert fake_llm.requests[-1].body["usage"] == {"include": True}
+        (row,) = BillingTelemetry.objects.filter(amount__lt=0)
+        assert (row.project_id, row.user_id, row.actor_id) == (p.pk, u.pk, u.pk)
+        assert (row.amount, row.idempotency_key) == (
+            Decimal("-0.000123"),
+            f"openrouter:{r.json()['id']}",
+        )
 
-        captured: dict = {}
-        with (
-            patch("overbae.api.completions.estimate_cost", return_value=estimated),
-            patch(
-                "overbae.api.completions.charge_credits",
-                lambda user, amount, service, **kwargs: captured.update(
-                    {"amount": amount, "service": service}
-                ),
-            ),
-        ):
-            _charge_frontier_usage(_user(), "mistralai/mistral-large", usage)
-
-        if expected_amount is None:
-            assert captured == {}
-        else:
-            assert captured["amount"] == Decimal(expected_amount)
-            assert captured["service"] == BillingService.INFERENCE
+    @override_settings(OPENROUTER_API_KEY="or-test", OPENROUTER_PROXY_ENABLED=True)
+    def test_a_frontier_call_names_the_project_it_charges(self):
+        u = _user()
+        for project in (_project(), _project()):
+            _membership(u, project)
+        r = _jwt_client(u).post(
+            self.URL,
+            {"model": "anthropic/claude-sonnet-5", "messages": self.MESSAGES},
+            format="json",
+        )
+        assert r.status_code == status.HTTP_400_BAD_REQUEST
+        assert "X-Overmind-Project" in r.json()["error"]["message"]
 
     def test_non_ready_model_returns_503(self):
         u, p = _user(), _project()

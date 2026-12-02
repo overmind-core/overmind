@@ -80,7 +80,7 @@ class DecisionPerformanceViewSet(
             pk=values.pop("evaluation"),
             project_id__in=project_ids_for(request.user, request.auth),
         )
-        require_credits(request.user)
+        require_credits(evaluation.project_id)
         try:
             run = decision_performance.create(evaluation, **values)
         except InputValidationError as exc:
@@ -100,6 +100,7 @@ class DecisionPerformanceViewSet(
         run = self.get_object()
         if run.state != "failed":
             raise ValidationError("Only stopped measurements can be resumed")
+        require_credits(run.project_id)
         DecisionPerformanceRun.objects.filter(pk=run.pk, state="failed").update(
             state="queued", error=""
         )

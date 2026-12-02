@@ -128,7 +128,7 @@ export interface EvaluationContextCheck {
      * @type {number}
      * @memberof EvaluationContextCheck
      */
-    estimatedCostUsd?: number | null;
+    estimatedCredits?: number | null;
     /**
      *
      * @type {string}
@@ -196,7 +196,7 @@ export function EvaluationContextCheckFromJSONTyped(json: any, ignoreDiscriminat
         'estimated': json['estimated'],
         'status': json['status'],
         'message': json['message'],
-        'estimatedCostUsd': json['estimated_cost_usd'] == null ? undefined : json['estimated_cost_usd'],
+        'estimatedCredits': json['estimated_credits'] == null ? undefined : json['estimated_credits'],
         'costBasis': json['cost_basis'] == null ? undefined : json['cost_basis'],
         'suggestions': json['suggestions'] == null ? undefined : ((json['suggestions'] as Array<any>).map(EvaluationContextSuggestionFromJSON)),
         'suggestionNote': json['suggestion_note'] == null ? undefined : json['suggestion_note'],
@@ -230,7 +230,7 @@ export function EvaluationContextCheckToJSONTyped(value?: EvaluationContextCheck
         'estimated': value['estimated'],
         'status': value['status'],
         'message': value['message'],
-        'estimated_cost_usd': value['estimatedCostUsd'],
+        'estimated_credits': value['estimatedCredits'],
         'cost_basis': value['costBasis'],
         'suggestions': value['suggestions'] == null ? undefined : ((value['suggestions'] as Array<any>).map(EvaluationContextSuggestionToJSON)),
         'suggestion_note': value['suggestionNote'],

@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from overbae.api.credit_gate import require_credits
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.models import Dataset, DecisionJob, TrainingPreparation
@@ -74,8 +75,10 @@ class TrainingPreparationViewSet(mixins.RetrieveModelMixin, viewsets.GenericView
     @extend_schema(request=None, responses={202: TrainingPreparationSerializer})
     @action(detail=True, methods=["post"])
     def retry(self, request, pk=None):
+        found = self.get_object()
+        require_credits(found.cell.dataset.project_id)
         try:
-            preparation = retry_preparation(self.get_object())
+            preparation = retry_preparation(found)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from exc
         except (ValueError, RuntimeError, OSError) as exc:
@@ -115,6 +118,7 @@ class TrainingPreparationViewSet(mixins.RetrieveModelMixin, viewsets.GenericView
                 raise ValidationError("Validation dataset has no completed version.")
         if cell is None:
             raise ValidationError("Training dataset has no completed version.")
+        require_credits(dataset.project_id)
         try:
             preparation = begin_preparation(
                 cell,

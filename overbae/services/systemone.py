@@ -8,7 +8,6 @@ import logging
 import time
 import uuid
 from contextlib import suppress
-from decimal import Decimal
 
 import requests
 from django.conf import settings
@@ -17,7 +16,7 @@ from django.db.models import Q
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import OPENROUTER_BASE_URL, decision_models, openrouter_configured
 from overbae.models import APIToken, DeployedModel
-from overbae.services.billing_ledger import BillingService, charge_credits
+from overbae.services import model_meter
 from overbae.services.decision_serving import worker
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
 
@@ -195,7 +194,6 @@ def call_deployment(
             None,
             (time.monotonic() - started) * 1000,
             is_cold=cold,
-            user=user,
             outcome="failed",
             error_code="provider_failed",
             source=source,
@@ -209,7 +207,6 @@ def call_deployment(
             None,
             elapsed_ms,
             is_cold=cold,
-            user=user,
             outcome="failed",
             error_code=(result or {}).get("error_code") or "provider_failed",
             source=source,
@@ -221,7 +218,6 @@ def call_deployment(
         result.get("usage"),
         elapsed_ms,
         is_cold=cold,
-        user=user,
         source=source,
         requested_model=deployment.model_id,
     )
@@ -239,7 +235,7 @@ def call_deployment(
     }
 
 
-def call_openrouter(user, body: dict) -> tuple[int, dict]:
+def call_openrouter(found, body: dict) -> tuple[int, dict]:
     if not openrouter_configured():
         return _error(503, "Frontier model inference is not configured.", "server_error")
     try:
@@ -276,16 +272,12 @@ def call_openrouter(user, body: dict) -> tuple[int, dict]:
     if not isinstance(payload, dict):
         return _error(502, "The model provider returned an invalid response.", "server_error")
     usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-    cost = usage.get("cost")
-    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0:
-        try:
-            charge_credits(
-                user,
-                Decimal(str(cost)),
-                BillingService.INFERENCE,
-                idempotency_key=f"inference:{user.pk}:{uuid.uuid4()}",
-                metadata={"model_id": body.get("model"), "usage": usage},
-            )
-        except Exception:
-            logger.exception("Failed to charge systemone inference for user_id=%s", user.pk)
+    model_meter.settle(
+        payload.get("id"),
+        usage.get("cost"),
+        model=str(payload.get("model") or body.get("model") or ""),
+        prompt_tokens=usage.get("input_tokens"),
+        completion_tokens=usage.get("output_tokens"),
+        found=found,
+    )
     return 200, payload
