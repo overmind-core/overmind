@@ -66,7 +66,7 @@ it("prefills the saved judge and labels every option without disabling uncertain
   openOptions();
   const fitting = screen.getByRole("option", { name: /Large judge/ });
   expect(within(fitting).getByText(/Fits estimated context/)).toBeTruthy();
-  expect(fitting.textContent).toContain("Estimate 2 credits (+1 credits)");
+  expect(fitting.textContent).toContain("Estimate 2 credits (+1 credit)");
   const small = screen.getByRole("option", { name: /Small judge.*Context too small/ });
   expect(small.getAttribute("aria-disabled")).not.toBe("true");
   expect(small.className).toContain("text-muted-foreground");

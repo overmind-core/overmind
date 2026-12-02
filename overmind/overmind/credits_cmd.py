@@ -60,7 +60,10 @@ def usage(
         ])
         for row in rows["results"]
     ]
-    emit(rows, "\n".join(lines) or "No charges.", as_json)
+    text = "\n".join(lines) or "No charges."
+    if rows.get("next"):
+        text += f"\nMore: overmind credits usage --page {page + 1}"
+    emit(rows, text, as_json)
 
 
 def _priced(row: dict) -> str:

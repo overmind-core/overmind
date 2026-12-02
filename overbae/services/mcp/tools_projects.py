@@ -140,7 +140,7 @@ def register_project_tools(catalog):
         ToolDefinition(
             name="get_credit_usage",
             title="Get project credit usage",
-            description="Page the project's charges in credits, grouped by service, cause (such as eval_run and its id), experiment and run; filter by any of them. The project's owner pays for every charge. Pass the first page's observed_at as before on later pages. Charges post within minutes of the provider billing them; nothing here is an estimate.",
+            description="Page the project's charges in credits, grouped by service, cause (such as eval_run and its id), experiment and run; filter by any of them. The project's owner pays for every charge. Pass the first page's observed_at as before on later pages: that fixes which charges appear, not their amounts, since a running container's charge grows each minute. Charges post within minutes of the provider billing them; nothing here is an estimate.",
             input_model=CreditAttributionInput,
             output_model=CreditAttributionOutput,
             read_only=True,
