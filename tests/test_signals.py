@@ -1,3 +1,4 @@
+import time
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -70,6 +71,28 @@ def test_leak_signal_does_not_treat_timing_decimals_as_card_numbers():
     assert async_to_sync(signal.check)([output("card 4242 4242 4242 4242")]) == (
         "sensitive data in outputs: run (card number)"
     )
+
+
+@pytest.mark.load
+@pytest.mark.covers("capacity")
+def test_leak_signal_scans_a_long_dotted_run_in_linear_time():
+    signal = LeakSignal("test")
+    text = "a." * 50_000 + " write to bob.smith+x@example.com"
+    started = time.monotonic()
+    found = async_to_sync(signal.check)([SimpleNamespace(name="run", attributes={"output": text})])
+    assert time.monotonic() - started < 1
+    assert found == "sensitive data in outputs: run (email)"
+
+
+def test_a_signal_config_that_is_not_an_object_is_refused(context):
+    _, client = context
+    response = client.post(
+        "/api/signal-subscriptions/",
+        {"project": str(context[0].project.id), "signal_type": "leak", "config": ["x"]},
+        format="json",
+    )
+    assert response.status_code == 400
+    assert "config" in response.json()
 
 
 def test_defaults_generate_session_evidence_without_subscriptions_or_model_calls(

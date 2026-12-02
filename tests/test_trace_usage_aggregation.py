@@ -292,6 +292,34 @@ def test_list_orders_by_aggregated_total_tokens():
     assert desc_ids == [high, low]
 
 
+def test_list_orders_and_filters_past_usage_text_that_is_not_a_number():
+    client, project = _client_and_project()
+    counted = uuid.uuid4().hex[:32]
+    garbled = uuid.uuid4().hex[:32]
+    _span(project, trace_id=counted, attributes={"genai.total_tokens": 10, "genai.cost": 0.5})
+    _span(
+        project, trace_id=garbled, attributes={"genai.total_tokens": "n/a", "genai.cost": "1e999"}
+    )
+
+    for params in (
+        {"ordering": "-total_cost"},
+        {"ordering": "total_tokens"},
+        {"total_cost__gte": 0.1},
+        {"total_tokens__gte": 1},
+    ):
+        response = client.get(TRACES_URL, {**params, "project": project.id})
+        assert response.status_code == 200, params
+        assert counted in {row["trace_id"] for row in response.json()["results"]}
+
+
+@pytest.mark.covers("http-api")
+def test_a_lookup_by_a_value_its_column_cannot_hold_is_refused():
+    client, _ = _client_and_project()
+    response = client.get("/api/datasets/", {"project": "not-a-uuid"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid"
+
+
 def test_list_orders_by_model_and_eval_score():
     client, project = _client_and_project()
     a = uuid.uuid4().hex[:32]

@@ -391,3 +391,31 @@ def test_dedicated_unknown_acknowledgement_is_never_replayed(fake_modal):
     request.refresh_from_db()
     assert request.state == "submission_unknown"
     assert fake_modal.spawns() == []
+
+
+@pytest.mark.covers("ledger")
+def test_deleting_a_model_shuts_its_dedicated_pool_down(fake_modal, scripted):
+    from overbae.models import ProjectMembership
+
+    scripted("http://inference.test").reply(200, json_body={})
+    refresh_rates()
+    user = _user()
+    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
+    ProjectMembership.objects.create(user=user, project=project)
+    deployed = _ready(project)
+    fake_modal.deploy("overmind-dedicated", "H100_vllm_dedicated.infer", _ok)
+    row = dedicated.start(deployed, user, gpu_type="H100")
+    dedicated.advance(str(row.id))
+    dedicated.advance(str(row.id))
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
+
+    response = client.delete(f"/api/deployed-models/{deployed.id}/")
+
+    assert response.status_code == 204
+    row.refresh_from_db()
+    assert row.status == DedicatedDeployment.Status.SHUTTING_DOWN
+    fake_modal.worker_stats = {"num_total_runners": 0, "backlog": 0, "num_running_inputs": 0}
+    dedicated.advance(str(row.id))
+    row.refresh_from_db()
+    assert row.status == DedicatedDeployment.Status.OFFLINE

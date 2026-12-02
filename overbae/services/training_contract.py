@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 
 from modal_shared.decisions import DECISION_OBJECTIVE, DECISION_OBJECTIVES, TEXT_OBJECTIVE
 from overbae.core.errors import InputValidationError
@@ -35,6 +36,35 @@ def validate_effective_batch(hyperparameters):
             "Set batch_size to the effective optimizer batch; the runtime derives "
             "micro-batches and gradient accumulation from the model and memory budget."
         )
+
+
+# Each optimizer setting a client may send, with the smallest value it takes and whether
+# that bound is open: a learning rate of 0 trains nothing.
+_OPTIMIZER_RANGES = {
+    "learning_rate": (0.0, True, None),
+    "lr": (0.0, True, None),
+    "warmup_ratio": (0.0, False, 1.0),
+    "weight_decay": (0.0, False, None),
+}
+
+
+def validate_numbers(hyperparameters):
+    """Optimizer settings are finite numbers in range: "NaN" parses as a float."""
+    for key, (low, open_low, high) in _OPTIMIZER_RANGES.items():
+        if key not in hyperparameters or hyperparameters[key] is None:
+            continue
+        raw = hyperparameters[key]
+        try:
+            value = float(raw) if not isinstance(raw, bool) else math.nan
+        except (TypeError, ValueError, OverflowError):
+            value = math.nan
+        if (
+            not math.isfinite(value)
+            or value < low
+            or (open_low and value == low)
+            or (high is not None and value > high)
+        ):
+            raise InputValidationError(f"{key} must be a finite number in range.")
 
 
 def contract(cell, hyperparameters=None):

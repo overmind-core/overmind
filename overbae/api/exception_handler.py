@@ -11,6 +11,7 @@ import logging
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from rest_framework import status
 from rest_framework.response import Response
@@ -37,6 +38,13 @@ def api_exception_handler(exc, context):
 
     view = context.get("view")
     view_name = type(view).__name__ if view is not None else "unknown view"
+
+    # A lookup with a value its column cannot hold, such as ``filter(pk="not-a-uuid")``.
+    if isinstance(exc, DjangoValidationError):
+        return Response(
+            {"detail": "A value in this request is not valid.", "code": "invalid"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     if isinstance(exc, IntegrityError):
         logger.warning("IntegrityError in %s: %s", view_name, exc)

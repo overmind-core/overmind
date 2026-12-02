@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 import uuid
 from decimal import Decimal
@@ -369,6 +370,8 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
     stream = bool(data.get("stream", False))
     try:
         temperature = float(data.get("temperature", 1.0) or 0.0)
+        if not math.isfinite(temperature):
+            raise ValueError("temperature")
         max_tokens = reserve_output(data)["max_tokens"]
     except (TypeError, ValueError):
         return Response(
@@ -386,7 +389,7 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
             {"error": {"message": "model is required.", "type": "invalid_request_error"}},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if not messages:
+    if not messages or not isinstance(messages, list):
         return Response(
             {"error": {"message": "messages is required.", "type": "invalid_request_error"}},
             status=status.HTTP_400_BAD_REQUEST,

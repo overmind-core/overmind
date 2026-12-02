@@ -146,3 +146,13 @@ def test_claim_converts_invites_to_memberships():
     assert ProjectMembership.objects.filter(user=joiner, project=p1).exists()
     assert ProjectMembership.objects.filter(user=joiner, project=p2).exists()
     assert not ProjectInvite.objects.exists()
+
+
+def test_an_invite_to_an_email_longer_than_its_column_is_refused():
+    owner = make_user("long-invite-owner@example.com")
+    project = _project_with(owner)
+    r = auth_client(owner).post(
+        _invites_url(project), {"email": "a" * 250 + "@person.ai"}, format="json"
+    )
+    assert r.status_code == 400
+    assert not ProjectInvite.objects.filter(project=project).exists()

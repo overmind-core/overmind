@@ -453,15 +453,19 @@ def _delivered(spans: list[Span]) -> Any:
     return None
 
 
-def _first(usage: dict[str, Any], keys: tuple[str, ...]) -> float:
-    for key in keys:
-        value = usage.get(key)
-        if value is not None:
+def _reported(spans: list[Span], keys: tuple[str, ...]) -> float | None:
+    """Summed over the spans that report it; ``None`` when none does, never zero."""
+    total = None
+    for span in spans:
+        usage = span.usage or {}
+        for key in keys:
             try:
-                return float(value)
-            except (TypeError, ValueError):
+                value = float(usage[key])
+            except (KeyError, TypeError, ValueError):
                 continue
-    return 0.0
+            total = (total or 0.0) + value
+            break
+    return total
 
 
 def _usage(spans: list[Span]) -> dict[str, Any]:
@@ -469,21 +473,19 @@ def _usage(spans: list[Span]) -> dict[str, Any]:
     as sent (``genai.prompt_tokens``, ``gen_ai.usage.input_tokens``, ...)."""
     from overbae.services.transcripts import chatml
 
-    prompt = completion = 0
-    cost = 0.0
+    prompt = _reported(spans, chatml.PROMPT_TOKEN_KEYS)
+    completion = _reported(spans, chatml.COMPLETION_TOKEN_KEYS)
+    cost = _reported(spans, chatml.COST_KEYS)
     models: list[str] = []
     for span in spans:
         usage = span.usage or {}
-        prompt += int(_first(usage, chatml.PROMPT_TOKEN_KEYS))
-        completion += int(_first(usage, chatml.COMPLETION_TOKEN_KEYS))
-        cost += _first(usage, chatml.COST_KEYS)
         model = next((usage.get(k) for k in chatml.MODEL_KEYS if usage.get(k)), None)
         if model and str(model) not in models:
             models.append(str(model))
     return {
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "cost_usd": round(cost, 6),
+        "prompt_tokens": None if prompt is None else int(prompt),
+        "completion_tokens": None if completion is None else int(completion),
+        "cost_usd": None if cost is None else round(cost, 6),
         "model": models[-1] if models else None,
     }
 

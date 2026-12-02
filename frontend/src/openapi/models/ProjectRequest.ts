@@ -45,18 +45,6 @@ export interface ProjectRequest {
      * @memberof ProjectRequest
      */
     integrationType?: IntegrationTypeEnum;
-    /**
-     *
-     * @type {boolean}
-     * @memberof ProjectRequest
-     */
-    isActive?: boolean;
-    /**
-     *
-     * @type {any}
-     * @memberof ProjectRequest
-     */
-    settings?: any | null;
 }
 
 
@@ -83,8 +71,6 @@ export function ProjectRequestFromJSONTyped(json: any, ignoreDiscriminator: bool
         'name': json['name'],
         'slug': json['slug'],
         'integrationType': json['integration_type'] == null ? undefined : IntegrationTypeEnumFromJSON(json['integration_type']),
-        'isActive': json['is_active'] == null ? undefined : json['is_active'],
-        'settings': json['settings'] == null ? undefined : json['settings'],
     };
 }
 
@@ -102,7 +88,5 @@ export function ProjectRequestToJSONTyped(value?: ProjectRequest | null, ignoreD
         'name': value['name'],
         'slug': value['slug'],
         'integration_type': IntegrationTypeEnumToJSON(value['integrationType']),
-        'is_active': value['isActive'],
-        'settings': value['settings'],
     };
 }

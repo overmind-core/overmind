@@ -479,12 +479,19 @@ def metric(candidate: dict, name: str):
 
 
 def holds(candidate: dict, predicate: dict) -> bool | None:
-    """Whether a measured value meets the predicate; None when it was not measured."""
-    value = metric(candidate, predicate.get("metric", ""))
-    compare = OPERATORS.get(predicate.get("op") or ">=")
-    if value is None or compare is None or predicate.get("value") is None:
+    """Whether a measured value meets the predicate; None when it was not measured or the
+    predicate names no metric, comparison and number."""
+    if not isinstance(predicate, dict):
         return None
-    return compare(value, predicate["value"])
+    name, op, target = predicate.get("metric"), predicate.get("op") or ">=", predicate.get("value")
+    if not isinstance(name, str) or not isinstance(op, str):
+        return None
+    if not isinstance(target, int | float) or isinstance(target, bool):
+        return None
+    value, compare = metric(candidate, name), OPERATORS.get(op)
+    if value is None or compare is None:
+        return None
+    return compare(value, target)
 
 
 def _condition(stage: Stage):

@@ -8,6 +8,8 @@ entries here cover the SDK surface.
 
 ### Fixed
 
+- Refuse `overmind chassis --root` on a missing directory with a usage error, not
+  a traceback.
 - Bind saved SDK credentials to their API endpoint. `init()` disables tracing
   with a warning when they meet another endpoint, and raises in strict mode.
 - Preserve tool calls in SDK chat responses. `CompletionMessage.content` is

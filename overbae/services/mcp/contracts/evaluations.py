@@ -18,7 +18,7 @@ from overbae.services.mcp.contracts.common import (
 MatrixType = Literal["deterministic", "llm"]
 TargetMode = Literal["recorded", "generate"]
 RunStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
-ComparisonStatus = Literal["improved", "regressed", "unchanged", "added", "removed"]
+ComparisonStatus = Literal["improved", "regressed", "unchanged", "added", "removed", "unmeasured"]
 MAX_TARGETS = 6
 
 _SENSITIVE_KEY_PARTS = {

@@ -75,6 +75,9 @@ def test_ingest_binds_by_id_only_and_never_mints():
     # The name is a display label: it never resolves, however exact.
     assert _bound(project, {"overmind.capability.name": "Ledgerline Invoice Triage"}) is None
     assert _bound(project, {"overmind.capability.id": str(uuid.uuid4())}) is None
+    # A name or slug sent in the id attribute is still not an id.
+    assert _bound(project, {"overmind.capability.id": "Ledgerline Invoice Triage"}) is None
+    assert _bound(project, {"overmind.capability.id": capability.slug}) is None
     assert Capability.objects.filter(project=project).count() == 1
 
 
@@ -139,6 +142,19 @@ def test_identity_less_spans_join_the_trace_capability_only_when_unambiguous():
     assert _bound(project, {}, trace_id=trace_id) is None
 
 
+def test_a_span_naming_another_capability_does_not_join_its_trace_capability():
+    project = make_project()
+    first = _capability(project, "First")
+    trace_id = uuid.uuid4().hex
+    _bound(project, {"overmind.capability.id": str(first.id)}, trace_id=trace_id)
+
+    # Unknown here, so unbound: never folded into the capability the trace began with.
+    unknown = {"overmind.capability.id": str(uuid.uuid4())}
+    assert _bound(project, unknown, trace_id=trace_id) is None
+    assert _bound(project, {"overmind.capability.name": "Other"}, trace_id=trace_id) is None
+    assert _bound(project, {}, trace_id=trace_id) == first
+
+
 def test_resolve_capability_follows_renames():
     from overbae.services.entity_resolution import resolve_capability
 
@@ -176,3 +192,13 @@ def test_connector_assignment_and_fallback_resolve_through_aliases():
     assert connector_resolve("svc-a", mapping, project) == capability
     assert connector_resolve(None, mapping, project) == capability
     assert connector_resolve("svc-unknown", mapping, project) == capability
+
+
+def test_identity_less_spans_never_join_a_deleted_trace_capability():
+    project = make_project()
+    gone = _capability(project, "Gone")
+    trace_id = uuid.uuid4().hex
+    _bound(project, {"overmind.capability.id": str(gone.id)}, trace_id=trace_id)
+    gone.set_status(Capability.Status.DELETED)
+
+    assert _bound(project, {}, trace_id=trace_id) is None

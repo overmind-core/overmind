@@ -61,3 +61,69 @@ def test_trajectory_scores_only_the_admitted_project():
     other.refresh_from_db()
     assert root.eval_attributes["trajectory"]["score"] == pytest.approx(0.8)
     assert "trajectory" not in other.eval_attributes
+
+
+@pytest.mark.parametrize(
+    ("usage", "reported"),
+    [({"genai.total_tokens": 12, "genai.cost": 0.5}, "12 tokens, $0.5"), ({}, None)],
+    ids=["reported", "unreported"],
+)
+def test_efficiency_reports_only_the_usage_spans_carry(usage, reported):
+    spans = [
+        Span(span_id="root", trace_id="t", name="run", start_time_ns=1, end_time_ns=5),
+        Span(
+            span_id="call",
+            trace_id="t",
+            parent_span_id="root",
+            name="chat",
+            span_type="llm_call",
+            start_time_ns=2,
+            end_time_ns=4,
+            usage=usage or None,
+        ),
+    ]
+
+    reason = async_to_sync(trajectory.EfficiencyEvaluator().score)(spans).reason
+
+    if reported is None:
+        assert "tokens" not in reason and "$" not in reason
+    else:
+        assert reported in reason
+
+
+def test_one_span_declares_at_most_the_envelope_cap_of_expectations():
+    from overbae.services.transcripts.envelope import MAX_EXPECTATIONS
+
+    attributes = {"overmind.expectations": [f"states fact {n}" for n in range(2000)]}
+    assert len(evidence.read_expectations(attributes)) == MAX_EXPECTATIONS
+
+
+@pytest.mark.covers("sandbox")
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    try:\n        1 / 0\n    except Exception as exc:\n        match exc:\n"
+        "            case Exception(__traceback__=tb):\n                return 0.0\n",
+        "    return span.tb.tb_frame.f_back.f_builtins\n",
+        "    gen = (x for x in [1])\n    return gen.gi_frame.f_back.f_globals\n",
+    ],
+    ids=["match-keyword", "traceback-frame", "generator-frame"],
+)
+def test_evaluator_code_cannot_reach_the_runners_frames(body):
+    assert deterministic.audit(f"def evaluate(span):\n{body}") is not None
+
+
+@pytest.mark.django_db
+def test_a_comparison_with_no_paired_scores_is_unmeasured_not_unchanged():
+    project = make_project()
+    baseline = EvalRun.objects.create(project=project, name="baseline")
+    candidate = EvalRun.objects.create(project=project, name="candidate")
+    for run, row in ((baseline, "a"), (candidate, "b")):
+        EvalScore.objects.create(
+            project=project, run=run, source_id=row, source_type="dataset_row", score=None
+        )
+
+    result = comparison.compare(baseline, candidate)
+
+    assert result["paired"] == 0
+    assert result["overall"]["status"] == "unmeasured"

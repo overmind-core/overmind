@@ -7,6 +7,7 @@
 
 A saved revision may be unfinished; ``problems`` lists what a run needs first."""
 
+import math
 import re
 from copy import deepcopy
 
@@ -25,6 +26,21 @@ def _refuse(message: str):
     raise InputValidationError(message)
 
 
+def _storable(value) -> None:
+    """jsonb holds no NUL in text and no infinite or NaN number; a JSON body can carry both."""
+    if isinstance(value, str) and "\x00" in value:
+        _refuse("Text cannot contain the NUL character.")
+    if isinstance(value, float) and not math.isfinite(value):
+        _refuse("Numbers must be finite.")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _storable(key)
+            _storable(item)
+    elif isinstance(value, list):
+        for item in value:
+            _storable(item)
+
+
 def binding(text) -> tuple[str, str]:
     node, _, port = str(text).partition(".")
     return node, port
@@ -36,6 +52,7 @@ def normalize(document) -> dict:
     read of the final holdout by a stage that is not its one, last evaluation."""
     if not isinstance(document, dict):
         _refuse("The flow document is a JSON object.")
+    _storable(document)
     unknown = set(document) - set(EMPTY)
     if unknown:
         _refuse(f"The flow document has no field {sorted(unknown)[0]}.")
@@ -288,6 +305,7 @@ def run_parameters(document: dict, given: dict) -> dict:
     """The values a run takes: those given, else the defaults. Every parameter needs one."""
     if not isinstance(given, dict):
         _refuse("parameters maps each parameter's name to its value.")
+    _storable(given)
     declared = {parameter["name"]: parameter for parameter in document["parameters"]}
     unknown = set(given) - set(declared)
     if unknown:

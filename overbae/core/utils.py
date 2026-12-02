@@ -15,7 +15,7 @@ def fingerprint(value: Any) -> str:
 def safe_int(val, default: int = 0) -> int:
     try:
         return int(float(val))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

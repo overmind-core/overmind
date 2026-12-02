@@ -81,7 +81,12 @@ def _text_expr(attrs: str, key: str) -> str:
 
 def _numeric_expr(attrs: str, key: str) -> str:
     if connection.vendor == "postgresql":
-        return f"NULLIF({attrs}->>'{key}','')::double precision"
+        # Attribute text is whatever an exporter sent: casting "n/a" or "1e999" fails the query.
+        text = f"{attrs}->>'{key}'"
+        return (
+            f"CASE WHEN {text} ~ '^[-+]?([0-9]{{1,15}}([.][0-9]*)?|[.][0-9]+)"
+            f"([eE][-+]?[0-9]{{1,2}})?$' THEN ({text})::double precision END"
+        )
     return f"CAST(json_extract({attrs}, '$.\"{key}\"') AS REAL)"
 
 

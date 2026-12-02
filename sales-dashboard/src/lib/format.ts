@@ -9,7 +9,11 @@ const date = new Intl.DateTimeFormat("en-GB", {
 const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
 export const formatInt = (value: number) => integer.format(value);
-export const formatUsd = (value: string | number) => usd.format(Number(value));
+// A balance of -0.001 formats as "-$0.00": only that negative zero is normalised.
+export const formatUsd = (value: string | number) => {
+  const text = usd.format(Number(value) || 0);
+  return text === usd.format(-0) ? usd.format(0) : text;
+};
 export const formatDate = (iso: string) => date.format(new Date(iso));
 export const formatDay = (iso: string) => day.format(new Date(iso));
 

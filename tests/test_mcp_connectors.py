@@ -627,3 +627,21 @@ def test_prepare_connector_sync_adopts_empty_key_and_wipes_on_name_change():
     connector.refresh_from_db()
     assert connector.sync_cursor == {}
     assert connector.total_traces_imported == 0
+
+
+@pytest.mark.covers("tenancy")
+def test_sync_and_configure_refuse_a_connector_importing_into_an_unreachable_project(queued):
+    context = mcp_context(permission=["read", "write"])
+    connector = _connector(context)
+    elsewhere = Project.objects.create(name="Elsewhere", slug=f"else-{uuid.uuid4().hex[:6]}")
+    ConnectorSyncConfig.objects.filter(credential=connector).update(target_project=elsewhere)
+
+    sync = _call("sync_connector", {"connector": str(connector.id)}, context)
+    configure = _call(
+        "configure_connector", {"connector": str(connector.id), "lookback_days": 9}, context
+    )
+
+    assert sync.structuredContent["error"]["code"] == "permission_denied"
+    assert configure.structuredContent["error"]["code"] == "permission_denied"
+    assert queued == []
+    assert connector.configs.count() == 1

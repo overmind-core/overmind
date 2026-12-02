@@ -794,7 +794,10 @@ def _observe_flow(run, step, node, settings) -> bool:
     if node["kind"] == "iterate":
         until = settings.get("until") or {}
         met = [stages.holds(c, until) for c in stages.candidates(outputs.get("scores"))]
-        if not (met and all(met)) and len(children) < (settings.get("max_iterations") or 3):
+        limit = settings.get("max_iterations")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
+            limit = 3
+        if not (met and all(met)) and len(children) < limit:
             target, revision = _flow_revision(run, node, settings)
             carried = {key: value for key, value in outputs.items() if key in ("data", "model")}
             parameters = _child_parameters(

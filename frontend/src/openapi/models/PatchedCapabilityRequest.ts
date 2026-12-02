@@ -77,12 +77,6 @@ export interface PatchedCapabilityRequest {
     status?: CapabilityStatusEnum;
     /**
      *
-     * @type {boolean}
-     * @memberof PatchedCapabilityRequest
-     */
-    observed?: boolean;
-    /**
-     *
      * @type {any}
      * @memberof PatchedCapabilityRequest
      */
@@ -129,18 +123,6 @@ export interface PatchedCapabilityRequest {
      * @memberof PatchedCapabilityRequest
      */
     improvementMetadata?: any | null;
-    /**
-     *
-     * @type {any}
-     * @memberof PatchedCapabilityRequest
-     */
-    usageStats?: any | null;
-    /**
-     *
-     * @type {Date}
-     * @memberof PatchedCapabilityRequest
-     */
-    lastActivityAt?: Date | null;
     /**
      *
      * @type {string}
@@ -194,7 +176,6 @@ export function PatchedCapabilityRequestFromJSONTyped(json: any, ignoreDiscrimin
         'model': json['model'] == null ? undefined : json['model'],
         'cliVersion': json['cli_version'] == null ? undefined : json['cli_version'],
         'status': json['status'] == null ? undefined : CapabilityStatusEnumFromJSON(json['status']),
-        'observed': json['observed'] == null ? undefined : json['observed'],
         'footprint': json['footprint'] == null ? undefined : json['footprint'],
         'inputSchema': json['input_schema'] == null ? undefined : json['input_schema'],
         'outputFields': json['output_fields'] == null ? undefined : json['output_fields'],
@@ -203,8 +184,6 @@ export function PatchedCapabilityRequestFromJSONTyped(json: any, ignoreDiscrimin
         'toolsSummary': json['tools_summary'] == null ? undefined : json['tools_summary'],
         'decisionLogic': json['decision_logic'] == null ? undefined : json['decision_logic'],
         'improvementMetadata': json['improvement_metadata'] == null ? undefined : json['improvement_metadata'],
-        'usageStats': json['usage_stats'] == null ? undefined : json['usage_stats'],
-        'lastActivityAt': json['last_activity_at'] == null ? undefined : (new Date(json['last_activity_at'])),
         'project': json['project'] == null ? undefined : json['project'],
         'activeEvalSet': json['active_eval_set'] == null ? undefined : json['active_eval_set'],
         'activeModel': json['active_model'] == null ? undefined : json['active_model'],
@@ -231,7 +210,6 @@ export function PatchedCapabilityRequestToJSONTyped(value?: PatchedCapabilityReq
         'model': value['model'],
         'cli_version': value['cliVersion'],
         'status': CapabilityStatusEnumToJSON(value['status']),
-        'observed': value['observed'],
         'footprint': value['footprint'],
         'input_schema': value['inputSchema'],
         'output_fields': value['outputFields'],
@@ -240,8 +218,6 @@ export function PatchedCapabilityRequestToJSONTyped(value?: PatchedCapabilityReq
         'tools_summary': value['toolsSummary'],
         'decision_logic': value['decisionLogic'],
         'improvement_metadata': value['improvementMetadata'],
-        'usage_stats': value['usageStats'],
-        'last_activity_at': value['lastActivityAt'] == null ? value['lastActivityAt'] : value['lastActivityAt'].toISOString(),
         'project': value['project'],
         'active_eval_set': value['activeEvalSet'],
         'active_model': value['activeModel'],
