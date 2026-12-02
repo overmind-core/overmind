@@ -742,6 +742,8 @@ class CapabilitySerializer(serializers.ModelSerializer):
             "slug",
             "created_at",
             "updated_at",
+            # Scans, sync and DELETE own the lifecycle.
+            "status",
             # Measured by ingest; ``observed`` decides whether a scan may retire the row.
             "usage_stats",
             "last_activity_at",
