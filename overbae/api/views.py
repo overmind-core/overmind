@@ -178,7 +178,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Project.objects.none()
         return (
-            Project.objects.filter(id__in=project_ids_for(self.request.user, self.request.auth))
+            Project.objects.filter(
+                id__in=project_ids_for(self.request.user, self.request.auth), is_active=True
+            )
             .annotate(member_count=Count("memberships"))
             .prefetch_related("memberships__user")
         )

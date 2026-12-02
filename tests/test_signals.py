@@ -73,6 +73,17 @@ def test_leak_signal_does_not_treat_timing_decimals_as_card_numbers():
     )
 
 
+@pytest.mark.load
+@pytest.mark.covers("capacity")
+def test_leak_signal_scans_a_long_dotted_run_in_linear_time():
+    signal = LeakSignal("test")
+    text = "a." * 50_000 + " write to bob.smith+x@example.com"
+    started = time.monotonic()
+    found = async_to_sync(signal.check)([SimpleNamespace(name="run", attributes={"output": text})])
+    assert time.monotonic() - started < 1
+    assert found == "sensitive data in outputs: run (email)"
+
+
 def test_defaults_generate_session_evidence_without_subscriptions_or_model_calls(
     context, monkeypatch
 ):

@@ -47,6 +47,9 @@ _ORDERING = [
     ("LiquidAI/LFM3-1.7B", "lfm3"),
     ("LiquidAI/LFM2.5-1.2B-Instruct", "lfm2"),
     ("mistralai/Ministral-3-3B-Instruct-2512", "ministral"),
+    ("unsloth/Devstral-Small-2-24B-Instruct-2512", "ministral"),
+    ("unsloth/GLM-4.7-Flash", "glm"),
+    ("unsloth/Inkling-2-Mini", "inkling"),
     ("fdtn-ai/antares-1b", "antares"),
     ("nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16", "bolt"),
     ("ibm-granite/granite-4.0-h-tiny", "antares"),
@@ -285,6 +288,12 @@ def test_golden_vllm_argv_qwen() -> None:
     assert bf16_cmd[bf16_cmd.index("--dtype") + 1] == "bfloat16"
 
 
+def test_devstral_vllm_omits_thinking_kwargs() -> None:
+    cmd = _argv("unsloth/Devstral-Small-2-24B-Instruct-2512")
+    assert "--default-chat-template-kwargs" not in cmd
+    assert resolve("unsloth/Ministral-3-3B-Instruct-2512").emit_thinking_kwargs is False
+
+
 def test_golden_vllm_argv_lfm() -> None:
     cmd = _argv(
         "LiquidAI/LFM2.5-1.2B-Instruct",
@@ -401,6 +410,16 @@ def test_serve_strips_training_chat_template(tmp_path) -> None:
     served = cmd[cmd.index("--chat-template") + 1]
     assert served.endswith("chat_template.serve.jinja")
     assert Path(served).read_text(encoding="utf-8") == "hi"
+
+
+def test_inkling_lora_targets() -> None:
+    spec = resolve("unsloth/Inkling-2-Mini")
+    assert spec.key == "inkling"
+    assert spec.train_image == "inkling_174067b"
+    assert spec.serve_image == "sglang_inkling"
+    assert spec.lora_target_modules == "gate_up_proj,down_proj"
+    assert spec.emit_thinking_kwargs is False
+    assert spec.hooks_module == "families.inkling"
 
 
 def test_lfm_lora_targets() -> None:

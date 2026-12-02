@@ -14,6 +14,7 @@ ALWAYS_ON_THINKING_HF_IDS: frozenset[str] = frozenset(
     {
         "LiquidAI/LFM2.5-2.6B",
         "LiquidAI/LFM2.5-1.2B-Thinking",
+        "unsloth/LFM2.5-24B-A2B",
     }
 )
 

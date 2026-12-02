@@ -3,7 +3,7 @@
 Ingest never creates a capability: a span whose ``overmind.capability.id``
 the project does not know stays unbound. A scan or a hand-made capability can
 later make that identity resolvable; this task binds the backlog in place and
-re-projects the touched graph edges. Idempotent — ``identity.lookup`` only ever
+re-projects the touched graph edges. Idempotent — ``identity.lookup_id`` only ever
 returns an existing row."""
 
 from __future__ import annotations

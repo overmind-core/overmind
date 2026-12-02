@@ -203,6 +203,33 @@ def test_partial_update_project():
     assert r.data["name"] == "Updated"
 
 
+def test_a_member_cannot_write_server_owned_project_fields():
+    u = make_user("owned@example.com")
+    project = Project.objects.create(
+        name="P", slug=f"p-{uuid.uuid4().hex[:6]}", settings={"last_synced_at": "then"}
+    )
+    ProjectMembership.objects.create(user=u, project=project)
+
+    r = auth_client(u).patch(
+        reverse("project-detail", kwargs={"id": project.id}),
+        {"is_active": False, "settings": {"repository_snapshot": "forged"}},
+        format="json",
+    )
+    assert r.status_code == 200
+    project.refresh_from_db()
+    assert (project.is_active, project.settings) == (True, {"last_synced_at": "then"})
+
+
+def test_a_deactivated_project_is_hidden_from_its_members():
+    u = make_user("inactive@example.com")
+    project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:6]}", is_active=False)
+    ProjectMembership.objects.create(user=u, project=project)
+    client = auth_client(u)
+
+    assert client.get(reverse("project-list")).data["results"] == []
+    assert client.get(reverse("project-detail", kwargs={"id": project.id})).status_code == 404
+
+
 @pytest.mark.covers("ledger")
 def test_a_member_cannot_remove_the_projects_owner():
     owner = make_user("payer@example.com")

@@ -12,7 +12,9 @@ from modal_shared.modelfam.families import (
     D3,
     DEFAULT,
     GEMMA4,
+    GLM,
     GPT_OSS,
+    INKLING,
     KEV,
     LFM2,
     LFM3,
@@ -56,6 +58,8 @@ _FAMILIES: tuple[FamilySpec, ...] = (
     QWEN_MM,
     QWEN,
     OLMO,
+    GLM,
+    INKLING,
 )
 
 _BY_KEY: dict[str, FamilySpec] = {f.key: f for f in _FAMILIES}

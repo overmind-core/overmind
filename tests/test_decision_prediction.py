@@ -30,17 +30,21 @@ def record():
     return {"key": "row", "decision": request, "input_sha256": digest_json(request)}
 
 
-def prepare(records, context=1024):
+def prepare(records, context=1024, instructions=""):
     output, failures = io.StringIO(), io.StringIO()
     result = prepare_requests(
-        records,
-        output,
-        failures,
-        None,
-        context,
-        encode_record,
+        records, output, failures, None, context, encode_record, instructions=instructions
     )
     return result, output.getvalue(), failures.getvalue()
+
+
+def test_instructions_precede_the_question_and_keep_the_input_identity():
+    _, plain, _ = prepare(iter([record()]))
+    _, variant, _ = prepare(iter([record()]), instructions="Be brief.")
+    plain, variant = json.loads(plain), json.loads(variant)
+    assert variant["input_sha256"] == plain["input_sha256"] == record()["input_sha256"]
+    assert variant["input_ids"] != plain["input_ids"]
+    assert "Be brief." in bytes(variant["input_ids"]).decode()
 
 
 def test_native_prediction_preparation_keeps_identity_without_supervision():

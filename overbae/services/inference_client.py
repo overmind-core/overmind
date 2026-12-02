@@ -23,6 +23,7 @@ from modal_shared.context_budget import (
 from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import WEIGHTS_PATH_HEADER
 from modal_shared.shared import routing_headers as _routing_headers
+from overbae.services import dedicated
 from overbae.services.deployment import saved_base_identity, serving_gpu
 
 
@@ -228,8 +229,13 @@ class InferenceClient:
         An adapter deployment owns only its adapter — ``weights_path`` is a base shared with
         every other adapter on that model, so deleting it would break all of them.
         """
-        from overbae.models import DeployedModel
+        from overbae.models import DedicatedDeployment, DeployedModel
 
+        # A dedicated pool serves this model on GPUs it meters by the minute: it stops too.
+        for pool in DedicatedDeployment.objects.filter(
+            deployed_model__model_id=model_id, status__in=DedicatedDeployment.LIVE
+        ):
+            dedicated.stop(pool)
         # Fence pending stage results before changing remote serving state.
         DeployedModel.objects.filter(model_id=model_id).update(
             status=DeployedModel.Status.DELETING,

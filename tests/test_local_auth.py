@@ -148,3 +148,30 @@ def test_invite_create_without_clerk_skips_email():
     assert res.status_code == 201
     invite = ProjectInvite.objects.get(project=project, email="peer@example.com")
     assert invite.clerk_invitation_id == ""
+
+
+def test_local_sign_in_attempts_are_limited_per_address():
+    User.objects.create_user(email="target@ops.local", password="password123")
+    client = APIClient()
+    statuses = [
+        client.post(
+            "/api/auth/local/",
+            {"email": "target@ops.local", "password": f"guess-{n:04d}"},
+            format="json",
+            # A client can send any forwarded-for value: the count follows the address tried.
+            HTTP_X_FORWARDED_FOR=f"203.0.113.{n}",
+        ).status_code
+        for n in range(11)
+    ]
+    assert statuses[:10] == [401] * 10
+    assert statuses[10] == 429
+
+
+def test_an_email_longer_than_the_account_column_is_refused():
+    res = APIClient().post(
+        "/api/auth/local/",
+        {"email": "a" * 250 + "@ops.local", "password": "password123"},
+        format="json",
+    )
+    assert res.status_code == 400
+    assert not User.objects.filter(email__startswith="a" * 250).exists()

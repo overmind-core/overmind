@@ -395,9 +395,16 @@ def shape_chat_payload(payload: dict, *, base_model_id: str) -> None:
     kwargs = dict(payload.get("chat_template_kwargs") or {})
     for key, value in spec.default_chat_template_kwargs:
         kwargs.setdefault(key, value)
-    kwargs["enable_thinking"] = False
-    kwargs["thinking"] = False
-    payload["chat_template_kwargs"] = kwargs
+    if spec.emit_thinking_kwargs:
+        kwargs["enable_thinking"] = False
+        kwargs["thinking"] = False
+    else:
+        kwargs.pop("enable_thinking", None)
+        kwargs.pop("thinking", None)
+    if kwargs:
+        payload["chat_template_kwargs"] = kwargs
+    else:
+        payload.pop("chat_template_kwargs", None)
     if spec.suppress_reasoning_output and "include_reasoning" not in payload:
         payload["include_reasoning"] = False
     if spec.default_reasoning_effort and "reasoning_effort" not in payload:
