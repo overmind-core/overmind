@@ -32,7 +32,7 @@ class DatasetRowProcessor(SpanProcessor):
     span_name = "dataset_row"
 
     def __init__(self, run: EvalRun):
-        super().__init__(run.project_id, run.judge_model)
+        super().__init__(run.project_id, run.judge_context)
         self.run = run
         self.capability_id = run.dataset.capability_id if run.dataset_id else None
 
@@ -66,7 +66,7 @@ class DatasetRowProcessor(SpanProcessor):
 
 
 def scoreable(run: EvalRun) -> list[tuple[row_store.DatasetRow, EvalRunRow]]:
-    """Rows a previous scorer already saved are skipped."""
+    """Rows a previous scorer already saved are skipped; rows it failed to score are not."""
     scored = set(run.scores.values_list("source_id", flat=True))
     run_rows = [
         row
@@ -97,27 +97,26 @@ def _hold(run_id, task_id) -> None:
 
 
 @transaction.atomic
-def _save(score: EvalScore, task_id: str) -> None:
+def _save(score: EvalScore, run_row: EvalRunRow, task_id: str) -> None:
     """Each score is saved as soon as it exists."""
     _hold(score.run_id, task_id)
     score.save()
+    EvalRunRow.objects.filter(pk=run_row.pk).exclude(score_error="").update(score_error="")
 
 
 @transaction.atomic
 def _row_failed(run_row: EvalRunRow, task_id: str, error: str) -> None:
     _hold(run_row.run_id, task_id)
-    EvalRunRow.objects.filter(pk=run_row.pk).update(error=error)
+    EvalRunRow.objects.filter(pk=run_row.pk).update(score_error=error)
 
 
 async def score_rows(run: EvalRun, task_id: str) -> int:
-    """Appends one EvalScore per scoreable row and returns how many were written. The
-    run must arrive with ``dataset__capability`` and ``cell`` loaded."""
+    """Saves one EvalScore per scoreable row and returns how many were written. The
+    run must arrive with ``dataset`` and ``cell`` loaded."""
     pairs = await sync_to_async(scoreable)(run)
     processor = DatasetRowProcessor(run)
     matrix = [EvalMatrix.from_snapshot(data) for data in run.matrix]
-    fallback = (
-        run.dataset.capability.description if run.dataset_id and run.dataset.capability_id else ""
-    )
+    fallback = run.judge_context["intent"]
     slots = asyncio.Semaphore(MAX_CONCURRENT_ROWS)
 
     async def score(row: row_store.DatasetRow, run_row: EvalRunRow) -> EvalScore | None:
@@ -142,7 +141,7 @@ async def score_rows(run: EvalRun, task_id: str) -> int:
             score=span.eval_attributes["score"],
             metrics=span.eval_attributes["metrics"],
         )
-        await sync_to_async(_save)(saved, task_id)
+        await sync_to_async(_save)(saved, run_row, task_id)
         return saved
 
     results = await asyncio.gather(*(score(row, run_row) for row, run_row in pairs))

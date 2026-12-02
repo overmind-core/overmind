@@ -430,9 +430,9 @@ class EvalRunProgressSerializer(serializers.Serializer):
 def run_progress(run: EvalRun) -> dict:
     counts = dict.fromkeys(EvalRunRow.State.values, 0)
     errored = 0
-    for state, error in run.rows.values_list("state", "error"):
+    for state, error, score_error in run.rows.values_list("state", "error", "score_error"):
         counts[state] += 1
-        errored += bool(error)
+        errored += bool(error or score_error)
     rows = sum(counts.values())
     unfinished = sum(counts[state] for state in generation.UNFINISHED)
     phase = (
@@ -546,7 +546,7 @@ class EvalScoreSerializer(serializers.ModelSerializer):
 
 
 class EvalRunRowSerializer(serializers.ModelSerializer):
-    """``score`` and ``metrics`` are the row's newest score, passed in by the view."""
+    """``score`` and ``metrics`` are the row's score, passed in by the view."""
 
     score = serializers.SerializerMethodField()
     metrics = serializers.SerializerMethodField()
@@ -565,6 +565,7 @@ class EvalRunRowSerializer(serializers.ModelSerializer):
             "reference",
             "metadata",
             "error",
+            "score_error",
             "degraded",
             "degraded_reason",
             "state",
@@ -574,16 +575,16 @@ class EvalRunRowSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def latest(self, obj) -> EvalScore | None:
+    def row_score(self, obj) -> EvalScore | None:
         return self.context.get("scores", {}).get(f"{obj.run.cell_id}:{obj.row_index}")
 
     def get_score(self, obj) -> float | None:
-        found = self.latest(obj)
+        found = self.row_score(obj)
         return found.score if found else None
 
     @extend_schema_field(serializers.DictField())
     def get_metrics(self, obj) -> dict:
-        found = self.latest(obj)
+        found = self.row_score(obj)
         return found.metrics if found else {}
 
     @staticmethod

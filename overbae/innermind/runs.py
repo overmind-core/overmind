@@ -16,7 +16,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core import async_loop, telemetry
-from overbae.innermind import classes, comparison, dataset, generation
+from overbae.innermind import classes, comparison, dataset, evals, generation
 from overbae.innermind.metrics import FAIL_BELOW
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalSet, FinetuningJob
 from overbae.services.activity import update_task
@@ -70,6 +70,10 @@ def create_run(*, cell, mode: str, matrix: list[dict], **fields: Any) -> EvalRun
     fields.setdefault("dataset", cell.dataset)
     params = dict(fields.pop("params", None) or {})
     capability = fields["dataset"].capability if fields["dataset"] else None
+    fields["judge_context"] = {
+        **evals.judges(fields.get("judge_model", "")),
+        "intent": capability.description if capability else "",
+    }
     if mode == EvalRun.Mode.GENERATE and "system_prompt" not in params and capability:
         params["system_prompt"] = system_prompt(capability)
     return EvalRun.objects.create(cell=cell, mode=mode, matrix=matrix, params=params, **fields)
@@ -174,7 +178,7 @@ def hand_to_scoring(run_id) -> str:
 def score(run_id, task_id) -> bool:
     if not generation.begin_scoring(run_id, task_id):
         return False
-    run = EvalRun.objects.select_related("dataset__capability", "cell", "model_ref").get(pk=run_id)
+    run = EvalRun.objects.select_related("dataset", "cell", "model_ref").get(pk=run_id)
 
     held = Q(scoring_task_id=task_id)
     beat = heartbeat.start(
@@ -197,8 +201,8 @@ def score(run_id, task_id) -> bool:
 
 
 def aggregate(run: EvalRun) -> dict:
-    rows = list(run.rows.values("row_index", "error", "degraded"))
-    scores = comparison.latest_scores(run).values()
+    rows = list(run.rows.values("row_index", "error", "score_error", "degraded"))
+    scores = comparison.scores_by_row(run).values()
     by_metric: dict[str, list[dict]] = defaultdict(list)
     for row_score in scores:
         for name, metric in row_score.metrics.items():
@@ -214,7 +218,7 @@ def aggregate(run: EvalRun) -> dict:
             "errors": sum(bool(m.get("error")) for m in results),
         }
     row_scores = [s.score for s in scores if s.score is not None]
-    errored = sum(bool(row["error"]) for row in rows)
+    errored = sum(bool(row["error"] or row["score_error"]) for row in rows)
     degraded = sum(row["degraded"] for row in rows)
     return {
         "score": mean(row_scores) if row_scores else None,
@@ -312,7 +316,7 @@ def cancel(run: EvalRun) -> int:
 def row_scores(run: EvalRun) -> dict[int, float | None]:
     return {
         int(source_id.rsplit(":", 1)[1]): row_score.score
-        for source_id, row_score in comparison.latest_scores(run).items()
+        for source_id, row_score in comparison.scores_by_row(run).items()
     }
 
 

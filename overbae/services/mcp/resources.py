@@ -924,7 +924,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
     if run is None:
         raise _not_found("eval run", value)
     run = EvalRun.objects.select_related("dataset", "cell", "model_ref").get(pk=run.pk)
-    scores = comparison.latest_scores(run)
+    scores = comparison.scores_by_row(run)
     rows = list(run.rows.order_by("row_index")[:5])
     baseline = comparison.baseline_of(run.group)
     return {
@@ -947,6 +947,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
         "summary": safe_json(run.summary or {}),
         "context_checks": safe_json(eval_context.run_context_checks(run)),
         "judge_model": run.judge_model,
+        "judge_context": safe_json(run.judge_context),
         "matrix": [
             {"name": row.get("name"), "type": row.get("type")} for row in run.matrix[:_MAX_LIST]
         ],
@@ -958,6 +959,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
                 "state": row.state,
                 "output": safe_json(row.output),
                 "error": row.error[:_ERROR_CAP],
+                "score_error": row.score_error[:_ERROR_CAP],
                 "degraded": row.degraded,
                 "degraded_reason": row.degraded_reason,
                 "score": found.score

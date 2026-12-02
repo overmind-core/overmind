@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 
 from overbae.core.decisions import ChoiceQuestion, DecisionError, decide
 from overbae.core.llms import call_llm
-from overbae.core.model_registry import TaskType, model_chain, resolve_model
+from overbae.core.model_registry import TaskType, decision_model, model_chain
 from overbae.innermind import deterministic, evidence
 from overbae.innermind.metrics import REASON_BELOW, Metric
 from overbae.models import EvalMatrix, Span
@@ -69,6 +69,15 @@ def expectation_rows(span: Span) -> list[EvalMatrix]:
     ]
 
 
+def judges(judge_model: str = "") -> dict:
+    """The models a score is made with. A run pins them when it is created."""
+    chain = model_chain(TaskType.EVAL_EXPLANATION)
+    return {
+        "decision_model": decision_model().slug,
+        "explanation_models": list(dict.fromkeys([judge_model, *chain] if judge_model else chain)),
+    }
+
+
 def fit(state: dict, limit: int = JEV_STATE_LIMIT) -> dict:
     """Halve the longest text field, keeping its head and tail, until the state fits."""
     state = dict(state)
@@ -127,9 +136,9 @@ class JevEvaluator(Evaluator):
     )
     values = {"yes": 1.0, "partial": 0.5, "no": 0.0}
 
-    def __init__(self, project_id: str, explain_model: str = ""):
+    def __init__(self, project_id: str, pinned: dict | None = None):
         self.project_id = str(project_id)
-        self.explain_model = explain_model
+        self.judges = pinned or judges()
 
     async def score(self, row: EvalMatrix, span: Span, trace: list[Span]) -> Metric:
         if not row.judge_options:
@@ -187,6 +196,7 @@ class JevEvaluator(Evaluator):
                 project_id=self.project_id,
                 workload=self.workload,
                 contract=self.contract,
+                model=self.judges["decision_model"],
             )
         except DecisionError as exc:
             if exc.reason in RETRYABLE or exc.reason.startswith("provider_http_5"):
@@ -204,13 +214,14 @@ class JevEvaluator(Evaluator):
             "Name what is missing or wrong; do not restate the expectation.\n\n"
             + json.dumps(fit(state), ensure_ascii=False, indent=1)
         )
+        first, *fallbacks = self.judges["explanation_models"]
         try:
             text, _ = await asyncio.to_thread(
                 throttled,
                 call_llm,
                 prompt,
-                model=self.explain_model or resolve_model(TaskType.EVAL_EXPLANATION),
-                fallback_models=model_chain(TaskType.EVAL_EXPLANATION),
+                model=first,
+                fallback_models=fallbacks,
                 max_tokens=EXPLAIN_MAX_TOKENS,
                 max_attempts=LLM_ATTEMPTS,
             )
@@ -221,9 +232,11 @@ class JevEvaluator(Evaluator):
 
 
 class EvaluatorFactory:
-    def get_evaluator(self, row: EvalMatrix, project_id: str, explain_model: str = "") -> Evaluator:
+    def get_evaluator(
+        self, row: EvalMatrix, project_id: str, pinned: dict | None = None
+    ) -> Evaluator:
         if row.type == EvalMatrix.Type.LLM:
-            return JevEvaluator(project_id, explain_model)
+            return JevEvaluator(project_id, pinned)
         if row.type == EvalMatrix.Type.DETERMINISTIC:
             return OvermindEvaluator()
         raise ValueError(f"Unknown eval matrix type: {row.type}")
