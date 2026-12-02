@@ -52,6 +52,7 @@ import {
   McpOauthApi,
   ModelsApi,
   NativeEvaluationsApi,
+  ProjectSetupApi,
   ProjectsApi,
   ResponseError,
   SessionsApi,
@@ -421,6 +422,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export class API {
   mcpOauth: McpOauthApi;
   agent: AgentApi;
+  projectSetup: ProjectSetupApi;
   capabilities: CapabilitiesApi;
   auth: AuthApi;
   billing: BillingApi;
@@ -468,6 +470,7 @@ export class API {
     this.assistantThreads = new AssistantThreadsApi(this.cfg);
     this.mcpOauth = new McpOauthApi(this.cfg);
     this.agent = new AgentApi(this.cfg);
+    this.projectSetup = new ProjectSetupApi(this.cfg);
     this.capabilities = new CapabilitiesApi(this.cfg);
     this.auth = new AuthApi(this.cfg);
     this.billing = new BillingApi(this.cfg);

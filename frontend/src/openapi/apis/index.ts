@@ -33,6 +33,7 @@ export * from './InferenceRequestsApi';
 export * from './McpOauthApi';
 export * from './ModelsApi';
 export * from './NativeEvaluationsApi';
+export * from './ProjectSetupApi';
 export * from './ProjectsApi';
 export * from './PublicApi';
 export * from './SessionsApi';

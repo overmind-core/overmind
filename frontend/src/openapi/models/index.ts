@@ -338,6 +338,7 @@ export * from './ProjectMember';
 export * from './ProjectMembershipCreateRequest';
 export * from './ProjectRequest';
 export * from './ProjectSavePipelineRequest';
+export * from './ProjectSetup';
 export * from './Prompt';
 export * from './Proposal';
 export * from './ProposalChange';

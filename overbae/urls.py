@@ -56,6 +56,7 @@ from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
 from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
+from overbae.api.project_setup import ProjectSetupView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
 from overbae.api.robots import robots_txt
 from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
@@ -235,6 +236,7 @@ urlpatterns += [
     path("api/v1/models/<path:model_id>", model_detail, name="v1-model-detail"),
     path("api/", include(router.urls)),
     path("api/agent/", AgentGraphView.as_view(), name="agent-graph"),
+    path("api/project-setup/", ProjectSetupView.as_view(), name="project-setup"),
     path("api/v1/sync", SyncView.as_view(), name="toml-sync"),
     path("api/models/catalog/", ModelCatalogView.as_view(), name="model-catalog"),
     # Unauthenticated: powers the marketing site's /library pages.

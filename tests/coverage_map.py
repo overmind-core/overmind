@@ -300,6 +300,13 @@ COVERAGE_MAP: dict[str, Entry] = {
         LOGIC,
         "Hyperparameters, context budgets, batching, eval schedules and monitoring plans.",
     ),
+    "home-setup": Entry(
+        S4,
+        LOGIC,
+        "Home shows one setup stage the server decides: the install prompt until the "
+        "repository is scanned, the checklist while a first step is left, then prompts. A "
+        "reached step stays done, and no stage shows before its data loads.",
+    ),
     "experiments": Entry(
         S2,
         INVARIANT,
