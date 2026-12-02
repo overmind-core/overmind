@@ -1,6 +1,7 @@
 """Experiments: the flow document's rules, a run's lifecycle and the surfaces that drive it."""
 
 import dataclasses
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -12,6 +13,7 @@ from mcp_fixtures import call_tool, mcp_context
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     AssistantInput,
+    Cell,
     ConnectorCredential,
     EvalRun,
     EvalRunRow,
@@ -55,6 +57,8 @@ def setup(eager, monkeypatch):
 def test_flow_refuses_type_mismatches_loops_and_early_holdout_reads():
     split = {"id": "split", "kind": "split", "inputs": {"data": ["data.data"]}}
     data = {"id": "data", "kind": "data", "settings": {"cell": "x"}}
+    # A malformed protected mark is dropped, not a server error.
+    assert document.normalize({"nodes": [{**data, "protected": 1}]})["nodes"][0]["protected"] == []
     with pytest.raises(InputValidationError, match="takes data, not model"):
         document.normalize(
             {
@@ -964,6 +968,10 @@ def test_a_setting_a_person_chose_changes_only_when_they_apply_the_agents_propos
         "revise_experiment", {**edit, "expected_version": 2, "changes": [swap]}, agent
     )
     assert again.structuredContent["error"]["code"] == "protected_setting"
+    retried = call_tool(
+        "revise_experiment", {**edit, "expected_version": 2, "changes": [swap]}, agent
+    )
+    assert retried.structuredContent["error"]["code"] == "protected_setting"
     (proposal,) = client.get(f"{url}/").data["proposals"]
     assert proposal["changes"][0] == {
         "node": "data",
@@ -1035,6 +1043,16 @@ def test_agents_read_no_row_of_a_final_holdout(setup):
     assert call_tool("run_python", code, context).structuredContent["error"]["code"] == (
         "holdout_sealed"
     )
+    sealed = Cell.objects.get(pk=final["cell"])
+    transform = {
+        "dataset": final["dataset"],
+        "source_cell": final["cell"],
+        "source_fingerprint": sealed.fingerprint,
+        "pipeline": str(uuid.uuid4()),
+        "request_key": "leak",
+    }
+    refused = call_tool("run_dataset_pipeline", transform, context).structuredContent
+    assert refused["error"]["code"] == "holdout_sealed"
     from overbae.services.experiments import describe
 
     pinned = {"nodes": [{"id": "data", "kind": "data", "settings": {"cell": final["cell"]}}]}
@@ -1078,13 +1096,14 @@ def test_unattended_runs_stop_at_a_triggers_spend_cap_and_a_person_starts_them_a
         instruction="Improve it.",
         hours=24,
         max_sends=4,
-        max_spend_usd=Decimal("0.50"),
+        max_spend_usd=Decimal("0.30"),
     )
     thread = experiment.assistant_thread
-    log.append(thread, "assistant", {"text": "", "calls": [], "usage": {"response_cost": 0.75}})
+    # Exactly the cap: 0.3 as a float is below Decimal("0.30"), and must not slip under it.
+    log.append(thread, "assistant", {"text": "", "calls": [], "usage": {"response_cost": 0.3}})
     notice = {"request_key": "t", "text": "Improve it.", "origin": AssistantInput.Origin.TRIGGER}
     threads.send(thread, context.user, **notice)
-    with pytest.raises(InputValidationError, match="spend cap of \\$0.50"):
+    with pytest.raises(InputValidationError, match="spend cap of \\$0.30"):
         runs.start(experiment, context.user, origin=ExperimentRun.Origin.ASSISTANT)
     # Past its cap the trigger sends nothing: a send starts paid agent turns.
     ExperimentTrigger.objects.filter(experiment=experiment).update(next_at=timezone.now())
@@ -1150,7 +1169,14 @@ def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorde
                     "inputs": {"data": ["data.data"]},
                     "settings": {"label": "main"},
                 },
-                {"id": "eval", "kind": "evaluate", "inputs": {"data": ["mine.data"]}},
+                # A stage that keeps the rows keeps them your system's outputs.
+                {
+                    "id": "check",
+                    "kind": "check_data",
+                    "inputs": {"data": ["mine.data"]},
+                    "settings": {"schema": {"type": "object", "required": ["input"]}},
+                },
+                {"id": "eval", "kind": "evaluate", "inputs": {"data": ["check.data"]}},
             ]
         },
     )

@@ -503,7 +503,7 @@ def register_experiment_tools(catalog_registry) -> None:
                 output_model=outputs,
                 read_only=read_only,
                 destructive=name == "delete_experiment",
-                idempotent=True,
+                idempotent=name != "run_python",
                 open_world=False,
                 required_scopes=frozenset({scope}),
                 cost_class=cost,

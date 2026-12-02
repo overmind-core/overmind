@@ -305,7 +305,7 @@ COVERAGE_MAP: dict[str, Entry] = {
         LOGIC,
         "Home shows one setup stage the server decides: the install prompt until the "
         "repository is scanned, the checklist while a first step is left, then prompts. A "
-        "reached step stays done, and no stage shows before its data loads.",
+        "stopped deployment still counts as deployed, and no stage shows before its data loads.",
     ),
     "experiments": Entry(
         S2,

@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 import { useMutation } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 
@@ -28,6 +30,8 @@ export function DatasetLinks({ dataset, projectId }: { dataset: Dataset; project
   const navigate = useNavigate();
   const guard = useGuestGate();
   const active = activeCellOf(dataset);
+  // One key per start: a retry after a lost response returns the same experiment.
+  const requestKey = useRef(crypto.randomUUID());
   const start = useMutation({
     mutationFn: () =>
       apiClient.experiments.experimentsCreate({
@@ -35,16 +39,18 @@ export function DatasetLinks({ dataset, projectId }: { dataset: Dataset; project
           cells: [active!.id],
           name: `Work on ${datasetDisplayName(dataset)}`,
           project: projectId,
-          requestKey: crypto.randomUUID(),
+          requestKey: requestKey.current,
         },
       }),
     onError: (error) => notify.error(error, "The experiment could not be started"),
-    onSuccess: (experiment) =>
+    onSuccess: (experiment) => {
+      requestKey.current = crypto.randomUUID();
       void navigate({
         params: { experimentId: experiment.id },
         search: { projectId },
         to: "/experiments/$experimentId",
-      }),
+      });
+    },
   });
   const links = (dataset.madeBy ? 1 : 0) + dataset.usedIn.length;
   return (

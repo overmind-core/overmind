@@ -54,8 +54,9 @@ def run(
         except TransferError as exc:
             if exc.code == "resource_not_found":
                 raise TransferError(
-                    "This Overmind server has no Your-system stage, or the stage is not waiting. "
-                    "It needs MCP contract 12.3.0 or later.",
+                    "No Your-system stage with this id is waiting, or this key cannot read it. "
+                    "Check the id on the stage card; the server needs MCP contract 12.3.0 or "
+                    "later.",
                     code="server_too_old",
                 ) from None
             raise

@@ -8,6 +8,7 @@ moves runs whose task was lost."""
 
 import logging
 from datetime import timedelta
+from decimal import Decimal
 
 from asgiref.sync import async_to_sync
 from django.core.cache import cache
@@ -188,7 +189,7 @@ def _agent_budget(experiment: Experiment) -> None:
     if asked is not None and asked.origin == AssistantInput.Origin.USER:
         return
     for trigger in experiment.triggers.filter(deleted_at=None, max_spend_usd__isnull=False):
-        spent = describe.spend(experiment, since=trigger.created_at)["measured_usd"]
+        spent = Decimal(str(describe.spend(experiment, since=trigger.created_at)["measured_usd"]))
         if spent >= trigger.max_spend_usd:
             raise InputValidationError(
                 f"The trigger's spend cap of ${trigger.max_spend_usd} is reached "

@@ -5,8 +5,8 @@ from overbae.models import Activity, Capability, Cell, DeployedModel, EvalSet, F
 
 
 def setup(project) -> dict:
-    """Whether the repository was scanned, and each first step the project ever reached. A
-    step stays done: a deployment that stopped later still served."""
+    """Whether the repository was scanned, and each first step the project has reached. A
+    deployment that stopped later still served; a dataset or eval set counts while it exists."""
     settings = project.settings or {}
     return {
         "scanned": bool(settings.get("repository_snapshot") or settings.get("last_synced_at"))

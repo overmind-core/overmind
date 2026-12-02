@@ -25,5 +25,7 @@ describe("quickstartStage", () => {
 
   it("says the status is unavailable when the setup read fails", () => {
     expect(quickstartStage({ ...loaded, error: true, setup: undefined })).toBe("error");
+    // A failed background poll keeps the stage already shown.
+    expect(quickstartStage({ ...loaded, error: true, setup: done })).toBe("suggestions");
   });
 });

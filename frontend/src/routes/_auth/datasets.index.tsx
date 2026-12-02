@@ -76,7 +76,7 @@ function ProjectDatasets({ projectId }: { projectId: string }) {
 
   return (
     <PageShell header={null}>
-      {query.data && datasets.length === 0 ? (
+      {query.data && datasets.length === 0 && !query.error ? (
         <EmptyState
           action={
             <Button asChild size="sm">

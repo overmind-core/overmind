@@ -24,6 +24,7 @@ from jsonschema.exceptions import SchemaError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from overbae.innermind.generation import SYSTEM_OUTPUT
 from overbae.models import (
     Cell,
     ConnectorCredential,
@@ -330,6 +331,8 @@ def _evaluate(stage: Stage):
     targets = [_target(model) for model in models]
     # Outputs your system returned are scored as they are, after the models' answers.
     system = (_one(stage.inputs.get("data")) or {}).get("system")
+    if system is None and any(column.get("name") == SYSTEM_OUTPUT for column in cell.columns or []):
+        system = ""
     if system is not None:
         targets.append({"label": (system or "Your system")[:255], "mode": "recorded"})
     if not targets:
@@ -407,6 +410,10 @@ def _deployment(stage: Stage) -> DeployedModel:
     ).first()
     if deployed is None:
         raise StageFailedError("Its deployment input is not a deployment of this project.")
+    if deployed.status in (DeployedModel.Status.DELETING, DeployedModel.Status.DELETED):
+        raise StageFailedError(
+            "Its deployment was stopped when its run ended. Retry from the Deploy stage."
+        )
     return deployed
 
 

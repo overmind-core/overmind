@@ -280,11 +280,13 @@ def revise(
             Experiment.objects.filter(pk=held.pk).update(version=revision.number)
             log(held, "revision", {"number": revision.number, "user": getattr(user, "pk", None)})
     if changes:
-        log(
-            experiment,
-            "proposal",
-            {"base": held.version, "document": normalized, "changes": changes},
-        )
+        # A retried refused save is the same proposal, not another one.
+        if not any(p.payload["document"] == normalized for p in _open_proposals(held)):
+            log(
+                experiment,
+                "proposal",
+                {"base": held.version, "document": normalized, "changes": changes},
+            )
         names = ", ".join(f"{c['title']} {c['key']}" for c in changes[:3])
         raise ProtectedSettingError(
             f"A person set {names}. The change is saved as a proposal they can apply: say what "
@@ -344,17 +346,22 @@ def _change(node: dict, key: str, value) -> dict:
     }
 
 
-def proposals(experiment: Experiment) -> list[dict]:
-    """The agent's proposals a person has not applied or dismissed, on the newest revision."""
+def _open_proposals(experiment: Experiment) -> list:
+    """Proposal events no person applied or dismissed, on the newest revision."""
     events = experiment.events.filter(kind__in=["proposal", "proposal_resolved"])
     resolved = {event.payload["proposal"] for event in events if event.kind == "proposal_resolved"}
-    found = [
+    return [
         event
         for event in events
         if event.kind == "proposal"
         and event.sequence not in resolved
         and event.payload["base"] == experiment.version
     ]
+
+
+def proposals(experiment: Experiment) -> list[dict]:
+    """The agent's proposals a person has not applied or dismissed, on the newest revision."""
+    found = _open_proposals(experiment)
     # A dataset version reads as its dataset's name.
     pinned = {
         str(c["after"] if side else c["before"])

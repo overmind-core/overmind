@@ -2,6 +2,7 @@
 capability's failing traces reach a threshold within a window."""
 
 from datetime import timedelta
+from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import F
@@ -86,10 +87,8 @@ def fire_due() -> int:
             experiment__deleted_at=None,
         )
         cap = trigger.max_spend_usd
-        if (
-            cap is not None
-            and describe.spend(trigger.experiment, trigger.created_at)["measured_usd"] >= cap
-        ):
+        spent = describe.spend(trigger.experiment, trigger.created_at) if cap else None
+        if cap is not None and Decimal(str(spent["measured_usd"])) >= cap:
             # Past its spend cap a trigger sends nothing: a send starts paid agent turns.
             observed.update(next_at=now + window)
             continue

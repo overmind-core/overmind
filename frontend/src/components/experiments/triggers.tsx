@@ -97,7 +97,7 @@ export function ExperimentTriggers({
                   </span>
                   <span className="block text-muted-foreground">
                     {trigger.sends} of {trigger.maxSends} sent
-                    {trigger.maxSpendUsd && ` · at most USD ${trigger.maxSpendUsd}`}
+                    {trigger.maxSpendUsd && ` · stops at USD ${trigger.maxSpendUsd} measured`}
                     {trigger.sends >= trigger.maxSends
                       ? " · ended"
                       : trigger.nextAt
@@ -196,8 +196,9 @@ export function ExperimentTriggers({
                 value={sends}
               />
             </Field>
-            <Field label="Spend, at most (USD)">
+            <Field label="Measured spend, at most (USD)">
               <Input
+                aria-label="Measured spend, at most (USD)"
                 inputMode="decimal"
                 onChange={(event) => setCap(event.target.value)}
                 placeholder="No cap"

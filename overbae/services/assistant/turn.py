@@ -28,6 +28,7 @@ from overbae.models import (
     AssistantEvent,
     AssistantInput,
     AssistantThread,
+    Project,
 )
 from overbae.models.assistant import STALE
 from overbae.services import workspaces
@@ -215,7 +216,10 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             queued = ready(thread)
             if not queued.exists():
                 return None, False
-            # A person's message never waits; unattended work shares a few turns per project.
+            # A person's message never waits; unattended work shares a few turns per project,
+            # counted under the project's lock so two admissions never both pass.
+            if not queued.filter(origin=AssistantInput.Origin.USER).exists():
+                Project.objects.select_for_update().filter(pk=thread.project_id).exists()
             busy = AssistantThread.objects.moving().filter(project=thread.project_id)
             if (
                 not queued.filter(origin=AssistantInput.Origin.USER).exists()

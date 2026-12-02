@@ -1,5 +1,6 @@
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -29,6 +30,6 @@ class ProjectSetupView(APIView):
     def get(self, request):
         project_id = str(request.query_params.get("project") or "")
         if project_id not in {str(p) for p in project_ids_for(request.user, request.auth)}:
-            return Response({"detail": "Not found."}, status=404)
+            raise NotFound
         found = project_setup.setup(Project.objects.get(pk=project_id))
         return Response(ProjectSetupSerializer(found).data)

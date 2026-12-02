@@ -199,8 +199,8 @@ export function quickstartStage({
   milestonesLoading: boolean;
   activityLoading: boolean;
 }): "error" | "pending" | "install" | "guide" | "suggestions" {
-  if (error) return "error";
-  if (!setup) return "pending";
+  // A failed poll keeps the stage the last answer chose.
+  if (!setup) return error ? "error" : "pending";
   if (!setup.scanned) return milestonesLoading ? "pending" : "install";
   if (!(setup.dataset && setup.evalSet && setup.trained && setup.deployed)) return "guide";
   return activityLoading ? "pending" : "suggestions";
