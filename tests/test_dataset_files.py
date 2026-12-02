@@ -88,7 +88,9 @@ def test_upload_names_are_checked_before_any_byte_is_stored(settings, tmp_path):
     settings.MEDIA_ROOT = tmp_path
     with pytest.raises(files.FileError, match="already compressed"):
         files.begin_upload("rows.parquet.gz")
+    with pytest.raises(files.FileError, match="already compressed"):
+        files.begin_upload("rows.xlsx.gz")
     with pytest.raises(files.FileError, match="Use a CSV"):
-        files.begin_upload("rows.xlsx")
+        files.begin_upload("rows.exe")
     upload_id, name = files.begin_upload("rows.jsonl.gz")
     assert name == "rows.jsonl.gz" and files.upload_received(upload_id) == 0

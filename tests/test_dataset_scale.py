@@ -94,7 +94,7 @@ def test_three_hundred_thousand_orders_land_and_publish_a_batched_script_within_
             stream.write(json.dumps(order) + "\n")
     project = Project.objects.create(name="P", slug=f"p-{uuid.uuid4().hex[:8]}")
     dataset = Dataset.objects.create(project=project, name="orders")
-    _timed(60, lambda: land.commit(dataset, land.read_file(source, filename="orders.jsonl")))
+    _timed(60, lambda: land.commit(dataset, land.single(land.read_file(source, filename="orders.jsonl"))))
     dataset.refresh_from_db()
     original = dataset.source
     manifest = {

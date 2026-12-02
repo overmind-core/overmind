@@ -566,11 +566,11 @@ def _read_parts(run, targets, progress):
         "ocr_languages": source.get("ocr_languages", []),
     }
     if source.get("uploads"):
-        read = landing.read_uploads(source["uploads"], on_progress=progress, **extraction)
+        groups = landing.read_uploads(source["uploads"], on_progress=progress, **extraction)
         if source.get("pasted"):
-            read = replace(read, spec={"pasted": True})
+            groups = [replace(landing.single(groups), spec={"pasted": True})]
     elif source.get("upload_id"):
-        read = landing.read_file(
+        groups = landing.read_file(
             files.upload_data_path(source["upload_id"]),
             filename=source.get("filename") or files.upload_filename(source["upload_id"]),
             json_rows_field=source.get("json_rows_field"),
@@ -578,18 +578,20 @@ def _read_parts(run, targets, progress):
             **extraction,
         )
     elif source.get("traces") is not None:
-        read = landing.read_traces(
-            run.dataset.project_id,
-            source["traces"],
-            on_progress=lambda done: events.publish(
-                run.dataset_id,
-                {
-                    "dataset_id": str(run.dataset_id),
-                    "type": "land_progress",
-                    "traces": done,
-                },
-            ),
-        )
+        groups = [
+            landing.read_traces(
+                run.dataset.project_id,
+                source["traces"],
+                on_progress=lambda done: events.publish(
+                    run.dataset_id,
+                    {
+                        "dataset_id": str(run.dataset_id),
+                        "type": "land_progress",
+                        "traces": done,
+                    },
+                ),
+            )
+        ]
     elif source.get("llm_calls") is not None:
         read = llm_calls.read(
             run.dataset.project_id,
@@ -638,7 +640,8 @@ def _read_parts(run, targets, progress):
     else:
         raise landing.LandError("No saved source is available.")
     if not split:
-        return [(targets[0], read)], Dataset.State.IDLE
+        return _column_groups(run, targets[0], groups), Dataset.State.IDLE
+    read = landing.single(groups)
     cut = {
         "eval_percent": int(split["eval_percent"]),
         "position": split["position"],
@@ -659,6 +662,38 @@ def _read_parts(run, targets, progress):
             (targets[1], evaluation, "eval", targets[0]),
         )
     ], Dataset.State.IDLE
+
+
+def _column_groups(run, primary, groups):
+    """The first set of columns lands in ``primary``; each other set lands in a dataset of
+    its own, saved only when the landing publishes. Every landed dataset lists them all."""
+    if len(groups) == 1:
+        return [(primary, groups[0])]
+    targets = [primary]
+    for index, group in enumerate(groups[1:], start=1):
+        first = group.spec["files"][0]
+        name = first["filename"].removesuffix(".gz").rsplit(".", 1)[0] or "Untitled dataset"
+        targets.append(
+            Dataset(
+                id=uuid.uuid5(run.pk, f"columns:{index}"),
+                project_id=primary.project_id,
+                name=(f"{name} · {first['sheet']}" if "sheet" in first else name)[:255],
+                capability_id=primary.capability_id,
+                intent=primary.intent,
+                train_format=primary.train_format,
+                ocr_languages=primary.ocr_languages,
+                created_by_id=primary.created_by_id,
+                state=Dataset.State.LANDING,
+            )
+        )
+    listed = [
+        {"dataset": str(target.pk), "files": group.spec["files"]}
+        for target, group in zip(targets, groups, strict=True)
+    ]
+    return [
+        (target, replace(group, spec={**group.spec, "column_groups": listed}))
+        for target, group in zip(targets, groups, strict=True)
+    ]
 
 
 def execute(task_id, inputs):
@@ -705,6 +740,7 @@ def execute(task_id, inputs):
             events.publish(target.pk, {"type": "land_started", "dataset_id": str(target.pk)})
         progress = _landing_progress(run, targets)
         parts, state = _read_parts(run, targets, progress)
+        saved = {target.pk for target in targets}
         prepared = [
             (
                 target,
@@ -731,6 +767,8 @@ def execute(task_id, inputs):
         with publication(claimed) as locked:
             rows = 0
             for target, result in prepared:
+                if target.pk not in saved:
+                    target.save(force_insert=True)
                 landing.publish(target, result, user=user)
                 source_ready(target, result.cell_id, user)
                 rows += result.cell_fields["rows"]

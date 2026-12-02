@@ -65,7 +65,7 @@ def test_landing_reports_rows_written_then_measuring(tmp_path):
     reported = []
     land.prepare(
         dataset,
-        land.read_file(source, filename="rows.jsonl"),
+        land.single(land.read_file(source, filename="rows.jsonl")),
         path=tmp_path / "out.parquet",
         on_progress=reported.append,
     )

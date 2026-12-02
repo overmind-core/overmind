@@ -35,6 +35,7 @@ from overbae.services.datasets import (
     operations,
     paths,
     selection,
+    spreadsheets,
     store,
 )
 from overbae.services.datasets.partition import split_rows
@@ -142,7 +143,8 @@ def prepare(
             dataset.project_id, pd.DataFrame.from_records(store.head(path, 500))
         ),
     }
-    measured = Dataset.objects.select_related("capability").get(pk=dataset.pk)
+    # A dataset a landing splits off by columns is saved only when it publishes.
+    measured = Dataset.objects.select_related("capability").filter(pk=dataset.pk).first() or dataset
     if infer_capability and measured.capability_id is None and fields["capability_rank"]:
         best = fields["capability_rank"][0]
         if best["score"] > 0:
@@ -234,8 +236,19 @@ def commit(dataset, landing, *, user=None, state=Dataset.State.IDLE, infer_capab
     return dataset
 
 
-def read_file(path: Path, **options) -> Landing:
-    return _require_rows(_read_one(path, **options))
+def read_file(path: Path, **options) -> list[Landing]:
+    """The file's rows, one landing per sheet of a workbook, else one."""
+    return [_require_rows(group) for group in _group(_read_one(path, **options))]
+
+
+def single(groups: list[Landing]) -> Landing:
+    """The one column set a split or an added batch needs."""
+    if len(groups) > 1:
+        raise LandError(
+            f"These files hold {len(groups)} different sets of columns. "
+            "Add files that share one set of columns."
+        )
+    return groups[0]
 
 
 def _require_rows(landing: Landing) -> Landing:
@@ -259,7 +272,8 @@ def _read_one(
     json_rows_field: str | None = None,
     project_id=None,
     ocr_languages=None,
-) -> Landing:
+) -> list[Landing]:
+    """The file's rows: one part per sheet of a workbook, else one part."""
     spool = None
 
     def progress(detail):
@@ -283,7 +297,12 @@ def _read_one(
             with cached.open("w") as output:
                 for row in extracted:
                     output.write(json.dumps(row) + "\n")
-            rows = files.FileRows(cached, filename="extracted.jsonl")
+            parts = [(files.FileRows(cached, filename="extracted.jsonl"), extraction)]
+        elif filename.lower().endswith(".xlsx"):
+            parts = [
+                (files.FileRows(path, filename=filename, sheet=sheet), {"sheet": sheet})
+                for sheet in spreadsheets.sheets(path)
+            ]
         else:
             rows = files.FileRows(path, filename=filename, json_rows_field=json_rows_field)
             extraction = (
@@ -291,25 +310,36 @@ def _read_one(
                 if json_rows_field
                 else {}
             )
-    except (files.FileError, documents.DocumentError) as exc:
+            parts = [(rows, extraction)]
+    except (files.FileError, documents.DocumentError, spreadsheets.SpreadsheetError) as exc:
         progress({"stage": "failed"})
         raise LandError(str(exc), code=getattr(exc, "code", "import_failed")) from exc
-    if not rows and extraction.get("status") != "no_text":
+    if not any(len(rows) for rows, _ in parts) and not any(
+        extraction.get("status") == "no_text" for _, extraction in parts
+    ):
         raise LandError("The file has no rows.")
     identity = store.file_sha256(path)
-    artifact = {
-        "id": identity,
-        "sha256": identity,
-        "filename": filename,
-        "bytes": files.stored_stat(path).st_size,
-        "rows": len(rows),
-        "extraction": extraction,
-        "staged_path": str(path),
-    }
-    return Landing(
-        SourceRows(rows, spool),
-        spec={"filename": filename, "sources": [artifact]},
-    )
+    size = files.stored_stat(path).st_size
+    return [
+        Landing(
+            SourceRows(rows, spool),
+            spec={
+                "filename": filename,
+                "sources": [
+                    {
+                        "id": identity,
+                        "sha256": identity,
+                        "filename": filename,
+                        "bytes": size,
+                        "rows": len(rows),
+                        "extraction": extraction,
+                        "staged_path": str(path),
+                    }
+                ],
+            },
+        )
+        for rows, extraction in parts
+    ]
 
 
 @dataclass
@@ -325,6 +355,10 @@ class SourceRows:
     def __iter__(self):
         return iter(self.source)
 
+    @property
+    def columns(self) -> frozenset[str]:
+        return frozenset(name.lower() for name in self.source.names.values())
+
 
 @dataclass
 class UploadRows:
@@ -338,15 +372,60 @@ class UploadRows:
             yield from source
 
 
+def _group(parts: list[Landing]) -> list[Landing]:
+    """Parts with the same column names land together, in the order they came; each sheet
+    of a workbook lands alone. Names compare as the store does, ignoring case; types do not
+    split a group, so a column of integers in one file and decimals in another stays one. A
+    document with no text has no columns: its source is recorded with the first group."""
+    groups: dict[Any, list[Landing]] = {}
+    empty = []
+    for index, part in enumerate(parts):
+        if not len(part.rows):
+            empty.append(part)
+            continue
+        sheet = part.spec["sources"][0]["extraction"].get("sheet")
+        key = ("sheet", index) if sheet is not None else part.rows.columns
+        groups.setdefault(key, []).append(part)
+    if empty:
+        first = next(iter(groups.values()), None)
+        if first is None:
+            groups[None] = empty
+        else:
+            first.extend(empty)
+    landings = []
+    for members in groups.values():
+        sources = [source for part in members for source in part.spec["sources"]]
+        landings.append(
+            Landing(
+                UploadRows([part.rows for part in members]),
+                spec={
+                    "sources": sources,
+                    "files": [
+                        {
+                            **{k: item[k] for k in ("filename", "bytes", "rows")},
+                            **(
+                                {"sheet": item["extraction"]["sheet"]}
+                                if "sheet" in item["extraction"]
+                                else {}
+                            ),
+                        }
+                        for item in sources
+                    ],
+                },
+            )
+        )
+    return landings
+
+
 def read_uploads(
     upload_ids: list[str],
     *,
     on_progress: Callable[[dict], None] | None = None,
     project_id=None,
     ocr_languages=None,
-) -> Landing:
+) -> list[Landing]:
+    """The uploads' rows, one landing per set of columns (``_group``)."""
     parts = []
-    sources = []
     for index, upload_id in enumerate(upload_ids):
         filename = files.upload_filename(upload_id)
         path = files.upload_data_path(upload_id)
@@ -357,27 +436,19 @@ def read_uploads(
             if on_progress:
                 on_progress({"completed": index, "total": len(upload_ids), **detail})
 
-        part = _read_one(
-            path,
-            filename=filename,
-            on_progress=progress,
-            project_id=project_id,
-            ocr_languages=ocr_languages,
-            json_rows_field=(files.inspection(upload_id) or {}).get("json_rows_field"),
+        parts.extend(
+            _read_one(
+                path,
+                filename=filename,
+                on_progress=progress,
+                project_id=project_id,
+                ocr_languages=ocr_languages,
+                json_rows_field=(files.inspection(upload_id) or {}).get("json_rows_field"),
+            )
         )
-        sources.extend(part.spec["sources"])
-        parts.append(part.rows)
     if on_progress:
         on_progress({"completed": len(upload_ids), "total": len(upload_ids), "stage": "merging"})
-    return _require_rows(
-        Landing(
-            UploadRows(parts),
-            spec={
-                "sources": sources,
-                "files": [{k: item[k] for k in ("filename", "bytes", "rows")} for item in sources],
-            },
-        )
-    )
+    return [_require_rows(group) for group in _group(parts)]
 
 
 def read_rows(rows: list[dict[str, Any]], *, spec: dict[str, Any] | None = None) -> Landing:

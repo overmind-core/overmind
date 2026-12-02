@@ -207,7 +207,7 @@ export function SourceLanding({
               </ul>
             )}
             <input
-              accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
+              accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
               aria-label="Attach source files"
               className="hidden"
               multiple

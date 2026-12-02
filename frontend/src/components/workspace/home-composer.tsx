@@ -28,7 +28,7 @@ import { errorMessage } from "@/lib/notify";
 import type { Dataset } from "@/openapi";
 
 const ACCEPT =
-  ".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp";
+  ".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp";
 // The API takes 20 dataset versions with a message.
 const MAX_DATASETS = 20;
 // An attached file lands before the experiment starts with it; past this the send fails.
@@ -237,6 +237,14 @@ export function HomeComposer({
       const ids = [
         ...new Set([step.dataset, ...datasets.map((dataset) => dataset.id)].filter(Boolean)),
       ];
+      const readyCell = (dataset: Dataset) => {
+        const cell = activeCellOf(dataset);
+        if (dataset.state === "error" || !cell)
+          throw new Error(
+            "The attached data has no ready version. Check its import before sending."
+          );
+        return cell.id;
+      };
       const cells = await Promise.all(
         ids.map(async (id) => {
           const deadline = Date.now() + LANDING_SECONDS * 1000;
@@ -251,14 +259,23 @@ export function HomeComposer({
             signal.throwIfAborted();
             dataset = await apiClient.datasets.datasetsRetrieve({ id: id! }, { signal });
           }
-          const cell = activeCellOf(dataset);
-          if (dataset.state === "error" || !cell)
-            throw new Error(
-              "The attached data has no ready version. Check its import before sending."
-            );
-          return cell.id;
+          if (id !== step.dataset) return [readyCell(dataset)];
+          // Files with other columns, and each workbook sheet, landed as datasets of their
+          // own in the same publication; each becomes its own Data stage.
+          const groups =
+            (dataset.sourceSpec as { column_groups?: { dataset: string }[] }).column_groups ?? [];
+          const others = await Promise.all(
+            groups
+              .filter((group) => group.dataset !== id)
+              .map(async (group) =>
+                readyCell(
+                  await apiClient.datasets.datasetsRetrieve({ id: group.dataset }, { signal })
+                )
+              )
+          );
+          return [readyCell(dataset), ...others];
         })
-      );
+      ).then((found) => found.flat());
       setLanding("");
       const experiment = await apiClient.experiments.experimentsCreate({
         experimentCreateRequest: { cells, message, name, project: projectId, requestKey: step.key },

@@ -75,6 +75,7 @@ dependencies = [
     "pypdfium2>=5.0,<6",
     "matplotlib>=3.11.2",
     "orjson>=3.13.0",
+    "openpyxl>=3.1.5",
 ]
 description = "Overbae — unified Django API for the Overclaw / Overmind platform"
 license = { text = "AGPL-3.0" }

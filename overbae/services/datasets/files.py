@@ -26,17 +26,26 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from overbae.core.errors import InputValidationError
-from overbae.services.datasets import documents
+from overbae.services.datasets import documents, spreadsheets
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_SUFFIXES = (".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".parquet", *documents.SUFFIXES)
+ALLOWED_SUFFIXES = (
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".parquet",
+    ".xlsx",
+    *documents.SUFFIXES,
+)
 CHUNK_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 JSON_ARRAY_MAX_BYTES = 256 * 1024 * 1024
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 UNSUPPORTED = (
-    "Use a CSV, TSV, JSON, JSONL, Parquet, PDF, DOCX, Markdown, text, PNG, JPEG or WebP file."
+    "Use a CSV, TSV, JSON, JSONL, Parquet, XLSX, PDF, DOCX, Markdown, text, PNG, JPEG or WebP file."
 )
 
 # A transcript cell is far longer than the csv module's 128 KB default.
@@ -104,7 +113,7 @@ def _iter_delimited(fh: io.TextIOBase, delimiter: str) -> Iterator[dict[str, Any
         header = next(reader, None)
         if not header:
             raise FileError("The file has no header row.")
-        header = _clean_names(header)
+        header = clean_names(header)
         for cells in reader:
             if not cells:
                 continue
@@ -118,7 +127,7 @@ def _iter_delimited(fh: io.TextIOBase, delimiter: str) -> Iterator[dict[str, Any
         raise FileError(f"Row {reader.line_num} is not valid delimited text.") from exc
 
 
-def _clean_names(names: list[Any]) -> list[str]:
+def clean_names(names: list[Any]) -> list[str]:
     """Names are stripped, a blank name becomes ``column_N``, and two names
     that differ only by case are refused: the frame store matches names
     case-insensitively, so one of them would be lost."""
@@ -133,7 +142,7 @@ def _clean_names(names: list[Any]) -> list[str]:
 
 def _normalise_names(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     raw = list(dict.fromkeys(name for row in rows for name in row))
-    names = dict(zip(raw, _clean_names(raw), strict=True))
+    names = dict(zip(raw, clean_names(raw), strict=True))
     if all(k == v for k, v in names.items()):
         return rows
     return [{names[k]: v for k, v in row.items()} for row in rows]
@@ -199,9 +208,16 @@ def _text_rows(fh: io.TextIOBase, name: str) -> list[dict[str, Any]]:
 
 
 def iter_file_rows(
-    path: Path, *, filename: str, json_rows_field: str | None = None
+    path: Path, *, filename: str, json_rows_field: str | None = None, sheet: str | None = None
 ) -> Iterator[dict[str, Any]]:
+    """``sheet`` names the one sheet of a workbook to read."""
     name = (filename or "").lower()
+    if name.endswith(".xlsx"):
+        try:
+            yield from spreadsheets.rows(path, sheet or "")
+            return
+        except spreadsheets.SpreadsheetError as exc:
+            raise FileError(exc.detail) from exc
     if name.endswith(documents.SUFFIXES):
         try:
             return documents.extract(path, filename=filename)[0]
@@ -230,20 +246,29 @@ def iter_file_rows(
 
 
 class FileRows:
-    def __init__(self, path: Path, *, filename: str, json_rows_field: str | None = None):
-        self.path, self.filename = path, filename
+    def __init__(
+        self,
+        path: Path,
+        *,
+        filename: str,
+        json_rows_field: str | None = None,
+        sheet: str | None = None,
+    ):
+        self.path, self.filename, self.sheet = path, filename, sheet
         self.json_rows_field = json_rows_field
         self.count = 0
         names = {}
         numeric = {}
         delimited = filename.lower().removesuffix(".gz").endswith((".csv", ".tsv"))
-        for row in iter_file_rows(path, filename=filename, json_rows_field=json_rows_field):
+        for row in iter_file_rows(
+            path, filename=filename, json_rows_field=json_rows_field, sheet=sheet
+        ):
             self.count += 1
             for key, value in row.items():
                 names.setdefault(key, None)
                 if delimited and value not in (None, ""):
                     numeric.setdefault(key, set()).add(type(_number(value)))
-        self.names = dict(zip(names, _clean_names(list(names)), strict=True))
+        self.names = dict(zip(names, clean_names(list(names)), strict=True))
         self.numeric = {k for k, types in numeric.items() if types in ({int}, {float})}
 
     def __len__(self):
@@ -251,7 +276,10 @@ class FileRows:
 
     def __iter__(self):
         for row in iter_file_rows(
-            self.path, filename=self.filename, json_rows_field=self.json_rows_field
+            self.path,
+            filename=self.filename,
+            json_rows_field=self.json_rows_field,
+            sheet=self.sheet,
         ):
             yield {
                 self.names[key]: (_number(value) if value not in (None, "") else None)
@@ -278,7 +306,11 @@ def inspect_upload(
         _inspection_path(upload_id).write_text(json.dumps(record), encoding="utf-8")
         return {"filename": filename, "bytes": size, "rows": None}
     try:
-        if bare.endswith(".parquet"):
+        if bare.endswith(".xlsx"):
+            rows = sum(
+                1 for sheet in spreadsheets.sheets(path) for _ in spreadsheets.rows(path, sheet)
+            )
+        elif bare.endswith(".parquet"):
             rows = pq.ParquetFile(path).metadata.num_rows
         else:
             if bare.endswith(".json") and size > JSON_ARRAY_MAX_BYTES:
@@ -292,6 +324,8 @@ def inspect_upload(
                 )
     except FileError:
         raise
+    except spreadsheets.SpreadsheetError as exc:
+        raise FileError(exc.detail) from exc
     except UnicodeDecodeError as exc:
         raise FileError("The file is not UTF-8. Save it as UTF-8 and upload it again.") from exc
     except (gzip.BadGzipFile, EOFError) as exc:
@@ -359,8 +393,8 @@ def safe_filename(name: str) -> str:
 def begin_upload(filename: str, *, upload_id=None, managed=False) -> tuple[str, str]:
     safe = safe_filename(filename)
     lowered = safe.lower()
-    if lowered.endswith(".parquet.gz"):
-        raise FileError("Parquet is already compressed. Upload the .parquet file.")
+    if lowered.endswith((".parquet.gz", ".xlsx.gz")):
+        raise FileError("Parquet and XLSX are already compressed. Upload them without gzip.")
     if lowered.endswith(".gz") and lowered.removesuffix(".gz").endswith(documents.SUFFIXES):
         raise FileError("Upload documents without gzip compression.")
     if not lowered.removesuffix(".gz").endswith(ALLOWED_SUFFIXES):
@@ -409,6 +443,8 @@ def upload_received(upload_id: Any) -> int:
 
 
 def upload_byte_limit(filename: str) -> int:
+    if filename.lower().endswith(".xlsx"):
+        return spreadsheets.MAX_BYTES
     return (
         documents.MAX_BYTES if filename.lower().endswith(documents.SUFFIXES) else MAX_UPLOAD_BYTES
     )
