@@ -477,14 +477,17 @@ def sweep_abandoned_drafts() -> dict:
 
 @shared_task(name="overbae.tasks.connector_sync.poll_connectors")
 def poll_connectors() -> dict:
-    """Beat entry point: enqueue a poll chunk for every due active credential."""
+    """Beat entry point: enqueue a chunk for every due auto-sync or backfilling credential."""
     from overbae.models import ConnectorCredential
     from overbae.services.connectors import registered_sources
 
     now = timezone.now()
-    due = ConnectorCredential.objects.filter(is_active=True, auto_sync_enabled=True).filter(
-        Q(next_poll_at__isnull=True) | Q(next_poll_at__lte=now)
-    )
+    # A backfill chains its own chunks; once its worker dies, only this poll resumes it.
+    # The chunk claims its lease by compare-and-set, so a second message is skipped.
+    due = ConnectorCredential.objects.filter(
+        Q(auto_sync_enabled=True) | Q(sync_status=ConnectorCredential.SyncStatus.BACKFILLING),
+        is_active=True,
+    ).filter(Q(next_poll_at__isnull=True) | Q(next_poll_at__lte=now))
     sources = registered_sources()
     enqueued = 0
     for credential in due:

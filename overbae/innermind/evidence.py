@@ -15,7 +15,7 @@ from typing import Any
 from overbae.models import Span
 from overbae.models.traces import is_tool_operation
 from overbae.services.transcripts import chatml
-from overbae.services.transcripts.envelope import extract_envelope
+from overbae.services.transcripts.envelope import MAX_EXPECTATIONS, extract_envelope
 from overbae.services.transcripts.span_evidence import unwrap_payload
 
 ARG_PREFIX = "overmind.arg."
@@ -155,7 +155,9 @@ def read_expectations(attributes: dict) -> list[str]:
     if isinstance(value, str):
         value = [value]
     if isinstance(value, (list, tuple)):
-        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        # Each one is a judge call the platform pays for; events are capped the same way.
+        texts = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        return texts[:MAX_EXPECTATIONS]
     expect = first_text(attributes, "overmind.expect", "expect")
     return [expect] if expect else []
 

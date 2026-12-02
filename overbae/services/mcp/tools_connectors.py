@@ -6,6 +6,7 @@ from asgiref.sync import sync_to_async
 from django.db import connection, transaction
 
 from overbae.api.serializers import ConnectorCapabilityMappingWriteSerializer
+from overbae.core.errors import InputValidationError
 from overbae.models import Capability, ConnectorCredential
 from overbae.services.connectors import (
     capabilities_for,
@@ -14,6 +15,7 @@ from overbae.services.connectors import (
     registered_sources,
     relabel_connector_capabilities,
 )
+from overbae.services.connectors.capabilities import resolve_mapping_targets
 from overbae.services.connectors.capability_resolution import (
     drop_nested_mapping_names,
     mapping_from_suggested,
@@ -23,8 +25,12 @@ from overbae.services.connectors.capability_resolution import (
 )
 from overbae.services.connectors.feedforward import save_sync_config
 from overbae.services.connectors.profiling import profile_capability_candidates
-from overbae.services.connectors.sync import enqueue_connector_sync, will_recarve
-from overbae.services.mcp.context import MCPContext
+from overbae.services.connectors.sync import (
+    enqueue_connector_sync,
+    import_projects,
+    will_recarve,
+)
+from overbae.services.mcp.context import MCPContext, accessible_projects
 from overbae.services.mcp.contracts.connectors import (
     AvailableConnectorType,
     ConfigureConnectorInput,
@@ -106,6 +112,17 @@ def _connector_ref(value: str) -> str:
     if value.startswith("overmind://connectors/"):
         return value.rsplit("/", 1)[-1]
     return value
+
+
+def _require_import_reach(context: MCPContext, connector: ConnectorCredential) -> None:
+    """A sync, config or remap writes or deletes spans in every project the connector
+    imports into; this connection must reach each of them."""
+    reachable = set(accessible_projects(context).values_list("pk", flat=True))
+    if not import_projects(connector) <= reachable:
+        raise MCPError(
+            "permission_denied",
+            "This connector imports into a project this connection cannot reach.",
+        )
 
 
 def _resolve_connector(context: MCPContext, reference: str) -> ConnectorCredential:
@@ -421,29 +438,10 @@ def _mapping_payload(mapping) -> dict:
 def _resolve_mapping_capabilities(
     context: MCPContext, connector_type: str, mapping
 ) -> tuple[dict, str | None]:
-    payload = _mapping_payload(mapping)
-    assignments = payload.get("assignments") or {}
-    resolved: dict[str, str] = {}
-    for source_value, reference in assignments.items():
-        capability = _resolve_capability(context, reference)
-        if capability is None:
-            raise MCPError(
-                "capability_not_found",
-                "A capability mapping target was not found in this project.",
-            )
-        resolved[str(source_value)] = str(capability.id)
-    if "assignments" in payload:
-        payload["assignments"] = resolved
-
-    fallback = payload.get("fallback_capability_id")
-    if fallback:
-        capability = _resolve_capability(context, fallback)
-        if capability is None:
-            raise MCPError(
-                "capability_not_found",
-                "The fallback capability was not found in this project.",
-            )
-        payload["fallback_capability_id"] = str(capability.id)
+    try:
+        payload = resolve_mapping_targets(context.project, _mapping_payload(mapping))
+    except InputValidationError as exc:
+        raise MCPError("capability_not_found", exc.detail) from exc
 
     serializer = ConnectorCapabilityMappingWriteSerializer(data=payload)
     if not serializer.is_valid():
@@ -466,12 +464,6 @@ def _parent_only_mapping(
         return None, []
     mapping = union_custom_mapping(mapping, suggested)
     return drop_nested_mapping_names(mapping, shapes)
-
-
-def _resolve_capability(context: MCPContext, reference: str) -> Capability | None:
-    from overbae.services.capabilities import identity
-
-    return identity.lookup(context.project.id, str(reference))
 
 
 def _inspect_connectors_sync(
@@ -572,6 +564,7 @@ def _configure_connector_sync(
         )
     if connector.connector_type not in registered_sources():
         raise MCPError("connector_unsupported", "This connector type cannot be synced.")
+    _require_import_reach(context, connector)
 
     normalized_mapping = None
     if payload.capability_mapping is not None:
@@ -738,6 +731,7 @@ def _sync_connector_sync(payload: SyncConnectorInput, context: MCPContext) -> Sy
             human_action=_mapping_action(),
             resource_links=[link],
         )
+    _require_import_reach(context, connector)
     recarving = will_recarve(connector)
     try:
         enqueue_connector_sync(connector)

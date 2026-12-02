@@ -337,11 +337,20 @@ def _execute_landing(
                 {"completed": total, "total": total, "stage": "publishing", "rows": len(read.rows)}
             )
         if source.get("llm_calls") is not None:
-            if not _land_llm_calls(
-                targets, read, user=user, split=split, infer_capability=infer_capability
-            ):
-                return {"status": "failed"}
-            return _landed(targets)
+            if split or not attachment_request:
+                if not _land_llm_calls(
+                    targets, read, user=user, split=split, infer_capability=infer_capability
+                ):
+                    return {"status": "failed"}
+                return _landed(targets)
+            # More calls for an existing dataset are its next version, like any other
+            # attached source: the version a job or evaluation used stays as it was.
+            read = landing.Landing(
+                llm_calls.shape(read.rows, dataset.intent),
+                kind=Dataset.SourceKind.LLM_CALLS,
+                spec=read.spec,
+                manifest=llm_calls.manifest_for(dataset.intent),
+            )
         if split:
             cut = {
                 "eval_percent": int(split["eval_percent"]),

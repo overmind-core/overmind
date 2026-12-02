@@ -131,7 +131,7 @@ def build_spans(project_id, payload: list[dict]) -> tuple[list[Span], list[dict]
 def resolve_identity(project_id, span: Span) -> Capability | None:
     for attrs in (span.attributes or {}, span.resource_attrs or {}):
         if found := attrs.get(oc_attrs.CAPABILITY_ID):
-            return identity.lookup(project_id, str(found))
+            return identity.lookup_id(project_id, str(found))
     return None
 
 

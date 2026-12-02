@@ -46,7 +46,6 @@ export interface TracesListRequest {
     page?: number;
     pageSize?: number;
     project?: string;
-    projectId?: number;
     receivedAtGte?: Date;
     receivedAtLte?: Date;
     search?: string;
@@ -93,7 +92,6 @@ export interface TracesServicesListRequest {
     page?: number;
     pageSize?: number;
     project?: string;
-    projectId?: number;
     receivedAtGte?: Date;
     receivedAtLte?: Date;
     search?: string;
@@ -192,10 +190,6 @@ export class TracesApi extends runtime.BaseAPI {
 
         if (requestParameters['project'] != null) {
             queryParameters['project'] = requestParameters['project'];
-        }
-
-        if (requestParameters['projectId'] != null) {
-            queryParameters['project_id'] = requestParameters['projectId'];
         }
 
         if (requestParameters['receivedAtGte'] != null) {
@@ -501,10 +495,6 @@ export class TracesApi extends runtime.BaseAPI {
 
         if (requestParameters['project'] != null) {
             queryParameters['project'] = requestParameters['project'];
-        }
-
-        if (requestParameters['projectId'] != null) {
-            queryParameters['project_id'] = requestParameters['projectId'];
         }
 
         if (requestParameters['receivedAtGte'] != null) {

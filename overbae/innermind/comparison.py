@@ -14,8 +14,10 @@ REGRESSED = "regressed"
 UNCHANGED = "unchanged"
 ADDED = "added"
 REMOVED = "removed"
+# Neither run has a paired score: there is nothing to call unchanged.
+UNMEASURED = "unmeasured"
 # Attention order: regressions and lost coverage first, then gains, then noise.
-STATUS_ORDER = {REGRESSED: 0, REMOVED: 1, ADDED: 2, IMPROVED: 3, UNCHANGED: 4}
+STATUS_ORDER = {REGRESSED: 0, REMOVED: 1, ADDED: 2, IMPROVED: 3, UNCHANGED: 4, UNMEASURED: 5}
 
 
 def headline(summary: dict | None) -> float | None:
@@ -28,7 +30,7 @@ def classify(baseline: float | None, candidate: float | None) -> tuple[float | N
     if candidate is None and baseline is not None:
         return None, REMOVED
     if candidate is None and baseline is None:
-        return None, UNCHANGED
+        return None, UNMEASURED
     delta = candidate - baseline
     if delta > EPSILON:
         return delta, IMPROVED

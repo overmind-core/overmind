@@ -20,27 +20,31 @@ def save_sync_config(
     backfill_from: Any = _UNSET,
     backfill_to: Any = _UNSET,
 ) -> Any:
-    """Create the next config version and restart the import for it. Returns the new
-    ConnectorSyncConfig."""
+    """Create the next config version and restart the import for it. A save that changes
+    nothing returns the config in force, and the import carries on."""
     from overbae.models import ConnectorSyncConfig
 
     prev = credential.active_config()
-    version = (prev.version + 1) if prev else 1
-    config = ConnectorSyncConfig.objects.create(
-        credential=credential,
-        version=version,
-        source_project_id=source_project_id or (prev.source_project_id if prev else ""),
-        target_project=target_project or (prev.target_project if prev else None),
-        lookback_days=lookback_days
+    values = {
+        "source_project_id": source_project_id or (prev.source_project_id if prev else ""),
+        "target_project": target_project or (prev.target_project if prev else None),
+        "lookback_days": lookback_days
         if lookback_days is not _UNSET
         else (prev.lookback_days if prev else None),
-        backfill_from=prev.backfill_from
+        "backfill_from": prev.backfill_from
         if backfill_from is _UNSET and prev
         else (None if backfill_from is _UNSET else backfill_from),
-        backfill_to=prev.backfill_to
+        "backfill_to": prev.backfill_to
         if backfill_to is _UNSET and prev
         else (None if backfill_to is _UNSET else backfill_to),
+    }
+    if prev is not None and all(getattr(prev, field) == value for field, value in values.items()):
+        return prev
+    config = ConnectorSyncConfig.objects.create(
+        credential=credential,
+        version=(prev.version + 1) if prev else 1,
         effective_from=timezone.now(),
+        **values,
     )
 
     if prev is not None:

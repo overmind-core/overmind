@@ -519,3 +519,108 @@ def test_a_chunk_without_new_traces_keeps_the_import_active(credential, langfuse
     with time_machine.travel(timezone.now() + timedelta(minutes=10), tick=False):
         checkpoint_progress(credential, credential.sync_cursor["progress"], gained=0, done=False)
         assert sync_progress(credential).state != "waiting"
+
+
+def test_the_poller_resumes_a_backfill_whose_worker_died_with_auto_sync_off(
+    credential, continuations
+):
+    ConnectorCredential.objects.filter(id=credential.id).update(
+        sync_status=ConnectorCredential.SyncStatus.BACKFILLING,
+        next_poll_at=timezone.now() - timedelta(minutes=1),
+    )
+
+    assert connector_sync.poll_connectors()["enqueued"] == 1
+    assert continuations == [str(credential.id)]
+
+
+def test_saving_the_same_settings_again_keeps_the_running_import(credential):
+    cursor = {"mode": "live", "watermark": "2026-01-01T00:00:00Z"}
+    ConnectorCredential.objects.filter(pk=credential.pk).update(sync_cursor=cursor)
+    active = credential.active_config()
+
+    saved = save_sync_config(credential, lookback_days=active.lookback_days)
+
+    credential.refresh_from_db()
+    assert saved.pk == active.pk
+    assert credential.sync_cursor == cursor
+
+
+@pytest.mark.parametrize("state", ["draft", "disconnected"])
+def test_a_sync_of_an_unconfigured_or_disconnected_connector_is_refused(credential, state):
+    if state == "draft":
+        credential.configs.all().delete()
+    else:
+        ConnectorCredential.objects.filter(pk=credential.pk).update(is_active=False)
+
+    response = member_client(credential.project).post(
+        reverse("connectorcredential-sync", args=[credential.id])
+    )
+
+    assert response.status_code == 400
+    credential.refresh_from_db()
+    assert credential.sync_status != ConnectorCredential.SyncStatus.BACKFILLING
+
+
+@pytest.mark.covers("tenancy")
+def test_a_member_cannot_sync_config_or_remap_into_a_project_they_cannot_reach(credential):
+    from overbae.models import ConnectorSyncConfig
+
+    elsewhere = make_project()
+    ConnectorSyncConfig.objects.filter(credential=credential).update(target_project=elsewhere)
+    client = member_client(credential.project)
+
+    for name, body in (
+        ("connectorcredential-sync", None),
+        ("connectorcredential-config", {"lookback_days": 9}),
+    ):
+        assert (
+            client.post(reverse(name, args=[credential.id]), body, format="json").status_code == 403
+        )
+    remap = client.put(
+        reverse("connectorcredential-capability-mapping", args=[credential.id]),
+        {"source": "trace_name", "names": ["x"]},
+        format="json",
+    )
+    assert remap.status_code == 403
+    assert credential.configs.count() == 1
+
+
+@pytest.mark.covers("tenancy")
+def test_a_stored_secret_is_not_sent_to_a_new_host_or_vendor(credential):
+    client = member_client(credential.project)
+    url = reverse("connectorcredential-detail", args=[credential.id])
+
+    moved = client.patch(url, {"base_url": "https://collector.example"}, format="json")
+    switched = client.patch(url, {"connector_type": "langsmith"}, format="json")
+
+    assert (moved.status_code, switched.status_code) == (400, 400)
+    credential.refresh_from_db()
+    assert (credential.base_url, credential.connector_type) != (
+        "https://collector.example",
+        "langsmith",
+    )
+
+
+def test_lookback_days_out_of_range_or_not_a_number_is_refused(credential):
+    client = member_client(credential.project)
+    config = client.post(
+        reverse("connectorcredential-config", args=[credential.id]),
+        {"lookback_days": 10**12},
+        format="json",
+    )
+    discover = client.get(
+        f"/api/connector-credentials/{credential.id}/discover-capabilities/",
+        {"lookback_days": "a week"},
+    )
+    assert (config.status_code, discover.status_code) == (400, 400)
+
+
+def test_a_mapping_to_a_capability_the_project_does_not_have_is_refused(credential):
+    response = member_client(credential.project).put(
+        reverse("connectorcredential-capability-mapping", args=[credential.id]),
+        {"source": "trace_name", "names": ["x"], "assignments": {"x": "No Such Capability"}},
+        format="json",
+    )
+    assert response.status_code == 400
+    credential.refresh_from_db()
+    assert credential.capability_mapping == {}

@@ -181,6 +181,35 @@ def test_query_traces_exact_session_counts_root_traces():
     }
 
 
+def test_query_traces_span_rows_carry_their_own_usage():
+    context, capability, _ = _context()
+    trace = "3" * 32
+    calls = [("call-one", 10, 0.5), ("call-two", 30, 1.5)]
+    Span.objects.bulk_create(
+        [
+            Span(
+                span_id=span_id,
+                trace_id=trace,
+                project=context.project,
+                capability=capability,
+                name="chat",
+                start_time_ns=index,
+                attributes={"genai.total_tokens": tokens, "genai.cost": cost},
+                usage={"genai.total_tokens": tokens, "genai.cost": cost},
+            )
+            for index, (span_id, tokens, cost) in enumerate(calls)
+        ]
+    )
+
+    async def invoke(all_spans):
+        return await CATALOG.call("query_traces", {"all_spans": all_spans, "limit": 10}, context)
+
+    spans = async_to_sync(invoke)(True).structuredContent["traces"]
+    assert {(r["span_id"], r["total_tokens"], r["total_cost"]) for r in spans} == set(calls)
+    traces = async_to_sync(invoke)(False).structuredContent["traces"]
+    assert [(r["total_tokens"], r["total_cost"]) for r in traces] == [(40, 2.0)]
+
+
 @pytest.mark.parametrize("status", ["error", "2"])
 def test_error_status_aliases_return_error_traces(status):
     context, capability, _ = _context()

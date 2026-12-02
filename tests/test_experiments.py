@@ -754,6 +754,58 @@ def test_an_iteration_reads_what_the_previous_one_produced(setup):
     assert [item.parameters["data"] for item in iterations] == [str(cell.pk), str(produced.pk)]
 
 
+def test_an_iteration_with_a_malformed_stop_rule_ends_instead_of_failing_each_advance(setup):
+    context, cell = setup
+    child = records.create(
+        context.project,
+        context.user,
+        document={
+            "parameters": [{"name": "data", "type": "data"}],
+            "nodes": [{"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}}],
+            "outputs": [{"node": "data", "port": "data"}],
+        },
+    )
+    parent = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {
+                    "id": "loop",
+                    "kind": "iterate",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {
+                        "experiment": str(child.pk),
+                        "max_iterations": "two",
+                        "until": "accuracy above 0.9",
+                    },
+                },
+            ]
+        },
+    )
+    run = runs.start(parent, context.user, origin="console")
+    run.refresh_from_db()
+    assert run.state == ExperimentRun.State.COMPLETED, run.result
+    assert child.runs.count() == 3
+
+
+def test_flow_and_run_parameters_refuse_what_jsonb_cannot_store():
+    data = {"id": "data", "kind": "data", "settings": {"cell": "x"}}
+    for unstorable in (
+        {"nodes": [{**data, "settings": {"cell": "a\x00b"}}]},
+        {"nodes": [{**data, "settings": {"cell": "x", "limit": float("inf")}}]},
+        {"nodes": [{**data, "notes": "a\x00b"}]},
+    ):
+        with pytest.raises(InputValidationError):
+            document.normalize(unstorable)
+    declared = document.normalize(
+        {"parameters": [{"name": "note", "type": "string"}], "nodes": [data]}
+    )
+    with pytest.raises(InputValidationError):
+        document.run_parameters(declared, {"note": "a\x00b"})
+
+
 def test_a_halt_after_the_starter_left_names_the_work_it_did_not_stop(setup):
     context, _ = setup
     connector = ConnectorCredential.objects.create(

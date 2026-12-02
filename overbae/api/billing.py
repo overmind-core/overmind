@@ -22,7 +22,7 @@ from overbae.api.serializers import (
     CreditTopUpConfirmRequestSerializer,
     CreditTopUpRequestSerializer,
 )
-from overbae.models import BillingService, BillingTelemetry
+from overbae.models import APIToken, BillingService, BillingTelemetry
 from overbae.services.billing_ledger import account_payload
 from overbae.services.credit_purchases import (
     WEBHOOK_EVENTS,
@@ -69,9 +69,12 @@ class BillingLedgerView(generics.ListAPIView):
         return self.list(request, *args, **kwargs)
 
     def get_queryset(self):
+        rows = BillingTelemetry.objects.filter(user=self.request.user)
+        if isinstance(self.request.auth, APIToken) and not self.request.auth.is_account_scoped:
+            # A project key reads its project's entries, not the whole account's.
+            rows = rows.filter(project_id__in=self.request.auth.allowed_project_ids())
         return (
-            BillingTelemetry.objects.filter(user=self.request.user)
-            .select_related("project")
+            rows.select_related("project")
             .annotate(
                 service_name=Case(
                     *[

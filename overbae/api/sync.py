@@ -38,12 +38,12 @@ class DeclaredExpectationSerializer(serializers.Serializer):
 
 class CapabilitySerializer(serializers.Serializer):
     id = serializers.UUIDField(required=False, allow_null=True)
-    slug = serializers.SlugField()
-    name = serializers.CharField()
+    slug = serializers.SlugField(max_length=255)
+    name = serializers.CharField(max_length=255)
     description = serializers.CharField(required=False, allow_blank=True)
-    entrypoint_fn = serializers.CharField(required=False, allow_blank=True)
-    model = serializers.CharField(required=False, allow_blank=True)
-    source_path = serializers.CharField(required=False, allow_blank=True)
+    entrypoint_fn = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    model = serializers.CharField(required=False, allow_blank=True, max_length=128)
+    source_path = serializers.CharField(required=False, allow_blank=True, max_length=512)
     system_prompt = serializers.CharField(required=False, allow_blank=True)
     tools_summary = serializers.CharField(required=False, allow_blank=True)
     decision_logic = serializers.CharField(required=False, allow_blank=True)
@@ -88,6 +88,14 @@ class SyncSnapshotSerializer(serializers.Serializer):
     repository_snapshot = RepositorySnapshotSerializer(required=False, allow_null=True)
     last_synced_at = serializers.DateTimeField(read_only=True, allow_null=True)
     capabilities = CapabilitySerializer(many=True)
+
+    def validate_capabilities(self, capabilities):
+        # Two blocks naming one row would be folded into it, the last one winning.
+        for field in ("slug", "id"):
+            named = [body[field] for body in capabilities if body.get(field)]
+            if len(named) != len(set(named)):
+                raise serializers.ValidationError(f"Each capability {field} may appear once.")
+        return capabilities
 
 
 class SyncView(APIView):

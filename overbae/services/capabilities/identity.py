@@ -31,8 +31,8 @@ def lookup(project_id, value: str, *, include_leftover: bool = False) -> Capabil
 
     Returns only current capabilities unless ``include_leftover`` is set; a
     soft-deleted row never resolves. Never creates one. Case-insensitive; also
-    tries the slugified form so a typed name and a scan slug meet. Ingest
-    passes ids only; name and slug resolution serve the API and Console."""
+    tries the slugified form so a typed name and a scan slug meet. Name and slug
+    resolution serve the API and Console; telemetry resolves through ``lookup_id``."""
     probe = (value or "").strip()
     if not probe:
         return None
@@ -55,6 +55,15 @@ def lookup(project_id, value: str, *, include_leftover: bool = False) -> Capabil
     if alias is None:
         return None
     return _settle(alias.capability, include_leftover)
+
+
+def lookup_id(project_id, value: str) -> Capability | None:
+    """The current capability with this UUID. Telemetry binds by id alone: a name or slug
+    sent as ``overmind.capability.id`` never binds a span."""
+    probe = (value or "").strip()
+    if not _is_uuid(probe):
+        return None
+    return Capability.objects.filter(project_id=project_id, id=probe).current().first()
 
 
 def _settle(capability: Capability, include_leftover: bool) -> Capability | None:

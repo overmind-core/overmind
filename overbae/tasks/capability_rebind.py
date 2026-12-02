@@ -3,7 +3,7 @@
 Ingest never creates a capability: a span whose ``overmind.capability.id``
 the project does not know stays unbound. A scan or a hand-made capability can
 later make that identity resolvable; this task binds the backlog in place and
-re-projects the touched graph edges. Idempotent — ``identity.lookup`` only ever
+re-projects the touched graph edges. Idempotent — ``identity.lookup_id`` only ever
 returns an existing row."""
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def rebind_unbound_spans(*, project_id: str) -> dict:
         for probe in _probes(span):
             key = probe.lower()
             if key not in cache:
-                cache[key] = identity.lookup(project_id, probe)
+                cache[key] = identity.lookup_id(project_id, probe)
             if cache[key] is not None:
                 span.capability = cache[key]
                 batch.append(span)

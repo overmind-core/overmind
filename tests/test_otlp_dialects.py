@@ -253,3 +253,88 @@ def test_an_export_over_the_size_limit_is_refused_before_parsing(gzipped):
     )
     assert response.status_code == 413
     assert not Span.objects.filter(project=project).exists()
+
+
+def _post_json(project, spans):
+    owner = make_user()
+    make_member(owner, project)
+    export = {"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}
+    return api_key_client(owner, project).post(
+        "/api/v1/traces", data=json.dumps(export), content_type="application/json"
+    )
+
+
+def test_spans_that_cannot_be_stored_are_rejected_without_losing_the_batch():
+    project = make_project()
+    trace_id, good_id = uuid.uuid4().hex, uuid.uuid4().hex[:16]
+
+    def span(**fields):
+        return {"name": "run", "startTimeUnixNano": "1000", "endTimeUnixNano": "9000", **fields}
+
+    response = _post_json(
+        project,
+        [
+            span(traceId=trace_id, spanId=good_id),
+            span(traceId="", spanId=""),
+            span(traceId=trace_id, spanId="0" * 16),
+            span(traceId="0" * 32, spanId=uuid.uuid4().hex[:16]),
+            span(
+                traceId=trace_id,
+                spanId=uuid.uuid4().hex[:16],
+                attributes=[{"key": "note", "value": {"stringValue": "a\x00b"}}],
+            ),
+            span(traceId=trace_id, spanId=uuid.uuid4().hex[:16], name="a\x00b"),
+        ],
+    )
+
+    assert response.status_code == 200, response.content
+    assert (response.json()["spans_ingested"], response.json()["spans_rejected"]) == (1, 5)
+    assert list(Span.objects.filter(project=project).values_list("span_id", flat=True)) == [good_id]
+
+
+def test_measurements_no_clock_can_hold_are_stored_without_them():
+    from django.utils import timezone
+
+    project = make_project()
+    capability = make_capability(project)
+    trace_id = uuid.uuid4().hex
+    bound = [{"key": "overmind.capability.id", "value": {"stringValue": str(capability.id)}}]
+
+    def span(name, start, end, *attributes):
+        return {
+            "traceId": trace_id,
+            "spanId": uuid.uuid4().hex[:16],
+            "name": name,
+            "startTimeUnixNano": str(start),
+            "endTimeUnixNano": str(end),
+            "attributes": bound + list(attributes),
+        }
+
+    response = _post_json(
+        project,
+        [
+            span(
+                "infinite tokens",
+                1_000,
+                9_000,
+                {"key": "gen_ai.usage.input_tokens", "value": {"stringValue": "inf"}},
+            ),
+            span("ends before it starts", 9_000, 1_000),
+            span(
+                "numeric operation",
+                1_000,
+                9_000,
+                {"key": "gen_ai.operation.name", "value": {"intValue": "5"}},
+            ),
+            span("ends in 2096", 1_000, 4_000_000_000_000_000_000),
+        ],
+    )
+
+    assert response.status_code == 200, response.content
+    assert response.json()["spans_ingested"] == 4
+    stored = {s.name: s for s in Span.objects.filter(project=project)}
+    assert stored["ends before it starts"].duration_ns == 0
+    assert stored["numeric operation"].operation == "5"
+    capability.refresh_from_db()
+    assert capability.last_activity_at is not None
+    assert capability.last_activity_at < timezone.now()

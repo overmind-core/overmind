@@ -7,6 +7,7 @@ import uuid
 
 from django.db.models import Q
 
+from overbae.core.errors import InputValidationError
 from overbae.services.connectors.schema import CONNECTOR_CREDENTIAL_ID_ATTR
 
 
@@ -27,6 +28,15 @@ def will_recarve(credential) -> bool:
     if not stored:
         return False
     return stored != boundary_import_key(credential.capability_mapping)
+
+
+def import_projects(credential) -> set:
+    """Every project whose spans a sync, a new config or a remap of this connector writes
+    or deletes: its own and each config's target."""
+    targets = credential.configs.exclude(target_project=None).values_list(
+        "target_project_id", flat=True
+    )
+    return {credential.project_id, *targets}
 
 
 def connector_imported_spans(credential):
@@ -120,6 +130,9 @@ def enqueue_connector_sync(credential) -> None:
     from overbae.models import ConnectorCredential
     from overbae.tasks.connector_sync import sync_connector_chunk
 
+    # The chunk skips either connector, so a queued one would show "backfilling" for good.
+    if not credential.is_active or credential.active_config() is None:
+        raise InputValidationError("Connect and configure this connector before syncing.")
     updates = {
         "next_poll_at": None,
         "sync_error": "",

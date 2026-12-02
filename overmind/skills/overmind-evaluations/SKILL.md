@@ -185,8 +185,9 @@ reason, and the run's `summary` (`score`, per-metric means, failures and errors,
 `trust`).
 
 `compare_evaluations` takes a candidate run; the baseline defaults to its group's
-baseline. Status is `improved`, `regressed`, `unchanged`, `added` or `removed`;
-deltas within half a point are `unchanged`.
+baseline. Status is `improved`, `regressed`, `unchanged`, `added`, `removed` or
+`unmeasured`; deltas within half a point are `unchanged`, and `unmeasured` means no
+row has a score in both runs.
 
 Fine-tuning before/after evaluations grade with the capability's active set unless
 given another and keep the same rows for their whole run, so confirm the set before

@@ -1,4 +1,5 @@
 import logging
+import math
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -61,6 +62,7 @@ from overbae.services.training_contract import (
     contract,
     dataset_objective,
     validate_effective_batch,
+    validate_numbers,
 )
 from overbae.services.training_monitoring import resolve as resolve_monitoring_policy
 from overbae.services.training_policies import profile_options
@@ -71,14 +73,17 @@ logger = logging.getLogger(__name__)
 
 
 def _first_float(attrs: dict, *keys: str) -> float | None:
+    """The first finite number among ``keys``; exporters send text such as "n/a" or "1e999"."""
     for key in keys:
         raw = attrs.get(key)
         if raw in (None, ""):
             continue
         try:
-            return float(raw)
+            value = float(raw)
         except (TypeError, ValueError):
             continue
+        if math.isfinite(value):
+            return value
     return None
 
 
@@ -145,15 +150,9 @@ def _total_cost_from_span_attributes(attrs: dict | None) -> float | None:
     what cost filters threshold against."""
     if not attrs:
         return None
-    for key in ("cost", "response_cost", "gen_ai.usage.cost", "genai.cost", "overmind.cost"):
-        raw = attrs.get(key)
-        if raw is None or raw == "":
-            continue
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            continue
-    return None
+    return _first_float(
+        attrs, "cost", "response_cost", "gen_ai.usage.cost", "genai.cost", "overmind.cost"
+    )
 
 
 def _spans_with_usage(*, project_ids, **field_in):
@@ -216,6 +215,15 @@ def _leaf_usage_rows(rows) -> list[tuple]:
 
     surviving.sort(key=lambda pair: pair[0])
     return [(entry[0], entry[1], entry[7]) for _idx, entry in surviving]
+
+
+def span_usage(attrs: dict | None) -> dict:
+    """One span's own usage, by the same keys :func:`trace_usage_totals` sums."""
+    return {
+        "total_tokens": _total_tokens_from_span_attributes(attrs),
+        "total_cost": _total_cost_from_span_attributes(attrs),
+        "model": _model_from_span_attributes(attrs),
+    }
 
 
 def trace_usage_totals(project_ids, trace_ids: list[str]) -> dict[str, dict]:
@@ -351,7 +359,8 @@ class ProjectSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = "__all__"
-        read_only_fields = ["id", "owner", "created_at", "updated_at"]
+        # Server-owned: workers and MCP gate on ``is_active``; sync writes ``settings``.
+        read_only_fields = ["id", "owner", "is_active", "settings", "created_at", "updated_at"]
         # ``_unique_project_slug`` resolves collisions; the auto
         # ``UniqueTogetherValidator`` would hard-400 them first.
         validators = []
@@ -403,11 +412,11 @@ class ProjectInviteSerializer(serializers.ModelSerializer):
 
 
 class ProjectInviteCreateSerializer(serializers.Serializer):
-    email = serializers.EmailField(required=True)
+    email = serializers.EmailField(required=True, max_length=254)
 
 
 class ProjectMembershipCreateSerializer(serializers.Serializer):
-    email = serializers.EmailField(required=True)
+    email = serializers.EmailField(required=True, max_length=254)
 
     def get_user(self) -> User:
         email = self.validated_data.get("email", "").strip().lower()
@@ -733,6 +742,10 @@ class CapabilitySerializer(serializers.ModelSerializer):
             "slug",
             "created_at",
             "updated_at",
+            # Measured by ingest; ``observed`` decides whether a scan may retire the row.
+            "usage_stats",
+            "last_activity_at",
+            "observed",
             "previous_active_model",
             "active_model_activated_at",
             "first_application_request_at",
@@ -787,6 +800,12 @@ class CapabilitySerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "Only a ready deployment can be set as the capability's active model."
             )
+        return value
+
+    def validate_active_eval_set(self, value):
+        project_id = self.instance.project_id if self.instance else self.initial_data.get("project")
+        if value is not None and str(value.project_id) != str(project_id):
+            raise serializers.ValidationError("The eval set must belong to this project.")
         return value
 
     def validate_benchmark_model(self, value):
@@ -1365,6 +1384,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
             "result",
             "error_message",
             "retry_count",
+            "max_retries",
             "celery_task_id",
             "cost_usd",
             "billed_minutes",
@@ -1399,6 +1419,10 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
     def validate_hyperparameters(self, value):
         if not isinstance(value, dict):
             raise serializers.ValidationError("Use a JSON object for hyperparameters.")
+        try:
+            validate_numbers(value)
+        except InputValidationError as exc:
+            raise serializers.ValidationError(exc.detail) from exc
         if settings.FINETUNING_BACKEND == "modal":
             try:
                 validate_effective_batch(value)
@@ -1574,6 +1598,17 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
         validation_dataset = attrs.get("validation_dataset")
         if "validation_dataset" not in attrs and self.instance is not None:
             validation_dataset = self.instance.validation_dataset
+        eval_dataset = attrs.get("eval_dataset") or getattr(self.instance, "eval_dataset", None)
+        # A version is checked through its dataset, and the dataset against the project:
+        # alone, any project's version would be accepted and echoed back.
+        for cell_field, owner in (
+            ("validation_cell", validation_dataset),
+            ("eval_cell", eval_dataset),
+        ):
+            if attrs.get(cell_field) is not None and owner is None:
+                raise serializers.ValidationError(
+                    {cell_field: "Send the dataset this version belongs to."}
+                )
 
         if dataset and project and dataset.project_id != project.id:
             raise serializers.ValidationError(
@@ -2063,6 +2098,15 @@ class FinetuningEstimateRequestSerializer(serializers.Serializer):
     n_epochs = serializers.IntegerField(min_value=1)
     use_lora = serializers.BooleanField()
 
+    def validate_hyperparameters(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Use a JSON object for hyperparameters.")
+        try:
+            validate_numbers(value)
+        except InputValidationError as exc:
+            raise serializers.ValidationError(exc.detail) from exc
+        return value
+
 
 class FinetuningModelDefaultsRequestSerializer(serializers.Serializer):
     dataset_id = serializers.UUIDField()
@@ -2184,9 +2228,13 @@ class ConnectorActiveConfigSerializer(serializers.Serializer):
 
 
 class ConnectorSyncConfigWriteSerializer(serializers.Serializer):
-    source_project_id = serializers.CharField(required=False, allow_blank=True, default="")
+    source_project_id = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=128
+    )
     target_project_id = serializers.UUIDField(required=False, allow_null=True)
-    lookback_days = serializers.IntegerField(required=False, allow_null=True)
+    lookback_days = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1, max_value=365
+    )
     backfill_from = serializers.DateTimeField(required=False, allow_null=True)
     backfill_to = serializers.DateTimeField(required=False, allow_null=True)
 
@@ -2206,7 +2254,9 @@ class ConnectorSyncConfigCreateResponseSerializer(serializers.Serializer):
 
 
 class ConnectorPreviewRequestSerializer(serializers.Serializer):
-    lookback_days = serializers.IntegerField(required=False, allow_null=True)
+    lookback_days = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1, max_value=365
+    )
     source_project_id = serializers.CharField(required=False, allow_blank=True, default="")
     backfill_from = serializers.DateTimeField(required=False, allow_null=True)
     backfill_to = serializers.DateTimeField(required=False, allow_null=True)
@@ -2360,6 +2410,8 @@ class ConnectorCredentialSerializer(serializers.ModelSerializer):
             "total_spans_imported",
             "total_traces_imported",
             "next_poll_at",
+            # Written by the capability-mapping action, which resolves its targets and relabels.
+            "capability_mapping",
             "active_config",
         ]
         # Only connected integrations own a name; a soft-disconnected row (kept
@@ -2411,6 +2463,27 @@ class ConnectorCredentialSerializer(serializers.ModelSerializer):
 
     def validate_poll_interval_seconds(self, value: int) -> int:
         return max(60, min(value, 86400))
+
+    def validate(self, attrs):
+        """A stored secret goes only to the vendor and host it was entered for."""
+        stored = self.instance
+        if stored is None:
+            return attrs
+        if attrs.get("connector_type", stored.connector_type) != stored.connector_type:
+            raise serializers.ValidationError(
+                {"connector_type": "Create a new connector for another provider."}
+            )
+        moved = "base_url" in attrs and self._normalize_base_url(
+            attrs["base_url"]
+        ) != self._normalize_base_url(stored.base_url)
+        reentered = bool(attrs.get("api_key")) and bool(
+            attrs.get("api_secret") or not stored.api_secret
+        )
+        if moved and not reentered:
+            raise serializers.ValidationError(
+                {"base_url": "Enter the provider credentials again to change the host."}
+            )
+        return attrs
 
     def _apply_credential_fields(self, instance: ConnectorCredential, validated_data: dict) -> None:
         """Write api_key / api_secret only when non-blank values are provided."""

@@ -175,8 +175,11 @@ class ProjectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Project.objects.none()
+        # A deactivated project is hidden here as it is from MCP.
         return (
-            Project.objects.filter(id__in=project_ids_for(self.request.user, self.request.auth))
+            Project.objects.filter(
+                id__in=project_ids_for(self.request.user, self.request.auth), is_active=True
+            )
             .annotate(member_count=Count("memberships"))
             .prefetch_related("memberships__user")
         )
@@ -794,6 +797,12 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
             )
             return
         FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
+
+    def perform_destroy(self, instance):
+        # A run still working holds a GPU and meters it; deleting the row would orphan both.
+        if not instance.is_terminal and instance.status != FinetuningJob.Status.AWAITING_LAUNCH:
+            raise drf_serializers.ValidationError({"detail": "Cancel the run before deleting it."})
+        instance.delete()
 
     @extend_schema(
         summary="List training runs — whole runs per page",
@@ -1641,10 +1650,27 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         ConnectorCredential.objects.filter(pk=credential.pk).update(
             sync_error="", sync_retry_count=0
         )
-        if credential.auto_sync_enabled and ({"api_key", "api_secret", "base_url"} & changed):
+        if (
+            credential.auto_sync_enabled
+            and credential.active_config() is not None
+            and ({"api_key", "api_secret", "base_url"} & changed)
+        ):
             from overbae.services.connectors.sync import enqueue_connector_sync
 
             enqueue_connector_sync(credential)
+
+    def _importing_credential(self):
+        """For actions that write or delete imported spans: those land in every project
+        the connector imports into, and this caller must reach each one."""
+        from overbae.services.connectors.sync import import_projects
+
+        credential = self.get_object()
+        reachable = set(project_ids_for(self.request.user, self.request.auth))
+        if not import_projects(credential) <= reachable:
+            raise PermissionDenied(
+                "This connector imports into a project this credential cannot reach."
+            )
+        return credential
 
     @extend_schema(
         summary="Trigger a background sync for this connector now",
@@ -1655,7 +1681,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
     def sync(self, request, id=None):
         from overbae.services.connectors.sync import enqueue_connector_sync
 
-        enqueue_connector_sync(self.get_object())
+        try:
+            enqueue_connector_sync(self._importing_credential())
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError({"detail": exc.detail}) from exc
         return Response({"status": "queued"}, status=status.HTTP_202_ACCEPTED)
 
     @extend_schema(
@@ -1707,7 +1736,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
     )
     @action(detail=True, methods=["post"], url_path="config")
     def config(self, request, id=None):
-        credential = self.get_object()
+        credential = self._importing_credential()
         from overbae.services.connectors.feedforward import save_sync_config
 
         write = ConnectorSyncConfigWriteSerializer(data=request.data)
@@ -1816,7 +1845,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         key = request.query_params.get("key") or mapping.get("key")
         raw_lookback = request.query_params.get("lookback_days")
         if raw_lookback is not None and str(raw_lookback).strip() != "":
-            lookback_days = max(1, min(int(raw_lookback), 365))
+            try:
+                lookback_days = max(1, min(int(raw_lookback), 365))
+            except ValueError:
+                raise drf_serializers.ValidationError(
+                    {"lookback_days": "A valid integer is required."}
+                ) from None
         else:
             cfg = credential.active_config()
             lookback_days = (cfg.lookback_days if cfg and cfg.lookback_days else None) or 30
@@ -1863,16 +1897,19 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             capability_source_error,
             relabel_connector_capabilities,
         )
+        from overbae.services.connectors.capabilities import resolve_mapping_targets
 
-        credential = self.get_object()
+        credential = self._importing_credential()
         write = ConnectorCapabilityMappingWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
         mapping = {k: v for k, v in write.validated_data.items() if v is not None}
         unsupported = capability_source_error(credential.connector_type, mapping.get("source"))
         if unsupported:
             return Response({"source": [unsupported]}, status=status.HTTP_400_BAD_REQUEST)
-        if "fallback_capability_id" in mapping:
-            mapping["fallback_capability_id"] = str(mapping["fallback_capability_id"])
+        try:
+            mapping = resolve_mapping_targets(credential.project, mapping)
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError({"assignments": exc.detail}) from exc
         credential.capability_mapping = mapping
         credential.pending_capability_mapping = {}
         credential.capability_mapping_confirmed = True

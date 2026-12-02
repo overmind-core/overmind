@@ -258,3 +258,53 @@ def test_project_key_cannot_read_sibling_trace():
     response = client.get("/api/traces/", {"project": str(sibling.pk)})
     assert response.status_code == 200
     assert response.data["results"] == []
+
+
+def test_create_refuses_an_empty_permission_and_a_project_beside_a_scope():
+    user, project = make_user(), make_project()
+    ProjectMembership.objects.create(user=user, project=project)
+    pinned = {"scope": "project", "resourceIds": [str(project.id)], "permission": ["read"]}
+    for body in (
+        {"scope": {"scope": "account", "permission": []}},
+        {"project": str(project.id), "scope": pinned},
+    ):
+        r = _jwt(user).post("/api/auth/api-keys/", body, format="json")
+        assert r.status_code == status.HTTP_400_BAD_REQUEST, body
+    assert not APIToken.objects.filter(user=user).exists()
+
+
+@pytest.mark.covers("tenancy")
+def test_project_key_manages_only_its_projects_keys():
+    user = make_user()
+    own, sibling = make_project(member=user), make_project(member=user)
+    client, _ = _api_key_client(user, project=own)
+    _, sibling_key = APIToken.create_for_user(user, project=sibling)
+    _, account_key = APIToken.create_for_user(user)
+
+    listed = {row["id"] for row in client.get("/api/auth/api-keys/").data["results"]}
+    assert listed == {
+        str(pk)
+        for pk in APIToken.objects.filter(user=user, project=own).values_list("pk", flat=True)
+    }
+    for other in (sibling_key, account_key):
+        assert client.delete(f"/api/auth/api-keys/{other.pk}/").status_code == 404
+        other.refresh_from_db()
+        assert other.is_active
+
+
+@pytest.mark.covers("tenancy")
+def test_project_key_reads_only_its_projects_ledger():
+    from decimal import Decimal
+
+    from overbae.models import BillingService, BillingTelemetry
+
+    user = make_user()
+    own, sibling = make_project(member=user), make_project(member=user)
+    for project in (own, sibling, None):
+        BillingTelemetry.objects.create(
+            user=user, project=project, amount=Decimal("1"), service=BillingService.choices[0][0]
+        )
+    client, _ = _api_key_client(user, project=own)
+
+    rows = client.get("/api/billing/ledger/").data["results"]
+    assert [row["project_id"] for row in rows] == [str(own.pk)]

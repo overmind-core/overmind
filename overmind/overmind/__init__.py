@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.1.132"
+__version__ = "0.1.133"
 
 from .client import Client, ModelDeleted, OvermindInferenceError
 

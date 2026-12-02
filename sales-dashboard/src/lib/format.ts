@@ -9,7 +9,9 @@ const date = new Intl.DateTimeFormat("en-GB", {
 const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
 export const formatInt = (value: number) => integer.format(value);
-export const formatUsd = (value: string | number) => usd.format(Number(value));
+// Rounded to cents first: a balance of -0.001 would print "-$0.00".
+export const formatUsd = (value: string | number) =>
+  usd.format(Math.round(Number(value) * 100) / 100 || 0);
 export const formatDate = (iso: string) => date.format(new Date(iso));
 export const formatDay = (iso: string) => day.format(new Date(iso));
 

@@ -77,12 +77,6 @@ export interface CapabilityRequest {
     status?: CapabilityStatusEnum;
     /**
      *
-     * @type {boolean}
-     * @memberof CapabilityRequest
-     */
-    observed?: boolean;
-    /**
-     *
      * @type {any}
      * @memberof CapabilityRequest
      */
@@ -129,18 +123,6 @@ export interface CapabilityRequest {
      * @memberof CapabilityRequest
      */
     improvementMetadata?: any | null;
-    /**
-     *
-     * @type {any}
-     * @memberof CapabilityRequest
-     */
-    usageStats?: any | null;
-    /**
-     *
-     * @type {Date}
-     * @memberof CapabilityRequest
-     */
-    lastActivityAt?: Date | null;
     /**
      *
      * @type {string}
@@ -196,7 +178,6 @@ export function CapabilityRequestFromJSONTyped(json: any, ignoreDiscriminator: b
         'model': json['model'] == null ? undefined : json['model'],
         'cliVersion': json['cli_version'] == null ? undefined : json['cli_version'],
         'status': json['status'] == null ? undefined : CapabilityStatusEnumFromJSON(json['status']),
-        'observed': json['observed'] == null ? undefined : json['observed'],
         'footprint': json['footprint'] == null ? undefined : json['footprint'],
         'inputSchema': json['input_schema'] == null ? undefined : json['input_schema'],
         'outputFields': json['output_fields'] == null ? undefined : json['output_fields'],
@@ -205,8 +186,6 @@ export function CapabilityRequestFromJSONTyped(json: any, ignoreDiscriminator: b
         'toolsSummary': json['tools_summary'] == null ? undefined : json['tools_summary'],
         'decisionLogic': json['decision_logic'] == null ? undefined : json['decision_logic'],
         'improvementMetadata': json['improvement_metadata'] == null ? undefined : json['improvement_metadata'],
-        'usageStats': json['usage_stats'] == null ? undefined : json['usage_stats'],
-        'lastActivityAt': json['last_activity_at'] == null ? undefined : (new Date(json['last_activity_at'])),
         'project': json['project'],
         'activeEvalSet': json['active_eval_set'] == null ? undefined : json['active_eval_set'],
         'activeModel': json['active_model'] == null ? undefined : json['active_model'],
@@ -233,7 +212,6 @@ export function CapabilityRequestToJSONTyped(value?: CapabilityRequest | null, i
         'model': value['model'],
         'cli_version': value['cliVersion'],
         'status': CapabilityStatusEnumToJSON(value['status']),
-        'observed': value['observed'],
         'footprint': value['footprint'],
         'input_schema': value['inputSchema'],
         'output_fields': value['outputFields'],
@@ -242,8 +220,6 @@ export function CapabilityRequestToJSONTyped(value?: CapabilityRequest | null, i
         'tools_summary': value['toolsSummary'],
         'decision_logic': value['decisionLogic'],
         'improvement_metadata': value['improvementMetadata'],
-        'usage_stats': value['usageStats'],
-        'last_activity_at': value['lastActivityAt'] == null ? value['lastActivityAt'] : value['lastActivityAt'].toISOString(),
         'project': value['project'],
         'active_eval_set': value['activeEvalSet'],
         'active_model': value['activeModel'],
