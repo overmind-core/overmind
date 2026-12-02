@@ -125,7 +125,8 @@ describe("dataset file dialog", () => {
     expect(within(list).getByText("2 B")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Dataset name"), { target: { value: "Support data" } });
     fireEvent.click(screen.getByRole("button", { name: "Remove first.csv" }));
-    expect(within(list).queryByText("first.csv")).toBeNull();
+    // The tile leaves through its exit animation.
+    await waitFor(() => expect(within(list).queryByText("first.csv")).toBeNull());
     expect((screen.getByLabelText("Dataset name") as HTMLInputElement).value).toBe("Support data");
     choose("Capability", "Support");
     choose("Intent", "Eval");

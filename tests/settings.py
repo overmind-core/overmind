@@ -32,7 +32,8 @@ WORKSPACE_PROVIDER = "native"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": "overbae",
+        # A worktree sets its own name, so parallel suites never share or drop one database.
+        "NAME": os.environ.get("POSTGRES_DB", "overbae"),
         "USER": os.environ.get("POSTGRES_USER", "overbae"),
         "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "overbae"),
         "HOST": os.environ.get("TEST_POSTGRES_HOST", "localhost"),
