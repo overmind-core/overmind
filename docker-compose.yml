@@ -143,7 +143,7 @@ services:
   celery-control-worker:
     <<: *build-common
     entrypoint: ["/usr/local/bin/worker-entrypoint.sh"]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 --prefetch-multiplier=1 --disable-prefetch -Q control
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 --prefetch-multiplier=1 --disable-prefetch -Q control
     restart: unless-stopped
     environment:
       <<: *env-common
@@ -155,7 +155,7 @@ services:
 
   celery-io-worker:
     <<: *build-common
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=24 --prefetch-multiplier=1 --disable-prefetch --hostname=io@%h -Q io
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=24 --prefetch-multiplier=1 --disable-prefetch --hostname=io@%h -Q io
     restart: unless-stopped
     environment:
       <<: *env-common
@@ -167,7 +167,7 @@ services:
 
   celery-assistant-worker:
     <<: *build-common
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=24 --prefetch-multiplier=1 --disable-prefetch --hostname=assistant@%h -Q assistant
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=24 --prefetch-multiplier=1 --disable-prefetch --hostname=assistant@%h -Q assistant
     restart: unless-stopped
     environment:
       <<: *env-common
@@ -181,7 +181,7 @@ services:
 
   celery-traces-worker:
     <<: *build-common
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=4 --prefetch-multiplier=1 --disable-prefetch --hostname=io_traces@%h -Q io_traces
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=4 --prefetch-multiplier=1 --disable-prefetch --hostname=io_traces@%h -Q io_traces
     restart: unless-stopped
     environment:
       <<: *env-common
@@ -193,7 +193,7 @@ services:
 
   celery-batch-worker:
     <<: *build-common
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=6 --prefetch-multiplier=1 --disable-prefetch -Q batch
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=6 --prefetch-multiplier=1 --disable-prefetch -Q batch
     restart: unless-stopped
     environment:
       <<: *env-common
@@ -206,7 +206,7 @@ services:
   celery-landing-worker:
     <<: *build-common
     entrypoint: ["/usr/local/bin/worker-entrypoint.sh"]
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --prefetch-multiplier=1 --disable-prefetch --hostname=landing@%h -Q landing
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --prefetch-multiplier=1 --disable-prefetch --hostname=landing@%h -Q landing
     restart: unless-stopped
     environment:
       <<: *env-common
@@ -221,7 +221,7 @@ services:
 
   celery-interactive-worker:
     <<: *build-common
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=4 --prefetch-multiplier=1 --disable-prefetch --hostname=interactive@%h -Q interactive
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=4 --prefetch-multiplier=1 --disable-prefetch --hostname=interactive@%h -Q interactive
     restart: unless-stopped
     environment:
       <<: *env-common
@@ -236,7 +236,7 @@ services:
 
   celery-beat:
     <<: *build-common
-    command: watchmedo auto-restart --directory=/code/overbae --pattern='*.py' --recursive --signal SIGTERM -- celery -A overbae beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    command: watchmedo auto-restart --directory=/code/overbae --pattern='**/*.py' --recursive --signal SIGTERM -- celery -A overbae beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
     restart: unless-stopped
     environment:
       <<: *env-common
