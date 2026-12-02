@@ -1,15 +1,29 @@
 import hashlib
 import json
 import math
+import re
+from collections import Counter
 
 from django.utils import timezone
 
 from overbae.services.datasets.examples import decode, missing
 
-VERSION = 2
+VERSION = 3
 FAMILY_LIMIT = 8
 OPTION_LIMIT = 32
 FIELD_LIMIT = 100
+# An input value is evidence about the label once five rows share it; one input that gives
+# the label on 99% of those rows, when they are half the family, nearly determines it.
+SHARED_ROWS = 5
+DETERMINED_SHARE = 0.99
+COVERED_SHARE = 0.5
+# Distinct values counted per input and family; an input with more is not assessed.
+VALUE_LIMIT = 1_000
+# An input names the label when, on 98% of at least 50 judged rows, its text holds a word
+# of the row's own option and none of another option's.
+NAMED_SHARE = 0.98
+NAMED_ROWS = 50
+WORD = re.compile(r"[a-z]{4,}")
 
 
 def digest(value):
@@ -25,6 +39,7 @@ class Analytics:
         self.structured_input_rows = self.weighted_rows = 0
         self.families = {}
         self.keys = {}
+        self.leaks = {}
 
     def observe(self, decision, *, valid):
         self.rows += 1
@@ -89,7 +104,79 @@ class Analytics:
             for index, probability in enumerate(probabilities):
                 family["target_mass"][index] += weight * probability
             if family["counts"] is not None:
-                family["counts"][probabilities.index(1)] += 1
+                label = probabilities.index(1)
+                family["counts"][label] += 1
+                self._observe_leaks(key, family, label, state)
+
+    def _observe_leaks(self, key, family, label, state):
+        leak = self.leaks.get(key)
+        if leak is None:
+            words = [set(WORD.findall(option.lower())) for option in family["labels"]]
+            shared = {w for w, uses in Counter(w for f in words for w in f).items() if uses > 1}
+            words = [found - shared for found in words]
+            leak = self.leaks[key] = {
+                "own": words,
+                "others": [set().union(*words[:i], *words[i + 1 :]) for i in range(len(words))],
+                "judged": 0,
+                "judged_labels": set(),
+                "named": Counter(),
+                "values": {},
+                "overflow": set(),
+            }
+        values = state if isinstance(state, dict) else {"state": state}
+        own, others = leak["own"][label], leak["others"][label]
+        if own:
+            leak["judged"] += 1
+            leak["judged_labels"].add(label)
+            for name, value in values.items():
+                if isinstance(value, str):
+                    found = set(WORD.findall(value.lower()))
+                    if found & own and not found & others:
+                        leak["named"][str(name)] += 1
+        if not isinstance(state, dict):
+            return
+        for name, value in state.items():
+            name = str(name)
+            if missing(value) or name in leak["overflow"] or name not in self.fields:
+                continue
+            counted = leak["values"].setdefault(name, {})
+            text = json.dumps(value, sort_keys=True, default=str)
+            identity = text if len(text) <= 64 else hashlib.sha256(text.encode()).hexdigest()
+            if identity not in counted and len(counted) >= VALUE_LIMIT:
+                leak["overflow"].add(name)
+                del leak["values"][name]
+                continue
+            counted.setdefault(identity, Counter())[label] += 1
+
+    def _leak_findings(self):
+        determined, named, overflow = [], [], set()
+        assessed = judged = False
+        for key, leak in self.leaks.items():
+            family = self.families[key]
+            if sum(1 for count in family["counts"] if count) < 2:
+                continue
+            overflow |= leak["overflow"]
+            for name, counted in leak["values"].items():
+                assessed = True
+                shared = [labels for labels in counted.values() if labels.total() >= SHARED_ROWS]
+                covered = sum(labels.total() for labels in shared)
+                agreeing = sum(max(labels.values()) for labels in shared)
+                if (
+                    covered >= COVERED_SHARE * family["rows"]
+                    and agreeing >= DETERMINED_SHARE * covered
+                ):
+                    determined.append(
+                        {"family": key, "field": name[:120], "rows": covered, "agreeing": agreeing}
+                    )
+            if leak["judged"] < NAMED_ROWS or len(leak["judged_labels"]) < 2:
+                continue
+            judged = True
+            for name, count in sorted(leak["named"].items()):
+                if count >= NAMED_SHARE * leak["judged"]:
+                    named.append(
+                        {"family": key, "field": name[:120], "rows": leak["judged"], "named": count}
+                    )
+        return determined, named, sorted(overflow), assessed, judged
 
     def report(self):
         families = [dict(family) for family in self.families.values()]
@@ -121,6 +208,15 @@ class Analytics:
                 missing_fields.append({"field": name[:120], "rows": count})
             if "first" in field and not field["varies"]:
                 constants.append(name[:120])
+
+        determined, named, overflow, assessed, judged = self._leak_findings()
+        labelled = any(sum(1 for count in f["counts"] if count) > 1 for f in gold)
+        unassessed = (
+            f" {len(overflow):,} inputs with more than {VALUE_LIMIT:,} distinct values were not "
+            "assessed."
+            if overflow
+            else ""
+        )
 
         def check(identifier, title, status, summary, metrics=None):
             return {
@@ -272,6 +368,64 @@ class Analytics:
                     "option_limit": OPTION_LIMIT,
                     "field_limit": FIELD_LIMIT,
                 },
+            ),
+            check(
+                "leakage.input_determines_label",
+                "Label given by one input",
+                "warning"
+                if determined
+                else "pass"
+                if assessed
+                else "not_checked"
+                if labelled
+                else "not_applicable",
+                " ".join(
+                    f"{item['field']} alone gives the label on {item['agreeing']:,} of the "
+                    f"{item['rows']:,} rows that share its value with at least "
+                    f"{SHARED_ROWS - 1} others."
+                    for item in determined[:3]
+                )
+                + (f" And {len(determined) - 3} more inputs." if len(determined) > 3 else "")
+                + unassessed
+                if determined
+                else "No single input gives the label on 99% of the rows that share its value "
+                f"with at least {SHARED_ROWS - 1} others.{unassessed}"
+                if assessed
+                else "No JSON input fields were available to compare with the labels."
+                if labelled
+                else "Needs at least two observed labels.",
+                {
+                    "shared_rows": SHARED_ROWS,
+                    "determined_share": DETERMINED_SHARE,
+                    "covered_share": COVERED_SHARE,
+                    "findings": determined[:20],
+                    "unassessed_fields": overflow[:20],
+                },
+            ),
+            check(
+                "leakage.label_in_input",
+                "Label named in the input",
+                "warning"
+                if named
+                else "pass"
+                if judged
+                else "not_checked"
+                if labelled
+                else "not_applicable",
+                " ".join(
+                    f"{item['field']} names the row's own label on {item['named']:,} of "
+                    f"{item['rows']:,} rows."
+                    for item in named[:3]
+                )
+                + (f" And {len(named) - 3} more inputs." if len(named) > 3 else "")
+                if named
+                else "No input names the row's own label on 98% of the rows."
+                if judged
+                else f"Fewer than {NAMED_ROWS} rows have a label with a word of 4 or more letters "
+                "that no other label shares, so inputs were not searched for labels."
+                if labelled
+                else "Needs at least two observed labels.",
+                {"named_share": NAMED_SHARE, "minimum_rows": NAMED_ROWS, "findings": named[:20]},
             ),
             check(
                 "leakage.cross_split",
