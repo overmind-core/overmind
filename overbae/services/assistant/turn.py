@@ -17,6 +17,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
+from django.db.models.fields.json import KT
 from django.utils import timezone
 
 from overbae.core import telemetry
@@ -51,6 +53,7 @@ RESUMES = 2
 CONTINUES = 8
 # Turns a project runs at once for work no person started: run ends, triggers, continues.
 UNATTENDED_TURNS = 3
+WAITING = "waiting"
 DRAFT_INTERVAL_SECONDS = 0.1
 ABANDONED = {
     "error": "This call has no recorded result: the turn stopped or was interrupted. It may "
@@ -83,6 +86,25 @@ def ready(thread):
     return thread.inputs.filter(state=Queued)
 
 
+def waiting(project_id=None):
+    """Threads the unattended limit held back: their newest event says so. A thread whose
+    turn failed since waits for a person's message instead."""
+    newest = AssistantEvent.objects.filter(thread=OuterRef("pk")).order_by("-sequence")
+    found = (
+        AssistantThread.objects.filter(
+            state=State.IDLE,
+            experiment__deleted_at=None,
+            pk__in=AssistantInput.objects.filter(state=Queued).values("thread"),
+        )
+        .annotate(
+            last_kind=Subquery(newest.values("kind")[:1]),
+            last_state=Subquery(newest.annotate(state=KT("payload__state")).values("state")[:1]),
+        )
+        .filter(last_kind=Kind.STATUS, last_state=WAITING)
+    )
+    return found if project_id is None else found.filter(project=project_id)
+
+
 def settle(thread: AssistantThread) -> AssistantThread:
     """Mark a turn that stopped moving as interrupted. A page that reads the thread and a
     user who writes to it call this, for when nothing resumed it."""
@@ -112,7 +134,8 @@ def _interrupt(held) -> None:
 
 
 def resume_lost() -> int:
-    """Wake every turn whose worker stopped beating; ``run`` takes each over."""
+    """Wake every turn whose worker stopped beating; ``run`` takes each over. Wake threads
+    that wait for a turn slot too, for a slot a lost or interrupted turn freed."""
     from overbae.tasks.assistant import run_turn  # lazy: tasks import the API serializers
 
     lost = AssistantThread.objects.filter(
@@ -120,6 +143,8 @@ def resume_lost() -> int:
     ).values_list("pk", flat=True)
     for thread_id in lost:
         telemetry.report_failure("Assistant turn lost its worker", thread_id=thread_id)
+        run_turn.delay(str(thread_id))
+    for thread_id in waiting().values_list("pk", flat=True):
         run_turn.delay(str(thread_id))
     return len(lost)
 
@@ -154,10 +179,7 @@ def run(thread_id) -> None:
         if not failed and ready(thread).exists():
             wake(thread)
         # A turn slot freed: unattended work that waited for one may start.
-        waiting = AssistantThread.objects.filter(
-            project=thread.project_id, state=State.IDLE, inputs__state=Queued
-        ).exclude(pk=thread.pk)
-        for other in waiting.distinct()[:UNATTENDED_TURNS]:
+        for other in waiting(thread.project_id).exclude(pk=thread.pk)[:UNATTENDED_TURNS]:
             wake(other)
 
 
@@ -173,6 +195,11 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             .select_related("project", "experiment")
             .get(pk=thread_id)
         )
+        if thread.experiment is None or thread.experiment.deleted_at is not None:
+            # A deleted experiment's turn ends; a thread without one has no subject.
+            if thread.state == State.RUNNING:
+                _interrupt(thread)
+            return None, False
         resumed = thread.state == State.RUNNING
         if resumed:
             if thread.updated_at >= timezone.now() - LEASE:
@@ -185,12 +212,21 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             thread.save(update_fields=["turn", "updated_at"])
             _status(thread, "resumed", "The reply continues after its worker stopped.")
         else:
-            first = ready(thread).order_by("-urgent", "position").first()
-            if first is None:
+            queued = ready(thread)
+            if not queued.exists():
                 return None, False
             # A person's message never waits; unattended work shares a few turns per project.
             busy = AssistantThread.objects.moving().filter(project=thread.project_id)
-            if first.origin != AssistantInput.Origin.USER and busy.count() >= UNATTENDED_TURNS:
+            if (
+                not queued.filter(origin=AssistantInput.Origin.USER).exists()
+                and busy.count() >= UNATTENDED_TURNS
+            ):
+                if not waiting(thread.project_id).filter(pk=thread.pk).exists():
+                    log.append(
+                        thread,
+                        Kind.STATUS,
+                        {"state": WAITING, "detail": "Waits for a free turn in this project."},
+                    )
                 return None, False
             thread.state, thread.stop_requested = State.RUNNING, False
             thread.turn += 1
@@ -468,7 +504,7 @@ def _continue(thread) -> None:
     threads.send(
         thread,
         user,
-        request_key=f"continue:{thread.turn}",
+        request_key=f"continue:{thread.turn}:{done.count()}",
         text="Continue where you stopped.",
         origin=AssistantInput.Origin.CONTINUE,
     )
@@ -677,7 +713,7 @@ def stop(thread: AssistantThread) -> None:
                 lambda: stop_kernel.delay(str(held.project_id), str(held.pk), held.turn)
             )
         elif held.inputs.filter(state=Queued).exists():
-            # Messages that wait for the dataset's source to land.
+            # Messages that wait for a turn slot.
             log.append(held, Kind.STATUS, {"state": "stopped", "detail": "Stopped."})
             held.inputs.filter(state=Queued).update(state=AssistantInput.State.REMOVED)
     log.changed(thread)

@@ -43,6 +43,10 @@ def dataset_threads_to_experiments(apps, schema_editor):
             created_at=thread.created_at, updated_at=thread.updated_at
         )
         Thread.objects.filter(pk=thread.pk).update(dataset=None, experiment=experiment)
+        # A first pass that waited for its source would run unasked in the experiment.
+        thread.inputs.filter(state="queued", request_key__startswith="first-pass:").update(
+            state="removed"
+        )
 
 
 class Migration(migrations.Migration):
@@ -52,7 +56,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="experiment",
             name="notes",
-            field=models.TextField(blank=True, default=""),
+            field=models.TextField(blank=True, db_default="", default=""),
         ),
         migrations.AddField(
             model_name="experimenttrigger",

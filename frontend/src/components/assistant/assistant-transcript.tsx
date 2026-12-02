@@ -240,6 +240,7 @@ const STATUS_NOTE = {
   interrupted: "text-warning",
   resumed: "text-muted-foreground",
   stopped: "text-muted-foreground",
+  waiting: "text-muted-foreground",
 };
 
 // A mention the composer wrote as a markdown link to a Console page.

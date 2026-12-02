@@ -14,7 +14,7 @@ class Experiment(models.Model):
     name = models.CharField(max_length=255)
     objective = models.TextField(blank=True, default="")
     # The agent's working notes: plan, findings, open questions. People read them.
-    notes = models.TextField(blank=True, default="")
+    notes = models.TextField(blank=True, default="", db_default="")
     # The newest revision's number; 0 until the first save.
     version = models.PositiveIntegerField(default=0)
     created_by = models.ForeignKey(

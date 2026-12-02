@@ -492,6 +492,15 @@ def test_a_run_past_its_deadline_and_a_deleted_experiment_stop_their_work(setup)
     records.delete(experiment)
     run.refresh_from_db()
     assert run.state == ExperimentRun.State.STOPPED
+    # A deleted experiment's agent takes no notice and starts no turn.
+    from overbae.services.assistant import threads, turn
+
+    experiment.refresh_from_db()
+    thread = experiment.assistant_thread
+    late = {"origin": "run", "text": "Run 2 ended.", "request_key": "late"}
+    assert operator.notify(experiment, context.user, **late) is None
+    threads.send(thread, context.user, request_key="m", text="Go on.")
+    assert turn._begin(thread.pk) == (None, False)
 
 
 def test_the_experiment_agent_edits_and_runs_the_flow_with_the_mcp_tools(setup, fake_llm):
@@ -936,6 +945,10 @@ def test_a_setting_a_person_chose_changes_only_when_they_apply_the_agents_propos
     assert refused.structuredContent["error"]["code"] == "protected_setting"
     experiment.refresh_from_db()
     assert experiment.version == 1
+    # Another kind under the same id replaces every setting a person set.
+    retyped = {"set": {"id": "data", "kind": "trace_dataset", "settings": {"name": "T"}}}
+    kind = call_tool("revise_experiment", {**edit, "request_key": "k", "changes": [retyped]}, agent)
+    assert kind.structuredContent["error"]["code"] == "protected_setting", kind.structuredContent
 
     # Everything else stays the agent's to change.
     title = {"set": {"id": "check", "title": "Rows check"}}
@@ -1022,6 +1035,11 @@ def test_agents_read_no_row_of_a_final_holdout(setup):
     assert call_tool("run_python", code, context).structuredContent["error"]["code"] == (
         "holdout_sealed"
     )
+    from overbae.services.experiments import describe
+
+    pinned = {"nodes": [{"id": "data", "kind": "data", "settings": {"cell": final["cell"]}}]}
+    reading = records.create(context.project, context.user, document=pinned)
+    assert describe.brief(reading)["datasets"] == []
 
 
 def test_a_coding_agent_has_its_own_kernel_that_a_delete_forgets(setup, monkeypatch):
@@ -1068,6 +1086,9 @@ def test_unattended_runs_stop_at_a_triggers_spend_cap_and_a_person_starts_them_a
     threads.send(thread, context.user, **notice)
     with pytest.raises(InputValidationError, match="spend cap of \\$0.50"):
         runs.start(experiment, context.user, origin=ExperimentRun.Origin.ASSISTANT)
+    # Past its cap the trigger sends nothing: a send starts paid agent turns.
+    ExperimentTrigger.objects.filter(experiment=experiment).update(next_at=timezone.now())
+    assert triggers.fire_due() == 0
     threads.send(thread, context.user, request_key="p", text="Run it.")
     assert runs.start(experiment, context.user, origin=ExperimentRun.Origin.ASSISTANT)
 
@@ -1084,16 +1105,23 @@ def test_a_deployment_the_agents_run_started_stops_with_the_run(setup, scripted)
     deployed = DeployedModel.objects.create(
         project=context.project, model_id="ft-eval", status=DeployedModel.Status.READY
     )
-    # A failed attempt that had served a deployment; its retry ends the run again.
+    # One that served before the run, as deploying a trained model again returns it, stays.
+    served = DeployedModel.objects.create(
+        project=context.project, model_id="ft-mine", status=DeployedModel.Status.READY
+    )
+    DeployedModel.objects.filter(pk=served.pk).update(created_at=run.created_at - timedelta(1))
+    # A failed attempt that had served deployments; its retry ends the run again.
+    receipts = [{"kind": "deployment", "id": str(d.pk)} for d in (deployed, served)]
     ExperimentStep.objects.filter(run=run, node="check").update(
-        state=ExperimentStep.State.FAILED,
-        receipts=[{"kind": "deployment", "id": str(deployed.pk)}],
+        state=ExperimentStep.State.FAILED, receipts=receipts
     )
     ExperimentRun.objects.filter(pk=run.pk).update(state=ExperimentRun.State.UNMET)
     run.refresh_from_db()
     runs.retry(run, context.user)
     deployed.refresh_from_db()
+    served.refresh_from_db()
     assert deployed.status == DeployedModel.Status.DELETED and gateway.calls
+    assert served.status == DeployedModel.Status.READY
 
 
 def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorded(
@@ -1141,6 +1169,13 @@ def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorde
     step.refresh_from_db()
     assert step.state == ExperimentStep.State.COMPLETED, step.error
     assert step.outputs["data"]["system"] == "main"
+    # The outputs are a dataset of their own; the input's active version stays.
+    cell.dataset.refresh_from_db()
+    assert cell.dataset.active_cell.pk == cell.pk
+    assert step.outputs["data"]["dataset"] != str(cell.dataset_id)
+    # A retry after a lost response returns the same import.
+    again = client.post(f"/api/experiment-steps/{step.pk}/outputs/", body, format="json")
+    assert (again.status_code, again.data) == (201, sent.data)
     evaluated = run.steps.get(node="eval")
     (call,) = [c for c in evaluated.calls if c.get("tool") == "run_evaluation"]
     assert call["ok"], call
@@ -1151,5 +1186,3 @@ def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorde
     # A dataset's own output column keeps its meaning.
     plain = {"input": "hi", "expected_output": "hello", "output": "ciao"}
     assert generation.recorded_output(row_from_record(0, plain)) == "hello"
-    again = client.post(f"/api/experiment-steps/{step.pk}/outputs/", body, format="json")
-    assert again.status_code == 400

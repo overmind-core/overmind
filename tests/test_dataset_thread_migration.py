@@ -26,6 +26,8 @@ def test_each_dataset_conversation_becomes_an_experiment_that_reads_the_dataset(
         talked = threads.create(project=project, dataset=ready)
         inputs.create(thread=talked, created_by=user, request_key="k", text="Clean it", position=1)
         waiting = threads.create(project=project, dataset=landing)
+        first = {"thread": waiting, "created_by": user, "text": "Prepare it", "position": 1}
+        inputs.create(**first, request_key=f"first-pass:{landing.pk}")
 
         executor = MigrationExecutor(database)
         executor.migrate(after)
@@ -40,3 +42,5 @@ def test_each_dataset_conversation_becomes_an_experiment_that_reads_the_dataset(
         assert revision.document["nodes"][0]["settings"] == {"cell": str(source.pk)}
         assert moved.inputs.get().text == "Clean it"
         assert (empty.experiment.name, empty.experiment.version) == ("Prepare Upload", 0)
+        # The first pass that waited for its source would run unasked in the experiment.
+        assert empty.inputs.get().state == "removed"

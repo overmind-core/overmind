@@ -15,9 +15,14 @@ ENDED = {
 
 def notify(experiment, user, *, origin: str, text: str, request_key: str):
     """Queue a notice for the experiment's agent, sent as ``user``: the turn acts with their
-    access. Nothing is sent for a person who left the project."""
+    access. Nothing is sent for a person who left the project, nor to a deleted
+    experiment."""
     thread = getattr(experiment, "assistant_thread", None)
-    if thread is None or not experiment.project.memberships.filter(user=user).exists():
+    if (
+        thread is None
+        or experiment.deleted_at is not None
+        or not experiment.project.memberships.filter(user=user).exists()
+    ):
         return None
     message = threads.send(thread, user, request_key=request_key, text=text, origin=origin)
     turn.wake(thread)

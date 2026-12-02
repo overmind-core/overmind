@@ -14,6 +14,7 @@ from overbae.models import (
     FinetuningJob,
 )
 from overbae.services.assistant import threads
+from overbae.services.datasets import partition_plans
 from overbae.services.experiments import document as flow
 from overbae.services.experiments import records
 
@@ -165,9 +166,14 @@ def brief(found: Experiment) -> dict:
 
 
 def _pinned(project, document) -> list[dict]:
-    """The first versions the flow pins, profiled, so the agent's first step is work."""
+    """The first versions the flow pins, profiled, so the agent's first step is work. A final
+    holdout is never profiled for an agent."""
     cells = {item["cell"] for item in records.pinned_datasets(project, document)}
-    found = Cell.objects.select_related("dataset__capability").filter(pk__in=cells)
+    found = (
+        Cell.objects.select_related("dataset__capability")
+        .filter(pk__in=cells)
+        .exclude(pk__in=partition_plans.sealed(cells))
+    )
     return [
         threads.dataset_brief(cell) for cell in found.order_by("dataset__name")[:BRIEF_DATASETS]
     ]
@@ -178,17 +184,15 @@ def spend(found: Experiment, since=None) -> dict:
     an unmeasured part is named, never estimated."""
     unknown, total = set(), Decimal(0)
     events = found.assistant_thread.events.all()
-    steps = ExperimentStep.objects.filter(run__experiment=found)
+    roots = found.runs.filter(parent=None).values_list("pk", flat=True)
+    steps = ExperimentStep.objects.filter(run__in=records.run_tree(roots))
     if since is not None:
         events, steps = events.filter(created_at__gte=since), steps.filter(started_at__gte=since)
-    for kind, payload in events.filter(
-        kind__in=["assistant", "summary", "tool_result"]
-    ).values_list("kind", "payload"):
-        if kind == "tool_result":
-            if payload.get("name") == "run_python":
-                unknown.add("workspace time")
-            continue
-        cost = (payload.get("usage") or {}).get("response_cost")
+    if events.filter(kind="tool_result", payload__name="run_python").exists():
+        unknown.add("workspace time")
+    for cost in events.filter(kind__in=["assistant", "summary"]).values_list(
+        "payload__usage__response_cost", flat=True
+    ):
         if isinstance(cost, int | float):
             total += Decimal(str(cost))
         else:
@@ -205,8 +209,9 @@ def spend(found: Experiment, since=None) -> dict:
     runs = [r["id"] for r in receipts if r.get("kind") == "eval_run"]
     if runs:
         unknown.add("evaluation judging")
-        for metadata in EvalRunRow.objects.filter(run__in=runs).values_list("metadata", flat=True):
-            cost = (metadata or {}).get("cost")
+        for cost in EvalRunRow.objects.filter(run__in=runs).values_list(
+            "metadata__cost", flat=True
+        ):
             if isinstance(cost, int | float):
                 total += Decimal(str(cost))
     named = {"native_evaluation": "decision evaluation", "deployment": "serving"}

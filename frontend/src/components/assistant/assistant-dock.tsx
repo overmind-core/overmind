@@ -64,7 +64,7 @@ function statusOf(
   if (stopping) return "Stopping";
   const last = assistant.events.at(-1);
   if (active) {
-    // A message that waits for the dataset's source to land: no step runs yet.
+    // A queued message no turn took yet: no step runs.
     if (assistant.thread?.state === "idle") return "Queued";
     return runningLabel(assistant.events) ?? assistant.draft?.steps.at(-1) ?? "Working";
   }

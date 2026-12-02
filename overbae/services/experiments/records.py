@@ -124,6 +124,18 @@ def dataset_links(project_id) -> dict[str, dict]:
     return links
 
 
+def run_tree(roots) -> list:
+    """The runs and every child run their stages started, at any depth: a child run of
+    another experiment's flow is still this work's."""
+    found, frontier = [], list(roots)
+    while frontier:
+        found += frontier
+        frontier = list(
+            ExperimentRun.objects.filter(parent__run__in=frontier).values_list("pk", flat=True)
+        )
+    return found
+
+
 def _cells(document: dict) -> list[uuid.UUID]:
     found = []
     for node in document.get("nodes") or []:
@@ -218,6 +230,10 @@ def delete(experiment: Experiment) -> None:
         project = str(experiment.project_id)
         conversations = [experiment.assistant_thread.pk.hex, kernel(experiment)]
         transaction.on_commit(lambda: forget_workspace_data.delay(project, [], conversations))
+    # Lazy: the assistant imports this module. Its turn stops and its queued notices go.
+    from overbae.services.assistant import turn
+
+    turn.stop(experiment.assistant_thread)
 
 
 class ProtectedSettingError(InputValidationError):
@@ -294,7 +310,11 @@ def _protect(base: dict, document: dict, *, agent: bool) -> list[dict]:
     changes = []
     for node in document["nodes"]:
         old = before.get(node["id"])
-        kept = set(old.get("protected") or []) if old and old["kind"] == node["kind"] else set()
+        marked = set(old.get("protected") or []) if old else set()
+        kept = marked if old and old["kind"] == node["kind"] else set()
+        if agent and marked - kept:
+            # Another kind under the same id replaces the stage and every setting a person set.
+            changes += [_change(old, key, None) for key in sorted(marked)]
         if agent:
             for key in sorted(kept):
                 if node["settings"].get(key) != old["settings"].get(key):

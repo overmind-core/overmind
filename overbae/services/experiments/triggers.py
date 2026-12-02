@@ -10,7 +10,7 @@ from django.utils import timezone
 from overbae.core.errors import InputValidationError
 from overbae.innermind import health
 from overbae.models import AssistantInput, Capability, ExperimentTrigger
-from overbae.services.experiments import operator, records
+from overbae.services.experiments import describe, operator, records
 
 Kind = ExperimentTrigger.Kind
 MAX_HOURS = 720
@@ -66,7 +66,7 @@ def remove(trigger: ExperimentTrigger) -> None:
 
 
 def fire_due() -> int:
-    """Send every trigger that is due and still has sends left."""
+    """Send every trigger that is due, still has sends left and is under its spend cap."""
     now, sent = timezone.now(), 0
     due = ExperimentTrigger.objects.filter(
         deleted_at=None,
@@ -85,6 +85,14 @@ def fire_due() -> int:
             deleted_at=None,
             experiment__deleted_at=None,
         )
+        cap = trigger.max_spend_usd
+        if (
+            cap is not None
+            and describe.spend(trigger.experiment, trigger.created_at)["measured_usd"] >= cap
+        ):
+            # Past its spend cap a trigger sends nothing: a send starts paid agent turns.
+            observed.update(next_at=now + window)
+            continue
         if trigger.kind == Kind.FAILING_TRACES:
             failing = len(
                 health.failures(

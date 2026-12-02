@@ -12,7 +12,7 @@ from datetime import timedelta
 from asgiref.sync import async_to_sync
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.utils import timezone
 
 from overbae.core import telemetry
@@ -894,20 +894,23 @@ def _end(run, state: str, reason: str, current) -> None:
 
 
 def _stop_deployments(run) -> None:
-    """A deployment the agent's run started served its evaluation: it stops with the run.
-    One a person made a capability's active model since stays."""
+    """A deployment the agent's run brought up served its evaluation: it stops with the run,
+    child runs included. One that served before the run, or that a capability now uses or
+    rolls back to, stays."""
     from overbae.services.inference_client import get_inference_client  # lazy: network client
 
-    started = [
-        receipt["id"]
-        for receipts in run.steps.values_list("receipts", flat=True)
-        for receipt in receipts
-        if receipt.get("kind") == "deployment"
-    ]
-    active = Capability.objects.filter(active_model__in=started).values_list(
-        "active_model", flat=True
+    receipts = ExperimentStep.objects.filter(run__in=records.run_tree([run.pk])).values_list(
+        "receipts", flat=True
     )
-    for deployed in DeployedModel.objects.filter(pk__in=started).exclude(pk__in=active):
+    named = [r["id"] for found in receipts for r in found if r.get("kind") == "deployment"]
+    used = Capability.objects.filter(
+        Q(active_model__in=named) | Q(previous_active_model__in=named)
+    ).values_list("active_model", "previous_active_model")
+    kept = {pk for pair in used for pk in pair if pk}
+    started = DeployedModel.objects.filter(pk__in=named).filter(
+        Q(created_at__gte=run.created_at) | Q(deployed_at__gte=run.created_at)
+    )
+    for deployed in started.exclude(pk__in=kept):
         try:
             get_inference_client().delete_model(deployed.model_id)
         except Exception:

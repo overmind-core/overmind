@@ -24,13 +24,20 @@ class SealedHoldoutError(InputValidationError):
     """A final holdout's rows were asked for outside its one Qualify stage."""
 
 
+def sealed(cells):
+    """The final holdouts among ``cells``."""
+    return DataPartitionMember.objects.filter(role="final", cell__in=list(cells)).values_list(
+        "cell_id", flat=True
+    )
+
+
 def refuse_sealed(cells) -> None:
-    """Agents read no final holdout row: neither in a workspace, a query nor an exploration."""
-    sealed = DataPartitionMember.objects.filter(role="final", cell__in=list(cells)).first()
-    if sealed is not None:
+    """Agents read no final holdout row: neither in a workspace, a query, an exploration nor
+    a Your system stage."""
+    found = sealed(cells).first()
+    if found is not None:
         raise SealedHoldoutError(
-            f"Version {sealed.cell_id} is a sealed final holdout: only a Qualify stage reads "
-            "it, once."
+            f"Version {found} is a sealed final holdout: only a Qualify stage reads it, once."
         )
 
 

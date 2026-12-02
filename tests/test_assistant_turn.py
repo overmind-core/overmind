@@ -526,7 +526,11 @@ def test_unattended_work_waits_for_a_free_turn_and_a_persons_message_never_does(
     notice = {"request_key": "n", "text": "A run ended.", "origin": AssistantInput.Origin.RUN}
     threads.send(thread, user, **notice)
     assert turn._begin(thread.pk) == (None, False)
+    assert list(turn.waiting(project.pk).values_list("pk", flat=True)) == [thread.pk]
+    # A turn that failed since waits for a person, not for another turn's end.
+    log.append(thread, "status", {"state": "failed", "detail": "The turn failed."})
+    assert not turn.waiting(project.pk).exists()
+    # A person's message queued behind the notice starts the turn at once.
     threads.send(thread, user, request_key="p", text="Now, please.")
-    AssistantInput.objects.filter(thread=thread, request_key="p").update(urgent=True)
     started, _ = turn._begin(thread.pk)
     assert started is not None
