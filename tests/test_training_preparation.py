@@ -911,7 +911,7 @@ def test_setup_job_follows_measured_context_when_preparation_used_the_estimate(c
     queue.assert_called_once_with(str(job.preparation_id))
 
 
-def test_setup_job_keeps_a_context_the_caller_chose_below_the_estimate(cell):
+def test_setup_job_raises_a_context_the_measured_rows_exceed(cell, monkeypatch):
     cell.stats = {**cell.stats, "max_token_length": 7145}
     cell.save(update_fields=["stats"])
     user = User.objects.create_user(email="fixed-context@example.test", password="test")
@@ -920,13 +920,17 @@ def test_setup_job_keeps_a_context_the_caller_chose_below_the_estimate(cell):
     prep.state = "incompatible"
     prep.report = {"max_tokens": 7190, "incompatible_rows": 3, "ready": False}
     prep.save()
+    queue = Mock()
+    monkeypatch.setattr("overbae.tasks.training_preparation.inspect_preparation.delay", queue)
     preparation.sync_setup_jobs(prep)
     job.refresh_from_db()
-    assert job.status == "failed" and job.preparation_id == prep.id
-    assert "7,190" in job.error_message and "4,096" in job.error_message
+    assert job.status == "preprocessing" and not job.error_message
+    assert job.preparation_id != prep.id
+    assert job.preparation.config["context_length"] == 8192
+    queue.assert_called_once_with(str(job.preparation_id))
 
 
-def test_exact_preparation_never_expands_an_explicit_frozen_recipe(retry_job):
+def test_exact_preparation_raises_an_explicit_context_the_rows_exceed(retry_job):
     job, _, _, _ = retry_job
     job.requested_configuration["configuration"] = {"hyperparameters": {"context_length": 4096}}
     job.save(update_fields=["requested_configuration"])
@@ -935,5 +939,17 @@ def test_exact_preparation_never_expands_an_explicit_frozen_recipe(retry_job):
     first = preparation.for_job(job)
     assert first.config["context_length"] == 4096
     first.state, first.report = "incompatible", {"max_tokens": 7190, "incompatible_rows": 3}
+    first.save()
+    resized = preparation.for_job(job)
+    assert resized.id != first.id and resized.state == "queued"
+    assert resized.config["context_length"] == 8192
+
+
+def test_exact_preparation_keeps_a_context_the_model_cannot_cover(retry_job):
+    job, _, _, _ = retry_job
+    job.requested_configuration["configuration"] = {"hyperparameters": {"context_length": 4096}}
+    job.save(update_fields=["requested_configuration"])
+    first = preparation.for_job(job)
+    first.state, first.report = "incompatible", {"max_tokens": 10**9, "incompatible_rows": 1}
     first.save()
     assert preparation.for_job(job).id == first.id

@@ -1754,16 +1754,13 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
         training_kind_field = "lora"
         if base_model:
             from overbae.modal.decision_catalog import get as decision_catalog_model
+            from overbae.modal.decision_catalog import training_refusal
             from overbae.modal.training_type import training_enabled
             from overbae.services.recommendation import find_catalog_model
 
             decision_model = decision_catalog_model(base_model)
             if decision_model and not decision_model["training_available"]:
-                raise serializers.ValidationError(
-                    {
-                        "base_model": "This decision family does not yet have exact preparation and verified deployment."
-                    }
-                )
+                raise serializers.ValidationError({"base_model": training_refusal(decision_model)})
 
             entry = find_catalog_model(
                 base_model,
