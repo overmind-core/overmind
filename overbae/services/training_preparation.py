@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import math
 import tempfile
 import uuid
@@ -43,6 +44,14 @@ from overbae.services.finetuning_policy import (
 )
 from overbae.services.finetuning_validator import row_to_finetuning_line
 from overbae.services.training_contract import dataset_objective
+
+logger = logging.getLogger(__name__)
+
+FINISHED_JOBS = (
+    FinetuningJob.Status.SUCCEEDED,
+    FinetuningJob.Status.FAILED,
+    FinetuningJob.Status.CANCELLED,
+)
 
 
 def processor_fingerprint():
@@ -127,7 +136,40 @@ def request_preparation(
             "deadline": timezone.now() + timedelta(hours=24),
         },
     )
+    if preparation.state == "cancelled":
+        # A cancelled preparation stopped its remote call; a new request starts it again.
+        TrainingPreparation.objects.filter(pk=preparation.pk, state="cancelled").update(
+            state="queued",
+            remote_id="",
+            report={},
+            error="",
+            deadline=timezone.now() + timedelta(hours=24),
+            touched_at=timezone.now(),
+        )
+        preparation.refresh_from_db()
     return preparation
+
+
+def cancel_for_job(job) -> TrainingPreparation | None:
+    """Stops the job's preparation and its remote call, unless another live job waits on it."""
+    if not job.preparation_id:
+        return None
+    with transaction.atomic():
+        prep = TrainingPreparation.objects.select_for_update().get(pk=job.preparation_id)
+        waiting = prep.training_jobs.exclude(pk=job.pk).exclude(status__in=FINISHED_JOBS).exists()
+        if prep.state not in {"queued", "starting", "running"} or waiting:
+            return None
+        prep.state = "cancelled"
+        prep.save(update_fields=["state", "touched_at"])
+    if prep.remote_id:
+        try:
+            modal.FunctionCall.from_id(prep.remote_id).cancel()
+        except NotFoundError:
+            pass
+        except Exception:
+            logger.warning("Preparation %s remote cancel was not acknowledged", prep.pk)
+    operational_progress.preparation(prep)
+    return prep
 
 
 def retry_preparation(preparation):
@@ -154,7 +196,7 @@ def retry_preparation(preparation):
 def begin_preparation(cell, model, context_length, *, user, **kwargs):
     Project.objects.select_for_update().get(pk=cell.dataset.project_id)
     prep = request_preparation(cell, model, context_length, **kwargs)
-    if not prep.training_jobs.exists():
+    if not prep.training_jobs.exclude(status=FinetuningJob.Status.CANCELLED).exists():
         FinetuningJob.objects.create(
             project_id=prep.cell.dataset.project_id,
             dataset=prep.cell.dataset,
@@ -362,7 +404,7 @@ def advance(preparation_id):
             .select_related("cell", "validation_cell")
             .get(pk=preparation_id)
         )
-        if prep.state in {"ready", "incompatible", "failed"}:
+        if prep.state in {"ready", "incompatible", "failed", "cancelled"}:
             return
         if prep.deadline <= now:
             prep.report = {"retryable": prep.state == "queued" or bool(prep.remote_id)}
@@ -491,9 +533,11 @@ def advance(preparation_id):
             call = function.spawn(
                 str(prep.id), {**prep.config, "rows_path": "/data" + remote, "rows_sha256": digest}
             )
-            TrainingPreparation.objects.filter(
+            if not TrainingPreparation.objects.filter(
                 pk=prep.pk, state="starting", attempt=prep.attempt
-            ).update(state="running", remote_id=call.object_id, touched_at=timezone.now())
+            ).update(state="running", remote_id=call.object_id, touched_at=timezone.now()):
+                # Cancelled during submission: nothing else holds this call's ID.
+                call.cancel()
         else:
             report = validate_preparation_report(
                 modal.FunctionCall.from_id(prep.remote_id).get(timeout=0)
