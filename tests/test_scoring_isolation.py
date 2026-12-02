@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from asgiref.sync import async_to_sync
-from factories import make_project, make_span
+from factories import make_user, make_project, make_span
 
 from overbae.innermind import comparison, deterministic, evidence, trajectory
 from overbae.models import EvalRun, EvalScore, Span
@@ -53,7 +53,7 @@ def test_cyclic_ancestry_terminates_without_inventing_intent():
 @pytest.mark.covers("tenancy")
 @pytest.mark.django_db(transaction=True)
 def test_trajectory_scores_only_the_admitted_project():
-    a, b = make_project(), make_project()
+    a, b = make_project(member=make_user()), make_project(member=make_user())
     root = make_span(a, trace_id="shared", eval_attributes={"score": 0.8})
     other = make_span(b, trace_id="shared", eval_attributes={"score": 0.1})
     assert async_to_sync(trajectory.score_traces)(a.pk, ["shared"]) == 1

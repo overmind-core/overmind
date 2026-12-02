@@ -5,10 +5,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from overbae.api.credit_gate import require_credits
-from overbae.api.scoping import project_ids_for
+from overbae.api.scoping import PROJECT_REQUIRED, charged_project, project_ids_for, request_cause_id
 from overbae.core.errors import InputValidationError
-from overbae.models import APIToken, DeployedModel, InferenceRequest
-from overbae.services import inference_requests, systemone
+from overbae.models import APIToken, BillingService, DeployedModel, InferenceRequest
+from overbae.services import billing_ledger, inference_requests, systemone
 
 
 class DecisionInputSerializer(serializers.Serializer):
@@ -173,7 +173,19 @@ class SystemOneView(APIView):
                     deployment, request.user, request.auth, names, decisions
                 )
             else:
-                status_code, payload = systemone.call_openrouter(request.user, body)
+                project = charged_project(request)
+                if project is None:
+                    return Response(
+                        {"error": {"message": PROJECT_REQUIRED, "type": "invalid_request"}},
+                        status=400,
+                    )
+                found = billing_ledger.cause(
+                    project,
+                    BillingService.INFERENCE,
+                    *request_cause_id(request),
+                    actor=request.user,
+                )
+                status_code, payload = systemone.call_openrouter(found, body)
         except InputValidationError as exc:
             return Response(
                 {"error": {"message": exc.detail, "type": "invalid_request"}},

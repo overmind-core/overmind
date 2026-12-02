@@ -332,6 +332,7 @@ class ModalProvider:
                             kind="workspace_sandbox",
                             id=row.sandbox_id,
                             payer_id=row.user_id,
+                            resolved=True,
                         ),
                         cost,
                         key=f"modal-sandbox:{row.sandbox_id}:{row.billed_until.isoformat()}",

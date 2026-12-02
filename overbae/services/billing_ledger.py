@@ -7,20 +7,17 @@ charged to the project's owner with what caused it and who started it.
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-import httpx
-from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, Count, Q, Sum, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
-from overbae.core.model_registry import OPENROUTER_BASE_URL
 from overbae.models import (
     AssistantThread,
     BillingService,
@@ -30,7 +27,6 @@ from overbae.models import (
     Project,
     User,
 )
-from overbae.services import model_catalog
 from overbae.services.billing_provider import get_billing
 
 logger = logging.getLogger(__name__)
@@ -88,51 +84,66 @@ _STEP_KINDS = {"finetune_job", "eval_run", "native_evaluation", "deployment", "d
 @dataclass(frozen=True)
 class Cause:
     """What a charge is for: the project whose owner pays, the work that caused the cost,
-    and who started it. The payer is the owner when the work started."""
+    and who started it. The payer is the owner when the work started; ``resolved`` fills it
+    and the experiment the work belongs to."""
 
     project_id: str
     service: str
     kind: str
     id: str
-    payer_id: int | None
     actor_id: int | None = None
+    payer_id: int | None = None
     experiment_id: str | None = None
     run_id: str | None = None
+    resolved: bool = False
 
     @property
     def ref(self) -> str:
         return f"{self.kind}:{self.id}"
 
+    def resolve(self) -> Cause:
+        if self.resolved:
+            return self
+        payer = (
+            Project.objects.filter(pk=self.project_id).values_list("owner_id", flat=True).first()
+        )
+        experiment = run = None
+        if self.kind == "assistant_thread":
+            experiment = (
+                AssistantThread.objects.filter(pk=self.id)
+                .values_list("experiment_id", flat=True)
+                .first()
+            )
+        elif self.kind in _STEP_KINDS:
+            step = (
+                ExperimentStep.objects.filter(
+                    receipts__contains=[{"kind": self.kind, "id": self.id}]
+                )
+                .values_list("run_id", "run__experiment_id")
+                .first()
+            )
+            if step:
+                run, experiment = step
+        return replace(
+            self,
+            payer_id=payer,
+            experiment_id=str(experiment) if experiment else None,
+            run_id=str(run) if run else None,
+            resolved=True,
+        )
+
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return asdict(self.resolve())
 
 
 def cause(project_id, service: str, kind: str, id, *, actor=None) -> Cause:
-    """The cause of work in a project, with the experiment and run it belongs to."""
-    project = str(project_id)
-    payer = Project.objects.filter(pk=project).values_list("owner_id", flat=True).first()
-    experiment = run = None
-    if kind == "assistant_thread":
-        experiment = (
-            AssistantThread.objects.filter(pk=id).values_list("experiment_id", flat=True).first()
-        )
-    elif kind in _STEP_KINDS:
-        step = (
-            ExperimentStep.objects.filter(receipts__contains=[{"kind": kind, "id": str(id)}])
-            .values_list("run_id", "run__experiment_id")
-            .first()
-        )
-        if step:
-            run, experiment = step
+    """The cause of work in a project. Nothing is read until a charge needs it."""
     return Cause(
-        project_id=project,
+        project_id=str(project_id),
         service=str(service),
         kind=kind,
         id=str(id),
-        payer_id=payer,
         actor_id=getattr(actor, "pk", actor),
-        experiment_id=str(experiment) if experiment else None,
-        run_id=str(run) if run else None,
     )
 
 
@@ -154,6 +165,7 @@ def charge(
     no-op. A project with no owner has no one to charge: the cost is ours and named."""
     if usd <= 0:
         return None
+    found = found.resolve()
     if found.payer_id is None:
         logger.error(
             "Provider cost with no payer: project %s has no owner, %s absorbed",
@@ -300,108 +312,6 @@ def charge_credits(
 
 def ensure_credits(user: User) -> None:
     get_billing().ensure_credits(user)
-
-
-def _attempt_cost(stats: dict[str, Any]) -> tuple[float, bool]:
-    if stats.get("cached"):
-        return 0.0, False
-    cost = stats.get("response_cost")
-    if cost is not None:
-        return float(cost), False
-    attempts = stats.get("attempts")
-    if attempts:
-        priced = [_attempt_cost(attempt) for attempt in attempts]
-        return sum(value for value, _ in priced), any(unknown for _, unknown in priced)
-    estimate = model_catalog.estimate_cost(
-        str(stats.get("served_model") or ""),
-        int(stats.get("prompt_tokens") or 0),
-        int(stats.get("completion_tokens") or 0),
-        cached_tokens=int(stats.get("cached_tokens") or 0),
-    )
-    return (estimate, False) if estimate is not None else (0.0, True)
-
-
-def charge_llm_usage(
-    user: User,
-    stats: dict[str, Any] | None,
-    *,
-    service: str,
-    project_id: UUID | str | None = None,
-    idempotency_key: str,
-    metadata: dict[str, Any] | None = None,
-) -> BillingTelemetry | None:
-    if user is None or not stats:
-        return None
-    if stats.get("cached"):
-        return None
-    cost, incomplete = _attempt_cost(stats)
-    metadata = {**(metadata or {}), "cost_incomplete": incomplete}
-    if not cost:
-        return None
-    try:
-        return charge_credits(
-            user,
-            Decimal(str(cost)),
-            service,
-            project_id=project_id,
-            idempotency_key=idempotency_key,
-            metadata={"llm_usage": stats, **(metadata or {})},
-        )
-    except Exception:
-        logger.exception(
-            "Failed to charge llm usage key=%s user_id=%s",
-            idempotency_key,
-            getattr(user, "pk", None),
-        )
-        return None
-
-
-def charge_assistant_call(
-    user: User, project_id: UUID | str, stats: dict[str, Any], *, idempotency_key: str
-) -> BillingTelemetry | None:
-    """Charge one model call of the assistant at what the provider billed. A failure
-    raises: the call's event and its charge are kept together or not at all. A call whose
-    usage carried no cost is charged once the provider prices its generation."""
-    cost = stats.get("response_cost")
-    if cost is None:
-        generation = stats.get("provider_request_id")
-        if generation:
-            charge_generation_later(user, project_id, generation)
-        else:
-            logger.warning("assistant call has no cost and no generation id: %s", idempotency_key)
-        return None
-    return charge_credits(
-        user,
-        Decimal(str(cost)),
-        BillingService.ASSISTANT,
-        project_id=project_id,
-        idempotency_key=idempotency_key,
-        metadata={"llm_usage": stats},
-    )
-
-
-def charge_generation_later(user: User, project_id: UUID | str, generation: str) -> None:
-    # Lazy: tasks import services.
-    from overbae.tasks.assistant import charge_generation
-
-    transaction.on_commit(
-        lambda: charge_generation.delay(str(user.pk), str(project_id), generation)
-    )
-
-
-def generation_cost(generation: str) -> Decimal | None:
-    """What OpenRouter billed for a generation; None while it has not priced it yet."""
-    response = httpx.get(
-        f"{OPENROUTER_BASE_URL}/generation",
-        params={"id": generation},
-        headers={"Authorization": f"Bearer {settings.OPENROUTER_API_KEY}"},
-        timeout=30,
-    )
-    if response.status_code == 404:
-        return None
-    response.raise_for_status()
-    cost = response.json()["data"].get("total_cost")
-    return None if cost is None else Decimal(str(cost))
 
 
 def project_credit_report(

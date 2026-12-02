@@ -122,37 +122,6 @@ def test_a_members_turn_is_charged_to_the_projects_owner(fake_llm, user, thread)
     assert charge.user_id == user.pk == thread.project.owner_id
 
 
-@pytest.mark.covers("ledger")
-def test_a_call_the_provider_did_not_price_is_charged_at_its_generation_cost(
-    fake_llm, user, thread, monkeypatch, django_capture_on_commit_callbacks
-):
-    later = []
-    monkeypatch.setattr(assistant_tasks.charge_generation, "delay", lambda *a: later.append(a))
-    fake_llm.stream_rounds([([], "Hello.")], cost=None)
-    with django_capture_on_commit_callbacks(execute=True):
-        say(thread, user, "Hi.")
-    assert not BillingTelemetry.objects.filter(service=BillingService.ASSISTANT).exists()
-    ((payer, project, generation),) = later
-    with pytest.raises(assistant_tasks.NotPricedError):
-        assistant_tasks.charge_generation(payer, project, generation)
-    fake_llm.generations[generation] = 0.02
-    assistant_tasks.charge_generation(payer, project, generation)
-    assistant_tasks.charge_generation(payer, project, generation)
-    (charge,) = BillingTelemetry.objects.filter(service=BillingService.ASSISTANT)
-    assert charge.amount == Decimal("-0.02") and str(charge.user_id) == payer == str(user.pk)
-
-
-@pytest.mark.covers("ledger")
-def test_a_generation_of_a_deleted_project_is_still_charged_to_its_owner(fake_llm, user):
-    project = make_project(member=user)
-    project_id = str(project.pk)
-    project.delete()
-    fake_llm.generations["gen-gone"] = 0.03
-    assistant_tasks.charge_generation(str(user.pk), project_id, "gen-gone")
-    (charge,) = BillingTelemetry.objects.filter(service=BillingService.ASSISTANT)
-    assert charge.amount == Decimal("-0.03") and charge.project_id is None and charge.user == user
-
-
 # The workspace starts in a thread of its own, on its own connection.
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.covers("workspaces")

@@ -13,7 +13,6 @@ import logging
 import math
 import time
 import uuid
-from decimal import Decimal
 from itertools import chain
 from typing import Any
 
@@ -29,7 +28,12 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from modal_shared.context_budget import is_context_limit_error, reserve_output
-from overbae.api.scoping import project_ids_for
+from overbae.api.scoping import (
+    PROJECT_REQUIRED,
+    charged_project,
+    project_ids_for,
+    request_cause_id,
+)
 from overbae.api.streaming import (
     JSON_IDLE_PING,
     SSE_IDLE_PING,
@@ -42,9 +46,9 @@ from overbae.models import (
     BillingService,
     Capability,
     DeployedModel,
-    User,
 )
-from overbae.services.billing_ledger import InsufficientCredits, charge_credits, ensure_credits
+from overbae.services import billing_ledger, model_meter
+from overbae.services.billing_ledger import InsufficientCredits, ensure_credits
 from overbae.services.deployed_chat import is_cold_start, record_inference_call
 from overbae.services.inference_client import (
     CONTEXT_BUDGET_MESSAGE,
@@ -53,7 +57,6 @@ from overbae.services.inference_client import (
     InferenceClientError,
     get_inference_client,
 )
-from overbae.services.model_catalog import estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -70,34 +73,23 @@ def _credits_required_response() -> Response:
     )
 
 
-def _charge_frontier_usage(user: User, model_id: str, usage: dict | None) -> None:
-    """Prefers OpenRouter's own ``usage.cost`` so a routed model is billed exactly
-    what OpenRouter charged, else catalog pricing. A model with no known price is
-    not charged at all, never charged zero. Never raises."""
-    if not usage:
-        return
-    try:
-        reported = usage.get("cost")
-        cost = (
-            reported
-            if isinstance(reported, (int, float)) and reported > 0
-            else estimate_cost(
-                model_id,
-                int(usage.get("prompt_tokens") or 0),
-                int(usage.get("completion_tokens") or 0),
-            )
-        )
-        if not cost:
-            return
-        charge_credits(
-            user,
-            Decimal(str(cost)),
-            BillingService.INFERENCE,
-            idempotency_key=f"inference:{user.pk}:{uuid.uuid4()}",
-            metadata={"model_id": model_id, "usage": usage},
-        )
-    except Exception:
-        logger.exception("Failed to charge frontier inference for user_id=%s", user.pk)
+def _project_required_response() -> Response:
+    return Response(
+        {"error": {"message": PROJECT_REQUIRED, "type": "invalid_request_error"}},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+def _settle_frontier(found, model_id: str, captured: dict | None) -> None:
+    usage = (captured or {}).get("usage") or {}
+    model_meter.settle(
+        (captured or {}).get("id"),
+        usage.get("cost"),
+        model=(captured or {}).get("model") or model_id,
+        prompt_tokens=usage.get("prompt_tokens"),
+        completion_tokens=usage.get("completion_tokens"),
+        found=found,
+    )
 
 
 def _process_stream_chunk(raw: str, captured: dict[str, Any], include_usage: bool) -> str | None:
@@ -123,6 +115,9 @@ def _process_stream_chunk(raw: str, captured: dict[str, Any], include_usage: boo
     metrics = obj.get("metrics")
     if metrics:
         captured["metrics"] = metrics
+    # The generation id that the provider bills the stream under.
+    if obj.get("id") and "id" not in captured:
+        captured["id"], captured["model"] = obj["id"], obj.get("model")
 
     usage = obj.get("usage")
     if usage:
@@ -458,11 +453,20 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+        project = charged_project(request)
+        if project is None:
+            return _project_required_response()
+        if not billing_ledger.can_spend(project):
+            return _credits_required_response()
+        found = billing_ledger.cause(
+            project, BillingService.INFERENCE, *request_cause_id(request), actor=request.user
+        )
         payload: dict = {
             "model": model_id,
             "messages": messages,
             "stream": stream,
             "temperature": temperature,
+            "usage": {"include": True},
             **extra,
         }
         if max_tokens:
@@ -482,7 +486,7 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
                         if forwarded is not None:
                             yield forwarded
                 finally:
-                    _charge_frontier_usage(request.user, model_id, captured.get("usage"))
+                    _settle_frontier(found, model_id, captured)
 
             return StreamingHttpResponse(
                 AsyncStream(event_stream()),
@@ -510,7 +514,7 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
                 status=status.HTTP_502_BAD_GATEWAY,
             )
         if isinstance(result, dict):
-            _charge_frontier_usage(request.user, model_id, result.get("usage"))
+            _settle_frontier(found, model_id, result)
         return Response(result, status=status.HTTP_200_OK)
 
     if deployed is None:

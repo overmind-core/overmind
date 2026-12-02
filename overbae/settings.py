@@ -450,8 +450,8 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
     "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
     "overbae.tasks.assistant.remove_workspace": {"queue": "assistant"},
-    "overbae.tasks.assistant.charge_generation": {"queue": "assistant"},
     "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
+    "overbae.tasks.billing.price_generation": {"queue": "io"},
     "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     # An advance calls platform tools and reads their records: short, network-bound work.
     "overbae.tasks.experiments.advance_run": {"queue": "io"},

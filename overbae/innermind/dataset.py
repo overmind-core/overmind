@@ -14,6 +14,7 @@ from overbae.core.decisions import DecisionError
 from overbae.innermind import generation
 from overbae.innermind.span_processor import SpanProcessor
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, EvalScore, Span
+from overbae.services import model_meter
 from overbae.services.datasets import rows as row_store
 
 MAX_CONCURRENT_ROWS = 64
@@ -144,5 +145,6 @@ async def score_rows(run: EvalRun, task_id: str) -> int:
         await sync_to_async(_save)(saved, run_row, task_id)
         return saved
 
-    results = await asyncio.gather(*(score(row, run_row) for row, run_row in pairs))
+    with model_meter.billed(await sync_to_async(generation.run_cause)(run)):
+        results = await asyncio.gather(*(score(row, run_row) for row, run_row in pairs))
     return sum(score is not None for score in results)
