@@ -98,7 +98,9 @@ def plan(
         )
         raise InputValidationError(f"Finish the flow first. {listed}")
     values = flow.run_parameters(document, parameters or {})
-    identities = _identities(document, _settings(experiment.project, document, values))
+    settings = _settings(experiment.project, document, values)
+    flow.holdout(document, records.pinned_holdouts(document, settings))
+    identities = _identities(document, settings)
     unknown = set(rerun_from) - {node["id"] for node in document["nodes"]}
     if unknown:
         raise InputValidationError(f"There is no stage {sorted(unknown)[0]} to rerun from.")

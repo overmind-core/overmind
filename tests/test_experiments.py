@@ -1,6 +1,7 @@
 """Experiments: the flow document's rules, a run's lifecycle and the surfaces that drive it."""
 
 import dataclasses
+import re
 import uuid
 from datetime import timedelta
 
@@ -25,6 +26,7 @@ from overbae.services.experiments import document, operator, records, runs, stag
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("experiments")]
 
+CELL = str(uuid.uuid4())
 ROWS = [{"input": "hi", "expected_output": "hello"}, {"input": "bye", "expected_output": "ciao"}]
 
 
@@ -56,7 +58,7 @@ def setup(eager, monkeypatch):
 
 def test_flow_refuses_type_mismatches_loops_and_early_holdout_reads():
     split = {"id": "split", "kind": "split", "inputs": {"data": ["data.data"]}}
-    data = {"id": "data", "kind": "data", "settings": {"cell": "x"}}
+    data = {"id": "data", "kind": "data", "settings": {"cell": CELL}}
     # A malformed protected mark is dropped, not a server error.
     assert document.normalize({"nodes": [{**data, "protected": 1}]})["nodes"][0]["protected"] == []
     with pytest.raises(InputValidationError, match="takes data, not model"):
@@ -811,7 +813,12 @@ def test_an_iteration_with_a_malformed_stop_rule_ends_instead_of_failing_each_ad
     parent = records.create(
         context.project,
         context.user,
+        # A save refuses such settings; a parameter's value still reaches the stage.
         document={
+            "parameters": [
+                {"name": "most", "type": "string", "default": "two"},
+                {"name": "rule", "type": "string", "default": "accuracy above 0.9"},
+            ],
             "nodes": [
                 {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
                 {
@@ -820,11 +827,11 @@ def test_an_iteration_with_a_malformed_stop_rule_ends_instead_of_failing_each_ad
                     "inputs": {"data": ["data.data"]},
                     "settings": {
                         "experiment": str(child.pk),
-                        "max_iterations": "two",
-                        "until": "accuracy above 0.9",
+                        "max_iterations": {"$parameter": "most"},
+                        "until": {"$parameter": "rule"},
                     },
                 },
-            ]
+            ],
         },
     )
     run = runs.start(parent, context.user, origin="console")
@@ -834,10 +841,10 @@ def test_an_iteration_with_a_malformed_stop_rule_ends_instead_of_failing_each_ad
 
 
 def test_flow_and_run_parameters_refuse_what_jsonb_cannot_store():
-    data = {"id": "data", "kind": "data", "settings": {"cell": "x"}}
+    data = {"id": "data", "kind": "data", "settings": {"cell": CELL}}
     for unstorable in (
         {"nodes": [{**data, "settings": {"cell": "a\x00b"}}]},
-        {"nodes": [{**data, "settings": {"cell": "x", "limit": float("inf")}}]},
+        {"nodes": [{**data, "settings": {"cell": CELL, "limit": float("inf")}}]},
         {"nodes": [{**data, "notes": "a\x00b"}]},
     ):
         with pytest.raises(InputValidationError):
@@ -885,8 +892,43 @@ def test_a_halt_after_the_starter_left_names_the_work_it_did_not_stop(setup):
     assert f"connector_sync {connector.pk} was not stopped." in run.steps.get().error
 
 
+def test_a_save_refuses_settings_the_stage_catalogue_does_not_allow():
+    data = {"id": "data", "kind": "data", "settings": {"cell": CELL}}
+
+    def train(settings):
+        node = {"id": "train", "kind": "train", "inputs": {"data": ["data.data"]}}
+        return document.normalize({"nodes": [data, {**node, "settings": settings}]})
+
+    for settings, message in (
+        (
+            {"hyperparameters": {"training_type": "Lora"}},
+            "hyperparameters has no setting training_type",
+        ),
+        ({"epochs": 2}, "train: Train has no setting epochs."),
+        (
+            {"hyperparameters": {"epochs": 1.5}},
+            "train: hyperparameters.epochs takes a whole number.",
+        ),
+        ({"hyperparameters": {"lora_r": 4}}, "train: hyperparameters.lora_r is at least 8."),
+        ({"name": 3}, "train: name takes text."),
+    ):
+        with pytest.raises(InputValidationError, match=re.escape(message)):
+            train(settings)
+    with pytest.raises(InputValidationError, match="intent is one of train, eval, pending"):
+        document.normalize(
+            {"nodes": [{"id": "t", "kind": "trace_dataset", "settings": {"intent": "x"}}]}
+        )
+    with pytest.raises(InputValidationError, match="data: cell takes an id."):
+        document.normalize({"nodes": [{**data, "settings": {"cell": "refunds.csv"}}]})
+
+    # A parameter, null and blank text are allowed; a draft without required settings saves.
+    train({"hyperparameters": {"epochs": {"$parameter": "epochs"}, "lora_r": None}, "name": ""})
+    draft = document.normalize({"nodes": [{"id": "data", "kind": "data"}]})
+    assert document.problems(draft) == [{"node": "data", "message": "Set Dataset version."}]
+
+
 def test_flow_refuses_malformed_fields_and_a_second_reader_of_the_final_holdout():
-    data = {"id": "data", "kind": "data", "settings": {"cell": "x"}}
+    data = {"id": "data", "kind": "data", "settings": {"cell": CELL}}
     for malformed in (
         {"nodes": 1},
         {"outputs": 1},
@@ -1150,9 +1192,37 @@ def test_agents_read_no_row_of_a_final_holdout(setup):
     assert refused["error"]["code"] == "holdout_sealed"
     from overbae.services.experiments import describe
 
-    pinned = {"nodes": [{"id": "data", "kind": "data", "settings": {"cell": final["cell"]}}]}
-    reading = records.create(context.project, context.user, document=pinned)
+    pinned = {"id": "data", "kind": "data", "settings": {"cell": final["cell"]}}
+    reading = records.create(context.project, context.user, document={"nodes": [pinned]})
     assert describe.brief(reading)["datasets"] == []
+
+    # A Data stage pinning the final holdout follows the Partition's rule.
+    model = {"id": "model", "kind": "model", "settings": {"base_model": "m"}}
+    evaluate = {"id": "score", "kind": "evaluate", "inputs": {"data": ["data.data"]}}
+    qualify = {
+        "id": "qualify",
+        "kind": "qualify",
+        "inputs": {"data": ["data.data"], "model": ["model.model"]},
+    }
+    with pytest.raises(InputValidationError, match="only a Qualify stage reads the final"):
+        records.create(context.project, context.user, document={"nodes": [pinned, evaluate]})
+    again = {**pinned, "id": "again"}
+    twice = {**qualify, "id": "twice", "inputs": {**qualify["inputs"], "data": ["again.data"]}}
+    with pytest.raises(InputValidationError, match="qualify already reads the final holdout"):
+        records.create(
+            context.project,
+            context.user,
+            document={"nodes": [pinned, again, model, qualify, twice]},
+        )
+    records.create(context.project, context.user, document={"nodes": [pinned, model, qualify]})
+    chosen = {**pinned, "settings": {"cell": {"$parameter": "data"}}}
+    parameterized = records.create(
+        context.project,
+        context.user,
+        document={"parameters": [{"name": "data", "type": "data"}], "nodes": [chosen, evaluate]},
+    )
+    with pytest.raises(InputValidationError, match="only a Qualify stage reads the final"):
+        runs.plan(parameterized, parameters={"data": final["cell"]})
 
 
 def test_a_coding_agent_has_its_own_kernel_that_a_delete_forgets(setup, monkeypatch):

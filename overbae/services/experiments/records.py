@@ -18,7 +18,7 @@ from overbae.models import (
     ExperimentRun,
     ExperimentStep,
 )
-from overbae.services.datasets import events
+from overbae.services.datasets import events, partition_plans
 from overbae.services.experiments import document as flow
 from overbae.services.experiments.stages import data_value
 
@@ -122,6 +122,19 @@ def dataset_links(project_id) -> dict[str, dict]:
             entry = links.setdefault(dataset, {"made_by": None, "used_in": []})
             entry["used_in"].append({"experiment": str(experiment), "name": names[experiment]})
     return links
+
+
+def pinned_holdouts(document: dict, settings: dict | None = None) -> dict[str, str]:
+    """The Data stages that pin a final holdout, by stage id: from the saved settings, or
+    from a run's resolved ``settings``."""
+    pins = {}
+    for node in document["nodes"]:
+        if node["kind"] == "data":
+            cell = (settings or {}).get(node["id"], node["settings"]).get("cell")
+            if isinstance(cell, str) and (found := _uuids([cell])):
+                pins[node["id"]] = str(found[0])
+    sealed = set(map(str, partition_plans.sealed(pins.values())))
+    return {node: cell for node, cell in pins.items() if cell in sealed}
 
 
 def run_tree(roots) -> list:
@@ -254,6 +267,7 @@ def revise(
     agent overwrites the other's change unseen. A person's save marks the settings they set
     as protected; the agent's save that changes one is kept as a proposal instead."""
     normalized = flow.normalize(document)
+    flow.holdout(normalized, pinned_holdouts(normalized))
     with transaction.atomic():
         held = Experiment.objects.select_for_update().get(pk=experiment.pk)
         if request_key:
