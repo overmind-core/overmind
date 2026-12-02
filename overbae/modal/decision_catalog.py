@@ -14,6 +14,12 @@ def models() -> dict[str, dict]:
     }
 
 
+def training_refusal(entry: dict) -> str:
+    return entry.get("disabled_reason") or (
+        "This decision family does not yet have exact preparation and verified deployment."
+    )
+
+
 def get(model_id: str) -> dict | None:
     return next(
         (entry for key, entry in models().items() if key.casefold() == model_id.casefold()),

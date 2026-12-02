@@ -975,6 +975,12 @@ def advance_deployment(deployment_id) -> None:
             return
         try:
             call_id = spawn_operation(deployed)
+        except modal.exception.NotFoundError:
+            # Lookup fails before a call exists, so a later retry is not a second launch.
+            logger.exception("Deployment function missing for %s", deployed.pk)
+            deployed.deployment_dispatching = False
+            _finish(deployed, error="Serving app for this training release is not deployed.")
+            return
         except Exception:
             logger.exception("Deployment submission unresolved for %s", deployed.pk)
             _finish(

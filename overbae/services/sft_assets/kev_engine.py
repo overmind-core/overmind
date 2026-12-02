@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 
 from modal_shared.decision_encoding import question_schema
 from modal_shared.decisions import decision_line
 from modal_shared.kev_bases import BASES
 from modal_shared.serving.artifacts import atomic_json, digest_file, read_base_manifest
+from modal_shared.training_monitoring import fingerprint, resolve_policy
+from modal_shared.training_telemetry import read_telemetry
 
 
 def admit_kev_row(row: dict) -> None:
@@ -23,15 +27,22 @@ def require_kev_supervision(decision: dict) -> None:
     if type(weight) not in {int, float} or weight != 1:
         raise ValueError("Kev training requires weight 1")
     if "target_probabilities" not in decision:
-        raise ValueError("Kev training requires a one-hot target")
+        raise ValueError("Kev training requires a probability target")
     kev_label(decision)
+
+
+def kev_target(decision: dict) -> dict[str, float]:
+    probabilities = [float(item) for item in decision["target_probabilities"]]
+    if decision["kind"] == "choice":
+        return dict(zip(decision["options"], probabilities, strict=True))
+    if decision["kind"] == "noul":
+        return {"false": probabilities[0], "true": probabilities[1]}
+    return {str(index): value for index, value in enumerate(probabilities)}
 
 
 def kev_label(decision: dict) -> bool | int | str:
     probabilities = [float(item) for item in decision["target_probabilities"]]
-    if any(item not in (0.0, 1.0) for item in probabilities) or probabilities.count(1.0) != 1:
-        raise ValueError("Kev training requires a one-hot target")
-    chosen = probabilities.index(1.0)
+    chosen = max(range(len(probabilities)), key=probabilities.__getitem__)
     if decision["kind"] == "noul":
         return chosen == 1
     if decision["kind"] == "score":
@@ -45,6 +56,9 @@ def kev_record(row: dict) -> dict:
         {key: decision[key] for key in ("state", "question", "kind", "options")}
     )
     question["label"] = kev_label(decision)
+    question["src"] = "decision"
+    # kev.train uses this vector when present; a hard label stays for its loader.
+    question["target"] = kev_target(decision)
     state = decision["state"]
     if not isinstance(state, str):
         state = json.dumps(state, ensure_ascii=False, sort_keys=True)
@@ -110,6 +124,154 @@ def _same(left, right) -> bool:
     return left == right
 
 
+class PreparedRows:
+    def __init__(self, path: Path):
+        self.rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        self.monitoring_rows = [
+            {
+                "key": row.get("key") or fingerprint(row),
+                "group": row.get("group"),
+                "sha256": fingerprint(row),
+            }
+            for row in self.rows
+        ]
+
+    def __len__(self):
+        return len(self.rows)
+
+    def read(self, indices):
+        return [self.rows[index] for index in indices]
+
+
+def _decision(row: dict) -> dict:
+    if "decision" in row:
+        return decision_line(row)["decision"]
+    return {
+        "state": row["record"]["state"],
+        "question": row["question"],
+        "kind": row["kind"],
+        "options": row["options"],
+        "target_probabilities": row["target_probabilities"],
+    }
+
+
+def probabilities_in_option_order(decision: dict, by_key: dict) -> list[float]:
+    if decision["kind"] == "noul":
+        ordered = [by_key["false"], by_key["true"]]
+    elif decision["kind"] == "score":
+        ordered = [by_key[str(index)] for index in range(len(decision["options"]))]
+    else:
+        ordered = [by_key[option] for option in decision["options"]]
+    return [float(value) for value in ordered]
+
+
+def evaluate_prepared(selection, destination, score) -> dict:
+    rows = selection.read(range(len(selection)))
+    if not rows:
+        raise ValueError("Development check has no rows")
+    cross_entropy = brier = 0.0
+    lines = []
+    for row in rows:
+        decision = _decision(row)
+        probabilities = probabilities_in_option_order(
+            decision, score(kev_record({"decision": decision}))
+        )
+        target = [float(value) for value in decision["target_probabilities"]]
+        if len(probabilities) != len(target):
+            raise ValueError("Kev probabilities do not match the target")
+        cross_entropy += -math.fsum(
+            mass * math.log(max(probability, 1e-12))
+            for mass, probability in zip(target, probabilities, strict=True)
+        )
+        brier += math.fsum(
+            (probability - mass) ** 2
+            for probability, mass in zip(probabilities, target, strict=True)
+        )
+        lines.append(
+            {
+                "key": row.get("key") or fingerprint(row),
+                "probabilities": probabilities,
+                "log_probabilities": [math.log(max(value, 1e-12)) for value in probabilities],
+                "target_probabilities": target,
+                "kind": decision["kind"],
+                "question": decision["question"],
+                "options": decision["options"],
+                "weight": 1.0,
+            }
+        )
+    destination.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    count = len(rows)
+    mean_cross_entropy = cross_entropy / count
+    return {
+        "eval_loss": mean_cross_entropy,
+        "cross_entropy": mean_cross_entropy,
+        "brier": brier / count,
+        "decisions": count,
+    }
+
+
+class DevelopmentChecks:
+    def __init__(self, root, train_path, val_path, policy, *, total_steps, attempt=1):
+        # The training image puts sft_assets on the path; tests import the package.
+        try:
+            from native_monitor import NativeTrainingMonitor
+        except ImportError:
+            from overbae.services.sft_assets.native_monitor import NativeTrainingMonitor
+
+        self.score = None
+        self.policy = policy
+        self.total_steps = total_steps
+        self.monitor = None
+        if policy["mode"] == "off":
+            return
+        self.monitor = NativeTrainingMonitor(
+            root,
+            policy,
+            PreparedRows(train_path),
+            PreparedRows(val_path),
+            total_steps=total_steps,
+            evaluate=self._evaluate,
+            retain=None,
+            preserve=nullcontext,
+            attempt=attempt,
+        )
+
+    def _evaluate(self, selection, destination):
+        return evaluate_prepared(selection, destination, self.score)
+
+    def check(self, step, *, final=False):
+        if self.monitor is None:
+            return
+        if final and not self.policy["final"]:
+            return
+        if not final and step == 0 and not self.policy["initial"]:
+            return
+        self.monitor.check(step, final=final)
+
+
+def load_scorer(path: str):
+    import torch
+    from kev.checkpoint import Checkpoint, LoadOptions
+    from kev.data import materialize
+    from kev.device import select
+
+    tokenizer, model = Checkpoint(path).load(select("cuda"), LoadOptions(backend="torch"))
+
+    def score(record):
+        materialized = materialize(record)
+        vectors = model.probs(model.encode(tokenizer, materialized, strict=True))
+        question = materialized["questions"][0]
+        values = vectors[0].detach().float().cpu().tolist()
+        return dict(zip(question["keys"], values, strict=True))
+
+    def close():
+        nonlocal model
+        del model
+        torch.cuda.empty_cache()
+
+    return score, close
+
+
 def _verify(checkpoint: Path, report_path: Path) -> None:
     import torch
 
@@ -140,6 +302,33 @@ def main() -> None:
     rows = _rows(Path("data.jsonl"))
     data = Path("/tmp/kev-train.jsonl")
     data.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    validation = Path("val.jsonl")
+    checks = None
+    if validation.exists():
+        policy = resolve_policy(
+            json.loads(os.environ["TRAINING_MONITORING"])
+            if os.environ.get("TRAINING_MONITORING")
+            else None,
+            has_development=True,
+            provider="modal",
+        )
+        epochs = int(os.environ.get("N_EPOCHS") or 1)
+        max_steps = int(os.environ.get("MAX_STEPS") or 0)
+        checks = DevelopmentChecks(
+            run,
+            Path("data.jsonl"),
+            validation,
+            policy,
+            total_steps=max_steps if max_steps > 0 else max(1, epochs * len(rows)),
+            attempt=read_telemetry(run).get("attempt", 1),
+        )
+        if policy["mode"] != "off" and policy["initial"]:
+            score, close = load_scorer(os.environ.get("BASE_MODEL_PATH") or model)
+            try:
+                checks.score = score
+                checks.check(0)
+            finally:
+                close()
     if checkpoint.exists():
         shutil.rmtree(checkpoint)
     command = [
@@ -194,6 +383,13 @@ def main() -> None:
     completed = subprocess.run(command, check=False)
     if completed.returncode != 0 or not (checkpoint / "head.pt").is_file():
         raise SystemExit(completed.returncode or 1)
+    if checks is not None and checks.policy["mode"] != "off" and checks.policy["final"]:
+        score, close = load_scorer(str(checkpoint))
+        try:
+            checks.score = score
+            checks.check(checks.total_steps, final=True)
+        finally:
+            close()
     tokenizer = Path("tokenizer")
     if tokenizer.is_dir() and not (checkpoint / "tokenizer.json").is_file():
         for item in tokenizer.iterdir():

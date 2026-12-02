@@ -204,8 +204,9 @@ class TrainCanary:
 
 TRAIN_CANARIES: tuple[TrainCanary, ...] = (
     TrainCanary(TRAIN_DECISION, "Qwen/Qwen3-0.6B", "Lora", 0.6, "pr"),
-    # Qwen and Llama. LFM and the other default-image families stay on 8.18.
-    TrainCanary(TRAIN_U2026_10_7, "Qwen/Qwen3-0.6B", "Lora", 0.6, "pr"),
+    # LoRA loads the Unsloth Qwen3.5 0.8B checkpoint this stack trains in production.
+    # Full stays on dense Qwen3-0.6B, which shares the image.
+    TrainCanary(TRAIN_U2026_10_7, "unsloth/Qwen3.5-0.8B", "Lora", 0.8, "pr"),
     TrainCanary(TRAIN_U2026_10_7, "Qwen/Qwen3-0.6B", "Full", 0.6, "pr"),
     TrainCanary(TRAIN_U2026_9_2, "Qwen/Qwen3-0.6B", "Lora", 0.6, "pr"),
     TrainCanary(TRAIN_U2026_9_2, "Qwen/Qwen3-0.6B", "Full", 0.6, "pr"),

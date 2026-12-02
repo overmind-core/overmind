@@ -755,14 +755,25 @@ def observe_finetuning_job(job) -> dict[str, Any]:
     return {"status": "running", "job_id": remote}
 
 
+def _transient_name_resolution(job, error: str) -> bool:
+    # A lookup failure before any provider call id exists can be replayed.
+    # An unknown acknowledgement cannot: that path reconciles the saved call.
+    return (
+        not job.remote_job_id
+        and job.retry_count < 2
+        and "Temporary failure in name resolution" in error
+    )
+
+
 def _handle_failure(job, error: str) -> None:
     from overbae.models import FinetuningJob
     from overbae.services.finetuning_runner import sanitize_job_error
 
     # Keep the raw reason in logs/events for ops; persist only the scrubbed form.
     logger.error("Finetuning job %s failed: %s", job.pk, error)
+    replay = _transient_name_resolution(job, error)
     error = sanitize_job_error(error)
-    if job.retry_count + 1 <= job.max_retries:
+    if job.retry_count + 1 <= job.max_retries or replay:
         FinetuningJob.objects.filter(pk=job.pk).update(
             retry_count=job.retry_count + 1,
             status=FinetuningJob.Status.QUEUED,
