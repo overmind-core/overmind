@@ -172,27 +172,23 @@ def _usage_values(queryset, group_field: str):
     )
 
 
+def _response_id(attrs: dict | None) -> str | None:
+    value = (attrs or {}).get("gen_ai.response.id")
+    return value if isinstance(value, str) and value else None
+
+
 def _leaf_usage_rows(rows) -> list[tuple]:
     """Double instrumentation (a framework instrumentor beside a provider one)
     reports the same call twice: as parent and child, or — because each
     instrumentor keeps its own context chain — as two spans anywhere in the
-    tree, from different scopes, with the same token total and overlapping
-    windows. Count each call once, preferring the row that carries cost and
-    model. Rows without a scope name never twin-merge: their identity is
-    unknowable."""
+    tree. Two spans that both carry a provider response ID are one call exactly
+    when the IDs match. Otherwise twins come from different scopes, with the same
+    token total and overlapping windows; rows without a scope name never
+    twin-merge on that evidence. Count each call once, preferring the row that
+    carries cost and model."""
     entries = list(rows)
     child_parents = {(e[0], e[2]) for e in entries if e[2]}
     kept = [e for e in entries if (e[0], e[1]) not in child_parents]
-
-    twins: dict[tuple, list[tuple[int, tuple]]] = {}
-    solo: list[tuple[int, tuple]] = []
-    for idx, entry in enumerate(kept):
-        group, _sid, _parent, trace, scope, _start, _end, attrs = entry
-        tokens = _total_tokens_from_span_attributes(attrs)
-        if tokens is not None and scope:
-            twins.setdefault((group, trace, tokens), []).append((idx, entry))
-        else:
-            solo.append((idx, entry))
 
     def _richness(entry) -> tuple:
         attrs = entry[7]
@@ -203,12 +199,40 @@ def _leaf_usage_rows(rows) -> list[tuple]:
             end - start,
         )
 
-    surviving = list(solo)
+    calls: dict[tuple, tuple[int, tuple]] = {}
+    candidates: list[tuple[int, tuple]] = []
+    for idx, entry in enumerate(kept):
+        response = _response_id(entry[7])
+        if response is None:
+            candidates.append((idx, entry))
+            continue
+        key = (entry[0], entry[3], response)
+        if key not in calls or _richness(entry) < _richness(calls[key][1]):
+            calls[key] = (idx, entry)
+    candidates.extend(calls.values())
+
+    twins: dict[tuple, list[tuple[int, tuple]]] = {}
+    surviving: list[tuple[int, tuple]] = []
+    for idx, entry in candidates:
+        group, _sid, _parent, trace, scope, _start, _end, attrs = entry
+        tokens = _total_tokens_from_span_attributes(attrs)
+        if tokens is not None and scope:
+            twins.setdefault((group, trace, tokens), []).append((idx, entry))
+        else:
+            surviving.append((idx, entry))
+
     for bucket in twins.values():
         keep: list[tuple[int, tuple]] = []
         for idx, entry in sorted(bucket, key=lambda pair: _richness(pair[1])):
             scope, start, end = entry[4], entry[5] or 0, entry[6] or 0
-            if any(k[4] != scope and start < (k[6] or 0) and (k[5] or 0) < end for _i, k in keep):
+            response = _response_id(entry[7])
+            if any(
+                k[4] != scope
+                and start < (k[6] or 0)
+                and (k[5] or 0) < end
+                and not (response and _response_id(k[7]))
+                for _i, k in keep
+            ):
                 continue
             keep.append((idx, entry))
         surviving.extend(keep)
