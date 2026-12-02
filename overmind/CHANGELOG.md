@@ -6,7 +6,19 @@ entries here cover the SDK surface.
 
 ## Unreleased
 
+### Added
+
+- `overmind experiment list | show | create --flow FILE | revise | plan | start | status |
+  stop | message` drive experiments from scripts over the REST API, with `--json` on every
+  command. `start --watch` and `status --watch` wait for the run and exit 1 unless it
+  completed; a refused save prints the platform's reason, naming the stage and setting.
+- `overmind dataset list` and `overmind dataset show DATASET` read the project's datasets
+  and a dataset's versions.
+
 ### Fixed
+
+- `overmind dataset upload --wait` refuses a redirect instead of sending the API key on to
+  another host.
 
 - Refuse `overmind chassis --root` on a missing directory with a usage error, not
   a traceback.
