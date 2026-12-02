@@ -207,8 +207,13 @@ def _leaf_usage_rows(rows) -> list[tuple]:
             candidates.append((idx, entry))
             continue
         key = (entry[0], entry[3], response)
-        if key not in calls or _richness(entry) < _richness(calls[key][1]):
+        if key not in calls:
             calls[key] = (idx, entry)
+            continue
+        first, prior = calls[key]
+        best, other = (entry, prior) if _richness(entry) < _richness(prior) else (prior, entry)
+        # A duplicate may report the tokens and the other the cost: keep both facts.
+        calls[key] = (min(idx, first), (*best[:7], {**(other[7] or {}), **(best[7] or {})}))
     candidates.extend(calls.values())
 
     twins: dict[tuple, list[tuple[int, tuple]]] = {}
@@ -223,18 +228,27 @@ def _leaf_usage_rows(rows) -> list[tuple]:
 
     for bucket in twins.values():
         keep: list[tuple[int, tuple]] = []
+        # An ID-less span stands for one call, so it absorbs at most one response ID.
+        absorbed: dict[int, str] = {}
         for idx, entry in sorted(bucket, key=lambda pair: _richness(pair[1])):
             scope, start, end = entry[4], entry[5] or 0, entry[6] or 0
             response = _response_id(entry[7])
-            if any(
-                k[4] != scope
-                and start < (k[6] or 0)
-                and (k[5] or 0) < end
-                and not (response and _response_id(k[7]))
-                for _i, k in keep
-            ):
-                continue
-            keep.append((idx, entry))
+            twin = next(
+                (
+                    i
+                    for i, k in keep
+                    if k[4] != scope
+                    and start < (k[6] or 0)
+                    and (k[5] or 0) < end
+                    and not (response and _response_id(k[7]))
+                    and not (response and i in absorbed)
+                ),
+                None,
+            )
+            if twin is None:
+                keep.append((idx, entry))
+            elif response:
+                absorbed[twin] = response
         surviving.extend(keep)
 
     surviving.sort(key=lambda pair: pair[0])
