@@ -36,7 +36,7 @@ export function useBillingLedgerQuery(page = 1, pageSize = 25, ordering?: string
 export function useCredits() {
   const { enabled } = useCommercialBilling();
   const { data, isLoading } = useBillingAccount();
-  const balanceUsd = data ? Math.max(0, Number(data.creditsUsd) || 0) : undefined;
+  const balanceUsd = data ? Number(data.creditsUsd) || 0 : undefined;
   return {
     balanceUsd,
     hasCredits: !enabled || balanceUsd === undefined || balanceUsd > 0,

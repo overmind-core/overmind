@@ -1,8 +1,13 @@
-"""Append-only credits ledger. Balance = SUM(BillingTelemetry.amount) per user."""
+"""Credits ledger. Balance = SUM(BillingTelemetry.amount) per user.
+
+Every usage row is one measured provider cost of a project's work, at the provider's price,
+charged to the project's owner with what caused it and who started it.
+"""
 
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -16,7 +21,15 @@ from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
 from overbae.core.model_registry import OPENROUTER_BASE_URL
-from overbae.models import BillingService, BillingTelemetry, FinetuningJob, User
+from overbae.models import (
+    AssistantThread,
+    BillingService,
+    BillingTelemetry,
+    ExperimentStep,
+    FinetuningJob,
+    Project,
+    User,
+)
 from overbae.services import model_catalog
 from overbae.services.billing_provider import get_billing
 
@@ -68,11 +81,128 @@ class InsufficientCredits(Exception):  # noqa: N818
     """Raised when the user has no credits left for paid work."""
 
 
+# Kinds of work an experiment's steps record as receipts (services/experiments/stages.py).
+_STEP_KINDS = {"finetune_job", "eval_run", "native_evaluation", "deployment", "dataset"}
+
+
+@dataclass(frozen=True)
+class Cause:
+    """What a charge is for: the project whose owner pays, the work that caused the cost,
+    and who started it. The payer is the owner when the work started."""
+
+    project_id: str
+    service: str
+    kind: str
+    id: str
+    payer_id: int | None
+    actor_id: int | None = None
+    experiment_id: str | None = None
+    run_id: str | None = None
+
+    @property
+    def ref(self) -> str:
+        return f"{self.kind}:{self.id}"
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def cause(project_id, service: str, kind: str, id, *, actor=None) -> Cause:
+    """The cause of work in a project, with the experiment and run it belongs to."""
+    project = str(project_id)
+    payer = Project.objects.filter(pk=project).values_list("owner_id", flat=True).first()
+    experiment = run = None
+    if kind == "assistant_thread":
+        experiment = (
+            AssistantThread.objects.filter(pk=id).values_list("experiment_id", flat=True).first()
+        )
+    elif kind in _STEP_KINDS:
+        step = (
+            ExperimentStep.objects.filter(receipts__contains=[{"kind": kind, "id": str(id)}])
+            .values_list("run_id", "run__experiment_id")
+            .first()
+        )
+        if step:
+            run, experiment = step
+    return Cause(
+        project_id=project,
+        service=str(service),
+        kind=kind,
+        id=str(id),
+        payer_id=payer,
+        actor_id=getattr(actor, "pk", actor),
+        experiment_id=str(experiment) if experiment else None,
+        run_id=str(run) if run else None,
+    )
+
+
+def charge(
+    found: Cause,
+    usd: Decimal,
+    *,
+    key: str,
+    resource: str,
+    quantity: Decimal | None,
+    unit: str,
+    unit_usd: Decimal | None,
+    provider_ref: str = "",
+    started_at: datetime | None = None,
+    ended_at: datetime | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> BillingTelemetry | None:
+    """Charge one measured provider cost to the project's owner. A repeated ``key`` is a
+    no-op. A project with no owner has no one to charge: the cost is ours and named."""
+    if usd <= 0:
+        return None
+    if found.payer_id is None:
+        logger.error(
+            "Provider cost with no payer: project %s has no owner, %s absorbed",
+            found.project_id,
+            key,
+        )
+        return None
+    try:
+        with transaction.atomic():
+            return BillingTelemetry.objects.create(
+                user_id=found.payer_id,
+                actor_id=found.actor_id,
+                project_id=found.project_id,
+                amount=-usd,
+                service=found.service,
+                cause_kind=found.kind,
+                cause_id=found.id,
+                experiment_id=found.experiment_id,
+                run_id=found.run_id,
+                resource=resource[:128],
+                quantity=quantity,
+                unit=unit,
+                unit_usd=unit_usd,
+                provider_ref=provider_ref[:255],
+                started_at=started_at,
+                ended_at=ended_at,
+                idempotency_key=key,
+                metadata=metadata or {},
+            )
+    except IntegrityError:
+        logger.info("billing ledger idempotent skip key=%s", key)
+        return None
+
+
+def can_spend(project_id) -> bool:
+    """Whether background work of the project runs: its owner has credits left. Work a
+    person or agent starts checks the same balance at its start."""
+    billing = get_billing()
+    if not billing.enabled:
+        return True
+    owner = Project.objects.filter(pk=project_id).values_list("owner_id", flat=True).first()
+    return owner is not None and balance_usd(owner) > 0
+
+
 def to_credits(amount_usd: Decimal) -> Decimal:
     return (amount_usd * CREDITS_PER_USD).quantize(Decimal("0.01"))
 
 
-def balance_usd(user: User) -> Decimal:
+def balance_usd(user: User | int) -> Decimal:
     total = BillingTelemetry.objects.filter(user=user).aggregate(s=Sum("amount"))["s"]
     return total if total is not None else Decimal("0")
 

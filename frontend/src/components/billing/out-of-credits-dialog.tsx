@@ -35,7 +35,7 @@ export function OutOfCreditsDialog() {
   );
 
   const action = context?.action;
-  const balanceUsd = Math.max(0, Number(sub?.creditsUsd) || 0);
+  const balanceUsd = Number(sub?.creditsUsd) || 0;
 
   return (
     <>
