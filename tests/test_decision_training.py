@@ -112,3 +112,20 @@ def test_native_full_weight_training_is_rejected_before_gpu_allocation(settings)
     dataset = frozen_dataset(project, [example()], contract="train")
     with pytest.raises(ValueError, match="decision training currently supports LoRA"):
         request_preparation(dataset.active_cell, "Qwen/Qwen3.5-9B", 4096, training_type="full")
+
+
+def test_a_foundation_trains_decisions_on_the_qualified_decision_runtime():
+    from modal_shared.decisions import DECISION_OBJECTIVES
+    from modal_shared.stacks import NATIVE_FOUNDATION_STACKS, TRAIN_DECISION, TRAIN_KEV
+    from overbae.modal.model_registry import get_unsloth_image
+    from overbae.services.training_preparation import training_stack
+
+    decision = next(iter(DECISION_OBJECTIVES))
+    # A foundation offered for decision training has a chat image without the encoder.
+    assert get_unsloth_image("ornith-ai/Ornith-1.5-9B") in NATIVE_FOUNDATION_STACKS
+    assert training_stack("ornith-ai/Ornith-1.5-9B", decision) == TRAIN_DECISION
+    # Kev's trainer brings its own runtime; chat training keeps the family's image.
+    assert training_stack("jaredpalmer/kev-4b", decision) == TRAIN_KEV
+    assert training_stack("ornith-ai/Ornith-1.5-9B", "sft") == get_unsloth_image(
+        "ornith-ai/Ornith-1.5-9B"
+    )
