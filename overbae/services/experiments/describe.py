@@ -188,7 +188,7 @@ def spend(found: Experiment, since=None) -> dict:
             if payload.get("name") == "run_python":
                 unknown.add("workspace time")
             continue
-        cost = (payload.get("usage") or {}).get("cost")
+        cost = (payload.get("usage") or {}).get("response_cost")
         if isinstance(cost, int | float):
             total += Decimal(str(cost))
         else:

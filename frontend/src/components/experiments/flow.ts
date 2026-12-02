@@ -57,6 +57,7 @@ export const STAGE_ICONS: Record<string, (typeof Icon)[keyof typeof Icon]> = {
   stop_deployment: Icon.server,
   subflow: Icon.folder,
   suite: Icon.eval,
+  system: Icon.terminal,
   trace_dataset: Icon.dataset,
   train: Icon.finetuning,
   transform: Icon.workshop,

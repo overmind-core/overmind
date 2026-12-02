@@ -6,6 +6,7 @@ import z from "zod";
 
 import apiClient from "@/client";
 import { AssistantDock } from "@/components/assistant/assistant-dock";
+import { NotesAndSpend, ProposalCards } from "@/components/experiments/experiment-panel";
 import {
   asFlow,
   attempts,
@@ -304,6 +305,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
           </Alert>
         )}
         <div className="relative flex min-h-0 flex-1">
+          <ProposalCards detail={detail} />
           {draft.nodes.length ? (
             <StageCanvas
               below={renderBelow}
@@ -321,7 +323,8 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
             />
           )}
         </div>
-        <div className="absolute top-3 right-3 z-10" hidden={!!focusedNode}>
+        <div className="absolute top-3 right-3 z-10 flex gap-1.5" hidden={!!focusedNode}>
+          <NotesAndSpend detail={detail} />
           <Popover>
             <PopoverTrigger asChild>
               <Button aria-label="Experiment options" size="icon-sm" variant="outline">

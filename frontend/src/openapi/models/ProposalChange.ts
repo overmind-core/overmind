@@ -49,6 +49,18 @@ export interface ProposalChange {
      * @memberof ProposalChange
      */
     after: any | null;
+    /**
+     *
+     * @type {string}
+     * @memberof ProposalChange
+     */
+    beforeLabel: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof ProposalChange
+     */
+    afterLabel: string | null;
 }
 
 /**
@@ -60,6 +72,8 @@ export function instanceOfProposalChange(value: object): value is ProposalChange
     if (!('key' in value) || value['key'] === undefined) return false;
     if (!('before' in value) || value['before'] === undefined) return false;
     if (!('after' in value) || value['after'] === undefined) return false;
+    if (!('beforeLabel' in value) || value['beforeLabel'] === undefined) return false;
+    if (!('afterLabel' in value) || value['afterLabel'] === undefined) return false;
     return true;
 }
 
@@ -78,6 +92,8 @@ export function ProposalChangeFromJSONTyped(json: any, ignoreDiscriminator: bool
         'key': json['key'],
         'before': json['before'],
         'after': json['after'],
+        'beforeLabel': json['before_label'],
+        'afterLabel': json['after_label'],
     };
 }
 
@@ -97,5 +113,7 @@ export function ProposalChangeToJSONTyped(value?: ProposalChange | null, ignoreD
         'key': value['key'],
         'before': value['before'],
         'after': value['after'],
+        'before_label': value['beforeLabel'],
+        'after_label': value['afterLabel'],
     };
 }

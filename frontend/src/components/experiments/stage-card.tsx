@@ -61,6 +61,27 @@ function StatusText({
   );
 }
 
+/** Your system waits for outputs: the command that sends them, run where its code lives. */
+function SystemCommand({ stepId }: { stepId: string }) {
+  const command = `overmind run --step ${stepId} --entry module:function`;
+  return (
+    <div className="space-y-1">
+      <p className="text-muted-foreground">Waiting for your system. Run where its code lives:</p>
+      <div className="flex items-start gap-1 rounded-sm bg-background p-1.5">
+        <code className="min-w-0 flex-1 font-mono break-all">{command}</code>
+        <Button
+          aria-label="Copy command"
+          onClick={() => void navigator.clipboard?.writeText(command).catch(() => undefined)}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <Icon.copy />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function StageIcon({ node, kind }: { node: FlowNode; kind?: StageKind }) {
   const Glyph = STAGE_ICONS[node.kind] ?? Icon.code;
   return (
@@ -236,6 +257,10 @@ export function StageCard({
           {!models.length && !others.length && !shown.length && !ownModel && !dataset && (
             <p className="text-muted-foreground">{kind?.description}</p>
           )}
+          {(step?.receipts as { kind: string }[] | undefined)?.some(
+            (receipt) => receipt.kind === "system_outputs"
+          ) &&
+            step && <SystemCommand stepId={step.id} />}
           {node.notes && <Notes text={node.notes} />}
           {step?.error && (
             <p

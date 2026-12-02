@@ -952,12 +952,14 @@ def test_a_setting_a_person_chose_changes_only_when_they_apply_the_agents_propos
     )
     assert again.structuredContent["error"]["code"] == "protected_setting"
     (proposal,) = client.get(f"{url}/").data["proposals"]
-    assert proposal["changes"][0] | {"node": "data"} == {
+    assert proposal["changes"][0] == {
         "node": "data",
         "title": "Data",
         "key": "cell",
         "before": str(cell.pk),
         "after": str(other.pk),
+        "before_label": cell.dataset.name,
+        "after_label": "other",
     }
     applied = client.post(
         f"{url}/proposals/{proposal['sequence']}/", {"apply": True}, format="json"
@@ -1061,7 +1063,7 @@ def test_unattended_runs_stop_at_a_triggers_spend_cap_and_a_person_starts_them_a
         max_spend_usd=Decimal("0.50"),
     )
     thread = experiment.assistant_thread
-    log.append(thread, "assistant", {"text": "", "calls": [], "usage": {"cost": 0.75}})
+    log.append(thread, "assistant", {"text": "", "calls": [], "usage": {"response_cost": 0.75}})
     notice = {"request_key": "t", "text": "Improve it.", "origin": AssistantInput.Origin.TRIGGER}
     threads.send(thread, context.user, **notice)
     with pytest.raises(InputValidationError, match="spend cap of \\$0.50"):

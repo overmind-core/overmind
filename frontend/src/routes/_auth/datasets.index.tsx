@@ -90,7 +90,7 @@ function ProjectDatasets({ projectId }: { projectId: string }) {
           action={
             <Button asChild size="sm">
               <Link search={{ projectId }} to="/">
-                Go to Home
+                Start an experiment
               </Link>
             </Button>
           }

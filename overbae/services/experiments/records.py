@@ -334,13 +334,51 @@ def proposals(experiment: Experiment) -> list[dict]:
     """The agent's proposals a person has not applied or dismissed, on the newest revision."""
     events = experiment.events.filter(kind__in=["proposal", "proposal_resolved"])
     resolved = {event.payload["proposal"] for event in events if event.kind == "proposal_resolved"}
-    return [
-        {"sequence": event.sequence, "changes": event.payload["changes"]}
+    found = [
+        event
         for event in events
         if event.kind == "proposal"
         and event.sequence not in resolved
         and event.payload["base"] == experiment.version
     ]
+    # A dataset version reads as its dataset's name.
+    pinned = {
+        str(c["after"] if side else c["before"])
+        for event in found
+        for c in event.payload["changes"]
+        if c["key"] == "cell"
+        for side in (0, 1)
+    }
+    names = {
+        str(pk): name
+        for pk, name in Cell.objects.filter(
+            dataset__project=experiment.project_id, pk__in=_uuids(pinned)
+        ).values_list("pk", "dataset__name")
+    }
+    return [
+        {
+            "sequence": event.sequence,
+            "changes": [
+                {
+                    **change,
+                    "before_label": names.get(str(change["before"])),
+                    "after_label": names.get(str(change["after"])),
+                }
+                for change in event.payload["changes"]
+            ],
+        }
+        for event in found
+    ]
+
+
+def _uuids(values) -> list[uuid.UUID]:
+    found = []
+    for value in values:
+        try:
+            found.append(uuid.UUID(value))
+        except ValueError:
+            continue
+    return found
 
 
 def resolve_proposal(experiment: Experiment, user, sequence: int, *, apply: bool):

@@ -235,9 +235,9 @@ function ToolGroup({ steps, active }: { steps: Step[]; active: boolean }) {
 }
 
 const STATUS_NOTE = {
+  continued: "text-muted-foreground",
   failed: "text-error",
   interrupted: "text-warning",
-  continued: "text-muted-foreground",
   resumed: "text-muted-foreground",
   stopped: "text-muted-foreground",
 };

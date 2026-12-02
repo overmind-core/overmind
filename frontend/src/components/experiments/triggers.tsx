@@ -42,6 +42,7 @@ export function ExperimentTriggers({
   const [threshold, setThreshold] = useState(10);
   const [hours, setHours] = useState(24);
   const [sends, setSends] = useState(5);
+  const [cap, setCap] = useState("");
   const add = useMutation({
     mutationFn: () =>
       apiClient.experiments.experimentsTriggersCreate({
@@ -51,6 +52,7 @@ export function ExperimentTriggers({
           instruction,
           kind,
           maxSends: sends,
+          maxSpendUsd: cap.trim() ? cap.trim() : undefined,
           threshold: kind === "failing_traces" ? threshold : null,
         },
         id: experimentId,
@@ -95,6 +97,7 @@ export function ExperimentTriggers({
                   </span>
                   <span className="block text-muted-foreground">
                     {trigger.sends} of {trigger.maxSends} sent
+                    {trigger.maxSpendUsd && ` · at most USD ${trigger.maxSpendUsd}`}
                     {trigger.sends >= trigger.maxSends
                       ? " · ended"
                       : trigger.nextAt
@@ -191,6 +194,14 @@ export function ExperimentTriggers({
                 onChange={(event) => setSends(Number(event.target.value))}
                 type="number"
                 value={sends}
+              />
+            </Field>
+            <Field label="Spend, at most (USD)">
+              <Input
+                inputMode="decimal"
+                onChange={(event) => setCap(event.target.value)}
+                placeholder="No cap"
+                value={cap}
               />
             </Field>
           </div>

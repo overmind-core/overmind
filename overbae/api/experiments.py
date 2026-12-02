@@ -82,6 +82,9 @@ class ProposalChangeSerializer(serializers.Serializer):
     # Any JSON value the stage setting takes; null where the setting is absent.
     before = serializers.JSONField(allow_null=True)
     after = serializers.JSONField(allow_null=True)
+    # A dataset version's dataset name, where the value is one.
+    before_label = serializers.CharField(allow_null=True)
+    after_label = serializers.CharField(allow_null=True)
 
 
 class ProposalSerializer(serializers.Serializer):
