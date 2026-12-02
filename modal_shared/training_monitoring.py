@@ -606,8 +606,12 @@ def _xml_call(text):
     found = re.search(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", text, re.DOTALL)
     if not found:
         return None
+    parameters = re.findall(r"<parameter=([^>\s]+)>(.*?)</parameter>", found[2], re.DOTALL)
+    if len(parameters) != found[2].count("<parameter="):
+        # A cut-off parameter leaves the arguments a string, which scores as invalid.
+        return _tool_call(found[1], found[2])
     arguments = {}
-    for key, raw in re.findall(r"<parameter=([^>\s]+)>(.*?)</parameter>", found[2], re.DOTALL):
+    for key, raw in parameters:
         try:
             arguments[key] = _json_document(raw.strip("\n"))
         except (ValueError, RecursionError):
@@ -624,7 +628,7 @@ def parse_tool_call(text):
             return _xml_call(body)
         start = body.find("{")
         return _json_call(body, start) if start >= 0 else None
-    mistral = re.search(r"\[TOOL_CALLS\]\s*(?:([\w.-]+)\[ARGS\])?", text)
+    mistral = re.search(r"\[TOOL_CALLS\]\s*(?:([\w.-]+)\[ARGS\]\s*)?", text)
     if mistral:
         return _json_call(text, mistral.end(), name=mistral[1])
     if "<function=" in text:
