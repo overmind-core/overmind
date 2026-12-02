@@ -96,6 +96,12 @@ export interface EvalRunCreateRequest {
      * @memberof EvalRunCreateRequest
      */
     sampling?: number;
+    /**
+     * Project-scoped. An identical retry returns the same group; a changed request under the same key is refused.
+     * @type {string}
+     * @memberof EvalRunCreateRequest
+     */
+    requestKey?: string;
 }
 
 
@@ -146,6 +152,7 @@ export function EvalRunCreateRequestFromJSONTyped(json: any, ignoreDiscriminator
         'description': json['description'] == null ? undefined : json['description'],
         'maxItems': json['max_items'] == null ? undefined : json['max_items'],
         'sampling': json['sampling'] == null ? undefined : json['sampling'],
+        'requestKey': json['request_key'] == null ? undefined : json['request_key'],
     };
 }
 
@@ -170,5 +177,6 @@ export function EvalRunCreateRequestToJSONTyped(value?: EvalRunCreateRequest | n
         'description': value['description'],
         'max_items': value['maxItems'],
         'sampling': value['sampling'],
+        'request_key': value['requestKey'],
     };
 }

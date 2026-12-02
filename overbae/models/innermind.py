@@ -265,6 +265,10 @@ class EvalRun(models.Model):
     params = models.JSONField(default=dict, blank=True)
     group = models.UUIDField(default=uuid.uuid4, db_index=True)
     is_baseline = models.BooleanField(default=False)
+    # Shared by every run of the group the keyed request created; the fingerprint is what
+    # it asked for, so a retry that asks for something else is refused.
+    request_key = models.CharField(max_length=128, blank=True, default="")
+    request_fingerprint = models.CharField(max_length=64, blank=True, default="")
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     celery_task_id = models.CharField(max_length=255, blank=True, default="")
@@ -296,6 +300,11 @@ class EvalRun(models.Model):
                 fields=["project", "id"],
                 condition=models.Q(status="running"),
                 name="eval_running_project",
+            ),
+            models.Index(
+                fields=["project", "request_key"],
+                condition=~models.Q(request_key=""),
+                name="eval_run_request",
             ),
         ]
 
