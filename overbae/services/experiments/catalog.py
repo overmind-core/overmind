@@ -244,13 +244,25 @@ KINDS = {
             required=("experiment", "candidates"),
         ),
         Kind(
+            "system",
+            "Your system",
+            "Evaluation",
+            "Your own application answers each row where it runs; `overmind run` sends its outputs",
+            inputs=(Port("data", "data", required=True),),
+            outputs=(Port("data", "data"),),
+            settings={
+                "label": _text("Label", description="What the outputs are from, such as a branch."),
+                "max_items": _number("Rows, at most", 200, 1, 2000, "integer"),
+            },
+        ),
+        Kind(
             "evaluate",
             "Evaluate",
             "Evaluation",
-            "Score models on a dataset version with benchmark criteria",
+            "Score models, and outputs of your system, on a dataset version with benchmark criteria",
             inputs=(
                 Port("data", "data", required=True),
-                Port("model", "model", required=True, many=True),
+                Port("model", "model", many=True),
                 Port("suite", "suite"),
             ),
             outputs=(Port("scores", "scores"),),

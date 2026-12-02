@@ -24,6 +24,7 @@ export * from './EvalRunsApi';
 export * from './EvalScoresApi';
 export * from './EvalSetsApi';
 export * from './ExperimentRunsApi';
+export * from './ExperimentStepsApi';
 export * from './ExperimentsApi';
 export * from './FeedbackApi';
 export * from './FinetuningJobsApi';

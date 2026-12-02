@@ -16,9 +16,9 @@ from rest_framework.response import Response
 from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import ProjectPipelineViewSet
 from overbae.core.errors import InputValidationError
-from overbae.models import Experiment, ExperimentRun, ExperimentTrigger
+from overbae.models import Experiment, ExperimentRun, ExperimentStep, ExperimentTrigger
 from overbae.services.assistant import threads, turn
-from overbae.services.experiments import catalog, describe, records, runs, triggers
+from overbae.services.experiments import catalog, describe, records, runs, system, triggers
 from overbae.services.experiments import document as flow
 
 logger = logging.getLogger(__name__)
@@ -551,3 +551,63 @@ class ExperimentRunViewSet(ProjectPipelineViewSet):
         except InputValidationError as exc:
             raise _refused(exc) from None
         return Response(ExperimentRunSerializer(describe.run(retried)).data, status=202)
+
+
+class SystemRowsSerializer(serializers.Serializer):
+    label = serializers.CharField(allow_blank=True)
+    # Each row whole, as its dataset holds it, with ``source_row``.
+    rows = serializers.ListField(child=serializers.JSONField())
+
+
+class SystemOutputSerializer(serializers.Serializer):
+    source_row = serializers.IntegerField(min_value=0)
+    output = serializers.JSONField(allow_null=True)
+
+
+class SystemRepositorySerializer(serializers.Serializer):
+    remote = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    commit = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    dirty = serializers.BooleanField(required=False)
+
+
+class SystemOutputsSerializer(serializers.Serializer):
+    outputs = SystemOutputSerializer(many=True, max_length=2000)
+    repository = SystemRepositorySerializer(required=False, default=dict)
+
+
+class SystemImportSerializer(serializers.Serializer):
+    run = serializers.UUIDField(help_text="The import that ends the stage's wait.")
+
+
+class ExperimentStepViewSet(ProjectPipelineViewSet):
+    """A Your-system stage: its rows for ``overmind run``, and the outputs it returns."""
+
+    def _step(self, pk) -> ExperimentStep:
+        return get_object_or_404(
+            ExperimentStep.objects.select_related("run__revision", "run__experiment"),
+            pk=pk,
+            run__experiment__deleted_at=None,
+            run__experiment__project__is_active=True,
+            run__experiment__project__memberships__user=self.request.user,
+            run__experiment__project_id__in=project_ids_for(self.request.user, self.request.auth),
+        )
+
+    @extend_schema(responses=SystemRowsSerializer)
+    @action(detail=True, methods=["get"])
+    def rows(self, request, pk=None):
+        try:
+            return Response(SystemRowsSerializer(system.rows(self._step(pk))).data)
+        except InputValidationError as exc:
+            raise _refused(exc) from None
+
+    @extend_schema(request=SystemOutputsSerializer, responses={201: SystemImportSerializer})
+    @action(detail=True, methods=["post"])
+    def outputs(self, request, pk=None):
+        body = SystemOutputsSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        values = body.validated_data
+        try:
+            run = system.send(self._step(pk), request.user, values["outputs"], values["repository"])
+        except InputValidationError as exc:
+            raise _refused(exc) from None
+        return Response({"run": run}, status=201)

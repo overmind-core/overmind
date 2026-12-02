@@ -44,7 +44,7 @@ from overbae.api.eval_views import (
     EvalSetViewSet,
     ModelCatalogView,
 )
-from overbae.api.experiments import ExperimentRunViewSet, ExperimentViewSet
+from overbae.api.experiments import ExperimentRunViewSet, ExperimentStepViewSet, ExperimentViewSet
 from overbae.api.guest import GuestClaimView, GuestStartView
 from overbae.api.health import health_check
 from overbae.api.inference_requests import (
@@ -85,6 +85,7 @@ router = DefaultRouter()
 router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
 router.register("experiments", ExperimentViewSet, basename="experiment")
 router.register("experiment-runs", ExperimentRunViewSet, basename="experiment-run")
+router.register("experiment-steps", ExperimentStepViewSet, basename="experiment-step")
 router.register("dataset-transfers", DatasetTransferViewSet, basename="dataset-transfer")
 router.register(
     "dataset-pipeline-packages", DatasetPipelinePackageViewSet, basename="dataset-pipeline-package"

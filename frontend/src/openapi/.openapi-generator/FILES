@@ -22,6 +22,7 @@ apis/EvalRunsApi.ts
 apis/EvalScoresApi.ts
 apis/EvalSetsApi.ts
 apis/ExperimentRunsApi.ts
+apis/ExperimentStepsApi.ts
 apis/ExperimentsApi.ts
 apis/FeedbackApi.ts
 apis/FinetuningJobsApi.ts
@@ -437,6 +438,11 @@ models/Stratum.ts
 models/SyncSnapshot.ts
 models/SyncSnapshotRequest.ts
 models/SyncStatusEnum.ts
+models/SystemImport.ts
+models/SystemOutputRequest.ts
+models/SystemOutputsRequest.ts
+models/SystemRepositoryRequest.ts
+models/SystemRows.ts
 models/TaskTypeSourceEnum.ts
 models/TiersEnum.ts
 models/TokenObtainPair.ts

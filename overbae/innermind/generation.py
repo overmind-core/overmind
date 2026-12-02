@@ -250,6 +250,9 @@ def reference_of(row: row_store.DatasetRow, mode: str) -> Any:
 
 
 def recorded_output(row: row_store.DatasetRow) -> Any:
+    # An output column holds what another system answered; the reference stays the label.
+    if "output" in (row.extra or {}):
+        return row.extra["output"]
     messages = chatml.parse_messages(row.input) or []
     if messages and messages[-1].get("role") == "assistant":
         return messages[-1]

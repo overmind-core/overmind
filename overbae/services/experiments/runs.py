@@ -267,7 +267,7 @@ def start(
             {"run": run.number, "origin": origin, "revision": reviewed["revision"]},
             run=run,
         )
-        _wake(run)
+        wake(run)
     return run
 
 
@@ -298,7 +298,7 @@ def _next_number(experiment) -> int:
     return (experiment.runs.aggregate(last=Max("number"))["last"] or 0) + 1
 
 
-def _wake(run, countdown=None) -> None:
+def wake(run, countdown=None) -> None:
     from overbae.tasks.experiments import advance_run  # lazy: tasks import this module
 
     run_id = str(run.pk)
@@ -309,7 +309,7 @@ def stop(run: ExperimentRun) -> ExperimentRun:
     """Stop the run and the work its stages started, at its next advance."""
     if ExperimentRun.objects.filter(pk=run.pk, state=State.RUNNING).update(state=State.STOPPING):
         records.changed(run.experiment_id, "experiment")
-        _wake(run)
+        wake(run)
     run.refresh_from_db()
     return run
 
@@ -338,7 +338,7 @@ def retry(run: ExperimentRun, user) -> ExperimentRun:
             {"run": held.number, "stages": retried, "user": user.pk},
             run=held,
         )
-        _wake(held)
+        wake(held)
     held.refresh_from_db()
     return held
 
@@ -618,6 +618,9 @@ def _observe(run, step, node, settings, context) -> bool:
     if not step.receipts:
         _dispatch(run, step, node, settings, context)
         return True
+    if any(receipt["kind"] == stages.SYSTEM_OUTPUTS for receipt in step.receipts):
+        # Your system has not sent its outputs; their import replaces this receipt.
+        return False
     calls = list(step.calls)
     invoke = _invoker(context, step, calls)
     jobs = []
@@ -712,7 +715,7 @@ def _child(run, step, target, revision, parameters, label) -> ExperimentRun:
             deadline=run.deadline,
             result={"plan": child_plan["entries"], "label": label},
         )
-        _wake(child)
+        wake(child)
     return child
 
 
@@ -883,7 +886,7 @@ def _end(run, state: str, reason: str, current) -> None:
     if run.origin == ExperimentRun.Origin.ASSISTANT:
         _stop_deployments(run)
     if run.parent_id:
-        _wake(run.parent.run)
+        wake(run.parent.run)
         return
     from overbae.services.experiments import operator  # lazy: the assistant imports runs
 

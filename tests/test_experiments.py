@@ -1092,3 +1092,59 @@ def test_a_deployment_the_agents_run_started_stops_with_the_run(setup, scripted)
     runs.retry(run, context.user)
     deployed.refresh_from_db()
     assert deployed.status == DeployedModel.Status.DELETED and gateway.calls
+
+
+def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorded(
+    setup, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from factories import auth_client
+
+    from overbae.innermind import generation
+    from overbae.services.datasets.rows import row_from_record
+    from overbae.tasks.innermind import run_eval_run
+
+    context, cell = setup
+    make_matrix_row(context.project)
+    monkeypatch.setattr(run_eval_run, "delay", lambda **kwargs: SimpleNamespace(id="t"))
+    experiment = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {
+                    "id": "mine",
+                    "kind": "system",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {"label": "main"},
+                },
+                {"id": "eval", "kind": "evaluate", "inputs": {"data": ["mine.data"]}},
+            ]
+        },
+    )
+    run = runs.start(experiment, context.user, origin="console")
+    runs.advance(run.pk)
+    step = run.steps.get(node="mine")
+    client = auth_client(context.user)
+    asked = client.get(f"/api/experiment-steps/{step.pk}/rows/").data
+    assert asked["label"] == "main" and [r["source_row"] for r in asked["rows"]] == [0, 1]
+
+    outputs = [{"source_row": r["source_row"], "output": "ciao"} for r in asked["rows"]]
+    body = {"outputs": outputs, "repository": {"commit": "abc123", "dirty": False}}
+    sent = client.post(f"/api/experiment-steps/{step.pk}/outputs/", body, format="json")
+    assert sent.status_code == 201, sent.data
+    runs.advance(run.pk)
+    step.refresh_from_db()
+    assert step.state == ExperimentStep.State.COMPLETED, step.error
+    assert step.outputs["data"]["system"] == "main"
+    evaluated = run.steps.get(node="eval")
+    (call,) = [c for c in evaluated.calls if c.get("tool") == "run_evaluation"]
+    assert call["ok"], call
+    assert evaluated.receipts[0]["kind"] == "eval_run"
+    # Recorded mode scores the system's answer against the dataset's reference.
+    row = row_from_record(0, {"input": "hi", "expected_output": "hello", "output": "ciao"})
+    assert generation.recorded_output(row) == "ciao"
+    again = client.post(f"/api/experiment-steps/{step.pk}/outputs/", body, format="json")
+    assert again.status_code == 400
