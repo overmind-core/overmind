@@ -260,9 +260,9 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
               </Tabs>
             </Card>
           ) : null}
+          {metrics ? <ModelUsage metrics={metrics} /> : null}
         </div>
       )}
-      {metrics ? <ModelUsage metrics={metrics} /> : null}
     </section>
   );
 }

@@ -150,7 +150,7 @@ function InferencePage() {
           {data?.results.map((model) => (
             <InferenceModelCard key={model.id} model={model} projectId={projectId} />
           ))}
-          {!isLoading && !error && !data?.results.length && (
+          {!isLoading && !isPlaceholderData && !error && !data?.results.length && (
             <EmptyState
               action={
                 hasActiveFilters ? (
