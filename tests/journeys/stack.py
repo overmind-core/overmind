@@ -163,15 +163,13 @@ def drain_run(ledger: TaskLedger, run_id: str, timeout: float = 120) -> None:
     from overbae.celery import app
     from overbae.models import ExperimentRun
 
-    deadline = time.monotonic() + timeout
-    while True:
-        drain(ledger, timeout)
-        if not ExperimentRun.objects.filter(pk=run_id, state__in=["running", "stopping"]).exists():
-            return
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"Experiment run {run_id} still runs after {timeout}s")
-        app.send_task("overbae.tasks.experiments.advance_run", args=[run_id])
-        time.sleep(0.2)
+    def ended():
+        if ExperimentRun.objects.filter(pk=run_id, state__in=["running", "stopping"]).exists():
+            app.send_task("overbae.tasks.experiments.advance_run", args=[run_id])
+            return False
+        return True
+
+    settle(ledger, ended, timeout)
 
 
 def settle(ledger: TaskLedger, condition, timeout: float = 60):
