@@ -60,7 +60,7 @@ class Api:
 
 def refusal(response: requests.Response) -> str:
     """The platform's authored reason for a refused request, as the Console shows it."""
-    if response.status_code not in (400, 409):
+    if response.status_code not in (400, 403, 409):
         return ""
     try:
         body = response.json()

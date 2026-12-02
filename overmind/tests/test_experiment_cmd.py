@@ -30,6 +30,9 @@ def api():
             received.append((method, self.path, body))
             queue = routes.get((method, path)) or [(404, {})]
             status, reply = queue.pop(0) if len(queue) > 1 else queue[0]
+            if status == 0:  # The reply is lost: the connection closes without one.
+                self.close_connection = True
+                return
             data = json.dumps(reply).encode()
             self.send_response(status)
             if status == 302:
@@ -82,6 +85,16 @@ def test_create_saves_the_flow_file_and_shows_the_platforms_refusal(api, tmp_pat
     assert refused["error"]["code"] == "refused"
     assert "train: hyperparameters has no setting training_type." in refused["error"]["message"]
     assert "overmind experiment revise e1" in refused["error"]["message"]
+
+    routes[("POST", "/api/experiments/e1/revise/")] = [(403, {"detail": "This API key is read-only."})]
+    result, forbidden = invoke(url, *args)
+    assert "This API key is read-only." in forbidden["error"]["message"]
+
+    routes[("POST", "/api/experiments/e1/revise/")] = [(0, {})]
+    result, lost = invoke(url, *args)
+    assert lost["error"]["code"] == "connection_unavailable"
+    assert "not confirmed" in lost["error"]["message"]
+    assert "overmind experiment show e1" in lost["error"]["message"]
 
 
 def test_start_runs_the_reviewed_plan_and_watch_exits_with_the_runs_outcome(api, monkeypatch):

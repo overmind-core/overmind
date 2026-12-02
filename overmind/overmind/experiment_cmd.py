@@ -132,6 +132,12 @@ def create(
             try:
                 found = api.call("POST", f"/api/experiments/{found['id']}/revise/", json=revise)
             except CommandError as exc:
+                if exc.code == "connection_unavailable":
+                    raise CommandError(
+                        f"Created experiment {found['id']}; its flow save was not confirmed: {exc} "
+                        f"Run overmind experiment show {found['id']} before revising it.",
+                        exc.code,
+                    ) from None
                 raise CommandError(
                     f"Created experiment {found['id']} without a flow: {exc} "
                     f"Fix the file and run overmind experiment revise {found['id']} --flow {flow}.",

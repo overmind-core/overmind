@@ -29,8 +29,9 @@ Start with `list_projects`; pass `project_id` on every call from an account conn
    and its triggers end.
 
 A save checks each stage's settings against the catalogue: an unknown key, a wrong type, a
-value outside its range or choices is refused with the stage and key named. A missing
-required setting still saves; `problems` lists it until a run.
+value outside its range or choices is refused with the stage and key named. Null, blank
+text and `{"$parameter": …}` are accepted for any setting. A missing required setting still
+saves; `problems` lists it until a run.
 
 The final holdout of a Partition stage, or a Data stage that pins one, is read once, by a
 Qualify stage that nothing trains or selects after. The flow refuses any other reader, at
