@@ -314,9 +314,9 @@ def usage(plan, participant, role):
             cost = stats.get("response_cost")
             measured += cost or 0
             unknown += cost is None
-            counts = (stats.get("prompt_tokens"), stats.get("completion_tokens"))
+            pair = (stats.get("prompt_tokens"), stats.get("completion_tokens"))
             # One attempt without a reported count makes the total unknown, not smaller.
-            tokens = None if tokens is None or None in counts else tokens + sum(counts)
+            tokens = None if tokens is None or None in pair else tokens + sum(pair)
     return {
         "requests": counts,
         "recorded_cost_usd": measured,

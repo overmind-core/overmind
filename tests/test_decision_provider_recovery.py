@@ -214,7 +214,8 @@ def test_an_unreported_token_count_leaves_the_usage_total_unknown():
         state="completed",
         attempts=[{"usage": reported}],
     )
-    assert decision_providers.usage(plan, "external", "final")["tokens"] == 30
+    totals = decision_providers.usage(plan, "external", "final")
+    assert (totals["tokens"], totals["requests"]) == (30, {"completed": 1})
     record.attempts = [{"usage": reported}, {"usage": {"response_cost": None}}]
     record.save()
     assert decision_providers.usage(plan, "external", "final")["tokens"] is None
