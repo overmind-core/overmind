@@ -4,7 +4,8 @@ get_job until it ends. Input and control stages are decided here, at once.
 
 Values on ports, by type:
     data         {"cell"}
-    model        {"base_model"} | {"finetune", "model_id"?}
+    model        ({"base_model"} | {"finetune", "model_id"?}) + {"params", "label"}? when the
+                 Model stage sets candidate settings
     suite        {"eval_set"}
     traces       {"connector"}
     scores       {"source": {"kind", "id"}, "candidates": [{"label", "model", "metrics"}],
@@ -40,6 +41,7 @@ from overbae.models import (
 )
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import store
+from overbae.services.experiments.catalog import CANDIDATE
 
 # A check reads every row it vouches for; above this it refuses rather than sample.
 CHECK_ROWS = 100_000
@@ -152,8 +154,15 @@ def _model_stage(stage: Stage):
         job = FinetuningJob.objects.filter(project=stage.project, pk=finetune).first()
         if job is None:
             raise StageFailedError("The trained model is not a training job of this project.")
-        return Done({"model": {"finetune": str(job.pk), **_served(job)}})
-    return Done({"model": _model(stage.settings.get("base_model"))})
+        model = {"finetune": str(job.pk), **_served(job)}
+    else:
+        model = _model(stage.settings.get("base_model"))
+    params = {key: stage.settings[key] for key in CANDIDATE if stage.settings.get(key) is not None}
+    if params:
+        # Two Model stages of one model differ by their settings, so each keeps its own title.
+        name = model.get("model_id") or model.get("base_model") or "Trained model"
+        model |= {"params": params, "label": f"{name} · {stage.node['title']}"}
+    return Done({"model": model})
 
 
 def _served(job: FinetuningJob) -> dict:
@@ -321,8 +330,12 @@ def _target(model: dict) -> dict:
             raise StageFailedError(
                 "A trained model is evaluated once deployed: add a Deploy stage."
             )
-        return {"label": model["model_id"][:255], "model_name": model["model_id"]}
-    return {"label": model["base_model"][:255], "model_name": model["base_model"]}
+    name = model.get("model_id") or model["base_model"]
+    return {
+        "label": (model.get("label") or name)[:255],
+        "model_name": name,
+        **({"params": model["params"]} if model.get("params") else {}),
+    }
 
 
 def _evaluate(stage: Stage):
