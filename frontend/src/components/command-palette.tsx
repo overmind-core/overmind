@@ -139,12 +139,11 @@ const NAV_KEYWORDS: Record<string, string[]> = {
 const ACTIONS: ActionDef[] = [
   {
     icon: Icon.datasetAdd,
-    id: "action:create-dataset",
-    keywords: ["new dataset", "create dataset", "upload dataset", "import traces", "data workshop"],
-    label: "New dataset",
+    id: "action:new-experiment",
+    keywords: ["new experiment", "new dataset", "upload dataset", "data workshop"],
+    label: "New experiment",
     projectScoped: true,
-    search: { create: "true" },
-    to: "/datasets",
+    to: "/",
   },
   {
     icon: Icon.projectAdd,

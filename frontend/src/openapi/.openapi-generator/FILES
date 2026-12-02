@@ -212,6 +212,7 @@ models/ExperimentCandidateRequest.ts
 models/ExperimentCreateRequest.ts
 models/ExperimentDetail.ts
 models/ExperimentLaunchRequest.ts
+models/ExperimentLink.ts
 models/ExperimentPlan.ts
 models/ExperimentPlanEntry.ts
 models/ExperimentProblem.ts
@@ -309,7 +310,6 @@ models/NativeMonitor.ts
 models/NativeSample.ts
 models/NativeSamplePrediction.ts
 models/OnboardingMilestone.ts
-models/OpenThreadRequest.ts
 models/OpenrouterStatusEnum.ts
 models/OutputEnum.ts
 models/OverallComparison.ts

@@ -110,7 +110,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
     setBase(detail.version);
   }, [detail.version, detail.document, dirty, history, base]);
 
-  const assistant = useAssistantThread({ thread: detail.thread });
+  const assistant = useAssistantThread(detail.thread);
   const pinned = history === null ? detail.datasets : historyDatasets;
   const datasetFor = useCallback(
     (cell: unknown) => pinned.find((item) => item.cell === cell),

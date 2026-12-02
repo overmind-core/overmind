@@ -3,11 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 
-import { AssistantDock } from "@/components/assistant/assistant-dock";
 import { NotebookControls } from "@/components/datasets/notebook/canvas-controls";
 import { NotebookCell, type UsePurpose } from "@/components/datasets/notebook/cell";
 import { CellFlow } from "@/components/datasets/notebook/cell-flow";
 import { useCellMotion } from "@/components/datasets/notebook/cell-motion";
+import { DatasetLinks } from "@/components/datasets/notebook/dataset-links";
 import { ContaminationReport } from "@/components/datasets/notebook/preparation";
 import { PreparationActions } from "@/components/datasets/notebook/preparation-actions";
 import {
@@ -19,7 +19,6 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState, Spinner } from "@/components/ui/spinner";
-import { useAssistantThread } from "@/hooks/use-assistant-thread";
 import {
   activeCellOf,
   type DatasetEvent,
@@ -63,7 +62,6 @@ export function DatasetNotebook({
     cellParam,
     dataset?.updatedAt?.getTime()
   );
-  const assistant = useAssistantThread({ dataset: datasetId });
 
   const patch = usePatchDatasetMutation(datasetId);
   const cancel = useCancelDatasetMutation(datasetId);
@@ -100,15 +98,9 @@ export function DatasetNotebook({
   }, [stamp, read, refresh]);
 
   useDatasetEvents(datasetId, (event: DatasetEvent) => {
-    if (event.type === "assistant" || event.type === "assistant.draft") {
-      assistant.handle(event);
-      return;
-    }
     if (event.type === "connected") {
-      // The conversation reads after the events it holds, so every connection catches up
-      // on it. A dropped connection may have missed dataset changes; a first one only
-      // those made after the page read the dataset, compared once that read has arrived.
-      assistant.handle(event);
+      // A dropped connection may have missed dataset changes; a first one only those made
+      // after the page read the dataset, compared once that read has arrived.
       if (event.again) {
         refresh();
       } else {
@@ -364,14 +356,7 @@ export function DatasetNotebook({
             showMinimap={showMinimap}
           />
         )}
-        <AssistantDock
-          assistant={assistant}
-          cells={cells}
-          datasetId={datasetId}
-          onSelectCell={scrollTo}
-          projectId={projectId}
-          selectedCell={selectedId}
-        />
+        <DatasetLinks dataset={dataset} projectId={projectId} />
       </div>
     </div>
   );

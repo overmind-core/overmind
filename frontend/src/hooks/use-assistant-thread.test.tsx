@@ -22,7 +22,7 @@ vi.mock("@/client", () => ({
       assistantThreadsEventsList: vi.fn(({ after }: { after: number }) =>
         Promise.resolve(held.filter((event) => event.sequence > after))
       ),
-      assistantThreadsList: vi.fn(() => Promise.resolve([{ id: "thread" }])),
+      assistantThreadsRetrieve: vi.fn(() => Promise.resolve({ id: "thread" })),
     },
   },
 }));
@@ -31,12 +31,12 @@ const api = vi.mocked((await import("@/client")).default.assistantThreads);
 
 it("shows each event once when the page opens a conversation it read before", async () => {
   const client = new QueryClient();
-  client.setQueryData(["assistant-thread", "dataset"], { id: "thread" });
+  client.setQueryData(["assistant-thread", "thread"], { id: "thread" });
   // Development mounts each effect twice, as a page opened again from the cache does.
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const { result } = renderHook(() => useAssistantThread({ dataset: "dataset" }), {
+  const { result } = renderHook(() => useAssistantThread("thread"), {
     reactStrictMode: true,
     wrapper,
   });
@@ -47,17 +47,17 @@ it("shows each event once when the page opens a conversation it read before", as
 
 it("reads only the events it does not hold when the conversation opens again", async () => {
   const client = new QueryClient();
-  client.setQueryData(["assistant-thread", "dataset"], { id: "thread" });
+  client.setQueryData(["assistant-thread", "thread"], { id: "thread" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const first = renderHook(() => useAssistantThread({ dataset: "dataset" }), { wrapper });
+  const first = renderHook(() => useAssistantThread("thread"), { wrapper });
   await waitFor(() => expect(first.result.current.events).toHaveLength(2));
   first.unmount();
   held.push({ kind: "status", payload: { state: "stopped" }, presentation: null, sequence: 3 });
   api.assistantThreadsEventsList.mockClear();
 
-  const again = renderHook(() => useAssistantThread({ dataset: "dataset" }), { wrapper });
+  const again = renderHook(() => useAssistantThread("thread"), { wrapper });
   expect(again.result.current.events.map((event) => event.sequence)).toEqual([1, 2]);
   await waitFor(() => expect(again.result.current.events).toHaveLength(3));
   expect(api.assistantThreadsEventsList).toHaveBeenCalledWith({ after: 2, id: "thread" });

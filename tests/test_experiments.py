@@ -583,6 +583,8 @@ def test_a_partition_stage_runs_the_platform_partition_and_seals_the_final_holdo
     assert [call["tool"] for call in split.calls] == ["create_data_partition"]
     assert run.steps.get(node="check").outputs["report"]["rows"] < 40
     assert run.state == ExperimentRun.State.COMPLETED
+    made = records.dataset_links(context.project.pk)[split.outputs["train"]["dataset"]]
+    assert made["made_by"]["experiment"] == str(experiment.pk)
 
 
 def test_an_evaluation_names_why_it_was_refused_or_scored_no_row(setup, monkeypatch):
@@ -891,3 +893,28 @@ def test_mcp_run_control_and_triggers_replay_a_request_key_once(setup):
     call_tool("configure_experiment_trigger", trigger, context)
     call_tool("configure_experiment_trigger", trigger, context)
     assert experiment.triggers.filter(deleted_at=None).count() == 1
+
+
+def test_data_dropped_without_a_message_lands_in_an_experiment_that_names_and_keeps_it(setup):
+    from factories import auth_client
+
+    from overbae.services.datasets import lifecycle
+
+    context, cell = setup
+    client = auth_client(context.user)
+    body = {"project": str(context.project.pk), "cells": [str(cell.pk)], "request_key": "drop"}
+    created = client.post("/api/experiments/", body, format="json").data
+    assert not experiment_thread(created["id"]).inputs.exists()
+
+    shown = client.get(f"/api/datasets/{cell.dataset_id}/").data
+    used = {"experiment": created["id"], "name": created["name"]}
+    assert (shown["made_by"], shown["used_in"]) == (None, [used])
+    with pytest.raises(lifecycle.DatasetError, match=created["name"]):
+        lifecycle.delete_dataset(cell.dataset)
+
+    reader = records.create(context.project, context.user, document=flow(cell.pk))
+    runs.advance(runs.start(reader, context.user, origin="console").pk)
+    listed = client.get(f"/api/datasets/?project={context.project.pk}").data["results"]
+    (row,) = [row for row in listed if row["id"] == str(cell.dataset_id)]
+    # A Data stage reads a version; only a stage that wrote one made it.
+    assert row["made_by"] is None and len(row["used_in"]) == 2

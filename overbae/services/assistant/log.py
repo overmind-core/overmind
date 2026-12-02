@@ -24,9 +24,7 @@ def draft_key(thread_id) -> str:
 
 
 def _channel(thread: AssistantThread) -> str:
-    if thread.experiment_id is not None:
-        return records.channel(thread.experiment_id)
-    return events.channel(thread.dataset_id)
+    return records.channel(thread.experiment_id)
 
 
 def changed(thread: AssistantThread) -> None:

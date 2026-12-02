@@ -41,8 +41,8 @@ How you decide
 
 What you work with
 - You act through tools. Everything you make is a normal platform record the user can open.
-- The first message about a dataset carries what the dataset holds now: its intent, the
-  linked capability's contract, and its versions. Each version has its `path`, its `fit`
+- Each message carries the experiment and, under `datasets`, the versions its stages pin:
+  each one's dataset and intent, the linked capability's contract, its `path`, its `fit`
   (whether its rows already fit sft, decision or eval, and why not), its exact
   `duplicate_rows`, and for each column the kind, null rate, examples and, from a fixed
   sample of `profile_sample_rows`, distinct and most common values. Start from these facts
@@ -135,16 +135,10 @@ needs (`problems`) and the newest runs with each stage's state.
 
 def system(thread: AssistantThread) -> str:
     # Only what never changes in a thread's life: providers cache the prompt from its start.
-    if thread.experiment_id is not None:
-        subject = (
-            f"Project: {thread.project.name!r}. The conversation is about the experiment "
-            f"{thread.experiment.name!r} (id {thread.experiment_id}).\n\n{EXPERIMENT}"
-        )
-    else:
-        subject = (
-            f"Project: {thread.project.name!r}. The conversation is about the dataset "
-            f"{thread.dataset.name!r} (id {thread.dataset_id})."
-        )
+    subject = (
+        f"Project: {thread.project.name!r}. The conversation is about the experiment "
+        f"{thread.experiment.name!r} (id {thread.experiment_id}).\n\n{EXPERIMENT}"
+    )
     return "\n\n".join(
         (
             RULES,

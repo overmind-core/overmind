@@ -29,13 +29,6 @@ CAPABILITY_FIELDS = (
 )
 
 
-def open_thread(dataset: Dataset) -> AssistantThread:
-    """The dataset's conversation, made on first use."""
-    return AssistantThread.objects.get_or_create(
-        dataset=dataset, defaults={"project_id": dataset.project_id}
-    )[0]
-
-
 def data_name(cell) -> str:
     """The file a version has in a workspace's ``data``. A published version never changes,
     so its id names its rows."""
@@ -45,25 +38,15 @@ def data_name(cell) -> str:
 def brief(thread) -> dict:
     """What the conversation is about now, in JSON types: the model reads it with the
     user's message, so its first step is work and not a lookup."""
-    if thread.experiment_id is not None:
-        from overbae.services.experiments import describe  # lazy: experiments import threads
+    from overbae.services.experiments import describe  # lazy: experiments import threads
 
-        return describe.brief(thread.experiment)
-    dataset = thread.dataset
-    names = dataset.versions()
-    source, active = dataset.source, dataset.active_cell
+    return describe.brief(thread.experiment)
 
-    def version(cell):
-        return {
-            "cell": str(cell.pk),
-            "title": cell.title,
-            "version": names.get(cell.pk),
-            "rows": cell.rows,
-            "path": f"data/{data_name(cell)}",
-            "fit": cell.fit(),
-            **_profile(cell),
-        }
 
+def dataset_brief(cell) -> dict:
+    """A pinned version as the model reads it: its dataset, the capability it serves, the
+    recipe that made it and its columns' profile."""
+    dataset = cell.dataset
     out = {
         "dataset": {
             "id": str(dataset.pk),
@@ -71,14 +54,18 @@ def brief(thread) -> dict:
             "intent": dataset.intent,
             "train_format": dataset.train_format,
         },
-        "versions": len(names),
+        "version": {
+            "cell": str(cell.pk),
+            "title": cell.title,
+            "version": dataset.versions().get(cell.pk),
+            "rows": cell.rows,
+            "path": f"data/{data_name(cell)}",
+            "fit": cell.fit(),
+            **_profile(cell),
+        },
     }
     if dataset.capability_id is not None:
         out["capability"] = capability_contract(dataset.capability)
-    if source is not None and source.ran:
-        out["source"] = version(source)
-    if active is not None and active != source:
-        out["latest"] = version(active)
     recipe = dataset.preparation_pipeline
     if recipe is not None:
         out["pipeline"] = {"id": str(recipe.family), "name": recipe.name}
@@ -162,24 +149,6 @@ def capability_contract(capability) -> dict:
     if tools:
         out["tools"] = tools
     return out
-
-
-FIRST_PASS = {
-    Dataset.Intent.TRAIN: "Prepare this dataset for training.",
-    Dataset.Intent.EVAL: "Prepare this dataset for evaluation.",
-    Dataset.Intent.PENDING: "Prepare this dataset for the use its rows fit best.",
-}
-SPLIT_PASS = "Prepare this dataset for training and its evaluation split for evaluation."
-FIRST_PASS_KEY = "first-pass:"
-
-
-def queue_first_pass(dataset: Dataset, user, *, split: bool = False) -> AssistantInput:
-    """The first message of a dataset made with an intent or a brief: its turn starts once
-    the source lands. A split prepares both halves in one conversation, with one script."""
-    text = SPLIT_PASS if split else FIRST_PASS[dataset.intent]
-    if dataset.brief.strip():
-        text = f"{text}\n\n{dataset.brief.strip()}"
-    return send(open_thread(dataset), user, request_key=f"{FIRST_PASS_KEY}{dataset.pk}", text=text)
 
 
 def send(

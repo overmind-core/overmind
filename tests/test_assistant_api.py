@@ -1,10 +1,10 @@
 import pytest
-from conftest import frozen_dataset
 from factories import auth_client, make_member, make_project, make_user
 
 from overbae.models import AssistantThread
 from overbae.services import workspaces
 from overbae.services.assistant import log
+from overbae.services.experiments import records
 from overbae.tasks.assistant import run_turn, stop_kernel
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("assistant-api")]
@@ -17,21 +17,25 @@ def woken(monkeypatch):
     return started
 
 
-def opened(user, dataset):
-    return auth_client(user).post("/api/assistant-threads/", {"dataset": dataset.pk}, format="json")
+def opened(user, project):
+    body = {"project": str(project.pk), "request_key": f"open-{user.pk}"}
+    return auth_client(user).post("/api/experiments/", body, format="json")
 
 
-def test_a_member_opens_the_datasets_conversation_sends_and_reads_after_a_cursor(
+def experiment_thread(project, user, **fields):
+    thread = records.create(project, user, name="E").assistant_thread
+    AssistantThread.objects.filter(pk=thread.pk).update(**fields)
+    thread.refresh_from_db()
+    return thread
+
+
+def test_a_member_opens_an_experiments_conversation_sends_and_reads_after_a_cursor(
     woken, django_capture_on_commit_callbacks
 ):
     user = make_user()
     project = make_project(member=user)
-    dataset = frozen_dataset(project, user=user)
     client = auth_client(user)
-    thread_id = opened(user, dataset).data["id"]
-    assert opened(user, dataset).data["id"] == thread_id
-    listed = client.get("/api/assistant-threads/", {"dataset": dataset.pk}).data
-    assert [t["id"] for t in listed] == [thread_id]
+    thread_id = str(opened(user, project).data["thread"])
 
     body = {"request_key": "first", "text": "Prepare this."}
     with django_capture_on_commit_callbacks(execute=True):
@@ -51,9 +55,7 @@ def test_a_member_opens_the_datasets_conversation_sends_and_reads_after_a_cursor
 
 def test_a_tool_result_shows_only_its_output_and_error():
     user = make_user()
-    thread = AssistantThread.objects.create(
-        project=(project := make_project(member=user)), dataset=frozen_dataset(project, user=user)
-    )
+    thread = experiment_thread(make_project(member=user), user)
     content = {"output": "2\n", "rows": [{"secret": 1}] * 50, "error": {"message": "late"}}
     log.append(thread, "tool_result", {"call": "c", "name": "n", "ok": False, "content": content})
     (event,) = auth_client(user).get(f"/api/assistant-threads/{thread.pk}/events/").data
@@ -64,7 +66,7 @@ def test_each_member_of_a_shared_conversation_is_told_which_messages_are_theirs(
     first, second = make_user(), make_user()
     project = make_project(member=first)
     make_member(second, project)
-    url = f"/api/assistant-threads/{opened(first, frozen_dataset(project, user=first)).data['id']}"
+    url = f"/api/assistant-threads/{opened(first, project).data['thread']}"
     for user, key in ((first, "a"), (second, "b")):
         message = {"request_key": key, "text": "Hello"}
         assert auth_client(user).post(f"{url}/messages/", message, format="json").status_code == 202
@@ -93,9 +95,7 @@ def test_stop_during_a_turn_ends_the_kernel_at_once(
     monkeypatch.setattr(stop_kernel, "delay", lambda *a: ended.append(a))
     user = make_user()
     project = make_project(member=user)
-    thread = AssistantThread.objects.create(
-        project=project, dataset=frozen_dataset(project, user=user), state="running"
-    )
+    thread = experiment_thread(project, user, state="running")
     with django_capture_on_commit_callbacks(execute=True):
         stopped = auth_client(user).post(f"/api/assistant-threads/{thread.pk}/stop/")
     assert stopped.status_code == 202 and stopped.data["stop_requested"]
@@ -115,8 +115,7 @@ def test_stop_during_a_turn_ends_the_kernel_at_once(
 def test_another_project_and_a_guest_cannot_use_a_conversation(woken):
     owner = make_user()
     project = make_project(member=owner)
-    dataset = frozen_dataset(project, user=owner)
-    thread = AssistantThread.objects.create(project=project, dataset=dataset)
+    thread = experiment_thread(project, owner)
     url = f"/api/assistant-threads/{thread.pk}"
     body = {"request_key": "k", "text": "Hello."}
 
@@ -126,7 +125,7 @@ def test_another_project_and_a_guest_cannot_use_a_conversation(woken):
     assert client.get(f"{url}/events/").status_code == 404
     assert client.post(f"{url}/messages/", body, format="json").status_code == 404
     assert client.post(f"{url}/stop/").status_code == 404
-    assert opened(outsider, dataset).status_code == 404
+    assert opened(outsider, project).status_code == 404
 
     guest = make_user(is_guest=True)
     make_member(guest, project)

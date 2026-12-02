@@ -4,13 +4,16 @@ import json
 
 from django.db.models import Count, Prefetch
 
-from overbae.models import Experiment, ExperimentRun, ExperimentStep
+from overbae.models import Cell, Experiment, ExperimentRun, ExperimentStep
+from overbae.services.assistant import threads
 from overbae.services.experiments import document as flow
 from overbae.services.experiments import records
 
 ACTIVE = (ExperimentRun.State.RUNNING, ExperimentRun.State.STOPPING)
 # Runs the agent's brief carries; older ones it reads with inspect_experiment.
 BRIEF_RUNS = 3
+# Pinned versions the brief profiles; the rest the agent reads with tools.
+BRIEF_DATASETS = 4
 # A run's state in get_job's terms: an incomplete run failed, a stopped one was cancelled.
 JOB_STATUS = {ExperimentRun.State.UNMET: "failed", ExperimentRun.State.STOPPED: "cancelled"}
 
@@ -144,11 +147,21 @@ def brief(found: Experiment) -> dict:
             "version": found.version,
         },
         "flow": document,
+        "datasets": _pinned(found.project, document),
         "problems": flow.problems(document),
         "runs": [{**summary(item), "stages": _stage_states(item)} for item in runs[:BRIEF_RUNS]],
         "triggers": triggers(found),
     }
     return json.loads(json.dumps(out, default=str))
+
+
+def _pinned(project, document) -> list[dict]:
+    """The first versions the flow pins, profiled, so the agent's first step is work."""
+    cells = {item["cell"] for item in records.pinned_datasets(project, document)}
+    found = Cell.objects.select_related("dataset__capability").filter(pk__in=cells)
+    return [
+        threads.dataset_brief(cell) for cell in found.order_by("dataset__name")[:BRIEF_DATASETS]
+    ]
 
 
 def triggers(found: Experiment) -> list[dict]:

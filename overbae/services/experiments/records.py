@@ -5,7 +5,7 @@ import json
 import uuid
 
 from django.db import IntegrityError, transaction
-from django.db.models import Max
+from django.db.models import F, Max
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
@@ -16,6 +16,7 @@ from overbae.models import (
     ExperimentEvent,
     ExperimentRevision,
     ExperimentRun,
+    ExperimentStep,
 )
 from overbae.services.datasets import events
 from overbae.services.experiments import document as flow
@@ -70,14 +71,67 @@ def data_stages(project, cells) -> dict:
 
 def pinned_datasets(project, document: dict) -> list[dict]:
     """The dataset versions the flow's stages pin, as a data port carries them."""
-    ids = set()
-    for node in document.get("nodes") or []:
-        try:
-            ids.add(uuid.UUID(str((node.get("settings") or {}).get("cell"))))
-        except ValueError:
-            continue
+    ids = set(_cells(document))
     cells = Cell.objects.select_related("dataset").filter(dataset__project=project, pk__in=ids)
     return [data_value(cell) for cell in cells]
+
+
+def dataset_links(project_id) -> dict[str, dict]:
+    """For each dataset of the project: the experiment whose run made it and the live
+    experiments whose newest revision reads it, newest first."""
+    live = Experiment.objects.filter(project=project_id, deleted_at=None)
+    names = dict(live.values_list("pk", "name"))
+    links: dict[str, dict] = {}
+
+    steps = (
+        ExperimentStep.objects.filter(
+            run__experiment__in=live, state=ExperimentStep.State.COMPLETED
+        )
+        .order_by("started_at")
+        .values_list("outputs", "run__experiment_id", "started_at")
+    )
+    outputs = [
+        (value["cell"], experiment, started)
+        for found, experiment, started in steps
+        for value in (found or {}).values()
+        if isinstance(value, dict) and value.get("cell")
+    ]
+    cells = {
+        str(pk): (dataset, created)
+        for pk, dataset, created in Cell.objects.filter(
+            pk__in={cell for cell, _, _ in outputs}
+        ).values_list("pk", "dataset_id", "created_at")
+    }
+    for cell, experiment, started in outputs:
+        dataset, created = cells.get(cell, (None, None))
+        # A stage made the version when it appeared during the stage; a Data stage only reads.
+        if dataset is not None and started is not None and created >= started:
+            entry = links.setdefault(str(dataset), {"made_by": None, "used_in": []})
+            entry["made_by"] = {"experiment": str(experiment), "name": names[experiment]}
+    revisions = ExperimentRevision.objects.filter(
+        experiment__in=live, number=F("experiment__version")
+    ).order_by("-experiment__updated_at")
+    pins = [(revision.experiment_id, _cells(revision.document)) for revision in revisions]
+    owner = dict(
+        Cell.objects.filter(pk__in={c for _, cells in pins for c in cells}).values_list(
+            "pk", "dataset_id"
+        )
+    )
+    for experiment, cells in pins:
+        for dataset in dict.fromkeys(str(owner[c]) for c in cells if c in owner):
+            entry = links.setdefault(dataset, {"made_by": None, "used_in": []})
+            entry["used_in"].append({"experiment": str(experiment), "name": names[experiment]})
+    return links
+
+
+def _cells(document: dict) -> list[uuid.UUID]:
+    found = []
+    for node in document.get("nodes") or []:
+        try:
+            found.append(uuid.UUID(str((node.get("settings") or {}).get("cell"))))
+        except ValueError:
+            continue
+    return found
 
 
 def fingerprint(value) -> str:
@@ -142,6 +196,12 @@ def delete(experiment: Experiment) -> None:
             runs.stop(run)
         Experiment.objects.filter(pk=experiment.pk).update(deleted_at=timezone.now())
         experiment.triggers.filter(deleted_at=None).update(deleted_at=timezone.now())
+        # Lazy: the tasks package imports the services.
+        from overbae.tasks.assistant import forget_workspace_data
+
+        # The conversation's files in the workspace go with the experiment.
+        project, conversation = str(experiment.project_id), experiment.assistant_thread.pk.hex
+        transaction.on_commit(lambda: forget_workspace_data.delay(project, [], [conversation]))
 
 
 def revise(

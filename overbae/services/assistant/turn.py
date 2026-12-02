@@ -26,8 +26,6 @@ from overbae.models import (
     AssistantEvent,
     AssistantInput,
     AssistantThread,
-    Cell,
-    Dataset,
 )
 from overbae.models.assistant import STALE
 from overbae.services import workspaces
@@ -77,23 +75,8 @@ def wake(thread: AssistantThread) -> None:
 
 
 def ready(thread):
-    """The queued messages a turn may take. The first pass prepares landed rows: after an
-    import fails it stays queued for the landing that succeeds."""
-    queued = thread.inputs.filter(state=Queued)
-    if thread.dataset_id is None:
-        return queued
-    if not Cell.objects.filter(
-        dataset_id=thread.dataset_id, position=0, state=Cell.State.OK
-    ).exists():
-        queued = queued.exclude(request_key__startswith=threads.FIRST_PASS_KEY)
-    return queued
-
-
-def wake_dataset(dataset_id) -> None:
-    """The dataset's source landed: a message that waited for it may start its turn."""
-    thread = AssistantThread.objects.filter(dataset_id=dataset_id).first()
-    if thread is not None and ready(thread).exists():
-        wake(thread)
+    """The queued messages a turn may take."""
+    return thread.inputs.filter(state=Queued)
 
 
 def settle(thread: AssistantThread) -> AssistantThread:
@@ -172,12 +155,12 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
     """Take the thread for a turn, when a message waits and nothing holds it, or take over
     a turn whose worker was lost. True with a take-over."""
     thread = settle(
-        AssistantThread.objects.select_related("project", "dataset", "experiment").get(pk=thread_id)
+        AssistantThread.objects.select_related("project", "experiment").get(pk=thread_id)
     )
     with transaction.atomic():
         thread = (
             AssistantThread.objects.select_for_update(of=("self",))
-            .select_related("project", "dataset", "experiment")
+            .select_related("project", "experiment")
             .get(pk=thread_id)
         )
         resumed = thread.state == State.RUNNING
@@ -193,9 +176,6 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             _status(thread, "resumed", "The reply continues after its worker stopped.")
         else:
             if not ready(thread).exists():
-                return None, False
-            # A first message on a new dataset waits for its source; landing wakes the thread.
-            if thread.dataset_id and thread.dataset.state == Dataset.State.LANDING:
                 return None, False
             thread.state, thread.stop_requested = State.RUNNING, False
             thread.turn += 1

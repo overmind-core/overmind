@@ -292,12 +292,13 @@ class ExperimentViewSet(ProjectPipelineViewSet):
                     if values["cells"]
                     else None,
                 )
-                if values["message"].strip() or values["cells"]:
+                # Data dropped without a message lands with no agent turn and no cost.
+                if values["message"].strip():
                     threads.send(
                         found.assistant_thread,
                         request.user,
                         request_key=f"create:{values['request_key']}",
-                        text=values["message"] or "Start with the attached data.",
+                        text=values["message"],
                         cells=values["cells"],
                     )
                     turn.wake(found.assistant_thread)
