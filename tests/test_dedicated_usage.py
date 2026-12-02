@@ -45,3 +45,38 @@ def test_dedicated_usage_is_model_scoped_and_preserves_missing_measurements():
     assert result["gpu_hours"] == 1
     assert sum(p["credits"] for p in result["points"]) == 200
     assert dedicated_usage(model, "all")["gpu_hours"] is None
+
+
+@pytest.mark.django_db
+def test_model_cost_counts_shared_and_dedicated_time_inside_the_period():
+    from overbae.services.inference_metrics import model_metrics
+
+    project = Project.objects.create(name="Window", slug="window")
+    user = User.objects.create_user(email="window@test.com", password="test")
+    model = DeployedModel.objects.create(project=project, model_id="window-model")
+    row = DedicatedDeployment.objects.create(
+        project=project,
+        deployed_model=model,
+        gpu_type="H100",
+        rate_usd_per_gpu_hour=4,
+        credits_per_gpu_hour=400,
+    )
+    now = timezone.now()
+    for kind, cause, started in [
+        ("deployed_model", model.pk, now - timedelta(hours=48)),
+        ("dedicated_deployment", row.pk, now - timedelta(hours=12)),
+    ]:
+        BillingTelemetry.objects.create(
+            user=user,
+            project=project,
+            service="inference-ft-model",
+            amount=-4,
+            cause_kind=kind,
+            cause_id=str(cause),
+            started_at=started,
+            ended_at=now,
+        )
+    # Half the shared row ran inside the last day, all of the dedicated one.
+    assert model_metrics(model, period="24h")["cost"] == pytest.approx(6)
+    assert model_metrics(model, period="all")["cost"] == pytest.approx(8)
+    assert model_metrics(model, period="24h", source="application")["cost"] is None

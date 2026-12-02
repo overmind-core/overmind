@@ -264,6 +264,22 @@ def mirror_job_spend(job_id) -> None:
         )
 
 
+def window_spend(rows, since: datetime) -> Decimal | None:
+    """USD the rows charged from ``since`` on. A container row grows while its container
+    runs, so its part inside the window is taken in proportion to its time there."""
+    total, seen = Decimal(0), False
+    for amount, started, ended, posted in rows.values_list(
+        "amount", "started_at", "ended_at", "timestamp"
+    ):
+        seen = True
+        if started is None or ended is None or ended <= started:
+            total += -amount if posted >= since else 0
+        elif ended > since:
+            inside = (ended - max(started, since)) / (ended - started)
+            total += -amount * Decimal(str(inside))
+    return total if seen else None
+
+
 def can_spend(project_id) -> bool:
     """Whether background work of the project runs: its owner has credits left. Work a
     person or agent starts checks the same balance at its start."""

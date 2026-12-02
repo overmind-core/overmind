@@ -16,6 +16,7 @@ from django.db.models import (
     Q,
     Subquery,
     Sum,
+    Value,
 )
 from django.db.models.expressions import RawSQL
 from django.db.models.fields.json import KeyTextTransform
@@ -1983,12 +1984,20 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
 
 
 def _serving_cost(**window):
-    """The ledger's charges for a deployed model's serving containers, in USD."""
+    """The ledger's charges for a deployed model's serving containers, shared and dedicated,
+    in USD."""
+    dedicated = DedicatedDeployment.objects.filter(deployed_model=OuterRef(OuterRef("pk"))).values(
+        id_text=Cast("pk", CharField())
+    )
     charged = (
         BillingTelemetry.objects.filter(
-            cause_kind="deployed_model", cause_id=Cast(OuterRef("pk"), CharField()), **window
+            Q(cause_kind="deployed_model", cause_id=Cast(OuterRef("pk"), CharField()))
+            | Q(cause_kind="dedicated_deployment", cause_id__in=Subquery(dedicated)),
+            **window,
         )
-        .values("cause_id")
+        .order_by()
+        .annotate(model=Value(1))
+        .values("model")
         .annotate(total=-Sum("amount"))
         .values("total")
     )

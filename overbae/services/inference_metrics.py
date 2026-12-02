@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import BillingTelemetry, DeployedModel
+from overbae.services import billing_ledger
 from overbae.services.model_catalog import estimate_cost
 
 # Cap the per-model sample pulled into Python for percentile math. Bounds memory
@@ -121,17 +122,24 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
     (p50_tps,) = _warm_percentiles(calls, "tokens_per_second", (0.5,))
     prompt = agg["prompt_tokens"] or 0
     completion = agg["completion_tokens"] or 0
-    # The serving containers' charges: a shared container's time is divided among its
-    # requests, so no single call has a cost of its own.
+    # The serving containers' charges, shared and dedicated: a shared container's time is
+    # divided among its requests, so no single call, and no traffic source, has a cost of its
+    # own.
+    dedicated = [str(pk) for pk in deployed.dedicated_deployments.values_list("pk", flat=True)]
     charges = BillingTelemetry.objects.filter(
-        cause_kind="deployed_model", cause_id=str(deployed.pk)
+        Q(cause_kind="deployed_model", cause_id=str(deployed.pk))
+        | Q(cause_kind="dedicated_deployment", cause_id__in=dedicated)
     )
-    if MONITORING_PERIODS[period]:
-        charges = charges.filter(timestamp__gte=timezone.now() - MONITORING_PERIODS[period])
-    spent = charges.aggregate(
-        total=Sum("amount"), month=Sum("amount", filter=Q(timestamp__gte=month_start))
-    )
-    our_cost = -spent["total"] if spent["total"] is not None else None
+    duration = MONITORING_PERIODS[period]
+    if source != "all":
+        our_cost = None
+    elif duration:
+        our_cost = billing_ledger.window_spend(charges, timezone.now() - duration)
+    else:
+        spent = charges.aggregate(total=Sum("amount"))["total"]
+        our_cost = -spent if spent is not None else None
+    our_cost = float(our_cost) if our_cost is not None else None
+    month_cost = billing_ledger.window_spend(charges, month_start)
     # Savings vs the capability's original (frontier) model — price the same
     # tokens at that model's OpenRouter rate and subtract our GPU-time cost.
     job = deployed.finetuning_job if deployed.finetuning_job_id else None
@@ -165,7 +173,7 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
         "completion_tokens": completion,
         "total_tokens": prompt + completion,
         "cost": our_cost,
-        "cost_this_month": -spent["month"] if spent["month"] is not None else None,
+        "cost_this_month": float(month_cost) if month_cost is not None else None,
         "cost_is_estimate": False,
         "avg_tokens_per_second": p50_tps,
         "avg_latency_ms": p50_latency,
