@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('overbae', '0074_eval_judge_context_and_one_score_per_row'),
+        ('overbae', '0075_drop_assistant_thread_dataset'),
     ]
 
     operations = [
