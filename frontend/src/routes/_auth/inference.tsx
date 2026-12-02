@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { InferenceToolbar } from "@/components/inference/inference-toolbar";
-import { InferenceModelCard } from "@/components/inference/model-card";
+import { InferenceModelCard, InferenceModelCardSkeleton } from "@/components/inference/model-card";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
 import { DetailErrorState } from "@/components/route-error";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,10 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
-import { LoadingState } from "@/components/ui/spinner";
 import { TablePagination } from "@/components/ui/table-pagination";
 import { useDeployedModelsQuery } from "@/hooks/use-inference";
 import { type InferenceSearch, inferenceSearchSchema } from "@/lib/schemas";
+import { cn } from "@/lib/utils";
 
 const INFERENCE_HEADER = <PageHeader title="Inference" variant="workspace" />;
 
@@ -53,7 +53,7 @@ function InferencePage() {
     setSearchText((cur) => (search === cur.trim() ? cur : search));
   }, [search]);
 
-  const { data, isLoading, error, refetch } = useDeployedModelsQuery({
+  const { data, isLoading, isPlaceholderData, error, refetch } = useDeployedModelsQuery({
     capability: capability === "all" ? undefined : capability,
     deploymentType: deploymentType === "all" ? undefined : deploymentType,
     ordering,
@@ -122,8 +122,20 @@ function InferencePage() {
             className="pointer-events-none absolute inset-x-0 top-full h-4 backdrop-blur-sm [mask-image:linear-gradient(to_bottom,black_0%,black_20%,transparent_100%)]"
           />
         </div>
-        <div className="flex-1 space-y-4 overflow-y-auto py-4">
-          {isLoading && <LoadingState label="Loading models" />}
+        <div
+          aria-busy={isLoading || isPlaceholderData}
+          className={cn(
+            "flex-1 space-y-4 overflow-y-auto py-4 transition-opacity",
+            isPlaceholderData && "opacity-60"
+          )}
+        >
+          {isLoading && (
+            <div aria-label="Loading models" className="space-y-4" role="status">
+              {[0, 1, 2].map((slot) => (
+                <InferenceModelCardSkeleton key={slot} />
+              ))}
+            </div>
+          )}
           {error && (
             <DetailErrorState
               action={

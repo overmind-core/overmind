@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from django.utils import timezone
 
 from overbae.models import DeployedModel
 from overbae.services import inference_live
@@ -108,3 +109,17 @@ def test_worker_cache_separates_context_profiles(worker_status):
     model.max_model_len = 4096
     inference_live.live_worker_stats(model)
     assert worker_status[2].await_count == 2
+
+
+@pytest.mark.parametrize(
+    "runners,error,expected",
+    [(0, None, "asleep"), (1, None, "warm"), (None, TimeoutError(), "warming")],
+)
+def test_measured_runners_decide_the_state_before_recent_requests(
+    worker_status, monkeypatch, runners, error, expected
+):
+    monkeypatch.setattr(inference_live, "has_recent_inference", lambda *args: True)
+    worker_status[2].return_value.num_total_runners = runners
+    worker_status[2].side_effect = error
+    model = deployment(warming_started_at=timezone.now())
+    assert inference_live.worker_status(model)["state"] == expected
