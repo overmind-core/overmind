@@ -490,7 +490,7 @@ export function NotebookCell({
                   cell={cell}
                   current={capabilityId}
                   name={capabilityName}
-                  onChange={editable ? actions.onCapability : undefined}
+                  onChange={editable && !intentLocked ? actions.onCapability : undefined}
                   ranked={capabilityRank}
                 />
                 {splitReport}

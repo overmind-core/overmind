@@ -161,7 +161,7 @@ export function CapabilityField({
   current: string | null;
   name: string;
   ranked: CapabilityChoice[];
-  /** Absent while the dataset is busy. */
+  /** Absent while the dataset is busy or frozen. */
   onChange?: (capability: string | null) => void;
 }) {
   const report = (cell.capabilityReport ?? {}) as { ok?: boolean; reason?: string };
