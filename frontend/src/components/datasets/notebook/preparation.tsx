@@ -16,7 +16,7 @@ export function ContaminationReport({ spec }: { spec: unknown }) {
   )?.contamination_report;
   if (!report) return null;
   return (
-    <div aria-label="Data split" className="mb-2 mr-2 flex flex-wrap gap-2">
+    <div aria-label="Data split" className="contents" role="group">
       <Field label="Train">{report.train_rows.toLocaleString()} rows</Field>
       <Field label="Eval">{report.eval_rows.toLocaleString()} rows</Field>
       <Field label="Duplicates removed">{report.duplicates_removed.toLocaleString()}</Field>

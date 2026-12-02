@@ -240,6 +240,7 @@ export function NotebookCell({
   onSelect,
   actions,
   sourceDetails,
+  splitReport,
   preparationActions,
 }: {
   datasetId: string;
@@ -258,6 +259,8 @@ export function NotebookCell({
   onSelect: () => void;
   actions: CellActions;
   sourceDetails?: ReactNode;
+  /** How the import split the source, beside the active version's intent. */
+  splitReport?: ReactNode;
   preparationActions?: ReactNode;
 }) {
   const source = cell.position === 0;
@@ -469,6 +472,7 @@ export function NotebookCell({
                   trainFormat={trainFormat}
                 />
                 <CapabilityMismatch cell={cell} name={capabilityName} />
+                {splitReport}
                 <span className="flex-1" />
                 {intent === "train" && (
                   <Button

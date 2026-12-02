@@ -786,20 +786,6 @@ body:has(
     transform: translateX(0);
   }
 
-  /* Notices stand in the dock's column, above its bar. */
-  .assistant-notices {
-    left: 50%;
-    width: min(48rem, calc(100% - 1.5rem));
-    transform: translateX(-50%);
-  }
-
-  /* The open panel covers the canvas's left edge, so the canvas's notices move right. */
-  :has(.assistant-dock[data-panel="true"]) > .assistant-notices {
-    right: 3rem;
-    left: auto;
-    width: min(36rem, calc(100% - 1.5rem));
-    transform: none;
-  }
 
   .assistant-dock[data-resizing="true"] {
     user-select: none;

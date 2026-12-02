@@ -201,6 +201,7 @@ export function DatasetNotebook({
     !busy ? (
       <div className="nodrag nopan pointer-events-auto">
         <PreparationActions cell={cell} dataset={dataset} run={latestRun}>
+          {cell && <DatasetLinks dataset={dataset} projectId={projectId} />}
           {dataset.operation?.source_import?.can_resume === true && (
             <Button
               disabled={resumeImport.isPending}
@@ -265,6 +266,7 @@ export function DatasetNotebook({
               />
             ) : undefined
           }
+          splitReport={local ? <ContaminationReport spec={dataset.sourceSpec} /> : undefined}
           trainFormat={node ? node.trainFormat : (dataset.trainFormat ?? "")}
         />
       </div>
@@ -273,7 +275,7 @@ export function DatasetNotebook({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
-      <div className="assistant-notices pointer-events-none absolute bottom-16 z-10 max-h-48 overflow-y-auto">
+      <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-h-48 w-[min(48rem,calc(100%-1.5rem))] -translate-x-1/2 overflow-y-auto">
         <div className="pointer-events-auto space-y-2 rounded-sm bg-card">
           {/* Mounted while idle too, so the first status is announced. */}
           <span className="sr-only" role="status">
@@ -295,7 +297,6 @@ export function DatasetNotebook({
               </Button>
             </div>
           )}
-          <ContaminationReport spec={dataset.sourceSpec} />
           {workbenchQuery.isError && (
             <Alert variant="destructive">
               <div className="flex flex-wrap items-center gap-2">
@@ -356,7 +357,6 @@ export function DatasetNotebook({
             showMinimap={showMinimap}
           />
         )}
-        <DatasetLinks dataset={dataset} projectId={projectId} />
       </div>
     </div>
   );

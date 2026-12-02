@@ -4,6 +4,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import apiClient from "@/client";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { activeCellOf, datasetDisplayName } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { notify } from "@/lib/notify";
@@ -12,7 +13,7 @@ import type { Dataset, ExperimentLink } from "@/openapi";
 function ExperimentName({ link, projectId }: { link: ExperimentLink; projectId: string }) {
   return (
     <Link
-      className="truncate text-foreground underline-offset-2 hover:underline"
+      className="block truncate text-foreground underline-offset-2 hover:underline"
       params={{ experimentId: link.experiment }}
       search={{ projectId }}
       to="/experiments/$experimentId"
@@ -22,7 +23,7 @@ function ExperimentName({ link, projectId }: { link: ExperimentLink; projectId: 
   );
 }
 
-/** Where the dataset came from and where it is used; work on it starts an experiment. */
+/** The experiments that made and use the dataset; work on it starts an experiment. */
 export function DatasetLinks({ dataset, projectId }: { dataset: Dataset; projectId: string }) {
   const navigate = useNavigate();
   const guard = useGuestGate();
@@ -45,34 +46,50 @@ export function DatasetLinks({ dataset, projectId }: { dataset: Dataset; project
         to: "/experiments/$experimentId",
       }),
   });
+  const links = (dataset.madeBy ? 1 : 0) + dataset.usedIn.length;
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center px-4">
-      <div className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-        {dataset.madeBy && (
-          <span className="flex min-w-0 items-center gap-1.5">
-            Made by
-            <ExperimentName link={dataset.madeBy} projectId={projectId} />
-          </span>
-        )}
-        {dataset.usedIn.length > 0 && (
-          <span className="flex min-w-0 items-center gap-1.5">
-            Used in
-            {dataset.usedIn.slice(0, 3).map((link) => (
-              <ExperimentName key={link.experiment} link={link} projectId={projectId} />
-            ))}
-            {dataset.usedIn.length > 3 && <span>+{dataset.usedIn.length - 3}</span>}
-          </span>
-        )}
-        <Button
-          disabled={!active || start.isPending}
-          onClick={guard(() => start.mutate())}
-          size="xs"
-          title={active ? undefined : "This dataset has no ready version."}
-        >
-          <Icon.ai />
-          Work on this dataset
-        </Button>
-      </div>
-    </div>
+    // Beside "Prepare with coding agent": the same work, by the platform's agent.
+    <>
+      {links > 0 && (
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button size="sm" variant="outline">
+              <Icon.history />
+              Experiments
+              <span className="tabular-nums text-muted-foreground">{links}</span>
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-72 space-y-3 p-3 text-sm">
+            {dataset.madeBy && (
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">Made by</p>
+                <ExperimentName link={dataset.madeBy} projectId={projectId} />
+              </div>
+            )}
+            {dataset.usedIn.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">Used in</p>
+                <ul className="space-y-1">
+                  {dataset.usedIn.map((link) => (
+                    <li className="flex min-w-0" key={link.experiment}>
+                      <ExperimentName link={link} projectId={projectId} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </PopoverContent>
+        </Popover>
+      )}
+      <Button
+        disabled={!active || start.isPending}
+        onClick={guard(() => start.mutate())}
+        size="sm"
+        title={active ? undefined : "This dataset has no ready version."}
+      >
+        <Icon.ai />
+        Work on this dataset
+      </Button>
+    </>
   );
 }
