@@ -1,16 +1,28 @@
 """An experiment and its runs as the Console, MCP and the experiment's agent read them."""
 
 import json
+from decimal import Decimal
 
 from django.db.models import Count, Prefetch
 
-from overbae.models import Experiment, ExperimentRun, ExperimentStep
+from overbae.models import (
+    Cell,
+    EvalRunRow,
+    Experiment,
+    ExperimentRun,
+    ExperimentStep,
+    FinetuningJob,
+)
+from overbae.services.assistant import threads
+from overbae.services.datasets import partition_plans
 from overbae.services.experiments import document as flow
 from overbae.services.experiments import records
 
 ACTIVE = (ExperimentRun.State.RUNNING, ExperimentRun.State.STOPPING)
 # Runs the agent's brief carries; older ones it reads with inspect_experiment.
 BRIEF_RUNS = 3
+# Pinned versions the brief profiles; the rest the agent reads with tools.
+BRIEF_DATASETS = 4
 # A run's state in get_job's terms: an incomplete run failed, a stopped one was cancelled.
 JOB_STATUS = {ExperimentRun.State.UNMET: "failed", ExperimentRun.State.STOPPED: "cancelled"}
 
@@ -144,11 +156,67 @@ def brief(found: Experiment) -> dict:
             "version": found.version,
         },
         "flow": document,
+        "notes": found.notes,
+        "datasets": _pinned(found.project, document),
         "problems": flow.problems(document),
         "runs": [{**summary(item), "stages": _stage_states(item)} for item in runs[:BRIEF_RUNS]],
         "triggers": triggers(found),
     }
     return json.loads(json.dumps(out, default=str))
+
+
+def _pinned(project, document) -> list[dict]:
+    """The first versions the flow pins, profiled, so the agent's first step is work. A final
+    holdout is never profiled for an agent."""
+    cells = {item["cell"] for item in records.pinned_datasets(project, document)}
+    found = (
+        Cell.objects.select_related("dataset__capability")
+        .filter(pk__in=cells)
+        .exclude(pk__in=partition_plans.sealed(cells))
+    )
+    return [
+        threads.dataset_brief(cell) for cell in found.order_by("dataset__name")[:BRIEF_DATASETS]
+    ]
+
+
+def spend(found: Experiment, since=None) -> dict:
+    """What the experiment's work cost as measured, in USD, and the parts no record prices:
+    an unmeasured part is named, never estimated."""
+    unknown, total = set(), Decimal(0)
+    events = found.assistant_thread.events.all()
+    roots = found.runs.filter(parent=None).values_list("pk", flat=True)
+    steps = ExperimentStep.objects.filter(run__in=records.run_tree(roots))
+    if since is not None:
+        events, steps = events.filter(created_at__gte=since), steps.filter(started_at__gte=since)
+    if events.filter(kind="tool_result", payload__name="run_python").exists():
+        unknown.add("workspace time")
+    for cost in events.filter(kind__in=["assistant", "summary"]).values_list(
+        "payload__usage__response_cost", flat=True
+    ):
+        if isinstance(cost, int | float):
+            total += Decimal(str(cost))
+        else:
+            unknown.add("agent calls priced later")
+    receipts = [
+        r for found_receipts in steps.values_list("receipts", flat=True) for r in found_receipts
+    ]
+    jobs = [r["id"] for r in receipts if r.get("kind") == "finetune_job"]
+    for cost in FinetuningJob.objects.filter(pk__in=jobs).values_list("cost_usd", flat=True):
+        if cost is None:
+            unknown.add("training not priced yet")
+        else:
+            total += cost
+    runs = [r["id"] for r in receipts if r.get("kind") == "eval_run"]
+    if runs:
+        unknown.add("evaluation judging")
+        for cost in EvalRunRow.objects.filter(run__in=runs).values_list(
+            "metadata__cost", flat=True
+        ):
+            if isinstance(cost, int | float):
+                total += Decimal(str(cost))
+    named = {"native_evaluation": "decision evaluation", "deployment": "serving"}
+    unknown |= {named[r["kind"]] for r in receipts if r.get("kind") in named}
+    return {"measured_usd": float(round(total, 4)), "unknown": sorted(unknown)}
 
 
 def triggers(found: Experiment) -> list[dict]:
@@ -162,6 +230,7 @@ def triggers(found: Experiment) -> list[dict]:
             "threshold": trigger.threshold,
             "sends": trigger.sends,
             "max_sends": trigger.max_sends,
+            "max_spend_usd": trigger.max_spend_usd,
             "next_at": trigger.next_at,
             "last_sent_at": trigger.last_sent_at,
         }

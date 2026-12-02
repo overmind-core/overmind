@@ -58,7 +58,7 @@ export interface AssistantThread {
      * @type {string}
      * @memberof AssistantThread
      */
-    readonly dataset: string | null;
+    readonly experiment: string | null;
     /**
      *
      * @type {AssistantThreadStateEnum}
@@ -99,7 +99,7 @@ export interface AssistantThread {
 export function instanceOfAssistantThread(value: object): value is AssistantThread {
     if (!('id' in value) || value['id'] === undefined) return false;
     if (!('project' in value) || value['project'] === undefined) return false;
-    if (!('dataset' in value) || value['dataset'] === undefined) return false;
+    if (!('experiment' in value) || value['experiment'] === undefined) return false;
     if (!('state' in value) || value['state'] === undefined) return false;
     if (!('stopRequested' in value) || value['stopRequested'] === undefined) return false;
     if (!('queue' in value) || value['queue'] === undefined) return false;
@@ -120,7 +120,7 @@ export function AssistantThreadFromJSONTyped(json: any, ignoreDiscriminator: boo
 
         'id': json['id'],
         'project': json['project'],
-        'dataset': json['dataset'],
+        'experiment': json['experiment'],
         'state': AssistantThreadStateEnumFromJSON(json['state']),
         'stopRequested': json['stop_requested'],
         'queue': ((json['queue'] as Array<any>).map(AssistantInputFromJSON)),
@@ -133,7 +133,7 @@ export function AssistantThreadToJSON(json: any): AssistantThread {
     return AssistantThreadToJSONTyped(json, false);
 }
 
-export function AssistantThreadToJSONTyped(value?: Omit<AssistantThread, 'id'|'project'|'dataset'|'state'|'stop_requested'|'queue'|'participants'|'draft'> | null, ignoreDiscriminator: boolean = false): any {
+export function AssistantThreadToJSONTyped(value?: Omit<AssistantThread, 'id'|'project'|'experiment'|'state'|'stop_requested'|'queue'|'participants'|'draft'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

@@ -1,31 +1,12 @@
 import { useCallback, useEffect } from "react";
 
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import apiClient from "@/client";
 import type { AssistantEvent, Draft } from "@/components/assistant/types";
-import type { AssistantThread, ChangeMessageRequest, SendMessageRequest } from "@/openapi";
+import type { ChangeMessageRequest, SendMessageRequest } from "@/openapi";
 
-const threadKey = (datasetId: string) => ["assistant-thread", datasetId];
-
-/** Queues one message on the dataset's conversation, which is opened on first use. */
-export async function sendToDataset(
-  qc: QueryClient,
-  datasetId: string,
-  message: SendMessageRequest
-) {
-  const key = threadKey(datasetId);
-  const thread =
-    qc.getQueryData<AssistantThread | null>(key) ??
-    (await apiClient.assistantThreads.assistantThreadsCreate({
-      openThreadRequest: { dataset: datasetId },
-    }));
-  qc.setQueryData(key, thread);
-  await apiClient.assistantThreads.assistantThreadsMessagesCreate({
-    id: thread.id,
-    sendMessageRequest: message,
-  });
-}
+const threadKey = (threadId: string) => ["assistant-thread", threadId];
 
 /** The conversation's events as the page holds them. The log only grows and its sequence
  *  numbers only rise, so adding a read keeps every event once, whatever order or how
@@ -37,8 +18,8 @@ export function mergeEvents(held: AssistantEvent[], added: AssistantEvent[]) {
 }
 
 const NO_EVENTS: AssistantEvent[] = [];
-const eventsKey = (threadId: string | undefined) => ["assistant-events", threadId];
-const draftKey = (threadId: string | undefined) => ["assistant-draft", threadId];
+const eventsKey = (threadId: string) => ["assistant-events", threadId];
+const draftKey = (threadId: string) => ["assistant-draft", threadId];
 
 /** What a conversation's live channel says: the thread changed, or the reply grew. */
 export type AssistantStreamEvent =
@@ -47,38 +28,26 @@ export type AssistantStreamEvent =
   | { type: "assistant.draft"; added: string; at: number; steps: string[] }
   | { type: string };
 
-/** A conversation: about a dataset, opened on first use, or an experiment's own thread. */
-export type AssistantSubject = { dataset: string } | { thread: string };
-
 /** The conversation: its thread, its events and the reply being written. The page's one
  *  event stream announces changes, and ``handle`` applies them. Events and the reply live in
  *  the query cache under the thread, so a page that opens again, mounts twice or reconnects
  *  reads only what it does not hold. */
-export function useAssistantThread(subject: AssistantSubject) {
+export function useAssistantThread(threadId: string) {
   const qc = useQueryClient();
-  const datasetId = "dataset" in subject ? subject.dataset : undefined;
-  const subjectKey = datasetId ?? ("thread" in subject ? subject.thread : "");
   const found = useQuery({
-    queryFn: async () =>
-      "thread" in subject
-        ? await apiClient.assistantThreads.assistantThreadsRetrieve({ id: subject.thread })
-        : ((
-            await apiClient.assistantThreads.assistantThreadsList({ dataset: subject.dataset })
-          )[0] ?? null),
-    queryKey: threadKey(subjectKey),
+    queryFn: () => apiClient.assistantThreads.assistantThreadsRetrieve({ id: threadId }),
+    queryKey: threadKey(threadId),
   });
   const thread = found.data ?? null;
-  const threadId = thread?.id;
 
   // The cache keeps one read per thread; a signal during a read starts it again from the
   // newest event held.
   const log = useQuery({
-    enabled: !!threadId,
     queryFn: async () => {
       const held = qc.getQueryData<AssistantEvent[]>(eventsKey(threadId)) ?? [];
       const added = (await apiClient.assistantThreads.assistantThreadsEventsList({
         after: held.at(-1)?.sequence ?? 0,
-        id: threadId!,
+        id: threadId,
       })) as unknown as AssistantEvent[];
       // A reply or a status ends the text being written. A first read holds the earlier
       // replies too; the thread's own state settles the reply in progress then.
@@ -95,7 +64,6 @@ export function useAssistantThread(subject: AssistantSubject) {
   // The server's text of the reply being written; a thread that rests writes none.
   const written = thread?.state === "running" ? thread.draft || null : null;
   useEffect(() => {
-    if (!threadId) return;
     qc.setQueryData<Draft | null>(draftKey(threadId), (old) =>
       written === null
         ? null
@@ -114,13 +82,12 @@ export function useAssistantThread(subject: AssistantSubject) {
   const handle = useCallback(
     (event: AssistantStreamEvent) => {
       if (event.type === "assistant" || event.type === "connected") {
-        void qc.invalidateQueries({ queryKey: threadKey(subjectKey) });
+        void qc.invalidateQueries({ queryKey: threadKey(threadId) });
         // A read in flight may have missed the change: start another after the newest held.
-        if (threadId)
-          void qc
-            .cancelQueries({ queryKey: eventsKey(threadId) })
-            .then(() => qc.refetchQueries({ queryKey: eventsKey(threadId) }));
-      } else if (event.type === "assistant.draft" && "added" in event && threadId) {
+        void qc
+          .cancelQueries({ queryKey: eventsKey(threadId) })
+          .then(() => qc.refetchQueries({ queryKey: eventsKey(threadId) }));
+      } else if (event.type === "assistant.draft" && "added" in event) {
         // A gain names its position in code points, as the server counts: one the text
         // already holds, as a snapshot read ahead of it may, changes nothing.
         qc.setQueryData<Draft | null>(draftKey(threadId), (old) => {
@@ -132,28 +99,24 @@ export function useAssistantThread(subject: AssistantSubject) {
         });
       }
     },
-    [qc, subjectKey, threadId]
+    [qc, threadId]
   );
 
-  // An experiment's thread is known before its read returns, so a send then still lands.
-  const sendTo = "thread" in subject ? subject.thread : threadId;
   const send = useMutation({
-    mutationFn: async (message: SendMessageRequest) => {
-      if (datasetId) return sendToDataset(qc, datasetId, message);
-      await apiClient.assistantThreads.assistantThreadsMessagesCreate({
-        id: sendTo!,
+    mutationFn: (message: SendMessageRequest) =>
+      apiClient.assistantThreads.assistantThreadsMessagesCreate({
+        id: threadId,
         sendMessageRequest: message,
-      });
-    },
+      }),
   });
   const stop = useMutation({
-    mutationFn: () => apiClient.assistantThreads.assistantThreadsStopCreate({ id: sendTo! }),
+    mutationFn: () => apiClient.assistantThreads.assistantThreadsStopCreate({ id: threadId }),
   });
   const changeQueued = useMutation({
     mutationFn: (change: ChangeMessageRequest) =>
       apiClient.assistantThreads.assistantThreadsQueueCreate({
         changeMessageRequest: change,
-        id: sendTo!,
+        id: threadId,
       }),
   });
 

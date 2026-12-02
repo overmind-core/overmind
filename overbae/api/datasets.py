@@ -29,7 +29,6 @@ from overbae.api.dataset_serializers import (
 from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import WorkbenchActions
 from overbae.models import Capability, Cell, Dataset, DatasetTransfer, Project
-from overbae.services.assistant import threads
 from overbae.services.datasets import diff as diff_svc
 from overbae.services.datasets import (
     dispatch,
@@ -162,8 +161,6 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                     capability=capability,
                     infer_capability="capability" not in data,
                 )
-                if data["prepare"] and source and request.user.is_authenticated:
-                    threads.queue_first_pass(dataset, request.user)
         except lifecycle.DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
         return Response(DatasetSerializer(dataset).data, status=status.HTTP_201_CREATED)
@@ -195,8 +192,6 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                     capability=capability,
                     infer_capability="capability" not in data,
                 )
-                if data["prepare"] and request.user.is_authenticated:
-                    threads.queue_first_pass(train, request.user, split=True)
         except lifecycle.DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
         return Response(

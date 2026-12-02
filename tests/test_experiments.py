@@ -1,5 +1,7 @@
 """Experiments: the flow document's rules, a run's lifecycle and the surfaces that drive it."""
 
+import dataclasses
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -11,6 +13,7 @@ from mcp_fixtures import call_tool, mcp_context
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     AssistantInput,
+    Cell,
     ConnectorCredential,
     EvalRun,
     EvalRunRow,
@@ -54,6 +57,8 @@ def setup(eager, monkeypatch):
 def test_flow_refuses_type_mismatches_loops_and_early_holdout_reads():
     split = {"id": "split", "kind": "split", "inputs": {"data": ["data.data"]}}
     data = {"id": "data", "kind": "data", "settings": {"cell": "x"}}
+    # A malformed protected mark is dropped, not a server error.
+    assert document.normalize({"nodes": [{**data, "protected": 1}]})["nodes"][0]["protected"] == []
     with pytest.raises(InputValidationError, match="takes data, not model"):
         document.normalize(
             {
@@ -491,6 +496,15 @@ def test_a_run_past_its_deadline_and_a_deleted_experiment_stop_their_work(setup)
     records.delete(experiment)
     run.refresh_from_db()
     assert run.state == ExperimentRun.State.STOPPED
+    # A deleted experiment's agent takes no notice and starts no turn.
+    from overbae.services.assistant import threads, turn
+
+    experiment.refresh_from_db()
+    thread = experiment.assistant_thread
+    late = {"origin": "run", "text": "Run 2 ended.", "request_key": "late"}
+    assert operator.notify(experiment, context.user, **late) is None
+    threads.send(thread, context.user, request_key="m", text="Go on.")
+    assert turn._begin(thread.pk) == (None, False)
 
 
 def test_the_experiment_agent_edits_and_runs_the_flow_with_the_mcp_tools(setup, fake_llm):
@@ -583,6 +597,8 @@ def test_a_partition_stage_runs_the_platform_partition_and_seals_the_final_holdo
     assert [call["tool"] for call in split.calls] == ["create_data_partition"]
     assert run.steps.get(node="check").outputs["report"]["rows"] < 40
     assert run.state == ExperimentRun.State.COMPLETED
+    made = records.dataset_links(context.project.pk)[split.outputs["train"]["dataset"]]
+    assert made["made_by"]["experiment"] == str(experiment.pk)
 
 
 def test_an_evaluation_names_why_it_was_refused_or_scored_no_row(setup, monkeypatch):
@@ -891,3 +907,308 @@ def test_mcp_run_control_and_triggers_replay_a_request_key_once(setup):
     call_tool("configure_experiment_trigger", trigger, context)
     call_tool("configure_experiment_trigger", trigger, context)
     assert experiment.triggers.filter(deleted_at=None).count() == 1
+
+
+def test_data_dropped_without_a_message_lands_in_an_experiment_that_names_and_keeps_it(setup):
+    from factories import auth_client
+
+    from overbae.services.datasets import lifecycle
+
+    context, cell = setup
+    client = auth_client(context.user)
+    body = {"project": str(context.project.pk), "cells": [str(cell.pk)], "request_key": "drop"}
+    created = client.post("/api/experiments/", body, format="json").data
+    assert not experiment_thread(created["id"]).inputs.exists()
+
+    shown = client.get(f"/api/datasets/{cell.dataset_id}/").data
+    used = {"experiment": created["id"], "name": created["name"]}
+    assert (shown["made_by"], shown["used_in"]) == (None, [used])
+    with pytest.raises(lifecycle.DatasetError, match=created["name"]):
+        lifecycle.delete_dataset(cell.dataset)
+
+    reader = records.create(context.project, context.user, document=flow(cell.pk))
+    runs.advance(runs.start(reader, context.user, origin="console").pk)
+    listed = client.get(f"/api/datasets/?project={context.project.pk}").data["results"]
+    (row,) = [row for row in listed if row["id"] == str(cell.dataset_id)]
+    # A Data stage reads a version; only a stage that wrote one made it.
+    assert row["made_by"] is None and len(row["used_in"]) == 2
+
+
+def test_a_setting_a_person_chose_changes_only_when_they_apply_the_agents_proposal(setup):
+    from factories import auth_client
+
+    from overbae.services.mcp.context import ASSISTANT
+
+    context, cell = setup
+    other = frozen_dataset(context.project, ROWS, name="other").active_cell
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    agent = dataclasses.replace(context, client_name=ASSISTANT)
+    swap = {"set": {"id": "data", "settings": {"cell": str(other.pk)}}}
+    edit = {"experiment": str(experiment.pk), "expected_version": 1, "request_key": "swap"}
+    refused = call_tool("revise_experiment", {**edit, "changes": [swap]}, agent)
+    assert refused.structuredContent["error"]["code"] == "protected_setting"
+    experiment.refresh_from_db()
+    assert experiment.version == 1
+    # Another kind under the same id replaces every setting a person set.
+    retyped = {"set": {"id": "data", "kind": "trace_dataset", "settings": {"name": "T"}}}
+    kind = call_tool("revise_experiment", {**edit, "request_key": "k", "changes": [retyped]}, agent)
+    assert kind.structuredContent["error"]["code"] == "protected_setting", kind.structuredContent
+
+    # Everything else stays the agent's to change.
+    title = {"set": {"id": "check", "title": "Rows check"}}
+    saved = call_tool("revise_experiment", {**edit, "request_key": "t", "changes": [title]}, agent)
+    assert not saved.isError, saved.structuredContent
+
+    client = auth_client(context.user)
+    url = f"/api/experiments/{experiment.pk}"
+    experiment.refresh_from_db()
+    # The agent's later save moved the flow past the first proposal's base.
+    assert records.proposals(experiment) == []
+    again = call_tool(
+        "revise_experiment", {**edit, "expected_version": 2, "changes": [swap]}, agent
+    )
+    assert again.structuredContent["error"]["code"] == "protected_setting"
+    retried = call_tool(
+        "revise_experiment", {**edit, "expected_version": 2, "changes": [swap]}, agent
+    )
+    assert retried.structuredContent["error"]["code"] == "protected_setting"
+    (proposal,) = client.get(f"{url}/").data["proposals"]
+    assert proposal["changes"][0] == {
+        "node": "data",
+        "title": "Data",
+        "key": "cell",
+        "before": str(cell.pk),
+        "after": str(other.pk),
+        "before_label": cell.dataset.name,
+        "after_label": "other",
+    }
+    applied = client.post(
+        f"{url}/proposals/{proposal['sequence']}/", {"apply": True}, format="json"
+    )
+    assert applied.status_code == 200, applied.data
+    assert applied.data["document"]["nodes"][0]["settings"]["cell"] == str(other.pk)
+    assert applied.data["proposals"] == []
+
+
+def test_notes_are_written_with_a_save_and_read_back_with_the_spend(setup):
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    noted = call_tool(
+        "revise_experiment",
+        {
+            "experiment": str(experiment.pk),
+            "expected_version": 1,
+            "notes": "Plan: check rows.",
+            "request_key": "n",
+        },
+        context,
+    )
+    assert not noted.isError, noted.structuredContent
+    read = call_tool("inspect_experiment", {"experiment": str(experiment.pk)}, context)
+    assert read.structuredContent["notes"] == "Plan: check rows."
+    assert read.structuredContent["spend"] == {"measured_usd": 0.0, "unknown": []}
+    from overbae.services.experiments import describe
+
+    experiment.refresh_from_db()
+    assert describe.brief(experiment)["notes"] == "Plan: check rows."
+
+
+def test_agents_read_no_row_of_a_final_holdout(setup):
+    context, _ = setup
+    rows = [{"input": f"q{i}", "expected_output": f"a{i}"} for i in range(40)]
+    cell = frozen_dataset(context.project, rows, name="many").active_cell
+    experiment = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {
+                    "id": "split",
+                    "kind": "split",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {"train": 0.7, "development": 0.15, "final": 0.15, "seed": 7},
+                },
+            ]
+        },
+    )
+    run = runs.start(experiment, context.user, origin="console")
+    runs.advance(run.pk)
+    final = run.steps.get(node="split").outputs["final"]
+    query = {"dataset": final["dataset"], "sql": "select count(*) from t"}
+    assert call_tool("query_dataset", query, context).structuredContent["error"]["code"] == (
+        "holdout_sealed"
+    )
+    code = {"experiment": str(experiment.pk), "code": "1", "versions": [final["cell"]]}
+    assert call_tool("run_python", code, context).structuredContent["error"]["code"] == (
+        "holdout_sealed"
+    )
+    sealed = Cell.objects.get(pk=final["cell"])
+    transform = {
+        "dataset": final["dataset"],
+        "source_cell": final["cell"],
+        "source_fingerprint": sealed.fingerprint,
+        "pipeline": str(uuid.uuid4()),
+        "request_key": "leak",
+    }
+    refused = call_tool("run_dataset_pipeline", transform, context).structuredContent
+    assert refused["error"]["code"] == "holdout_sealed"
+    from overbae.services.experiments import describe
+
+    pinned = {"nodes": [{"id": "data", "kind": "data", "settings": {"cell": final["cell"]}}]}
+    reading = records.create(context.project, context.user, document=pinned)
+    assert describe.brief(reading)["datasets"] == []
+
+
+def test_a_coding_agent_has_its_own_kernel_that_a_delete_forgets(setup, monkeypatch):
+    from overbae.services import workspaces
+    from overbae.tasks.assistant import forget_workspace_data
+
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    cells = {"experiment": str(experiment.pk), "versions": [str(cell.pk)]}
+    project = str(context.project.pk)
+    try:
+        first = call_tool("run_python", {**cells, "code": "x = 41"}, context)
+        assert first.structuredContent["ok"], first.structuredContent
+        read = call_tool("run_python", {**cells, "code": "x + 1"}, context)
+        assert read.structuredContent["output"].strip() == "42"
+        forgotten = []
+        monkeypatch.setattr(forget_workspace_data, "delay", lambda *a: forgotten.append(a))
+        records.delete(experiment)
+        (_, _, conversations) = forgotten[0]
+        assert len(conversations) == 2 and experiment.assistant_thread.pk.hex in conversations
+    finally:
+        workspaces.provider().remove(project)
+
+
+def test_unattended_runs_stop_at_a_triggers_spend_cap_and_a_person_starts_them_again(setup):
+    from decimal import Decimal
+
+    from overbae.services.assistant import log, threads
+
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    triggers.create(
+        experiment,
+        context.user,
+        kind="schedule",
+        instruction="Improve it.",
+        hours=24,
+        max_sends=4,
+        max_spend_usd=Decimal("0.30"),
+    )
+    thread = experiment.assistant_thread
+    # Exactly the cap: 0.3 as a float is below Decimal("0.30"), and must not slip under it.
+    log.append(thread, "assistant", {"text": "", "calls": [], "usage": {"response_cost": 0.3}})
+    notice = {"request_key": "t", "text": "Improve it.", "origin": AssistantInput.Origin.TRIGGER}
+    threads.send(thread, context.user, **notice)
+    with pytest.raises(InputValidationError, match="spend cap of \\$0.30"):
+        runs.start(experiment, context.user, origin=ExperimentRun.Origin.ASSISTANT)
+    # Past its cap the trigger sends nothing: a send starts paid agent turns.
+    ExperimentTrigger.objects.filter(experiment=experiment).update(next_at=timezone.now())
+    assert triggers.fire_due() == 0
+    threads.send(thread, context.user, request_key="p", text="Run it.")
+    assert runs.start(experiment, context.user, origin=ExperimentRun.Origin.ASSISTANT)
+
+
+def test_a_deployment_the_agents_run_started_stops_with_the_run(setup, scripted):
+    from django.conf import settings
+
+    from overbae.models import DeployedModel
+
+    context, cell = setup
+    gateway = scripted(settings.INFERENCE_API_URL).reply(json_body={})
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    run = runs.start(experiment, context.user, origin=ExperimentRun.Origin.ASSISTANT)
+    deployed = DeployedModel.objects.create(
+        project=context.project, model_id="ft-eval", status=DeployedModel.Status.READY
+    )
+    # One that served before the run, as deploying a trained model again returns it, stays.
+    served = DeployedModel.objects.create(
+        project=context.project, model_id="ft-mine", status=DeployedModel.Status.READY
+    )
+    DeployedModel.objects.filter(pk=served.pk).update(created_at=run.created_at - timedelta(1))
+    # A failed attempt that had served deployments; its retry ends the run again.
+    receipts = [{"kind": "deployment", "id": str(d.pk)} for d in (deployed, served)]
+    ExperimentStep.objects.filter(run=run, node="check").update(
+        state=ExperimentStep.State.FAILED, receipts=receipts
+    )
+    ExperimentRun.objects.filter(pk=run.pk).update(state=ExperimentRun.State.UNMET)
+    run.refresh_from_db()
+    runs.retry(run, context.user)
+    deployed.refresh_from_db()
+    served.refresh_from_db()
+    assert deployed.status == DeployedModel.Status.DELETED and gateway.calls
+    assert served.status == DeployedModel.Status.READY
+
+
+def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorded(
+    setup, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from factories import auth_client
+
+    from overbae.innermind import generation
+    from overbae.services.datasets.rows import row_from_record
+    from overbae.tasks.innermind import run_eval_run
+
+    context, cell = setup
+    make_matrix_row(context.project)
+    monkeypatch.setattr(run_eval_run, "delay", lambda **kwargs: SimpleNamespace(id="t"))
+    experiment = records.create(
+        context.project,
+        context.user,
+        document={
+            "nodes": [
+                {"id": "data", "kind": "data", "settings": {"cell": str(cell.pk)}},
+                {
+                    "id": "mine",
+                    "kind": "system",
+                    "inputs": {"data": ["data.data"]},
+                    "settings": {"label": "main"},
+                },
+                # A stage that keeps the rows keeps them your system's outputs.
+                {
+                    "id": "check",
+                    "kind": "check_data",
+                    "inputs": {"data": ["mine.data"]},
+                    "settings": {"schema": {"type": "object", "required": ["input"]}},
+                },
+                {"id": "eval", "kind": "evaluate", "inputs": {"data": ["check.data"]}},
+            ]
+        },
+    )
+    run = runs.start(experiment, context.user, origin="console")
+    runs.advance(run.pk)
+    step = run.steps.get(node="mine")
+    client = auth_client(context.user)
+    asked = client.get(f"/api/experiment-steps/{step.pk}/rows/").data
+    assert asked["label"] == "main" and [r["source_row"] for r in asked["rows"]] == [0, 1]
+
+    outputs = [{"source_row": r["source_row"], "output": "ciao"} for r in asked["rows"]]
+    body = {"outputs": outputs, "repository": {"commit": "abc123", "dirty": False}}
+    sent = client.post(f"/api/experiment-steps/{step.pk}/outputs/", body, format="json")
+    assert sent.status_code == 201, sent.data
+    runs.advance(run.pk)
+    step.refresh_from_db()
+    assert step.state == ExperimentStep.State.COMPLETED, step.error
+    assert step.outputs["data"]["system"] == "main"
+    # The outputs are a dataset of their own; the input's active version stays.
+    cell.dataset.refresh_from_db()
+    assert cell.dataset.active_cell.pk == cell.pk
+    assert step.outputs["data"]["dataset"] != str(cell.dataset_id)
+    # A retry after a lost response returns the same import.
+    again = client.post(f"/api/experiment-steps/{step.pk}/outputs/", body, format="json")
+    assert (again.status_code, again.data) == (201, sent.data)
+    evaluated = run.steps.get(node="eval")
+    (call,) = [c for c in evaluated.calls if c.get("tool") == "run_evaluation"]
+    assert call["ok"], call
+    assert evaluated.receipts[0]["kind"] == "eval_run"
+    # Recorded mode scores the system's answer against the dataset's reference.
+    row = {"input": "hi", "expected_output": "hello", "_overmind_output": "ciao"}
+    assert generation.recorded_output(row_from_record(0, row)) == "ciao"
+    # A dataset's own output column keeps its meaning.
+    plain = {"input": "hi", "expected_output": "hello", "output": "ciao"}
+    assert generation.recorded_output(row_from_record(0, plain)) == "hello"

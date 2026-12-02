@@ -8,7 +8,9 @@ from django.db import transaction
 
 from overbae.core.errors import InputValidationError
 from overbae.models import Experiment, ExperimentRun
-from overbae.services.assistant import threads, turn
+from overbae.services import workspaces
+from overbae.services.assistant import threads, tools, turn
+from overbae.services.datasets import partition_plans
 from overbae.services.entity_resolution import resolve_capability
 from overbae.services.experiments import catalog, describe, records, runs, triggers
 from overbae.services.experiments import document as flow
@@ -29,6 +31,8 @@ from overbae.services.mcp.contracts.experiments import (
     ReviseExperimentInput,
     ReviseExperimentOutput,
     RunOptions,
+    RunPythonInput,
+    RunPythonOutput,
     SendExperimentMessageInput,
     SendExperimentMessageOutput,
     StartExperimentRunInput,
@@ -77,6 +81,8 @@ def _origin(context: MCPContext) -> str:
 
 
 def _refused(exc: InputValidationError):
+    if isinstance(exc, records.ProtectedSettingError):
+        return MCPError("protected_setting", exc.detail)
     return MCPError("invalid_input", exc.detail)
 
 
@@ -98,6 +104,7 @@ def _create_sync(payload: CreateExperimentInput, context: MCPContext) -> Experim
             objective=payload.objective,
             request_key=payload.request_key,
             document=payload.flow,
+            agent=_origin(context) == ExperimentRun.Origin.ASSISTANT,
         )
         if payload.message.strip():
             with transaction.atomic():
@@ -136,6 +143,9 @@ def _inspect_sync(payload: InspectExperimentInput, context: MCPContext) -> Inspe
         runs=[describe.summary(item) for item in listed],
         run=describe.run(selected) if selected else None,
         triggers=describe.triggers(found),
+        notes=found.notes,
+        spend=describe.spend(found),
+        proposals=records.proposals(found),
         catalog=catalog.describe() if payload.catalog else None,
         resource_links=_links(found),
     )
@@ -146,10 +156,12 @@ def _revise_sync(payload: ReviseExperimentInput, context: MCPContext) -> ReviseE
     try:
         if payload.name is not None:
             found = records.rename(found, payload.name)
+        if payload.notes is not None:
+            found = records.write_notes(found, payload.notes)
         if payload.flow is None and payload.changes is None:
             saved = records.revision(found)
             return ReviseExperimentOutput(
-                summary=f"Renamed to {found.name[:200]}.",
+                summary="Saved the name." if payload.notes is None else "Saved the notes.",
                 experiment=_contract(found),
                 revision=found.version,
                 problems=flow.problems(saved.document if saved else flow.EMPTY),
@@ -171,6 +183,7 @@ def _revise_sync(payload: ReviseExperimentInput, context: MCPContext) -> ReviseE
             document=document,
             expected_version=payload.expected_version,
             request_key=payload.request_key,
+            agent=_origin(context) == ExperimentRun.Origin.ASSISTANT,
         )
     except InputValidationError as exc:
         raise _refused(exc) from None
@@ -285,11 +298,42 @@ def _trigger_sync(
             max_sends=payload.max_sends,
             capability=capability.pk if capability else None,
             threshold=payload.threshold,
+            max_spend_usd=payload.max_spend_usd,
         )
     except InputValidationError as exc:
         raise _refused(exc) from None
     return ExperimentTriggerOutput(
         summary="Trigger added.", triggers=describe.triggers(found), resource_links=_links(found)
+    )
+
+
+def _run_python_sync(payload: RunPythonInput, context: MCPContext) -> RunPythonOutput:
+    """A coding agent explores the project's data in place: its own kernel in the
+    experiment's workspace, offline, with the versions it names copied in read-only."""
+    found = _experiment(context, payload.experiment)
+    versions = sorted({str(version) for version in payload.versions})
+    try:
+        run = tools.run_cell(
+            context.project.pk,
+            records.kernel(found),
+            payload.code,
+            versions,
+            payload.timeout,
+            lambda: True,
+        )
+    except partition_plans.SealedHoldoutError as exc:
+        raise MCPError("holdout_sealed", exc.detail) from None
+    except InputValidationError as exc:
+        raise _refused(exc) from None
+    except workspaces.WorkspaceUnavailableError as exc:
+        raise MCPError("workspace_unavailable", str(exc)[:300], retryable=True) from None
+    return RunPythonOutput(
+        summary="The cell ran." if run.ok else "The cell failed.",
+        ok=run.ok,
+        output=run.output,
+        error=run.error or None,
+        truncated=run.truncated,
+        note=run.restarted or None,
     )
 
 
@@ -421,6 +465,18 @@ TOOLS = (
         "free",
     ),
     (
+        "run_python",
+        "Run Python",
+        "Run Python in your own kernel in the experiment's workspace: offline, state kept "
+        "between calls, named dataset versions at data/<cell id>.parquet.",
+        RunPythonInput,
+        RunPythonOutput,
+        _run_python_sync,
+        False,
+        "overmind:data:write",
+        "compute",
+    ),
+    (
         "send_experiment_message",
         "Send experiment message",
         "Message the experiment's Console agent, or answer its question.",
@@ -447,7 +503,7 @@ def register_experiment_tools(catalog_registry) -> None:
                 output_model=outputs,
                 read_only=read_only,
                 destructive=name == "delete_experiment",
-                idempotent=True,
+                idempotent=name != "run_python",
                 open_world=False,
                 required_scopes=frozenset({scope}),
                 cost_class=cost,

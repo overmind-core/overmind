@@ -8,19 +8,27 @@ moves runs whose task was lost."""
 
 import logging
 from datetime import timedelta
+from decimal import Decimal
 
 from asgiref.sync import async_to_sync
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.utils import timezone
 
 from overbae.core import telemetry
 from overbae.core.errors import InputValidationError
 from overbae.core.utils import fingerprint
-from overbae.models import AssistantInput, Experiment, ExperimentRun, ExperimentStep
+from overbae.models import (
+    AssistantInput,
+    Capability,
+    DeployedModel,
+    Experiment,
+    ExperimentRun,
+    ExperimentStep,
+)
+from overbae.services.experiments import describe, records, stages
 from overbae.services.experiments import document as flow
-from overbae.services.experiments import records, stages
 from overbae.services.experiments.catalog import FLOWS, KINDS
 
 logger = logging.getLogger(__name__)
@@ -153,22 +161,23 @@ def plan(
 
 
 def _agent_budget(experiment: Experiment) -> None:
+    """The agent starts at most AGENT_RUNS runs per person's message or trigger send, and
+    none past a trigger's spend cap while no person is in the loop."""
     thread = getattr(experiment, "assistant_thread", None)
-    since = (
-        thread.inputs.filter(origin=AssistantInput.Origin.USER)
-        .order_by("-created_at")
-        .values_list("created_at", flat=True)
-        .first()
+    asked = (
+        thread.inputs.filter(
+            origin__in=[AssistantInput.Origin.USER, AssistantInput.Origin.TRIGGER]
+        ).order_by("-created_at")
         if thread
-        else None
-    )
+        else AssistantInput.objects.none()
+    ).first()
     person = (
         experiment.runs.filter(parent=None, origin__in=["console", "mcp"])
         .order_by("-created_at")
         .values_list("created_at", flat=True)
         .first()
     )
-    since = max(filter(None, (since, person)), default=None)
+    since = max(filter(None, (asked and asked.created_at, person)), default=None)
     started = experiment.runs.filter(parent=None, origin=ExperimentRun.Origin.ASSISTANT)
     if since is not None:
         started = started.filter(created_at__gt=since)
@@ -177,6 +186,15 @@ def _agent_budget(experiment: Experiment) -> None:
             f"The agent started {AGENT_RUNS} runs since a person last asked: ask the user "
             "before starting another."
         )
+    if asked is not None and asked.origin == AssistantInput.Origin.USER:
+        return
+    for trigger in experiment.triggers.filter(deleted_at=None, max_spend_usd__isnull=False):
+        spent = Decimal(str(describe.spend(experiment, since=trigger.created_at)["measured_usd"]))
+        if spent >= trigger.max_spend_usd:
+            raise InputValidationError(
+                f"The trigger's spend cap of ${trigger.max_spend_usd} is reached "
+                f"(${spent:.2f} measured). Ask the user before starting another run."
+            )
 
 
 def start(
@@ -250,7 +268,7 @@ def start(
             {"run": run.number, "origin": origin, "revision": reviewed["revision"]},
             run=run,
         )
-        _wake(run)
+        wake(run)
     return run
 
 
@@ -281,7 +299,7 @@ def _next_number(experiment) -> int:
     return (experiment.runs.aggregate(last=Max("number"))["last"] or 0) + 1
 
 
-def _wake(run, countdown=None) -> None:
+def wake(run, countdown=None) -> None:
     from overbae.tasks.experiments import advance_run  # lazy: tasks import this module
 
     run_id = str(run.pk)
@@ -292,7 +310,7 @@ def stop(run: ExperimentRun) -> ExperimentRun:
     """Stop the run and the work its stages started, at its next advance."""
     if ExperimentRun.objects.filter(pk=run.pk, state=State.RUNNING).update(state=State.STOPPING):
         records.changed(run.experiment_id, "experiment")
-        _wake(run)
+        wake(run)
     run.refresh_from_db()
     return run
 
@@ -321,7 +339,7 @@ def retry(run: ExperimentRun, user) -> ExperimentRun:
             {"run": held.number, "stages": retried, "user": user.pk},
             run=held,
         )
-        _wake(held)
+        wake(held)
     held.refresh_from_db()
     return held
 
@@ -601,6 +619,9 @@ def _observe(run, step, node, settings, context) -> bool:
     if not step.receipts:
         _dispatch(run, step, node, settings, context)
         return True
+    if any(receipt["kind"] == stages.SYSTEM_OUTPUTS for receipt in step.receipts):
+        # Your system has not sent its outputs; their import replaces this receipt.
+        return False
     calls = list(step.calls)
     invoke = _invoker(context, step, calls)
     jobs = []
@@ -695,7 +716,7 @@ def _child(run, step, target, revision, parameters, label) -> ExperimentRun:
             deadline=run.deadline,
             result={"plan": child_plan["entries"], "label": label},
         )
-        _wake(child)
+        wake(child)
     return child
 
 
@@ -863,12 +884,38 @@ def _end(run, state: str, reason: str, current) -> None:
     records.log(
         run.experiment, "run_ended", {"run": run.number, "state": state, "reason": reason}, run=run
     )
+    if run.origin == ExperimentRun.Origin.ASSISTANT:
+        _stop_deployments(run)
     if run.parent_id:
-        _wake(run.parent.run)
+        wake(run.parent.run)
         return
     from overbae.services.experiments import operator  # lazy: the assistant imports runs
 
     operator.run_ended(run)
+
+
+def _stop_deployments(run) -> None:
+    """A deployment the agent's run brought up served its evaluation: it stops with the run,
+    child runs included. One that served before the run, or that a capability now uses or
+    rolls back to, stays."""
+    from overbae.services.inference_client import get_inference_client  # lazy: network client
+
+    receipts = ExperimentStep.objects.filter(run__in=records.run_tree([run.pk])).values_list(
+        "receipts", flat=True
+    )
+    named = [r["id"] for found in receipts for r in found if r.get("kind") == "deployment"]
+    used = Capability.objects.filter(
+        Q(active_model__in=named) | Q(previous_active_model__in=named)
+    ).values_list("active_model", "previous_active_model")
+    kept = {pk for pair in used for pk in pair if pk}
+    started = DeployedModel.objects.filter(pk__in=named).filter(
+        Q(created_at__gte=run.created_at) | Q(deployed_at__gte=run.created_at)
+    )
+    for deployed in started.exclude(pk__in=kept):
+        try:
+            get_inference_client().delete_model(deployed.model_id)
+        except Exception:
+            logger.exception("deployment %s of run %s did not stop", deployed.pk, run.pk)
 
 
 def due() -> list[str]:

@@ -27,6 +27,7 @@ EXPECTED_TOOL_NAMES = {
     "control_experiment_run",
     "configure_experiment_trigger",
     "send_experiment_message",
+    "run_python",
     "search_objects",
     "inspect_dependencies",
     "revise_eval_matrix_row",

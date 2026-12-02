@@ -16,6 +16,7 @@ from overbae.services.datasets import (
 )
 from overbae.services.datasets.land import SPLIT_POSITIONS
 from overbae.services.datasets.workspaces import workspace_ids
+from overbae.services.experiments import records
 
 
 class FitSerializer(serializers.Serializer):
@@ -214,7 +215,15 @@ class DatasetListSerializer(serializers.ListSerializer):
         self.context["current_work"] = list_activity.current_work(datasets)
         self.context["dataset_roles"] = dataset_role_service.dataset_roles(datasets)
         self.context["workspace_ids"] = workspace_ids(datasets)
+        self.context["experiment_links"] = {}
+        for project in {dataset.project_id for dataset in datasets}:
+            self.context["experiment_links"] |= records.dataset_links(project)
         return super().to_representation(datasets)
+
+
+class ExperimentLinkSerializer(serializers.Serializer):
+    experiment = serializers.UUIDField()
+    name = serializers.CharField()
 
 
 class DatasetSerializer(serializers.ModelSerializer):
@@ -230,6 +239,8 @@ class DatasetSerializer(serializers.ModelSerializer):
     active_version = serializers.SerializerMethodField()
     active_cell = serializers.SerializerMethodField()
     rows = serializers.SerializerMethodField()
+    made_by = serializers.SerializerMethodField()
+    used_in = serializers.SerializerMethodField()
 
     class Meta:
         model = Dataset
@@ -254,6 +265,8 @@ class DatasetSerializer(serializers.ModelSerializer):
             "active_version",
             "active_cell",
             "rows",
+            "made_by",
+            "used_in",
             "operation",
             "state",
             "error",
@@ -343,6 +356,22 @@ class DatasetSerializer(serializers.ModelSerializer):
         cell = self._active(obj)
         return str(cell.pk) if cell else None
 
+    def _links(self, obj) -> dict:
+        found = self.context.get("experiment_links")
+        if found is None:
+            found = self.context["experiment_links"] = records.dataset_links(obj.project_id)
+        return found.get(str(obj.pk)) or {"made_by": None, "used_in": []}
+
+    @extend_schema_field(ExperimentLinkSerializer(allow_null=True))
+    def get_made_by(self, obj):
+        """The experiment whose run made a version of this dataset."""
+        return self._links(obj)["made_by"]
+
+    @extend_schema_field(ExperimentLinkSerializer(many=True))
+    def get_used_in(self, obj):
+        """Live experiments whose newest revision reads this dataset."""
+        return self._links(obj)["used_in"]
+
     def get_rows(self, obj) -> int:
         cell = self._active(obj)
         return int(cell.rows) if cell else 0
@@ -408,16 +437,10 @@ class DatasetCreateSerializer(serializers.Serializer):
     )
     intent = serializers.ChoiceField(choices=Dataset.Intent.choices, required=False)
     source = SourceSerializer(required=False)
-    prepare = serializers.BooleanField(
-        default=False,
-        help_text="Queue the assistant's first pass, which starts once the source lands.",
-    )
 
     def validate(self, attrs):
         if not attrs.get("source") and not attrs.get("brief"):
             raise serializers.ValidationError("Describe what you want to do or add source data.")
-        if attrs.get("prepare") and not attrs.get("source"):
-            raise serializers.ValidationError({"prepare": "The first pass needs source data."})
         if (attrs.get("source") or {}).get("llm_calls") and attrs.get("intent") not in (
             Dataset.Intent.TRAIN,
             Dataset.Intent.EVAL,
@@ -446,10 +469,6 @@ class DatasetSplitCreateSerializer(serializers.Serializer):
         max_length=255, required=False, allow_null=True, default=None
     )
     deduplicate = serializers.BooleanField(default=True)
-    prepare = serializers.BooleanField(
-        default=False,
-        help_text="Queue the assistant's first pass, which starts once the source lands.",
-    )
 
 
 class DatasetPairSerializer(serializers.Serializer):

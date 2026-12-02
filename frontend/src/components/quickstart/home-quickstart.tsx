@@ -13,10 +13,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { ComposerDraft } from "@/components/workspace/home-composer";
 import { config } from "@/config";
 import { useOnboardingMilestones } from "@/hooks/use-activity";
-import { useProjectDatasetsQuery } from "@/hooks/use-datasets";
 import { onboardingPrompt } from "@/lib/mcp-setup";
 import { cn } from "@/lib/utils";
-import type { Activity } from "@/openapi";
+import type { Activity, ProjectSetup } from "@/openapi";
 
 const STEP_PROMPTS: Record<string, string> = {
   dataset: "Explore the attached data and help me prepare it for model training.",
@@ -55,66 +54,35 @@ export function recentPrompts(activity: Pick<Activity, "assets">[]) {
   return prompts;
 }
 
-/** Whether the project has at least one record of a kind. */
-function useExists(projectId: string, key: string, fetch: () => Promise<{ count: number }>) {
-  return useQuery({
-    queryFn: async () => (await fetch()).count > 0,
-    queryKey: ["setup", key, projectId],
-    refetchInterval: 30_000,
-  });
-}
-
 function SetupGuide({
-  projectId,
+  setup,
   onPrompt,
 }: {
-  projectId: string;
+  setup: ProjectSetup;
   onPrompt: (draft: ComposerDraft) => void;
 }) {
-  const datasets = useProjectDatasetsQuery(projectId);
-  const evalSets = useExists(projectId, "eval-sets", () =>
-    apiClient.evalSets.evalSetsList({ pageSize: 1, project: projectId })
-  );
-  const training = useExists(projectId, "training", () =>
-    apiClient.finetuningJobs.finetuningJobsList({
-      pageSize: 1,
-      project: projectId,
-      status: "succeeded",
-    })
-  );
-  const inference = useExists(projectId, "inference", () =>
-    apiClient.deployedModels.deployedModelsList({
-      pageSize: 1,
-      project: projectId,
-      status: "ready",
-    })
-  );
   const steps = [
     {
       description: "Upload data to your project's dataset workspace.",
-      done: datasets.data?.some((dataset) => dataset.rows > 0),
-      error: datasets.isError,
+      done: setup.dataset,
       id: "dataset",
       title: "Upload dataset",
     },
     {
       description: "Add datasets and graders to a saved eval set.",
-      done: evalSets.data,
-      error: evalSets.isError,
+      done: setup.evalSet,
       id: "eval",
       title: "Create eval set",
     },
     {
       description: "Train a model on your dataset.",
-      done: training.data,
-      error: training.isError,
+      done: setup.trained,
       id: "train",
       title: "Train model",
     },
     {
       description: "Deploy a model to an inference endpoint.",
-      done: inference.data,
-      error: inference.isError,
+      done: setup.deployed,
       id: "deploy",
       title: "Deploy to inference",
     },
@@ -122,10 +90,7 @@ function SetupGuide({
   const [selected, setSelected] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const completed = steps.filter((step) => step.done).length;
-  const known = steps.every((step) => step.done !== undefined && !step.error);
   const open = selected ?? steps.find((step) => !step.done)?.id;
-  if (known && completed === steps.length)
-    return <Suggestions onPrompt={onPrompt} projectId={projectId} />;
   return (
     <Card aria-label="Setup guide" className="p-2" role="region">
       <button
@@ -136,7 +101,7 @@ function SetupGuide({
       >
         <span>Finish setting up</span>
         <span className="flex items-center gap-2 text-xs text-muted-foreground">
-          {known ? `${completed} of ${steps.length} complete` : "Checking progress"}
+          {completed} of {steps.length} complete
           <Icon.chevronDown
             className={cn("size-3 transition-transform", !collapsed && "rotate-180")}
           />
@@ -145,7 +110,7 @@ function SetupGuide({
       <Progress
         className="mb-2"
         label="Setup progress"
-        percent={known ? (completed / steps.length) * 100 : null}
+        percent={(completed / steps.length) * 100}
       />
       {!collapsed && (
         <ol className="overflow-hidden rounded-sm bg-wash-subtle">
@@ -168,15 +133,7 @@ function SetupGuide({
                     <span aria-hidden="true" className="size-4 rounded-sm border border-border" />
                   )}
                   <span className="flex-1">{step.title}</span>
-                  <span className="text-muted-foreground">
-                    {step.error
-                      ? "Status unavailable"
-                      : step.done === undefined
-                        ? "Checking"
-                        : step.done
-                          ? "Complete"
-                          : "To do"}
-                  </span>
+                  <span className="text-muted-foreground">{step.done ? "Complete" : "To do"}</span>
                 </button>
                 {expanded && (
                   <div className="space-y-2 px-3 pb-3 pl-9">
@@ -203,21 +160,15 @@ function SetupGuide({
 }
 
 function Suggestions({
-  projectId,
+  activity,
   onPrompt,
 }: {
-  projectId: string;
+  activity: Pick<Activity, "assets">[];
   onPrompt: (draft: ComposerDraft) => void;
 }) {
-  const activity = useQuery({
-    queryFn: () => apiClient.activity.activityList({ limit: ACTIVITY_EVENTS, project: projectId }),
-    queryKey: ["activity", "suggestions", projectId],
-    refetchInterval: 30_000,
-    staleTime: 30_000,
-  });
   return (
     <div aria-label="Suggested prompts" className="grid grid-cols-3 gap-2">
-      {recentPrompts(activity.data?.results ?? []).map((item) => (
+      {recentPrompts(activity).map((item) => (
         <Tooltip key={item.prompt}>
           <TooltipTrigger asChild>
             <Button
@@ -235,8 +186,30 @@ function Suggestions({
   );
 }
 
+/** Which quickstart Home shows. Nothing until the setup and the stage's own data have
+ *  loaded: a stage that a later answer would replace is never shown. */
+export function quickstartStage({
+  setup,
+  error,
+  milestonesLoading,
+  activityLoading,
+}: {
+  setup: ProjectSetup | undefined;
+  error: boolean;
+  milestonesLoading: boolean;
+  activityLoading: boolean;
+}): "error" | "pending" | "install" | "guide" | "suggestions" {
+  // A failed poll keeps the stage the last answer chose.
+  if (!setup) return error ? "error" : "pending";
+  if (!setup.scanned) return milestonesLoading ? "pending" : "install";
+  if (!(setup.dataset && setup.evalSet && setup.trained && setup.deployed)) return "guide";
+  return activityLoading ? "pending" : "suggestions";
+}
+
 /** Below the Home composer: the install prompt until the repository is scanned, then the
- *  four-step setup guide, then prompts from recent activity. Each fills the composer. */
+ *  four-step setup guide, then prompts from recent activity. Each fills the composer.
+ *  The server decides which in one answer, and a stage shows only once the data it reads
+ *  has loaded, so a reload never shows a stage that a later answer replaces. */
 export function HomeQuickstart({
   projectId,
   onPrompt,
@@ -244,22 +217,33 @@ export function HomeQuickstart({
   projectId: string;
   onPrompt: (draft: ComposerDraft) => void;
 }) {
-  const graph = useQuery({
-    queryFn: () => apiClient.agent.agentRetrieve({ project: projectId }),
-    queryKey: ["agent-graph", projectId],
+  const project = useQuery({
+    queryFn: () => apiClient.projectSetup.projectSetupRetrieve({ project: projectId }),
+    queryKey: ["project-setup", projectId],
     refetchInterval: 30_000,
   });
+  // Started with the setup, not after it: each stage's data loads in parallel.
   const milestones = useOnboardingMilestones(projectId, "agent");
+  const activity = useQuery({
+    queryFn: () => apiClient.activity.activityList({ limit: ACTIVITY_EVENTS, project: projectId }),
+    queryKey: ["activity", "suggestions", projectId],
+    refetchInterval: 30_000,
+    staleTime: 30_000,
+  });
+  const stage = quickstartStage({
+    activityLoading: activity.isLoading,
+    error: project.isError,
+    milestonesLoading: milestones.isLoading,
+    setup: project.data,
+  });
+  if (stage === "error")
+    return <p className="text-xs text-muted-foreground">Setup status unavailable</p>;
+  if (stage === "pending") return null;
+  if (stage === "guide" && project.data)
+    return <SetupGuide onPrompt={onPrompt} setup={project.data} />;
+  if (stage === "suggestions")
+    return <Suggestions activity={activity.data?.results ?? []} onPrompt={onPrompt} />;
   const steps = milestones.data;
-  const scanned =
-    !!graph.data?.repositorySnapshot ||
-    !!graph.data?.lastSyncedAt ||
-    (graph.data?.capabilities.length ?? 0) > 0 ||
-    !!steps?.some((step) => step.kind === "repository_synced" && step.completedAt);
-  if (graph.isError)
-    return <p className="text-xs text-muted-foreground">Installation status unavailable</p>;
-  if (!graph.data) return null;
-  if (scanned) return <SetupGuide onPrompt={onPrompt} projectId={projectId} />;
   const completed = steps?.filter((step) => step.completedAt).length ?? 0;
   const next = steps?.find((step) => !step.completedAt);
   const last = steps?.filter((step) => step.completedAt).at(-1);

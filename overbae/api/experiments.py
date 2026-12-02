@@ -1,5 +1,6 @@
 import json
 import logging
+from decimal import Decimal
 
 from django.conf import settings
 from django.db import connections, transaction
@@ -15,9 +16,9 @@ from rest_framework.response import Response
 from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import ProjectPipelineViewSet
 from overbae.core.errors import InputValidationError
-from overbae.models import Experiment, ExperimentRun, ExperimentTrigger
+from overbae.models import Experiment, ExperimentRun, ExperimentStep, ExperimentTrigger
 from overbae.services.assistant import threads, turn
-from overbae.services.experiments import catalog, describe, records, runs, triggers
+from overbae.services.experiments import catalog, describe, records, runs, system, triggers
 from overbae.services.experiments import document as flow
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,7 @@ class ExperimentTriggerSerializer(serializers.Serializer):
     threshold = serializers.IntegerField(allow_null=True)
     sends = serializers.IntegerField()
     max_sends = serializers.IntegerField()
+    max_spend_usd = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
     next_at = serializers.DateTimeField(allow_null=True)
     last_sent_at = serializers.DateTimeField(allow_null=True)
 
@@ -73,11 +75,36 @@ class PinnedDatasetSerializer(serializers.Serializer):
     rows = serializers.IntegerField()
 
 
+class ProposalChangeSerializer(serializers.Serializer):
+    node = serializers.CharField()
+    title = serializers.CharField()
+    key = serializers.CharField()
+    # Any JSON value the stage setting takes; null where the setting is absent.
+    before = serializers.JSONField(allow_null=True)
+    after = serializers.JSONField(allow_null=True)
+    # A dataset version's dataset name, where the value is one.
+    before_label = serializers.CharField(allow_null=True)
+    after_label = serializers.CharField(allow_null=True)
+
+
+class ProposalSerializer(serializers.Serializer):
+    sequence = serializers.IntegerField()
+    changes = ProposalChangeSerializer(many=True)
+
+
+class SpendSerializer(serializers.Serializer):
+    measured_usd = serializers.FloatField()
+    unknown = serializers.ListField(child=serializers.CharField())
+
+
 class ExperimentDetailSerializer(ExperimentSerializer):
     revision = serializers.IntegerField(help_text="The revision shown; 0 before the first save.")
     document = serializers.JSONField()
     problems = ExperimentProblemSerializer(many=True)
     datasets = PinnedDatasetSerializer(many=True, help_text="The dataset versions stages pin.")
+    notes = serializers.CharField(allow_blank=True)
+    spend = SpendSerializer()
+    proposals = ProposalSerializer(many=True)
     run_list = ExperimentRunSummarySerializer(many=True)
     triggers = ExperimentTriggerSerializer(many=True)
     thread = serializers.UUIDField()
@@ -198,11 +225,18 @@ class ExperimentStartSerializer(ExperimentRunOptionsSerializer):
     max_hours = serializers.IntegerField(min_value=1, max_value=168, required=False, default=None)
 
 
+class ProposalDecisionSerializer(serializers.Serializer):
+    apply = serializers.BooleanField()
+
+
 class ExperimentTriggerInputSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(ExperimentTrigger.Kind.choices)
     instruction = serializers.CharField(max_length=8000)
     hours = serializers.IntegerField(min_value=1, max_value=720)
     max_sends = serializers.IntegerField(min_value=1, max_value=100)
+    max_spend_usd = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01"), required=False, default=None
+    )
     capability = serializers.UUIDField(required=False, allow_null=True, default=None)
     threshold = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)
 
@@ -251,6 +285,9 @@ class ExperimentViewSet(ProjectPipelineViewSet):
                 "document": document,
                 "problems": flow.problems(document),
                 "datasets": records.pinned_datasets(found.project, document),
+                "notes": found.notes,
+                "spend": describe.spend(found),
+                "proposals": records.proposals(found),
                 "run_list": [describe.summary(run) for run in listed[:PAGE]],
                 "triggers": describe.triggers(found),
                 "thread": found.assistant_thread.pk,
@@ -292,12 +329,13 @@ class ExperimentViewSet(ProjectPipelineViewSet):
                     if values["cells"]
                     else None,
                 )
-                if values["message"].strip() or values["cells"]:
+                # Data dropped without a message lands with no agent turn and no cost.
+                if values["message"].strip():
                     threads.send(
                         found.assistant_thread,
                         request.user,
                         request_key=f"create:{values['request_key']}",
-                        text=values["message"] or "Start with the attached data.",
+                        text=values["message"],
                         cells=values["cells"],
                     )
                     turn.wake(found.assistant_thread)
@@ -393,6 +431,22 @@ class ExperimentViewSet(ProjectPipelineViewSet):
         return Response(
             ExperimentTriggerSerializer(describe.triggers(found), many=True).data, status=201
         )
+
+    @extend_schema(request=ProposalDecisionSerializer, responses=ExperimentDetailSerializer)
+    @action(detail=True, methods=["post"], url_path=r"proposals/(?P<sequence>[0-9]+)")
+    def proposal(self, request, pk=None, sequence=None):
+        """Apply the agent's proposal as your own revision, or dismiss it."""
+        found = self._experiment(pk)
+        body = ProposalDecisionSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            records.resolve_proposal(
+                found, request.user, int(sequence), apply=body.validated_data["apply"]
+            )
+        except InputValidationError as exc:
+            raise _refused(exc) from None
+        found.refresh_from_db()
+        return Response(self._detail(found))
 
     @extend_schema(request=None, responses={204: None})
     @action(detail=True, methods=["delete"], url_path=r"triggers/(?P<trigger>[0-9a-f-]{36})")
@@ -500,3 +554,63 @@ class ExperimentRunViewSet(ProjectPipelineViewSet):
         except InputValidationError as exc:
             raise _refused(exc) from None
         return Response(ExperimentRunSerializer(describe.run(retried)).data, status=202)
+
+
+class SystemRowsSerializer(serializers.Serializer):
+    label = serializers.CharField(allow_blank=True)
+    # Each row whole, as its dataset holds it, with ``source_row``.
+    rows = serializers.ListField(child=serializers.JSONField())
+
+
+class SystemOutputSerializer(serializers.Serializer):
+    source_row = serializers.IntegerField(min_value=0)
+    output = serializers.JSONField(allow_null=True)
+
+
+class SystemRepositorySerializer(serializers.Serializer):
+    remote = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    commit = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    dirty = serializers.BooleanField(required=False)
+
+
+class SystemOutputsSerializer(serializers.Serializer):
+    outputs = SystemOutputSerializer(many=True, max_length=2000)
+    repository = SystemRepositorySerializer(required=False, default=dict)
+
+
+class SystemImportSerializer(serializers.Serializer):
+    run = serializers.UUIDField(help_text="The import that ends the stage's wait.")
+
+
+class ExperimentStepViewSet(ProjectPipelineViewSet):
+    """A Your-system stage: its rows for ``overmind run``, and the outputs it returns."""
+
+    def _step(self, pk) -> ExperimentStep:
+        return get_object_or_404(
+            ExperimentStep.objects.select_related("run__revision", "run__experiment"),
+            pk=pk,
+            run__experiment__deleted_at=None,
+            run__experiment__project__is_active=True,
+            run__experiment__project__memberships__user=self.request.user,
+            run__experiment__project_id__in=project_ids_for(self.request.user, self.request.auth),
+        )
+
+    @extend_schema(responses=SystemRowsSerializer)
+    @action(detail=True, methods=["get"])
+    def rows(self, request, pk=None):
+        try:
+            return Response(SystemRowsSerializer(system.rows(self._step(pk))).data)
+        except InputValidationError as exc:
+            raise _refused(exc) from None
+
+    @extend_schema(request=SystemOutputsSerializer, responses={201: SystemImportSerializer})
+    @action(detail=True, methods=["post"])
+    def outputs(self, request, pk=None):
+        body = SystemOutputsSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        values = body.validated_data
+        try:
+            run = system.send(self._step(pk), request.user, values["outputs"], values["repository"])
+        except InputValidationError as exc:
+            raise _refused(exc) from None
+        return Response({"run": run}, status=201)

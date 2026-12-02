@@ -24,6 +24,7 @@ from jsonschema.exceptions import SchemaError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from overbae.innermind.generation import SYSTEM_OUTPUT
 from overbae.models import (
     Cell,
     ConnectorCredential,
@@ -52,6 +53,8 @@ OPERATORS = {
     "==": operator.eq,
 }
 SUCCEEDED = frozenset({"succeeded", "completed", "complete", "ready"})
+# The receipt of a Your-system stage until its outputs arrive.
+SYSTEM_OUTPUTS = "system_outputs"
 
 
 class StageFailedError(Exception):
@@ -326,6 +329,14 @@ def _evaluate(stage: Stage):
     cell = _cell(stage)
     models = stage.inputs.get("model") or []
     targets = [_target(model) for model in models]
+    # Outputs your system returned are scored as they are, after the models' answers.
+    system = (_one(stage.inputs.get("data")) or {}).get("system")
+    if system is None and any(column.get("name") == SYSTEM_OUTPUT for column in cell.columns or []):
+        system = ""
+    if system is not None:
+        targets.append({"label": (system or "Your system")[:255], "mode": "recorded"})
+    if not targets:
+        raise StageFailedError("Evaluate scores a model or the outputs of Your system.")
     arguments = {
         "dataset": str(cell.dataset_id),
         "cell": str(cell.pk),
@@ -339,6 +350,13 @@ def _evaluate(stage: Stage):
         arguments["judge_model"] = stage.settings["judge_model"]
     content = stage.invoke("run_evaluation", arguments)
     return Waiting([{"kind": "eval_run", "id": str(run["id"])} for run in content["runs"]])
+
+
+def _system(stage: Stage):
+    """Your system answers the rows where it runs; ``overmind run`` sends the outputs, and
+    the import that names this stage ends the wait."""
+    _cell(stage)
+    return Waiting([{"kind": SYSTEM_OUTPUTS, "id": stage.step_id, "status": "waiting"}])
 
 
 def _participant(index: int, model: dict) -> dict:
@@ -392,6 +410,10 @@ def _deployment(stage: Stage) -> DeployedModel:
     ).first()
     if deployed is None:
         raise StageFailedError("Its deployment input is not a deployment of this project.")
+    if deployed.status in (DeployedModel.Status.DELETING, DeployedModel.Status.DELETED):
+        raise StageFailedError(
+            "Its deployment was stopped when its run ended. Retry from the Deploy stage."
+        )
     return deployed
 
 
@@ -545,6 +567,7 @@ START = {
     "train": _train,
     "evaluate": _evaluate,
     "qualify": _qualify,
+    "system": _system,
     "publish": _publish,
     "verify_deployment": _inference,
     "inference": _inference,
@@ -578,6 +601,11 @@ def _finished_transform(stage: Stage, jobs):
     if run is None or run.output is None:
         raise StageFailedError("The transformation ended without an output version.")
     return Done({"data": data_value(run.output)})
+
+
+def _finished_system(stage: Stage, jobs):
+    finished = _finished_transform(stage, jobs).outputs["data"]
+    return Done({"data": {**finished, "system": stage.settings.get("label") or ""}})
 
 
 def _finished_split(stage: Stage, jobs):
@@ -680,6 +708,7 @@ FINISH = {
     "ingest": lambda stage, jobs: Done({"traces": {"connector": jobs[0]["id"]}}),
     "trace_dataset": _finished_dataset,
     "transform": _finished_transform,
+    "system": _finished_system,
     "split": _finished_split,
     "train": _finished_train,
     "evaluate": _finished_evaluate,

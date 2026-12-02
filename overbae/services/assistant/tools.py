@@ -23,7 +23,7 @@ from overbae.models import AssistantThread, Cell, DatasetPipeline, DatasetPipeli
 from overbae.services import workspaces
 from overbae.services.assistant import presentation
 from overbae.services.assistant.threads import data_name
-from overbae.services.datasets import pipeline_packages, rows
+from overbae.services.datasets import partition_plans, pipeline_packages, rows
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import ASSISTANT, MCPContext, PlatformCredential
@@ -264,21 +264,29 @@ def _platform(turn: Turn, name: str, arguments: dict) -> Outcome:
     return Outcome(True, content)
 
 
-def _put_versions(turn: Turn, provider, versions) -> bool:
-    """False when the user stopped the turn before every version was copied."""
+def run_cell(project_id, conversation: str, code: str, versions, timeout: int, alive):
+    """Copy the named versions into the project's workspace, then run the cell in the
+    conversation's kernel. None when ``alive`` turned false first: a stop ends the kernel,
+    and a cell started after it would start another."""
     if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
         raise InputValidationError("versions lists dataset version ids.")
-    cells = Cell.objects.filter(dataset__project=turn.thread.project_id, pk__in=versions)
+    cells = Cell.objects.filter(dataset__project=project_id, pk__in=versions)
     if cells.count() != len(set(versions)):
         raise InputValidationError("A listed dataset version is not in this project.")
+    partition_plans.refuse_sealed(cells)
+    provider = workspaces.provider()
     for cell in cells:
         # A deleted project takes its thread along; a turn that lost it copies nothing
         # into a workspace its removal already cleared. A stopped turn copies nothing more.
-        if not turn.alive():
-            return False
+        if not alive():
+            return None
         with open(rows.frame_path(cell), "rb") as frame:
-            provider.put_data(str(turn.thread.project_id), data_name(cell), frame)
-    return True
+            provider.put_data(str(project_id), data_name(cell), frame)
+    if not alive():
+        return None
+    return provider.run(
+        str(project_id), conversation, code, max(1, min(timeout, workspaces.MAX_SECONDS))
+    )
 
 
 def _run_python(turn: Turn, arguments) -> Outcome:
@@ -288,16 +296,11 @@ def _run_python(turn: Turn, arguments) -> Outcome:
         raise InputValidationError("code is text and timeout is a whole number of seconds.")
     if len(code) > MAX_CODE_CHARS:
         raise InputValidationError(f"code is at most {MAX_CODE_CHARS:,} characters.")
-    provider = workspaces.provider()
-    # A stop ends the kernel; a cell started after it would start another.
-    if not _put_versions(turn, provider, arguments.get("versions") or []) or not turn.alive():
+    thread = turn.thread
+    versions = arguments.get("versions") or []
+    run = run_cell(thread.project_id, thread.pk.hex, code, versions, timeout, turn.alive)
+    if run is None:
         return Outcome(False, {"error": "The user stopped the conversation."})
-    run = provider.run(
-        str(turn.thread.project_id),
-        turn.thread.pk.hex,
-        code,
-        max(1, min(timeout, workspaces.MAX_SECONDS)),
-    )
     content = {"output": run.output, "error": run.error, "truncated": run.truncated}
     if run.restarted:
         content["note"] = run.restarted

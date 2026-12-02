@@ -20,6 +20,27 @@ from overbae.services.datasets.partition import GROUP_ALIASES
 ROLES = ("train", "development", "calibration", "final")
 
 
+class SealedHoldoutError(InputValidationError):
+    """A final holdout's rows were asked for outside its one Qualify stage."""
+
+
+def sealed(cells):
+    """The final holdouts among ``cells``."""
+    return DataPartitionMember.objects.filter(role="final", cell__in=list(cells)).values_list(
+        "cell_id", flat=True
+    )
+
+
+def refuse_sealed(cells) -> None:
+    """Agents read no final holdout row: neither in a workspace, a query, an exploration nor
+    a Your system stage."""
+    found = sealed(cells).first()
+    if found is not None:
+        raise SealedHoldoutError(
+            f"Version {found} is a sealed final holdout: only a Qualify stage reads it, once."
+        )
+
+
 def validate_recipe(recipe):
     if not isinstance(recipe, dict) or set(recipe) - {
         "seed",

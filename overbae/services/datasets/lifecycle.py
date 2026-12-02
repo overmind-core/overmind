@@ -8,7 +8,7 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.models import AssistantThread, Capability, Cell, Dataset
+from overbae.models import Capability, Cell, Dataset
 from overbae.services.datasets import measure, paths
 
 
@@ -137,6 +137,13 @@ def delete_blocked_reason(dataset: Dataset) -> str:
         return "A transformation is running. Wait for it to finish."
     if dataset.cells.filter(pipeline_artifacts__isnull=False).exists():
         return "A version is retained as an external transformation artifact. This dataset cannot be deleted."
+    # Lazy: the experiments package imports dataset services.
+    from overbae.services.experiments import records
+
+    used_in = (records.dataset_links(dataset.project_id).get(str(dataset.pk)) or {}).get("used_in")
+    if used_in:
+        names = ", ".join(sorted(link["name"] for link in used_in)[:3])
+        return f"The experiment {names} uses this dataset, so it cannot be deleted."
     used = [c for c in dataset.cells.all() if c.used_at is not None or any(usage(c).values())]
     if used:
         versions = dataset.versions()
@@ -153,14 +160,10 @@ def delete_dataset(dataset: Dataset) -> None:
     directory = paths.dataset_dir(dataset.id)
     project = str(dataset.project_id)
     copies = [f"{cell}.parquet" for cell in dataset.cells.values_list("pk", flat=True)]
-    conversations = [
-        pk.hex
-        for pk in AssistantThread.objects.filter(dataset=dataset).values_list("pk", flat=True)
-    ]
     dataset.delete()
     shutil.rmtree(directory, ignore_errors=True)
     # Lazy: the tasks package imports this module.
     from overbae.tasks.assistant import forget_workspace_data
 
     # The assistant's workspace holds copies of the dataset's versions.
-    transaction.on_commit(lambda: forget_workspace_data.delay(project, copies, conversations))
+    transaction.on_commit(lambda: forget_workspace_data.delay(project, copies, []))

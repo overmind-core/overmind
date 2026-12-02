@@ -44,7 +44,7 @@ from overbae.api.eval_views import (
     EvalSetViewSet,
     ModelCatalogView,
 )
-from overbae.api.experiments import ExperimentRunViewSet, ExperimentViewSet
+from overbae.api.experiments import ExperimentRunViewSet, ExperimentStepViewSet, ExperimentViewSet
 from overbae.api.guest import GuestClaimView, GuestStartView
 from overbae.api.health import health_check
 from overbae.api.inference_requests import (
@@ -56,6 +56,7 @@ from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
 from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
+from overbae.api.project_setup import ProjectSetupView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
 from overbae.api.robots import robots_txt
 from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
@@ -85,6 +86,7 @@ router = DefaultRouter()
 router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
 router.register("experiments", ExperimentViewSet, basename="experiment")
 router.register("experiment-runs", ExperimentRunViewSet, basename="experiment-run")
+router.register("experiment-steps", ExperimentStepViewSet, basename="experiment-step")
 router.register("dataset-transfers", DatasetTransferViewSet, basename="dataset-transfer")
 router.register(
     "dataset-pipeline-packages", DatasetPipelinePackageViewSet, basename="dataset-pipeline-package"
@@ -234,6 +236,7 @@ urlpatterns += [
     path("api/v1/models/<path:model_id>", model_detail, name="v1-model-detail"),
     path("api/", include(router.urls)),
     path("api/agent/", AgentGraphView.as_view(), name="agent-graph"),
+    path("api/project-setup/", ProjectSetupView.as_view(), name="project-setup"),
     path("api/v1/sync", SyncView.as_view(), name="toml-sync"),
     path("api/models/catalog/", ModelCatalogView.as_view(), name="model-catalog"),
     # Unauthenticated: powers the marketing site's /library pages.

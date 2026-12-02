@@ -271,6 +271,8 @@ export function HomeComposer({
   const locked = start.isPending;
   const attaching = resolving > 0;
   const tooMany = datasets.length + (ready.length ? 1 : 0) > MAX_DATASETS;
+  // Data with no message lands in a new experiment without an agent turn.
+  const empty = !text.trim() && !ready.length && !datasets.length;
   const sendHint = locked
     ? landing
       ? `Waiting for ${landing} to land`
@@ -281,13 +283,17 @@ export function HomeComposer({
         ? "Attaching"
         : tooMany
           ? `At most ${MAX_DATASETS} datasets`
-          : !text.trim()
+          : empty
             ? "No message"
-            : "Send";
+            : text.trim()
+              ? "Send"
+              : "Add data";
   const submit = guard(() => {
-    if (locked || uploading || attaching || tooMany || !text.trim()) return;
+    if (locked || uploading || attaching || tooMany || empty) return;
     // The name reads as typed; the message carries each mention's link.
-    const name = text.trim().split("\n")[0].slice(0, 120);
+    const name =
+      text.trim().split("\n")[0].slice(0, 120) ||
+      (ready.length ? stripExtension(ready[0].file.name) : datasetDisplayName(datasets[0]));
     start.mutate(
       { message: serializeMentions(text, references).trim(), name },
       {
@@ -436,7 +442,7 @@ export function HomeComposer({
               <span className="inline-flex">
                 <Button
                   aria-label="Send"
-                  disabled={locked || uploading || attaching || tooMany || !text.trim()}
+                  disabled={locked || uploading || attaching || tooMany || empty}
                   size="icon-sm"
                   type="submit"
                   variant="secondary"

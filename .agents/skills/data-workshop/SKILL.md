@@ -5,7 +5,7 @@ description: Data Workshop internals — source landing and OCR, immutable datas
 
 # Data Workshop
 
-A customer's coding agent over MCP and the Console assistant own interpretation, code and semantic work (backend-architecture `references/assistant.md`). The platform stores evidence and runs explicit, deterministic operations. Landing never diagnoses, generates examples or starts preparation; a message that waits for the source starts its turn when landing ends. There is no mutable cell or replay endpoint; old conversations and provider receipts are archived in `DatasetHistory`, and historical cell scripts, reviews and frames stay readable.
+A customer's coding agent over MCP and the Console assistant own interpretation, code and semantic work (backend-architecture `references/assistant.md`). The platform stores evidence and runs explicit, deterministic operations. Landing never diagnoses, generates examples or starts preparation. Preparation is an experiment's work: the dataset page has no chat. There is no mutable cell or replay endpoint; old conversations and provider receipts are archived in `DatasetHistory`, and historical cell scripts, reviews and frames stay readable.
 
 ## Map
 
@@ -82,7 +82,7 @@ External results arrive inline (at most 2,000 rows or 4 MiB) or as a project-sco
 
 ## Console canvas
 
-The landing page opens on the assistant composer (`components/assistant/assistant-composer.tsx`): files or attached datasets plus one sentence start a thread on the working dataset. The project dataset table is a sheet below it; a row opens its cells on a flow canvas. Cells stay full-size at scale 1; zoom and Fit view change only the camera. Steps run downward and sibling branches share a horizontal layer. The layered layout owns every position and reruns when a cell's height changes, so cells are not draggable. The folder button opens project-scoped dataset navigation. The assistant chat is a bar at the bottom of the canvas that opens into a resizable left panel (`components/assistant/`). There is no funding control, cell search or cell-selector strip.
+The landing page is the project dataset table; a row opens its cells on a flow canvas. Data comes in on Home, where files with no message land in a new experiment without an agent turn. Cells stay full-size at scale 1; zoom and Fit view change only the camera. Steps run downward and sibling branches share a horizontal layer. The layered layout owns every position and reruns when a cell's height changes, so cells are not draggable. The folder button opens project-scoped dataset navigation. A bar at the bottom of the canvas shows "Made by", "Used in" and "Work on this dataset" (`notebook/dataset-links.tsx`). There is no funding control, cell search or cell-selector strip.
 
 The inventory columns are Name, Role, Capability, Datapoints, Source and Updated
 (`components/datasets/datasets-table.tsx`); every value is one chip shape or an em dash.

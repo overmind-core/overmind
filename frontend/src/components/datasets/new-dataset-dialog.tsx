@@ -212,8 +212,6 @@ export function NewDatasetDialog({
             ? null
             : capabilityId,
       name: name.trim() || suggestedName || "Untitled dataset",
-      // A stated intent or brief starts the assistant's first pass once the source lands.
-      prepare: !!ready && (intent !== "pending" || !!brief.trim()),
       projectId,
       source: ready ? readiness.source : undefined,
     };

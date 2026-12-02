@@ -119,23 +119,22 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
 
 
 def use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_path):
-    console.goto(f"/datasets?projectId={project}")
-    console.command("New dataset")
-    console.fill("#dataset-name", "Console upload")
-    console.upload('[role="dialog"] input[type="file"]', tickets(tmp_path))
-    console.sees("3 rows")
-    console.choose("#dataset-intent", "Eval")
-    console.press("Create dataset")
+    # A file dropped on Home with no message lands in a new experiment, with no agent turn.
+    console.goto(f"/?projectId={project}")
+    console.upload('input[aria-label="Attach dataset files"]', tickets(tmp_path))
+    console.press("Send")
 
     def landed():
         for dataset in workshop.call("list_datasets", {})["datasets"]:
-            if dataset["name"] == "Console upload":
+            if dataset["name"] == "tickets":
                 inspected = workshop.call("inspect_dataset", {"dataset": dataset["id"]})
                 return inspected if inspected["active"] else None
         return None
 
     inspected = settle(worker, landed)
     dataset = inspected["id"]
+    workshop.call("update_dataset", {"dataset": dataset, "intent": "eval"})
+    inspected = workshop.call("inspect_dataset", {"dataset": dataset})
     assert inspected["active"]["rows"] == 3
     assert inspected["intent"] == "eval"
     assert inspected["active"]["fits"]["ok"] is True
@@ -203,23 +202,9 @@ def keep_the_brief_when_the_cli_attaches_data(
     console, workshop, cli, sample_agent, project, worker, tmp_path
 ):
     brief = "Classify refund requests; retain uncertain labels for review."
-    console.goto(f"/datasets?projectId={project}")
-    console.command("New dataset")
-    console.fill("#dataset-name", "Brief before data")
-    console.fill("#dataset-brief", brief)
-    console.press("Create dataset")
-
-    def draft():
-        return next(
-            (
-                row
-                for row in workshop.call("list_datasets", {})["datasets"]
-                if row["name"] == "Brief before data"
-            ),
-            None,
-        )
-
-    dataset = settle(worker, draft)["id"]
+    dataset = workshop.call("start_dataset", {"name": "Brief before data", "brief": brief})[
+        "dataset"
+    ]["id"]
     before = workshop.call("inspect_dataset", {"dataset": dataset})
     assert before["brief"] == brief and before["active"] is None
     assert upload(cli, sample_agent, tickets(tmp_path), "--dataset", dataset) == dataset

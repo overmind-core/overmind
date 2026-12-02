@@ -2,6 +2,7 @@
 capability's failing traces reach a threshold within a window."""
 
 from datetime import timedelta
+from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import F
@@ -10,7 +11,7 @@ from django.utils import timezone
 from overbae.core.errors import InputValidationError
 from overbae.innermind import health
 from overbae.models import AssistantInput, Capability, ExperimentTrigger
-from overbae.services.experiments import operator, records
+from overbae.services.experiments import describe, operator, records
 
 Kind = ExperimentTrigger.Kind
 MAX_HOURS = 720
@@ -20,7 +21,16 @@ RECHECK = timedelta(minutes=10)
 
 
 def create(
-    experiment, user, *, kind, instruction, hours, max_sends, capability=None, threshold=None
+    experiment,
+    user,
+    *,
+    kind,
+    instruction,
+    hours,
+    max_sends,
+    capability=None,
+    threshold=None,
+    max_spend_usd=None,
 ) -> ExperimentTrigger:
     if kind not in Kind.values:
         raise InputValidationError("A trigger runs on a schedule or on failing traces.")
@@ -43,6 +53,7 @@ def create(
         capability=found,
         threshold=threshold if found else None,
         max_sends=max_sends,
+        max_spend_usd=max_spend_usd,
         next_at=now + timedelta(hours=hours) if kind == Kind.SCHEDULE else now,
         created_by=user,
     )
@@ -56,7 +67,7 @@ def remove(trigger: ExperimentTrigger) -> None:
 
 
 def fire_due() -> int:
-    """Send every trigger that is due and still has sends left."""
+    """Send every trigger that is due, still has sends left and is under its spend cap."""
     now, sent = timezone.now(), 0
     due = ExperimentTrigger.objects.filter(
         deleted_at=None,
@@ -75,6 +86,12 @@ def fire_due() -> int:
             deleted_at=None,
             experiment__deleted_at=None,
         )
+        cap = trigger.max_spend_usd
+        spent = describe.spend(trigger.experiment, trigger.created_at) if cap else None
+        if cap is not None and Decimal(str(spent["measured_usd"])) >= cap:
+            # Past its spend cap a trigger sends nothing: a send starts paid agent turns.
+            observed.update(next_at=now + window)
+            continue
         if trigger.kind == Kind.FAILING_TRACES:
             failing = len(
                 health.failures(

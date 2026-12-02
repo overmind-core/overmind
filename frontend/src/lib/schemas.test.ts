@@ -120,11 +120,6 @@ describe("schemas", () => {
   });
 
   describe("datasetsSearchSchema", () => {
-    it("accepts the create deep-link param", () => {
-      const result = datasetsSearchSchema.parse({ create: true, ds_capability: "capability-1" });
-      expect(result.create).toBe(true);
-      expect(result.ds_capability).toBe("capability-1");
-    });
     it("round-trips every filter a shared datasets link carries", () => {
       const result = datasetsSearchSchema.parse({
         ds_capability: "capability-1",

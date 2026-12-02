@@ -367,8 +367,6 @@ export interface CreateDatasetInput {
   intent?: Intent;
   capabilityId?: string | null;
   source?: SourceRequest;
-  /** Queue the assistant's first pass, which starts once the source lands. */
-  prepare?: boolean;
 }
 
 export function useCreateDatasetMutation() {
@@ -381,7 +379,6 @@ export function useCreateDatasetMutation() {
           capability: input.capabilityId,
           intent: input.intent,
           name: input.name,
-          prepare: input.prepare,
           project: input.projectId,
           source: input.source,
         },
@@ -403,7 +400,6 @@ export interface CreateDatasetSplitInput {
   groupBy?: string[];
   stratifyBy?: string;
   deduplicate?: boolean;
-  prepare?: boolean;
 }
 
 /** One source landed as `<name> train` and `<name> eval`. */
@@ -420,7 +416,6 @@ export function useCreateDatasetSplitMutation() {
           groupBy: input.groupBy,
           name: input.name,
           position: input.position,
-          prepare: input.prepare,
           project: input.projectId,
           source: input.source,
           stratifyBy: input.stratifyBy,

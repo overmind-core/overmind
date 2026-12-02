@@ -235,10 +235,12 @@ function ToolGroup({ steps, active }: { steps: Step[]; active: boolean }) {
 }
 
 const STATUS_NOTE = {
+  continued: "text-muted-foreground",
   failed: "text-error",
   interrupted: "text-warning",
   resumed: "text-muted-foreground",
   stopped: "text-muted-foreground",
+  waiting: "text-muted-foreground",
 };
 
 // A mention the composer wrote as a markdown link to a Console page.

@@ -3,11 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 
-import { AssistantDock } from "@/components/assistant/assistant-dock";
 import { NotebookControls } from "@/components/datasets/notebook/canvas-controls";
 import { NotebookCell, type UsePurpose } from "@/components/datasets/notebook/cell";
 import { CellFlow } from "@/components/datasets/notebook/cell-flow";
 import { useCellMotion } from "@/components/datasets/notebook/cell-motion";
+import { DatasetLinks } from "@/components/datasets/notebook/dataset-links";
 import { ContaminationReport } from "@/components/datasets/notebook/preparation";
 import { PreparationActions } from "@/components/datasets/notebook/preparation-actions";
 import {
@@ -19,7 +19,6 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState, Spinner } from "@/components/ui/spinner";
-import { useAssistantThread } from "@/hooks/use-assistant-thread";
 import {
   activeCellOf,
   type DatasetEvent,
@@ -63,7 +62,6 @@ export function DatasetNotebook({
     cellParam,
     dataset?.updatedAt?.getTime()
   );
-  const assistant = useAssistantThread({ dataset: datasetId });
 
   const patch = usePatchDatasetMutation(datasetId);
   const cancel = useCancelDatasetMutation(datasetId);
@@ -100,15 +98,9 @@ export function DatasetNotebook({
   }, [stamp, read, refresh]);
 
   useDatasetEvents(datasetId, (event: DatasetEvent) => {
-    if (event.type === "assistant" || event.type === "assistant.draft") {
-      assistant.handle(event);
-      return;
-    }
     if (event.type === "connected") {
-      // The conversation reads after the events it holds, so every connection catches up
-      // on it. A dropped connection may have missed dataset changes; a first one only
-      // those made after the page read the dataset, compared once that read has arrived.
-      assistant.handle(event);
+      // A dropped connection may have missed dataset changes; a first one only those made
+      // after the page read the dataset, compared once that read has arrived.
       if (event.again) {
         refresh();
       } else {
@@ -209,6 +201,7 @@ export function DatasetNotebook({
     !busy ? (
       <div className="nodrag nopan pointer-events-auto">
         <PreparationActions cell={cell} dataset={dataset} run={latestRun}>
+          {cell && <DatasetLinks dataset={dataset} projectId={projectId} />}
           {dataset.operation?.source_import?.can_resume === true && (
             <Button
               disabled={resumeImport.isPending}
@@ -273,6 +266,7 @@ export function DatasetNotebook({
               />
             ) : undefined
           }
+          splitReport={local ? <ContaminationReport spec={dataset.sourceSpec} /> : undefined}
           trainFormat={node ? node.trainFormat : (dataset.trainFormat ?? "")}
         />
       </div>
@@ -281,7 +275,7 @@ export function DatasetNotebook({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
-      <div className="assistant-notices pointer-events-none absolute bottom-16 z-10 max-h-48 overflow-y-auto">
+      <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-h-48 w-[min(48rem,calc(100%-1.5rem))] -translate-x-1/2 overflow-y-auto">
         <div className="pointer-events-auto space-y-2 rounded-sm bg-card">
           {/* Mounted while idle too, so the first status is announced. */}
           <span className="sr-only" role="status">
@@ -303,7 +297,6 @@ export function DatasetNotebook({
               </Button>
             </div>
           )}
-          <ContaminationReport spec={dataset.sourceSpec} />
           {workbenchQuery.isError && (
             <Alert variant="destructive">
               <div className="flex flex-wrap items-center gap-2">
@@ -364,14 +357,6 @@ export function DatasetNotebook({
             showMinimap={showMinimap}
           />
         )}
-        <AssistantDock
-          assistant={assistant}
-          cells={cells}
-          datasetId={datasetId}
-          onSelectCell={scrollTo}
-          projectId={projectId}
-          selectedCell={selectedId}
-        />
       </div>
     </div>
   );

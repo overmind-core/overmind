@@ -29,7 +29,25 @@ Start with `list_projects`; pass `project_id` on every call from an account conn
    and its triggers end.
 
 The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains
-or selects after. The flow refuses any other reader.
+or selects after. The flow refuses any other reader, and every read tool refuses its rows.
+
+A setting a person chose is protected: the experiment's Console agent cannot change it; its
+change is kept as a proposal the person applies. Your edits count as a person's.
+
+## Evaluate the user's own system
+
+Their application stays where it runs, with its keys. Add a `system` stage ("Your system")
+after a Data stage and bind an Evaluate stage's `data` to its output. When a run reaches the
+stage, run `overmind run --step <step id> --entry module:function` in the user's repository:
+it calls the function on each row (a dict with `source_row`) and sends only the outputs and
+the commit that made them. Evaluate scores those outputs on the same criteria as any model
+bound to it. `inspect_experiment` with `run` gives the step id.
+
+## Explore data in place
+
+`run_python` runs Python in your own kernel in the experiment's workspace: offline, state
+kept between calls, each version you list in `versions` at `data/<cell id>.parquet`. Keep
+results as Data Workshop pipelines; the kernel is scratch.
 
 ## Run
 
@@ -48,8 +66,9 @@ or selects after. The flow refuses any other reader.
 ## Steer
 
 - `send_experiment_message` talks to the experiment's Console agent, or answers its question.
-  It hears when a run ends and may repair the flow and run again, at most three times
-  before a person asks again.
+  It hears when a run ends and may repair the flow and run again, at most three times per
+  person's message or trigger notice. It keeps its notes in the experiment; read them with
+  `inspect_experiment`, and write your own with `revise_experiment` and `notes`.
 - `configure_experiment_trigger` sends an instruction to that agent every N hours, or when a
-  capability's failing traces within N hours reach a threshold, up to `max_sends` times;
-  `enabled` false ends one.
+  capability's failing traces within N hours reach a threshold, up to `max_sends` times, and
+  no unattended run past `max_spend_usd` of measured spend; `enabled` false ends one.

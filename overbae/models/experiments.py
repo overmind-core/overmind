@@ -13,6 +13,8 @@ class Experiment(models.Model):
     project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
     name = models.CharField(max_length=255)
     objective = models.TextField(blank=True, default="")
+    # The agent's working notes: plan, findings, open questions. People read them.
+    notes = models.TextField(blank=True, default="", db_default="")
     # The newest revision's number; 0 until the first save.
     version = models.PositiveIntegerField(default=0)
     created_by = models.ForeignKey(
@@ -189,6 +191,9 @@ class ExperimentTrigger(models.Model):
     )
     threshold = models.PositiveIntegerField(null=True, blank=True)
     max_sends = models.PositiveSmallIntegerField()
+    # Unattended work stops once the experiment's measured spend since the trigger was made
+    # reaches this; unmeasured parts are not counted.
+    max_spend_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     sends = models.PositiveSmallIntegerField(default=0)
     next_at = models.DateTimeField(null=True, blank=True)
     last_sent_at = models.DateTimeField(null=True, blank=True)
