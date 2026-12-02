@@ -373,8 +373,9 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                 raise serializers.ValidationError({"dataset": reason})
         return attrs
 
-    def save(self, **kwargs) -> dict:
-        """One run per target in one group; each is launched once committed."""
+    def save(self, gate=None, **kwargs) -> dict:
+        """One run per target in one group; each is launched once committed. ``gate``
+        runs only before new runs are created, so a keyed replay never hits it."""
         data = self.validated_data
         key = data.get("request_key", "")
         asked = fingerprint({k: v for k, v in self.initial_data.items() if k != "request_key"})
@@ -383,9 +384,9 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                 # Serializes keyed creates so two identical retries cannot both create.
                 Project.objects.select_for_update().get(pk=data["project"].pk)
                 prior = list(
-                    EvalRun.objects.filter(project=data["project"], request_key=key).order_by(
-                        "created_at"
-                    )
+                    EvalRun.objects.filter(project=data["project"], request_key=key)
+                    .select_related("dataset__capability", "cell")
+                    .order_by("created_at")
                 )
                 if prior:
                     if prior[0].request_fingerprint != asked:
@@ -393,6 +394,8 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
                             {"request_key": "This key already identifies a different evaluation."}
                         )
                     return {"group": prior[0].group, "runs": prior}
+            if gate:
+                gate()
             return self._create(data, key, asked, **kwargs)
 
     def _create(self, data, key, asked, **kwargs) -> dict:

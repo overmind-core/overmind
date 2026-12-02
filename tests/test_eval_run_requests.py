@@ -2,13 +2,13 @@ import pytest
 from conftest import frozen_dataset
 from factories import auth_client, make_matrix_row, make_project, make_user
 
-from overbae.models import EvalRun
+from overbae.models import BillingService, EvalRun
+from overbae.services.billing_ledger import append_entry, balance_usd
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
 
-def test_a_keyed_evaluation_retry_returns_its_group_and_a_changed_request_conflicts(settings):
-    settings.STRIPE_SECRET_KEY = ""
+def test_a_keyed_evaluation_retry_returns_its_group_and_a_changed_request_conflicts():
     user = make_user()
     project = make_project(member=user)
     dataset = frozen_dataset(project, contract="eval")
@@ -23,6 +23,7 @@ def test_a_keyed_evaluation_retry_returns_its_group_and_a_changed_request_confli
     }
 
     first = client.post("/api/eval-runs/", request, format="json")
+    append_entry(user=user, amount=-balance_usd(user), service=BillingService.EVALUATION)
     retry = client.post("/api/eval-runs/", request, format="json")
     changed = client.post("/api/eval-runs/", {**request, "name": "Other"}, format="json")
 
@@ -32,4 +33,6 @@ def test_a_keyed_evaluation_retry_returns_its_group_and_a_changed_request_confli
     assert [run["id"] for run in retry.data["runs"]] == [run["id"] for run in first.data["runs"]]
     assert changed.status_code == 400
     assert "request_key" in changed.data
+    fresh = client.post("/api/eval-runs/", {**request, "request_key": "baseline-2"}, format="json")
+    assert fresh.status_code == 402
     assert EvalRun.objects.filter(project=project).count() == 1
