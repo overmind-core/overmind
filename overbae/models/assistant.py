@@ -18,8 +18,9 @@ class ThreadQuerySet(models.QuerySet):
 
 
 class AssistantThread(models.Model):
-    """The conversation about one dataset or one experiment, shared by the project's
-    members. The event log is the record: no process holds state between turns."""
+    """An experiment's conversation, shared by the project's members. The event log is the
+    record: no process holds state between turns. ``dataset`` is unused since every
+    conversation became an experiment's; a later migration drops it."""
 
     class State(models.TextChoices):
         IDLE = "idle"

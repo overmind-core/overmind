@@ -7,10 +7,10 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Cell, Experiment, ExperimentRun
+from overbae.models import Experiment, ExperimentRun
 from overbae.services import workspaces
-from overbae.services.assistant import threads, turn
-from overbae.services.datasets import partition_plans, rows
+from overbae.services.assistant import threads, tools, turn
+from overbae.services.datasets import partition_plans
 from overbae.services.entity_resolution import resolve_capability
 from overbae.services.experiments import catalog, describe, records, runs, triggers
 from overbae.services.experiments import document as flow
@@ -311,24 +311,20 @@ def _run_python_sync(payload: RunPythonInput, context: MCPContext) -> RunPythonO
     """A coding agent explores the project's data in place: its own kernel in the
     experiment's workspace, offline, with the versions it names copied in read-only."""
     found = _experiment(context, payload.experiment)
-    versions = {str(version) for version in payload.versions}
-    cells = Cell.objects.filter(dataset__project=context.project, pk__in=versions)
-    if cells.count() != len(versions):
-        raise MCPError("invalid_input", "A listed dataset version is not in this project.")
-    provider = workspaces.provider()
+    versions = sorted({str(version) for version in payload.versions})
     try:
-        partition_plans.refuse_sealed(cells)
-        for cell in cells:
-            with open(rows.frame_path(cell), "rb") as frame:
-                provider.put_data(str(context.project.pk), threads.data_name(cell), frame)
-        run = provider.run(
-            str(context.project.pk),
-            records.kernel(found, context.client_name or "mcp"),
+        run = tools.run_cell(
+            context.project.pk,
+            records.kernel(found),
             payload.code,
+            versions,
             payload.timeout,
+            lambda: True,
         )
-    except InputValidationError as exc:
+    except partition_plans.SealedHoldoutError as exc:
         raise MCPError("holdout_sealed", exc.detail) from None
+    except InputValidationError as exc:
+        raise _refused(exc) from None
     except workspaces.WorkspaceUnavailableError as exc:
         raise MCPError("workspace_unavailable", str(exc)[:300], retryable=True) from None
     return RunPythonOutput(

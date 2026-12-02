@@ -497,7 +497,7 @@ def test_a_pinned_dataset_stays_and_deleting_its_experiment_then_it_deletes_thei
         lifecycle.delete_dataset(dataset)
     project = str(thread.project_id)
     assert forgotten == [
-        (project, [], [thread.pk.hex]),
+        (project, [], [thread.pk.hex, records.kernel(thread.experiment)]),
         (project, [f"{source.pk}.parquet"], []),
     ]
 

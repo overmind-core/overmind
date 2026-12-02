@@ -187,13 +187,10 @@ def rename(experiment: Experiment, name: str) -> Experiment:
     return experiment
 
 
-def kernel(experiment: Experiment, client: str) -> str:
-    """A client's own kernel and folder in the experiment's workspace, recorded so a delete
-    forgets it."""
-    conversation = uuid.uuid5(experiment.assistant_thread.pk, client).hex
-    if not experiment.events.filter(kind="kernel", payload__conversation=conversation).exists():
-        log(experiment, "kernel", {"conversation": conversation, "client": client[:120]})
-    return conversation
+def kernel(experiment: Experiment) -> str:
+    """Coding agents' kernel and folder in the experiment's workspace, apart from its own
+    agent's."""
+    return uuid.uuid5(experiment.assistant_thread.pk, "mcp").hex
 
 
 def write_notes(experiment: Experiment, notes: str) -> Experiment:
@@ -217,12 +214,9 @@ def delete(experiment: Experiment) -> None:
         # Lazy: the tasks package imports the services.
         from overbae.tasks.assistant import forget_workspace_data
 
-        # The conversation's files in the workspace go with the experiment, and each client's.
+        # The agent's and coding agents' files in the workspace go with the experiment.
         project = str(experiment.project_id)
-        kernels = experiment.events.filter(kind="kernel").values_list(
-            "payload__conversation", flat=True
-        )
-        conversations = [experiment.assistant_thread.pk.hex, *kernels]
+        conversations = [experiment.assistant_thread.pk.hex, kernel(experiment)]
         transaction.on_commit(lambda: forget_workspace_data.delay(project, [], conversations))
 
 

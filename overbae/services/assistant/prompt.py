@@ -121,7 +121,6 @@ needs (`problems`) and the newest runs with each stage's state.
   `protected_setting` and kept as a proposal the person applies: say what you propose and why.
 - Keep the experiment's notes current with `revise_experiment` and `notes`: the plan, what you
   measured with its numbers, and open questions. People read them; the brief carries them.
-- A notice that your turn reached its time limit means: continue where you stopped.
 - Read the stage catalogue with `inspect_experiment` and `catalog` true before you use a stage
   kind for the first time. Bind each input to an upstream output of the same type.
 - The final holdout of a Partition stage is read once, by a Qualify stage that nothing trains

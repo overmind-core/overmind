@@ -469,14 +469,14 @@ def _continue(thread) -> None:
         thread,
         user,
         request_key=f"continue:{thread.turn}",
-        text="Continue the work you were doing.",
+        text="Continue where you stopped.",
         origin=AssistantInput.Origin.CONTINUE,
     )
 
 
 NOTICES = {
-    AssistantInput.Origin.CONTINUE: "Your previous turn reached its time limit. This is the "
-    "platform's notice, not the user's words.",
+    AssistantInput.Origin.CONTINUE: "Your previous turn reached its time limit with work left. "
+    "This is the platform's notice, not the user's words.",
     AssistantInput.Origin.RUN: "A run of this experiment ended. This is the platform's notice, "
     "not the user's words.",
     AssistantInput.Origin.TRIGGER: "A trigger of this experiment fired with this instruction. "

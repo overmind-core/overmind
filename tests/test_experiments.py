@@ -1146,7 +1146,10 @@ def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorde
     assert call["ok"], call
     assert evaluated.receipts[0]["kind"] == "eval_run"
     # Recorded mode scores the system's answer against the dataset's reference.
-    row = row_from_record(0, {"input": "hi", "expected_output": "hello", "output": "ciao"})
-    assert generation.recorded_output(row) == "ciao"
+    row = {"input": "hi", "expected_output": "hello", "_overmind_output": "ciao"}
+    assert generation.recorded_output(row_from_record(0, row)) == "ciao"
+    # A dataset's own output column keeps its meaning.
+    plain = {"input": "hi", "expected_output": "hello", "output": "ciao"}
+    assert generation.recorded_output(row_from_record(0, plain)) == "hello"
     again = client.post(f"/api/experiment-steps/{step.pk}/outputs/", body, format="json")
     assert again.status_code == 400

@@ -6,10 +6,9 @@ import shutil
 from typing import Any
 
 from django.db import transaction
-from django.db.models import F, Q
 from django.utils import timezone
 
-from overbae.models import Capability, Cell, Dataset, ExperimentRevision
+from overbae.models import Capability, Cell, Dataset
 from overbae.services.datasets import measure, paths
 
 
@@ -138,9 +137,12 @@ def delete_blocked_reason(dataset: Dataset) -> str:
         return "A transformation is running. Wait for it to finish."
     if dataset.cells.filter(pipeline_artifacts__isnull=False).exists():
         return "A version is retained as an external transformation artifact. This dataset cannot be deleted."
-    pinning = experiments_pinning(dataset)
-    if pinning:
-        names = ", ".join(sorted(pinning)[:3])
+    # Lazy: the experiments package imports dataset services.
+    from overbae.services.experiments import records
+
+    used_in = (records.dataset_links(dataset.project_id).get(str(dataset.pk)) or {}).get("used_in")
+    if used_in:
+        names = ", ".join(sorted(link["name"] for link in used_in)[:3])
         return f"The experiment {names} uses this dataset, so it cannot be deleted."
     used = [c for c in dataset.cells.all() if c.used_at is not None or any(usage(c).values())]
     if used:
@@ -148,23 +150,6 @@ def delete_blocked_reason(dataset: Dataset) -> str:
         labels = ", ".join(versions.get(c.id, c.title) for c in used)
         return f"{labels} {'is' if len(used) == 1 else 'are'} used by runs, so this dataset cannot be deleted."
     return ""
-
-
-def experiments_pinning(dataset: Dataset) -> list[str]:
-    """The names of live experiments whose newest revision pins one of its versions."""
-    pins = Q()
-    for cell in dataset.cells.values_list("pk", flat=True):
-        pins |= Q(document__contains={"nodes": [{"settings": {"cell": str(cell)}}]})
-    if not pins:
-        return []
-    return list(
-        ExperimentRevision.objects.filter(
-            pins,
-            experiment__project=dataset.project_id,
-            experiment__deleted_at=None,
-            number=F("experiment__version"),
-        ).values_list("experiment__name", flat=True)
-    )
 
 
 @transaction.atomic

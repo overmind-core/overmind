@@ -249,10 +249,13 @@ def reference_of(row: row_store.DatasetRow, mode: str) -> Any:
     return row.expected_output
 
 
+SYSTEM_OUTPUT = "_overmind_output"
+
+
 def recorded_output(row: row_store.DatasetRow) -> Any:
-    # An output column holds what another system answered; the reference stays the label.
-    if "output" in (row.extra or {}):
-        return row.extra["output"]
+    # What the user's own system answered (experiments' Your system stage).
+    if SYSTEM_OUTPUT in (row.extra or {}):
+        return row.extra[SYSTEM_OUTPUT]
     messages = chatml.parse_messages(row.input) or []
     if messages and messages[-1].get("role") == "assistant":
         return messages[-1]

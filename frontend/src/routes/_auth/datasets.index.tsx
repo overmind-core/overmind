@@ -4,10 +4,8 @@ import { DatasetsBrowser, DatasetsToolbar } from "@/components/datasets/datasets
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
 import { QuickstartEmbed } from "@/components/quickstart/quickstart-embed";
 import { Button } from "@/components/ui/button";
-import { CountChip } from "@/components/ui/count-chip";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
-import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { useProjectDatasetsQuery } from "@/hooks/use-datasets";
 import { useProjectCapabilitiesQuery } from "@/hooks/use-evaluations";
@@ -77,14 +75,7 @@ function ProjectDatasets({ projectId }: { projectId: string }) {
   };
 
   return (
-    <PageShell
-      header={
-        <PageHeader
-          actions={query.data && <CountChip count={datasets.length} />}
-          title="Datasets"
-        />
-      }
-    >
+    <PageShell header={null}>
       {query.data && datasets.length === 0 ? (
         <EmptyState
           action={

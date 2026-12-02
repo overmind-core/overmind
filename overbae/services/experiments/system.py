@@ -6,6 +6,7 @@ import json
 from django.db import transaction
 
 from overbae.core.errors import InputValidationError
+from overbae.innermind import generation
 from overbae.models import Cell, ExperimentStep
 from overbae.services.datasets import store, workbench
 from overbae.services.datasets.lifecycle import DatasetError
@@ -56,7 +57,7 @@ def send(step: ExperimentStep, user, outputs: list[dict], repository: dict) -> s
             raise InputValidationError(
                 "Each output names one source_row of the stage's rows and carries output."
             )
-        answered[index] = {**asked[index], "output": item["output"]}
+        answered[index] = {**asked[index], generation.SYSTEM_OUTPUT: item["output"]}
     if not answered:
         raise InputValidationError("Send at least one output.")
     identity = {key: repository.get(key) for key in REPOSITORY_FIELDS if key in repository}
