@@ -143,8 +143,8 @@ class Console:
     def sees(self, text: str, *, exact: bool = True) -> None:
         self._browser.call(lambda: self._page.get_by_text(text, exact=exact).first.wait_for())
 
-    def upload(self, selector: str, path: Path) -> None:
-        self._browser.call(self._page.set_input_files, selector, str(path))
+    def upload(self, selector: str, *paths: Path) -> None:
+        self._browser.call(self._page.set_input_files, selector, [str(path) for path in paths])
 
     def signed_in(self) -> bool:
         return bool(self._browser.call(self._page.evaluate, "localStorage.getItem('jwt_access')"))
