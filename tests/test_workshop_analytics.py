@@ -1,4 +1,6 @@
 import pytest
+from conftest import frozen_dataset
+from factories import make_project
 
 from overbae.models import Cell
 from overbae.services.datasets.analytics import VERSION, describe
@@ -84,3 +86,18 @@ def test_null_semantics_and_stale_fingerprints_are_not_reported_as_known():
     assert describe(cell)["status"] == "completed"
     cell.stats["analytics"]["version"] = VERSION - 1
     assert describe(cell)["status"] == "unmeasured"
+
+
+@pytest.mark.django_db
+def test_a_landed_version_carries_its_checks_without_an_exploration():
+    refunds = [{"input": f"Refund order {i}?", "expected_output": "Yes"} for i in range(60)]
+    plain = frozen_dataset(make_project(), refunds).active_cell
+    labelled = frozen_dataset(make_project(), [decision([1, 0]), decision([0, 1])]).active_cell
+
+    for cell in (plain, labelled):
+        report = describe(cell)
+        assert report["status"] == "completed"
+        assert {"leakage.input_determines_label", "leakage.label_in_input"} <= {
+            c["id"] for c in report["checks"]
+        }
+    assert describe(plain)["rows_scanned"] == 60
