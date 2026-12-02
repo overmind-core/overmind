@@ -34,6 +34,13 @@ import {
     ExperimentTriggerToJSON,
     ExperimentTriggerToJSONTyped,
 } from './ExperimentTrigger';
+import type { Spend } from './Spend';
+import {
+    SpendFromJSON,
+    SpendFromJSONTyped,
+    SpendToJSON,
+    SpendToJSONTyped,
+} from './Spend';
 import type { ExperimentProblem } from './ExperimentProblem';
 import {
     ExperimentProblemFromJSON,
@@ -41,6 +48,13 @@ import {
     ExperimentProblemToJSON,
     ExperimentProblemToJSONTyped,
 } from './ExperimentProblem';
+import type { Proposal } from './Proposal';
+import {
+    ProposalFromJSON,
+    ProposalFromJSONTyped,
+    ProposalToJSON,
+    ProposalToJSONTyped,
+} from './Proposal';
 
 /**
  *
@@ -134,6 +148,24 @@ export interface ExperimentDetail {
     datasets: Array<PinnedDataset>;
     /**
      *
+     * @type {string}
+     * @memberof ExperimentDetail
+     */
+    notes: string;
+    /**
+     *
+     * @type {Spend}
+     * @memberof ExperimentDetail
+     */
+    spend: Spend;
+    /**
+     *
+     * @type {Array<Proposal>}
+     * @memberof ExperimentDetail
+     */
+    proposals: Array<Proposal>;
+    /**
+     *
      * @type {Array<ExperimentRunSummary>}
      * @memberof ExperimentDetail
      */
@@ -170,6 +202,9 @@ export function instanceOfExperimentDetail(value: object): value is ExperimentDe
     if (!('document' in value) || value['document'] === undefined) return false;
     if (!('problems' in value) || value['problems'] === undefined) return false;
     if (!('datasets' in value) || value['datasets'] === undefined) return false;
+    if (!('notes' in value) || value['notes'] === undefined) return false;
+    if (!('spend' in value) || value['spend'] === undefined) return false;
+    if (!('proposals' in value) || value['proposals'] === undefined) return false;
     if (!('runList' in value) || value['runList'] === undefined) return false;
     if (!('triggers' in value) || value['triggers'] === undefined) return false;
     if (!('thread' in value) || value['thread'] === undefined) return false;
@@ -200,6 +235,9 @@ export function ExperimentDetailFromJSONTyped(json: any, ignoreDiscriminator: bo
         'document': json['document'],
         'problems': ((json['problems'] as Array<any>).map(ExperimentProblemFromJSON)),
         'datasets': ((json['datasets'] as Array<any>).map(PinnedDatasetFromJSON)),
+        'notes': json['notes'],
+        'spend': SpendFromJSON(json['spend']),
+        'proposals': ((json['proposals'] as Array<any>).map(ProposalFromJSON)),
         'runList': ((json['run_list'] as Array<any>).map(ExperimentRunSummaryFromJSON)),
         'triggers': ((json['triggers'] as Array<any>).map(ExperimentTriggerFromJSON)),
         'thread': json['thread'],
@@ -231,6 +269,9 @@ export function ExperimentDetailToJSONTyped(value?: ExperimentDetail | null, ign
         'document': value['document'],
         'problems': ((value['problems'] as Array<any>).map(ExperimentProblemToJSON)),
         'datasets': ((value['datasets'] as Array<any>).map(PinnedDatasetToJSON)),
+        'notes': value['notes'],
+        'spend': SpendToJSON(value['spend']),
+        'proposals': ((value['proposals'] as Array<any>).map(ProposalToJSON)),
         'run_list': ((value['runList'] as Array<any>).map(ExperimentRunSummaryToJSON)),
         'triggers': ((value['triggers'] as Array<any>).map(ExperimentTriggerToJSON)),
         'thread': value['thread'],

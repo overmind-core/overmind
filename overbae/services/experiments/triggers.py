@@ -20,7 +20,16 @@ RECHECK = timedelta(minutes=10)
 
 
 def create(
-    experiment, user, *, kind, instruction, hours, max_sends, capability=None, threshold=None
+    experiment,
+    user,
+    *,
+    kind,
+    instruction,
+    hours,
+    max_sends,
+    capability=None,
+    threshold=None,
+    max_spend_usd=None,
 ) -> ExperimentTrigger:
     if kind not in Kind.values:
         raise InputValidationError("A trigger runs on a schedule or on failing traces.")
@@ -43,6 +52,7 @@ def create(
         capability=found,
         threshold=threshold if found else None,
         max_sends=max_sends,
+        max_spend_usd=max_spend_usd,
         next_at=now + timedelta(hours=hours) if kind == Kind.SCHEDULE else now,
         created_by=user,
     )

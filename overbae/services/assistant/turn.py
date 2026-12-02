@@ -47,6 +47,10 @@ TURN_SECONDS = 30 * 60
 # A turn whose heartbeat is this old lost its worker and may be taken over.
 LEASE = timedelta(minutes=2)
 RESUMES = 2
+# Continued turns since a person last wrote: 8 × 30 min bounds unattended work at 4 h.
+CONTINUES = 8
+# Turns a project runs at once for work no person started: run ends, triggers, continues.
+UNATTENDED_TURNS = 3
 DRAFT_INTERVAL_SECONDS = 0.1
 ABANDONED = {
     "error": "This call has no recorded result: the turn stopped or was interrupted. It may "
@@ -149,6 +153,12 @@ def run(thread_id) -> None:
         # After a failure the next message starts the turn: the one that failed would fail again.
         if not failed and ready(thread).exists():
             wake(thread)
+        # A turn slot freed: unattended work that waited for one may start.
+        waiting = AssistantThread.objects.filter(
+            project=thread.project_id, state=State.IDLE, inputs__state=Queued
+        ).exclude(pk=thread.pk)
+        for other in waiting.distinct()[:UNATTENDED_TURNS]:
+            wake(other)
 
 
 def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
@@ -175,7 +185,12 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             thread.save(update_fields=["turn", "updated_at"])
             _status(thread, "resumed", "The reply continues after its worker stopped.")
         else:
-            if not ready(thread).exists():
+            first = ready(thread).order_by("-urgent", "position").first()
+            if first is None:
+                return None, False
+            # A person's message never waits; unattended work shares a few turns per project.
+            busy = AssistantThread.objects.moving().filter(project=thread.project_id)
+            if first.origin != AssistantInput.Origin.USER and busy.count() >= UNATTENDED_TURNS:
                 return None, False
             thread.state, thread.stop_requested = State.RUNNING, False
             thread.turn += 1
@@ -247,10 +262,13 @@ def _stopped(thread) -> None:
 def _turn(thread) -> None:
     deadline = time.monotonic() + TURN_SECONDS
     message = ready(thread).order_by("-urgent", "position").first()
-    # Past the deadline the rest stay queued: ``run`` starts the next turn for them.
-    while message is not None and time.monotonic() < deadline:
+    # A turn takes at least its first message; past the deadline the rest stay queued and
+    # ``run`` starts the next turn for them.
+    while message is not None:
         if _deliver(thread, message):
             _answer(thread, deadline)
+        if time.monotonic() >= deadline:
+            break
         message = ready(thread).order_by("-urgent", "position").first()
 
 
@@ -261,9 +279,7 @@ def _answer(thread, deadline: float) -> None:
         if not _alive(thread):
             raise _StoppedError
         if time.monotonic() > deadline:
-            _status(
-                thread, "failed", "The turn reached its time limit. Send a message to continue."
-            )
+            _continue(thread)
             return
         # A message sent "now" joins at the next model call.
         for urgent in ready(thread).filter(urgent=True).order_by("position"):
@@ -313,8 +329,8 @@ def _actor(thread):
 
 
 def _deliver(thread, message) -> bool:
-    # The model reads what the dataset holds with a message, once: again only when it
-    # changed, or when a summary replaced the message that carried it.
+    # The model reads the brief with a message, once: again only when it changed, or when a
+    # summary replaced the message that carried it.
     window = _window(thread)
     known = next(
         (
@@ -324,14 +340,8 @@ def _deliver(thread, message) -> bool:
         ),
         None,
     )
-    # Saving a recipe or a flow revision updates the row, not the record this turn loaded.
-    # A turn's publish changes these; the brief reads them fresh.
-    if thread.dataset_id is not None:
-        thread.dataset.refresh_from_db(
-            fields=["preparation_pipeline", "intent", "train_format", "capability", "source_spec"]
-        )
-    if thread.experiment_id is not None:
-        thread.experiment.refresh_from_db(fields=["name", "objective", "version"])
+    # Saving a flow revision updates the row, not the record this turn loaded.
+    thread.experiment.refresh_from_db(fields=["name", "objective", "version", "notes"])
     now = threads.brief(thread)
     with transaction.atomic():
         # The thread first, as every queue change locks it: a stop that came after the
@@ -440,7 +450,33 @@ def _compact(thread, payer) -> None:
     )
 
 
+def _continue(thread) -> None:
+    """The turn ran out of time with work left: queue its next turn, up to a limit since
+    a person last wrote, so unattended work stays bounded."""
+    since = (
+        thread.inputs.filter(origin=AssistantInput.Origin.USER)
+        .order_by("-position")
+        .values_list("position", flat=True)
+        .first()
+    )
+    done = thread.inputs.filter(origin=AssistantInput.Origin.CONTINUE, position__gt=since or 0)
+    user = _actor(thread)
+    if done.count() >= CONTINUES or user is None:
+        _status(thread, "failed", "The work reached its time limit. Send a message to continue.")
+        return
+    _status(thread, "continued", "The work continues in a new turn.")
+    threads.send(
+        thread,
+        user,
+        request_key=f"continue:{thread.turn}",
+        text="Continue the work you were doing.",
+        origin=AssistantInput.Origin.CONTINUE,
+    )
+
+
 NOTICES = {
+    AssistantInput.Origin.CONTINUE: "Your previous turn reached its time limit. This is the "
+    "platform's notice, not the user's words.",
     AssistantInput.Origin.RUN: "A run of this experiment ended. This is the platform's notice, "
     "not the user's words.",
     AssistantInput.Origin.TRIGGER: "A trigger of this experiment fired with this instruction. "

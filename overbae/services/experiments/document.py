@@ -137,6 +137,10 @@ def _node(raw) -> dict:
         "settings": settings,
         "inputs": bound,
         "notes": str(raw.get("notes") or "")[:4000],
+        # The settings a person set: the agent proposes changes to them, a person applies.
+        "protected": sorted(
+            {key for key in raw.get("protected") or [] if isinstance(key, str) and key in settings}
+        ),
     }
 
 

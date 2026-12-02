@@ -14,6 +14,7 @@ from overbae.services.datasets import (
     heartbeat,
     land,
     lineage,
+    partition_plans,
     paths,
     profile,
     rows,
@@ -37,6 +38,7 @@ def request(project, *, source_cell, name, request_key, kind, sampling_request=N
         "profile_version": PROFILE_VERSION,
         "sampling": sampling.validate_request(**sampling_request) if sampling_request else None,
     }
+    partition_plans.refuse_sealed([source_cell])
     Project.objects.select_for_update().get(pk=project.pk)
     prior = DataExploration.objects.filter(project=project, request_key=request_key).first()
     if prior:

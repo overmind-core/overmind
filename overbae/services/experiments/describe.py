@@ -1,10 +1,18 @@
 """An experiment and its runs as the Console, MCP and the experiment's agent read them."""
 
 import json
+from decimal import Decimal
 
 from django.db.models import Count, Prefetch
 
-from overbae.models import Cell, Experiment, ExperimentRun, ExperimentStep
+from overbae.models import (
+    Cell,
+    EvalRunRow,
+    Experiment,
+    ExperimentRun,
+    ExperimentStep,
+    FinetuningJob,
+)
 from overbae.services.assistant import threads
 from overbae.services.experiments import document as flow
 from overbae.services.experiments import records
@@ -147,6 +155,7 @@ def brief(found: Experiment) -> dict:
             "version": found.version,
         },
         "flow": document,
+        "notes": found.notes,
         "datasets": _pinned(found.project, document),
         "problems": flow.problems(document),
         "runs": [{**summary(item), "stages": _stage_states(item)} for item in runs[:BRIEF_RUNS]],
@@ -164,6 +173,47 @@ def _pinned(project, document) -> list[dict]:
     ]
 
 
+def spend(found: Experiment, since=None) -> dict:
+    """What the experiment's work cost as measured, in USD, and the parts no record prices:
+    an unmeasured part is named, never estimated."""
+    unknown, total = set(), Decimal(0)
+    events = found.assistant_thread.events.all()
+    steps = ExperimentStep.objects.filter(run__experiment=found)
+    if since is not None:
+        events, steps = events.filter(created_at__gte=since), steps.filter(started_at__gte=since)
+    for kind, payload in events.filter(
+        kind__in=["assistant", "summary", "tool_result"]
+    ).values_list("kind", "payload"):
+        if kind == "tool_result":
+            if payload.get("name") == "run_python":
+                unknown.add("workspace time")
+            continue
+        cost = (payload.get("usage") or {}).get("cost")
+        if isinstance(cost, int | float):
+            total += Decimal(str(cost))
+        else:
+            unknown.add("agent calls priced later")
+    receipts = [
+        r for found_receipts in steps.values_list("receipts", flat=True) for r in found_receipts
+    ]
+    jobs = [r["id"] for r in receipts if r.get("kind") == "finetune_job"]
+    for cost in FinetuningJob.objects.filter(pk__in=jobs).values_list("cost_usd", flat=True):
+        if cost is None:
+            unknown.add("training not priced yet")
+        else:
+            total += cost
+    runs = [r["id"] for r in receipts if r.get("kind") == "eval_run"]
+    if runs:
+        unknown.add("evaluation judging")
+        for metadata in EvalRunRow.objects.filter(run__in=runs).values_list("metadata", flat=True):
+            cost = (metadata or {}).get("cost")
+            if isinstance(cost, int | float):
+                total += Decimal(str(cost))
+    named = {"native_evaluation": "decision evaluation", "deployment": "serving"}
+    unknown |= {named[r["kind"]] for r in receipts if r.get("kind") in named}
+    return {"measured_usd": float(round(total, 4)), "unknown": sorted(unknown)}
+
+
 def triggers(found: Experiment) -> list[dict]:
     return [
         {
@@ -175,6 +225,7 @@ def triggers(found: Experiment) -> list[dict]:
             "threshold": trigger.threshold,
             "sends": trigger.sends,
             "max_sends": trigger.max_sends,
+            "max_spend_usd": trigger.max_spend_usd,
             "next_at": trigger.next_at,
             "last_sent_at": trigger.last_sent_at,
         }

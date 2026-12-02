@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -58,6 +59,9 @@ class InspectExperimentOutput(MCPModel):
     runs: list[dict[str, Any]] = Field(description="The newest 20 runs, newest first.")
     run: dict[str, Any] | None = None
     triggers: list[dict[str, Any]]
+    notes: str
+    spend: dict[str, Any] = Field(description="Measured spend and the parts not measured.")
+    proposals: list[dict[str, Any]] = Field(description="Changes awaiting a person.")
     catalog: list[dict[str, Any]] | None = None
     resource_links: list[ResourceLinkContract]
 
@@ -82,6 +86,9 @@ class ReviseExperimentInput(MCPModel):
     experiment: UUID
     expected_version: int = Field(ge=0)
     name: str | None = Field(default=None, min_length=1, max_length=255)
+    notes: str | None = Field(
+        default=None, max_length=20_000, description="Replaces the working notes people read."
+    )
     flow: dict[str, Any] | None = Field(default=None, description=FLOW)
     changes: list[StageChange] | None = Field(default=None, max_length=50)
     request_key: str = Field(min_length=1, max_length=128)
@@ -90,8 +97,8 @@ class ReviseExperimentInput(MCPModel):
     def one_form(self):
         if self.flow is not None and self.changes is not None:
             raise ValueError("Give the whole flow or a list of changes, not both.")
-        if self.flow is None and self.changes is None and self.name is None:
-            raise ValueError("Give a name, the whole flow or a list of changes.")
+        if self.flow is None and self.changes is None and self.name is None and self.notes is None:
+            raise ValueError("Give a name, notes, the whole flow or a list of changes.")
         return self
 
 
@@ -147,6 +154,9 @@ class ConfigureExperimentTriggerInput(MCPModel):
     instruction: str = Field(default="", max_length=8000)
     hours: int = Field(default=24, ge=1, le=720)
     max_sends: int = Field(default=5, ge=1, le=100)
+    max_spend_usd: Decimal | None = Field(
+        default=None, gt=0, max_digits=10, decimal_places=2, description="Stops unattended runs."
+    )
     capability: str | None = Field(default=None, max_length=255)
     threshold: int | None = Field(default=None, ge=1)
 
@@ -155,6 +165,24 @@ class ExperimentTriggerOutput(MCPModel):
     summary: str = Field(min_length=1, max_length=240)
     triggers: list[dict[str, Any]]
     resource_links: list[ResourceLinkContract]
+
+
+class RunPythonInput(MCPModel):
+    experiment: UUID
+    code: str = Field(min_length=1, max_length=64_000)
+    versions: list[UUID] = Field(
+        default_factory=list, max_length=10, description="Read at data/<cell id>.parquet."
+    )
+    timeout: int = Field(default=120, ge=1, le=600, description="Seconds.")
+
+
+class RunPythonOutput(MCPModel):
+    summary: str = Field(min_length=1, max_length=240)
+    ok: bool
+    output: str
+    error: str | None = None
+    truncated: bool
+    note: str | None = None
 
 
 class SendExperimentMessageInput(MCPModel):

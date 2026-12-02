@@ -140,7 +140,9 @@ def fingerprint(value) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def create(project, user, *, name="", objective="", request_key="", document=None) -> Experiment:
+def create(
+    project, user, *, name="", objective="", request_key="", document=None, agent=False
+) -> Experiment:
     """A new experiment and its conversation. The same request key with the same request
     returns the first one; with a different request it is refused."""
     asked = fingerprint({"name": name, "objective": objective, "document": document})
@@ -163,7 +165,7 @@ def create(project, user, *, name="", objective="", request_key="", document=Non
             )
             AssistantThread.objects.create(project=project, experiment=experiment)
             if document is not None:
-                revise(experiment, user, document=document, expected_version=0)
+                revise(experiment, user, document=document, expected_version=0, agent=agent)
     except IntegrityError:
         return _replayed(Experiment.objects.get(project=project, request_key=request_key), asked)
     return experiment
@@ -185,6 +187,22 @@ def rename(experiment: Experiment, name: str) -> Experiment:
     return experiment
 
 
+def kernel(experiment: Experiment, client: str) -> str:
+    """A client's own kernel and folder in the experiment's workspace, recorded so a delete
+    forgets it."""
+    conversation = uuid.uuid5(experiment.assistant_thread.pk, client).hex
+    if not experiment.events.filter(kind="kernel", payload__conversation=conversation).exists():
+        log(experiment, "kernel", {"conversation": conversation, "client": client[:120]})
+    return conversation
+
+
+def write_notes(experiment: Experiment, notes: str) -> Experiment:
+    Experiment.objects.filter(pk=experiment.pk).update(notes=notes[:20_000])
+    log(experiment, "notes", {"chars": len(notes)})
+    experiment.refresh_from_db()
+    return experiment
+
+
 def delete(experiment: Experiment) -> None:
     """Soft delete. Runs still moving are stopped first, so nothing works unseen."""
     from overbae.services.experiments import runs  # lazy: runs imports this module
@@ -199,24 +217,39 @@ def delete(experiment: Experiment) -> None:
         # Lazy: the tasks package imports the services.
         from overbae.tasks.assistant import forget_workspace_data
 
-        # The conversation's files in the workspace go with the experiment.
-        project, conversation = str(experiment.project_id), experiment.assistant_thread.pk.hex
-        transaction.on_commit(lambda: forget_workspace_data.delay(project, [], [conversation]))
+        # The conversation's files in the workspace go with the experiment, and each client's.
+        project = str(experiment.project_id)
+        kernels = experiment.events.filter(kind="kernel").values_list(
+            "payload__conversation", flat=True
+        )
+        conversations = [experiment.assistant_thread.pk.hex, *kernels]
+        transaction.on_commit(lambda: forget_workspace_data.delay(project, [], conversations))
+
+
+class ProtectedSettingError(InputValidationError):
+    """The agent's save changes a setting a person set; it was kept as a proposal."""
 
 
 def revise(
-    experiment: Experiment, user, *, document, expected_version: int, request_key=""
+    experiment: Experiment,
+    user,
+    *,
+    document,
+    expected_version: int,
+    request_key="",
+    agent=False,
 ) -> ExperimentRevision:
     """Save the document as the next revision. ``expected_version`` is the revision the
     editor started from: a save over a newer one is refused, so neither the user nor the
-    agent overwrites the other's change unseen."""
+    agent overwrites the other's change unseen. A person's save marks the settings they set
+    as protected; the agent's save that changes one is kept as a proposal instead."""
     normalized = flow.normalize(document)
     with transaction.atomic():
         held = Experiment.objects.select_for_update().get(pk=experiment.pk)
         if request_key:
             prior = held.revisions.filter(request_key=request_key).first()
             if prior is not None:
-                if fingerprint(prior.document) != fingerprint(normalized):
+                if fingerprint(_unmarked(prior.document)) != fingerprint(_unmarked(normalized)):
                     raise InputValidationError("This request key identifies a different save.")
                 return prior
         if held.version != expected_version:
@@ -224,17 +257,105 @@ def revise(
                 f"Revision {held.version} was saved after revision {expected_version}. "
                 "Load the latest revision and apply the change again."
             )
-        revision = ExperimentRevision.objects.create(
-            experiment=held,
-            number=held.version + 1,
-            document=normalized,
-            created_by=user,
-            request_key=request_key,
+        base = current(held)
+        changes = _protect(base, normalized, agent=agent)
+        if not changes:
+            revision = ExperimentRevision.objects.create(
+                experiment=held,
+                number=held.version + 1,
+                document=normalized,
+                created_by=user,
+                request_key=request_key,
+            )
+            Experiment.objects.filter(pk=held.pk).update(version=revision.number)
+            log(held, "revision", {"number": revision.number, "user": getattr(user, "pk", None)})
+    if changes:
+        log(
+            experiment,
+            "proposal",
+            {"base": held.version, "document": normalized, "changes": changes},
         )
-        Experiment.objects.filter(pk=held.pk).update(version=revision.number)
-        log(held, "revision", {"number": revision.number, "user": getattr(user, "pk", None)})
+        names = ", ".join(f"{c['title']} {c['key']}" for c in changes[:3])
+        raise ProtectedSettingError(
+            f"A person set {names}. The change is saved as a proposal they can apply: say what "
+            "you propose and why, and wait for them."
+        )
     experiment.refresh_from_db()
     return revision
+
+
+def _unmarked(document: dict) -> dict:
+    return {
+        **document,
+        "nodes": [{k: v for k, v in n.items() if k != "protected"} for n in document["nodes"]],
+    }
+
+
+def _protect(base: dict, document: dict, *, agent: bool) -> list[dict]:
+    """Carry each stage's protected settings into ``document``. A person's save protects
+    what it set; the agent's save keeps the marks and returns each protected setting it
+    changes."""
+    before = {node["id"]: node for node in base.get("nodes") or []}
+    after = {node["id"] for node in document["nodes"]}
+    changes = []
+    for node in document["nodes"]:
+        old = before.get(node["id"])
+        kept = set(old.get("protected") or []) if old and old["kind"] == node["kind"] else set()
+        if agent:
+            for key in sorted(kept):
+                if node["settings"].get(key) != old["settings"].get(key):
+                    changes.append(_change(old, key, node["settings"].get(key)))
+            node["protected"] = sorted(kept & set(node["settings"]))
+        else:
+            set_now = {
+                key
+                for key, value in node["settings"].items()
+                if old is None or old["settings"].get(key) != value
+            }
+            node["protected"] = sorted((kept | set_now) & set(node["settings"]))
+    if agent:
+        for node_id, old in before.items():
+            if node_id not in after:
+                changes += [_change(old, key, None) for key in old.get("protected") or []]
+    return changes
+
+
+def _change(node: dict, key: str, value) -> dict:
+    return {
+        "node": node["id"],
+        "title": node["title"],
+        "key": key,
+        "before": node["settings"].get(key),
+        "after": value,
+    }
+
+
+def proposals(experiment: Experiment) -> list[dict]:
+    """The agent's proposals a person has not applied or dismissed, on the newest revision."""
+    events = experiment.events.filter(kind__in=["proposal", "proposal_resolved"])
+    resolved = {event.payload["proposal"] for event in events if event.kind == "proposal_resolved"}
+    return [
+        {"sequence": event.sequence, "changes": event.payload["changes"]}
+        for event in events
+        if event.kind == "proposal"
+        and event.sequence not in resolved
+        and event.payload["base"] == experiment.version
+    ]
+
+
+def resolve_proposal(experiment: Experiment, user, sequence: int, *, apply: bool):
+    """Apply the agent's proposal as the person's own save, or dismiss it."""
+    event = experiment.events.filter(kind="proposal", sequence=sequence).first()
+    if event is None or sequence not in {p["sequence"] for p in proposals(experiment)}:
+        raise InputValidationError("This proposal was already resolved or the flow changed.")
+    if apply:
+        revise(
+            experiment,
+            user,
+            document=event.payload["document"],
+            expected_version=event.payload["base"],
+        )
+    log(experiment, "proposal_resolved", {"proposal": sequence, "applied": apply})
 
 
 def revision(experiment: Experiment, number: int | None = None) -> ExperimentRevision | None:

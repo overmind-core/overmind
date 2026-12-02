@@ -23,7 +23,7 @@ from overbae.models import AssistantThread, Cell, DatasetPipeline, DatasetPipeli
 from overbae.services import workspaces
 from overbae.services.assistant import presentation
 from overbae.services.assistant.threads import data_name
-from overbae.services.datasets import pipeline_packages, rows
+from overbae.services.datasets import partition_plans, pipeline_packages, rows
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import ASSISTANT, MCPContext, PlatformCredential
@@ -271,6 +271,7 @@ def _put_versions(turn: Turn, provider, versions) -> bool:
     cells = Cell.objects.filter(dataset__project=turn.thread.project_id, pk__in=versions)
     if cells.count() != len(set(versions)):
         raise InputValidationError("A listed dataset version is not in this project.")
+    partition_plans.refuse_sealed(cells)
     for cell in cells:
         # A deleted project takes its thread along; a turn that lost it copies nothing
         # into a workspace its removal already cleared. A stopped turn copies nothing more.

@@ -500,3 +500,33 @@ def test_a_pinned_dataset_stays_and_deleting_its_experiment_then_it_deletes_thei
         (project, [], [thread.pk.hex]),
         (project, [f"{source.pk}.parquet"], []),
     ]
+
+
+def test_a_turn_out_of_time_continues_in_the_next_until_its_limit(user, thread, woken):
+    threads.send(thread, user, request_key="k", text="Work for long.")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(turn, "TURN_SECONDS", -1)
+        for _ in range(turn.CONTINUES + 1):
+            turn.run(thread.pk)
+    continued = thread.inputs.filter(origin=AssistantInput.Origin.CONTINUE)
+    assert continued.count() == turn.CONTINUES
+    states = [e.payload["state"] for e in thread.events.filter(kind="status")]
+    assert states == ["continued"] * turn.CONTINUES + ["failed"]
+
+
+def test_unattended_work_waits_for_a_free_turn_and_a_persons_message_never_does(
+    user, thread, woken
+):
+    project = thread.project
+    busy = [
+        experiment_thread(project, user, frozen_dataset(project, user=user))
+        for _ in range(turn.UNATTENDED_TURNS)
+    ]
+    AssistantThread.objects.filter(pk__in=[t.pk for t in busy]).update(state="running")
+    notice = {"request_key": "n", "text": "A run ended.", "origin": AssistantInput.Origin.RUN}
+    threads.send(thread, user, **notice)
+    assert turn._begin(thread.pk) == (None, False)
+    threads.send(thread, user, request_key="p", text="Now, please.")
+    AssistantInput.objects.filter(thread=thread, request_key="p").update(urgent=True)
+    started, _ = turn._begin(thread.pk)
+    assert started is not None

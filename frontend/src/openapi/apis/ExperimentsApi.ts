@@ -26,6 +26,7 @@ import type {
   ExperimentTrigger,
   ExperimentTriggerInputRequest,
   PatchedExperimentRenameRequest,
+  ProposalDecisionRequest,
   StageKind,
 } from '../models/index';
 import {
@@ -51,6 +52,8 @@ import {
     ExperimentTriggerInputRequestToJSON,
     PatchedExperimentRenameRequestFromJSON,
     PatchedExperimentRenameRequestToJSON,
+    ProposalDecisionRequestFromJSON,
+    ProposalDecisionRequestToJSON,
     StageKindFromJSON,
     StageKindToJSON,
 } from '../models/index';
@@ -77,6 +80,12 @@ export interface ExperimentsPartialUpdateRequest {
 export interface ExperimentsPlanCreateRequest {
     id: string;
     experimentRunOptionsRequest?: ExperimentRunOptionsRequest;
+}
+
+export interface ExperimentsProposalsCreateRequest {
+    id: string;
+    sequence: string;
+    proposalDecisionRequest: ProposalDecisionRequest;
 }
 
 export interface ExperimentsRetrieveRequest {
@@ -463,6 +472,81 @@ export class ExperimentsApi extends runtime.BaseAPI {
      */
     async experimentsPlanCreate(requestParameters: ExperimentsPlanCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentPlan> {
         const response = await this.experimentsPlanCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Apply the agent\'s proposal as your own revision, or dismiss it.
+     */
+    async experimentsProposalsCreateRaw(requestParameters: ExperimentsProposalsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentDetail>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling experimentsProposalsCreate().'
+            );
+        }
+
+        if (requestParameters['sequence'] == null) {
+            throw new runtime.RequiredError(
+                'sequence',
+                'Required parameter "sequence" was null or undefined when calling experimentsProposalsCreate().'
+            );
+        }
+
+        if (requestParameters['proposalDecisionRequest'] == null) {
+            throw new runtime.RequiredError(
+                'proposalDecisionRequest',
+                'Required parameter "proposalDecisionRequest" was null or undefined when calling experimentsProposalsCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/experiments/{id}/proposals/{sequence}/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+        urlPath = urlPath.replace(`{${"sequence"}}`, encodeURIComponent(String(requestParameters['sequence'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: ProposalDecisionRequestToJSON(requestParameters['proposalDecisionRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentDetailFromJSON(jsonValue));
+    }
+
+    /**
+     * Apply the agent\'s proposal as your own revision, or dismiss it.
+     */
+    async experimentsProposalsCreate(requestParameters: ExperimentsProposalsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentDetail> {
+        const response = await this.experimentsProposalsCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

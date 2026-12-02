@@ -1,4 +1,4 @@
-from django.db import migrations
+from django.db import migrations, models
 
 
 def dataset_threads_to_experiments(apps, schema_editor):
@@ -49,5 +49,29 @@ class Migration(migrations.Migration):
     dependencies = [("overbae", "0072_experiment_request_fingerprint")]
 
     operations = [
+        migrations.AddField(
+            model_name="experiment",
+            name="notes",
+            field=models.TextField(blank=True, default=""),
+        ),
+        migrations.AddField(
+            model_name="experimenttrigger",
+            name="max_spend_usd",
+            field=models.DecimalField(blank=True, decimal_places=2, max_digits=10, null=True),
+        ),
+        migrations.AlterField(
+            model_name="assistantinput",
+            name="origin",
+            field=models.CharField(
+                choices=[
+                    ("user", "User"),
+                    ("run", "Run"),
+                    ("trigger", "Trigger"),
+                    ("continue", "Continue"),
+                ],
+                default="user",
+                max_length=16,
+            ),
+        ),
         migrations.RunPython(dataset_threads_to_experiments, migrations.RunPython.noop),
     ]

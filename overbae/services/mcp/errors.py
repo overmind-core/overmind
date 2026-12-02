@@ -85,6 +85,9 @@ ErrorCode = Literal[
     "invalid_filter",
     "embedding_unavailable",
     "rate_limited",
+    "protected_setting",
+    "holdout_sealed",
+    "workspace_unavailable",
     "internal_error",
 ]
 

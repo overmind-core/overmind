@@ -1,5 +1,6 @@
 import json
 import logging
+from decimal import Decimal
 
 from django.conf import settings
 from django.db import connections, transaction
@@ -62,6 +63,7 @@ class ExperimentTriggerSerializer(serializers.Serializer):
     threshold = serializers.IntegerField(allow_null=True)
     sends = serializers.IntegerField()
     max_sends = serializers.IntegerField()
+    max_spend_usd = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
     next_at = serializers.DateTimeField(allow_null=True)
     last_sent_at = serializers.DateTimeField(allow_null=True)
 
@@ -73,11 +75,33 @@ class PinnedDatasetSerializer(serializers.Serializer):
     rows = serializers.IntegerField()
 
 
+class ProposalChangeSerializer(serializers.Serializer):
+    node = serializers.CharField()
+    title = serializers.CharField()
+    key = serializers.CharField()
+    # Any JSON value the stage setting takes; null where the setting is absent.
+    before = serializers.JSONField(allow_null=True)
+    after = serializers.JSONField(allow_null=True)
+
+
+class ProposalSerializer(serializers.Serializer):
+    sequence = serializers.IntegerField()
+    changes = ProposalChangeSerializer(many=True)
+
+
+class SpendSerializer(serializers.Serializer):
+    measured_usd = serializers.FloatField()
+    unknown = serializers.ListField(child=serializers.CharField())
+
+
 class ExperimentDetailSerializer(ExperimentSerializer):
     revision = serializers.IntegerField(help_text="The revision shown; 0 before the first save.")
     document = serializers.JSONField()
     problems = ExperimentProblemSerializer(many=True)
     datasets = PinnedDatasetSerializer(many=True, help_text="The dataset versions stages pin.")
+    notes = serializers.CharField(allow_blank=True)
+    spend = SpendSerializer()
+    proposals = ProposalSerializer(many=True)
     run_list = ExperimentRunSummarySerializer(many=True)
     triggers = ExperimentTriggerSerializer(many=True)
     thread = serializers.UUIDField()
@@ -198,11 +222,18 @@ class ExperimentStartSerializer(ExperimentRunOptionsSerializer):
     max_hours = serializers.IntegerField(min_value=1, max_value=168, required=False, default=None)
 
 
+class ProposalDecisionSerializer(serializers.Serializer):
+    apply = serializers.BooleanField()
+
+
 class ExperimentTriggerInputSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(ExperimentTrigger.Kind.choices)
     instruction = serializers.CharField(max_length=8000)
     hours = serializers.IntegerField(min_value=1, max_value=720)
     max_sends = serializers.IntegerField(min_value=1, max_value=100)
+    max_spend_usd = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01"), required=False, default=None
+    )
     capability = serializers.UUIDField(required=False, allow_null=True, default=None)
     threshold = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)
 
@@ -251,6 +282,9 @@ class ExperimentViewSet(ProjectPipelineViewSet):
                 "document": document,
                 "problems": flow.problems(document),
                 "datasets": records.pinned_datasets(found.project, document),
+                "notes": found.notes,
+                "spend": describe.spend(found),
+                "proposals": records.proposals(found),
                 "run_list": [describe.summary(run) for run in listed[:PAGE]],
                 "triggers": describe.triggers(found),
                 "thread": found.assistant_thread.pk,
@@ -394,6 +428,22 @@ class ExperimentViewSet(ProjectPipelineViewSet):
         return Response(
             ExperimentTriggerSerializer(describe.triggers(found), many=True).data, status=201
         )
+
+    @extend_schema(request=ProposalDecisionSerializer, responses=ExperimentDetailSerializer)
+    @action(detail=True, methods=["post"], url_path=r"proposals/(?P<sequence>[0-9]+)")
+    def proposal(self, request, pk=None, sequence=None):
+        """Apply the agent's proposal as your own revision, or dismiss it."""
+        found = self._experiment(pk)
+        body = ProposalDecisionSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            records.resolve_proposal(
+                found, request.user, int(sequence), apply=body.validated_data["apply"]
+            )
+        except InputValidationError as exc:
+            raise _refused(exc) from None
+        found.refresh_from_db()
+        return Response(self._detail(found))
 
     @extend_schema(request=None, responses={204: None})
     @action(detail=True, methods=["delete"], url_path=r"triggers/(?P<trigger>[0-9a-f-]{36})")

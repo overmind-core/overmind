@@ -96,6 +96,8 @@ class AssistantInput(models.Model):
         USER = "user"
         RUN = "run"
         TRIGGER = "trigger"
+        # A turn reached its time limit with work left; this input starts the next one.
+        CONTINUE = "continue"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     thread = models.ForeignKey(

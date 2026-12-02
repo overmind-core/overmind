@@ -382,6 +382,9 @@ models/ProjectMembershipCreateRequest.ts
 models/ProjectRequest.ts
 models/ProjectSavePipelineRequest.ts
 models/Prompt.ts
+models/Proposal.ts
+models/ProposalChange.ts
+models/ProposalDecisionRequest.ts
 models/ProvenanceEnum.ts
 models/ProviderEnum.ts
 models/PublicLibraryFilterOption.ts
@@ -422,6 +425,7 @@ models/SignalTypeEnum.ts
 models/SourceEnum.ts
 models/SourceRequest.ts
 models/Span.ts
+models/Spend.ts
 models/SplitMethod3daEnum.ts
 models/SplitMethodE87Enum.ts
 models/SplitPositionEnum.ts
