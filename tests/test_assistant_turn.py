@@ -1,7 +1,6 @@
 import json
 import time
 from datetime import timedelta
-from decimal import Decimal
 
 import pytest
 from conftest import frozen_dataset

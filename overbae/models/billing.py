@@ -118,3 +118,19 @@ class WorkspaceSandbox(models.Model):
     started_at = models.DateTimeField(auto_now_add=True)
     billed_until = models.DateTimeField()
     finished = models.BooleanField(default=False, db_index=True)
+
+
+class MeteredContainer(models.Model):
+    """A Modal container's report, as far as it is charged: the totals it had reported then,
+    and the ref its idle time goes to (modal_shared/container_meter.py)."""
+
+    container_id = models.CharField(max_length=64, primary_key=True)
+    function = models.CharField(max_length=128, blank=True, default="")
+    started_at = models.DateTimeField()
+    # The report time up to which the container is charged.
+    charged_until = models.DateTimeField()
+    # Cumulative report values already charged: wall, GPU, CPU and memory seconds, and seconds
+    # per ref.
+    charged = models.JSONField(default=dict)
+    last_ref = models.CharField(max_length=255, blank=True, default="")
+    finished = models.BooleanField(default=False, db_index=True)

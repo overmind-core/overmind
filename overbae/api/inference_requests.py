@@ -67,7 +67,7 @@ class DeploymentInferenceView(APIView):
         try:
             receipt = inference_requests.recover_existing(deployed, key, inputs)
             if receipt is None:
-                require_credits(request.user)
+                require_credits(deployed.project_id)
                 receipt = inference_requests.submit(
                     deployed,
                     request.user,
@@ -115,10 +115,8 @@ def _dedicated_systemone(request, model):
         row.deployed_model,
         result.get("usage"),
         elapsed_ms,
-        user=request.user,
         source="application" if isinstance(request.auth, APIToken) else "playground",
         requested_model=model,
-        bill=False,
     )
     answers = result.get("answers")
     if not isinstance(answers, dict):
@@ -166,9 +164,9 @@ class SystemOneView(APIView):
                 },
                 status=404,
             )
-        require_credits(request.user)
         try:
             if deployment is not None:
+                require_credits(deployment.project_id)
                 status_code, payload = systemone.call_deployment(
                     deployment, request.user, request.auth, names, decisions
                 )
@@ -179,6 +177,7 @@ class SystemOneView(APIView):
                         {"error": {"message": PROJECT_REQUIRED, "type": "invalid_request"}},
                         status=400,
                     )
+                require_credits(project)
                 found = billing_ledger.cause(
                     project,
                     BillingService.INFERENCE,

@@ -194,7 +194,6 @@ def call_deployment(
             None,
             (time.monotonic() - started) * 1000,
             is_cold=cold,
-            user=user,
             outcome="failed",
             error_code="provider_failed",
             source=source,
@@ -208,7 +207,6 @@ def call_deployment(
             None,
             elapsed_ms,
             is_cold=cold,
-            user=user,
             outcome="failed",
             error_code=(result or {}).get("error_code") or "provider_failed",
             source=source,
@@ -220,7 +218,6 @@ def call_deployment(
         result.get("usage"),
         elapsed_ms,
         is_cold=cold,
-        user=user,
         source=source,
         requested_model=deployment.model_id,
     )

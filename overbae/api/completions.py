@@ -554,7 +554,6 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
 
     client = _get_client()
 
-    billing_user = request.user
     request_id = uuid.uuid4()
     call_context = {
         "request_id": request_id,
@@ -641,7 +640,6 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
                     captured["usage"],
                     latency_ms,
                     cold,
-                    user=billing_user,
                     metrics=captured.get("metrics"),
                     outcome=outcome,
                     error_code=error_code,
@@ -706,7 +704,6 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
             held.get("usage"),
             round((time.monotonic() - t_start) * 1000, 1),
             cold,
-            user=billing_user,
             metrics=held.get("metrics"),
             outcome=held["outcome"],
             error_code=held["error_code"],
@@ -793,12 +790,10 @@ def _dedicated_chat(request, model_id: str, data: dict, started_at):
         row.deployed_model,
         usage,
         (timezone.now() - started_at).total_seconds() * 1000,
-        user=request.user,
         outcome="succeeded" if upstream < 400 else "failed",
         error_code="" if upstream < 400 else "inference_rejected",
         source="application" if isinstance(request.auth, APIToken) else "internal",
         requested_model=model_id,
-        bill=False,
     )
     if "text/event-stream" in content_type:
         return StreamingHttpResponse(
@@ -910,13 +905,11 @@ def _dedicated_chat_stream(request, row, data: dict, started_at):
                 row.deployed_model,
                 captured["usage"],
                 (timezone.now() - started_at).total_seconds() * 1000,
-                user=request.user,
                 metrics=captured.get("metrics"),
                 outcome=outcome,
                 error_code=error_code,
                 source="application" if isinstance(request.auth, APIToken) else "internal",
                 requested_model=public_id,
-                bill=False,
             )
 
     return StreamingHttpResponse(

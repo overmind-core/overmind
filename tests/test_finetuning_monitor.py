@@ -104,7 +104,6 @@ def test_provider_observation_retains_preparation_and_recovery_evidence(state):
     with (
         patch("overbae.services.finetuning_runner.get_runner", return_value=runner),
         patch("overbae.services.finetuning_eval.tick_job_evals"),
-        patch("overbae.tasks.finetuning._charge_modal_finetuning"),
     ):
         observe_finetuning_job(job)
     job.refresh_from_db()

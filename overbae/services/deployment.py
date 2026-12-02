@@ -28,7 +28,7 @@ from overbae.models import (
     FinetuningJobEval,
     OperationalEvent,
 )
-from overbae.services import operational_progress, provider_progress
+from overbae.services import container_meter, operational_progress, provider_progress
 from overbae.services.decision_serving import current_runtime
 from overbae.services.finetuning_runner import MAX_ACTIVITY_LINES
 from overbae.services.model_catalog import resolve_training_openrouter_slug
@@ -428,6 +428,8 @@ def _remote_operation(deployed: DeployedModel):
     cfg = get_model_config_any_backend(deployed.base_model_id) or {}
     stage = deployed.deployment_stage
     if stage == "base":
+        if job is not None:
+            container_meter.note_base_fetch(base, f"finetune_job:{job.pk}")
         return modal.Function.from_name(
             "overmind-register", "fetch_base_model", environment_name=env
         ), {"base_model": base}

@@ -27,6 +27,7 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
+from modal_shared import container_meter
 from modal_shared.context_budget import INCOMPLETE_FINISH_REASONS
 from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import routing_headers as _modal_routing_headers
@@ -187,11 +188,13 @@ def _model_spec_client_and_name(spec: ModelSpec) -> tuple[AsyncOpenAI, str, str]
         if not api_key:
             raise RuntimeError(f"{spec.api_key_env} is required for custom model '{spec.model_id}'")
         base, query_items = _split_base_url(spec.base_url)
-        header_items = (
-            _inference_routing_header_items(spec.model_id)
-            if spec.api_key_env == "INFERENCE_API_KEY"
-            else ()
-        )
+        header_items = ()
+        if spec.api_key_env == "INFERENCE_API_KEY":
+            header_items = _inference_routing_header_items(spec.model_id)
+            # The serving container charges this call's seconds to the caller's cause.
+            found = model_meter.current()
+            if found is not None:
+                header_items = (*header_items, (container_meter.REF_HEADER, found.ref))
         return (
             _openai_compatible_client(base, api_key, query_items, header_items),
             spec.model_id,

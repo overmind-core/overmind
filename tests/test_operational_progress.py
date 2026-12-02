@@ -59,7 +59,6 @@ def test_training_terminal_timeline_matches_mcp_without_another_provider_call(
     runner.fetch_epoch_losses.return_value = []
     with (
         patch("overbae.services.finetuning_runner.get_runner", return_value=runner),
-        patch("overbae.tasks.finetuning._charge_modal_finetuning"),
         patch("overbae.tasks.model_deployment.register_finetuned_model.delay") as deploy,
         patch("overbae.celery.get_celery_app") as app,
     ):

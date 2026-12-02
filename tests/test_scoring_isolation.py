@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from asgiref.sync import async_to_sync
-from factories import make_user, make_project, make_span
+from factories import make_project, make_span, make_user
 
 from overbae.innermind import comparison, deterministic, evidence, trajectory
 from overbae.models import EvalRun, EvalScore, Span

@@ -5,15 +5,12 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 
 from django.db.models import Q
 from django.utils import timezone
 
-from overbae.models import BillingService, Capability, DeployedModel, InferenceCall, User
-from overbae.services.billing_ledger import charge_credits
-from overbae.services.inference_pricing import estimate_call_cost
+from overbae.models import Capability, DeployedModel, InferenceCall
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +57,6 @@ def record_inference_call(
     usage: dict | None,
     latency_ms: float | None,
     is_cold: bool = False,
-    user: User | None = None,
     metrics: dict | None = None,
     *,
     request_id: uuid.UUID | None = None,
@@ -69,15 +65,15 @@ def record_inference_call(
     source: str = "internal",
     requested_model: str = "",
     started_at: datetime | None = None,
-    bill: bool = True,
 ) -> None:
-    """Persist one InferenceCall. Never raises.
+    """Persist one InferenceCall. Never raises. Its GPU time is charged by the container
+    meter (services/container_meter.py), which divides a container among its requests.
 
     ``metrics`` is vLLM's per-request timing block and wins when present: warm
     ``latency_ms`` becomes ``time_to_first_token_ms + generation_time_ms``, which
     excludes queue wait, network and container boot. COLD calls keep the gateway
-    wall-clock so the boot overhead still feeds ``cold_start_ms``; wall-clock also
-    drives the cost/GPU-time proxy and is the fallback when vLLM sends no metrics
+    wall-clock so the boot overhead still feeds ``cold_start_ms``; wall-clock is
+    the fallback when vLLM sends no metrics
     (``n > 1``/multi-prompt, or an older worker).
     """
     usage = usage or {}
@@ -98,17 +94,11 @@ def record_inference_call(
         stored_latency_ms = latency_ms
 
     try:
-        cost = (
-            estimate_call_cost(deployed.gpu_type, latency_ms)
-            if bill and (outcome == "succeeded" or usage)
-            else None
-        )
         call = InferenceCall.objects.create(
             deployed_model=deployed,
             project_id=deployed.project_id,
             prompt_tokens=int(usage.get("prompt_tokens") or 0),
             completion_tokens=completion_tokens,
-            cost=cost,
             tokens_per_second=tps,
             latency_ms=stored_latency_ms,
             is_cold=is_cold,
@@ -138,14 +128,5 @@ def record_inference_call(
                 first_application_request_at=call.created_at
             )
             active.update(last_application_request_at=call.created_at)
-        if user is not None and cost:
-            charge_credits(
-                user,
-                Decimal(str(cost)),
-                BillingService.INFERENCE_FT_MODEL,
-                project_id=deployed.project_id,
-                idempotency_key=f"inference-ft:{call.id}",
-                metadata={"inference_call_id": str(call.id), "model_id": deployed.model_id},
-            )
     except Exception:
         logger.exception("Failed to record InferenceCall for %s", deployed.model_id)

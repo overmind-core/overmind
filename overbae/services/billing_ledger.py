@@ -200,6 +200,64 @@ def charge(
         return None
 
 
+def accrue(
+    found: Cause,
+    usd: Decimal,
+    *,
+    key: str,
+    resource: str,
+    seconds: Decimal,
+    provider_ref: str,
+    started_at: datetime,
+    ended_at: datetime,
+    components: dict[str, float],
+) -> None:
+    """Add a container's new seconds to its one row for this cause, or start that row."""
+    found = found.resolve()
+    if found.payer_id is None:
+        logger.error(
+            "Provider cost with no payer: project %s has no owner, %s absorbed",
+            found.project_id,
+            key,
+        )
+        return
+    row = BillingTelemetry.objects.select_for_update().filter(idempotency_key=key).first()
+    if row is None:
+        charge(
+            found,
+            usd,
+            key=key,
+            resource=resource,
+            quantity=seconds,
+            unit="second",
+            unit_usd=usd / seconds if seconds else None,
+            provider_ref=provider_ref,
+            started_at=started_at,
+            ended_at=ended_at,
+            metadata=components,
+        )
+        return
+    row.amount -= usd
+    row.quantity = (row.quantity or 0) + seconds
+    row.unit_usd = -row.amount / row.quantity if row.quantity else None
+    row.ended_at = ended_at
+    row.metadata = {
+        name: (row.metadata or {}).get(name, 0) + value for name, value in components.items()
+    }
+    row.save(update_fields=["amount", "quantity", "unit_usd", "ended_at", "metadata"])
+
+
+def mirror_job_spend(job_id) -> None:
+    """A training job's cost is what its ledger rows hold; the job keeps a copy for lists."""
+    spent = BillingTelemetry.objects.filter(
+        cause_kind="finetune_job", cause_id=str(job_id)
+    ).aggregate(total=Sum("amount"))["total"]
+    if spent is not None:
+        FinetuningJob.objects.filter(pk=job_id).update(
+            cost_usd=-spent, cost_synced_at=timezone.now()
+        )
+
+
 def can_spend(project_id) -> bool:
     """Whether background work of the project runs: its owner has credits left. Work a
     person or agent starts checks the same balance at its start."""
@@ -280,11 +338,16 @@ def grant_credit_purchase(user: User, amount: Decimal, session_id: str) -> Billi
 
 
 def account_payload(user: User) -> dict[str, Any]:
+    enabled = get_billing().enabled
+    balance, spent = balance_usd(user), spent_usd(user)
     return {
-        "billing_enabled": get_billing().enabled,
-        "credits_usd": balance_usd(user),
+        "billing_enabled": enabled,
+        "credits_usd": balance,
         "credits_granted_usd": granted_usd(user),
-        "credits_spent_usd": spent_usd(user),
+        "credits_spent_usd": spent,
+        "balance_credits": to_credits(balance),
+        "spent_credits": to_credits(spent),
+        "background_paused": enabled and balance <= 0,
     }
 
 

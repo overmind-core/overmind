@@ -28,3 +28,12 @@ def price_generation(self, cause, generation, model, cost, usage):
             return
         raise self.retry(exc=exc, countdown=min(30 * 2**self.request.retries, 600)) from exc
     model_meter.charge_generation(Cause(**cause), generation, priced, model, usage)
+
+
+@shared_task(name="overbae.tasks.billing.collect_container_meters")
+def collect_container_meters():
+    """Charge the Modal containers that did customers' work since the last collection."""
+    # Lazy: services import tasks.
+    from overbae.services import container_meter
+
+    return {"charged": container_meter.collect()}

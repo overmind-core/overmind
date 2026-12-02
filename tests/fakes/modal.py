@@ -380,7 +380,12 @@ class FakeModal:
             @staticmethod
             def from_name(name, *, environment_name="", **_):
                 values = cloud.dictionaries.setdefault((environment_name, name), {})
-                return SimpleNamespace(get=_Method(values.get), put=_Method(values.__setitem__))
+                return SimpleNamespace(
+                    get=_Method(values.get),
+                    put=_Method(values.__setitem__),
+                    items=_Method(lambda: list(values.items())),
+                    pop=_Method(values.pop),
+                )
 
         class Workspace:
             @staticmethod

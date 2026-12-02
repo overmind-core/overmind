@@ -24,19 +24,21 @@ def test_dedicated_usage_is_model_scoped_and_preserves_missing_measurements():
     )
     assert dedicated_usage(model, "24h")["credits"] is None
 
-    def charge(key, metadata):
+    def charge(deployment, metadata):
         return BillingTelemetry.objects.create(
             user=user,
             project=project,
             service="dedicated-inference",
             amount=-2,
-            idempotency_key=key,
+            cause_kind="dedicated_deployment",
+            cause_id=str(deployment),
             metadata=metadata,
         )
 
-    charge(f"dedicated:{row.id}:one", {"minutes": 30, "replicas": 2, "gpu_type": "H100"})
-    charge(f"dedicated:{uuid.uuid4()}:other", {"minutes": 30, "replicas": 2, "gpu_type": "H100"})
-    old = charge(f"dedicated:{row.id}:old", {})
+    charge(row.id, {"gpu_seconds": 3600})
+    charge(uuid.uuid4(), {"gpu_seconds": 3600})
+    # A row from before containers reported their GPU seconds.
+    old = charge(row.id, {})
     BillingTelemetry.objects.filter(pk=old.pk).update(timestamp=timezone.now() - timedelta(days=2))
     result = dedicated_usage(model, "24h")
     assert result["credits"] == 200

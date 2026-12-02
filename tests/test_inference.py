@@ -12,6 +12,7 @@ from rest_framework import status
 
 from overbae.api.filters import NO_CAPABILITY
 from overbae.models import (
+    BillingTelemetry,
     Capability,
     Dataset,
     FinetuningJob,
@@ -61,8 +62,7 @@ def test_inference_client_check_health_returns_false_on_error(scripted):
 
 def test_deployed_models_list_filters_to_the_no_capability_bucket():
     u = make_user()
-    p = make_project()
-    make_member(u, p)
+    p = make_project(member=u)
     capability = make_capability(p)
     attributed_job = _job(p)
     FinetuningJob.objects.filter(pk=attributed_job.pk).update(capability=capability)
@@ -91,8 +91,7 @@ def test_deployed_models_list_filters_to_the_no_capability_bucket():
 def test_deployed_models_list_rejects_a_malformed_capability_id():
     """The ``NO_CAPABILITY`` sentinel costs the param its ``UUIDFilter``; the 400 is raised by hand."""
     u = make_user()
-    p = make_project()
-    make_member(u, p)
+    p = make_project(member=u)
     _deployed_model(p)
 
     r = auth_client(u).get(reverse("deployedmodel-list"), {"capability": "not-a-uuid"})
@@ -116,8 +115,7 @@ def test_deployed_models_retrieve_forbidden_for_other_user():
 def test_deployed_models_delete_marks_deleted(scripted):
     gateway = scripted("http://inference.test").reply(json_body={"ok": True})
     u = make_user()
-    p = make_project()
-    make_member(u, p)
+    p = make_project(member=u)
     m = _deployed_model(p)
 
     r = auth_client(u).delete(reverse("deployedmodel-detail", args=[str(m.id)]))
@@ -129,8 +127,7 @@ def test_deployed_models_delete_marks_deleted(scripted):
 
 def test_deploying_a_live_model_keeps_it_serving_without_new_gpu_work(fake_modal):
     u = make_user()
-    p = make_project()
-    make_member(u, p)
+    p = make_project(member=u)
     job = _job(p, status="succeeded")
     m = _deployed_model(p, job)
 
@@ -144,8 +141,7 @@ def test_deploying_a_live_model_keeps_it_serving_without_new_gpu_work(fake_modal
 @pytest.mark.covers("recovery")
 def test_retrying_a_failed_deployment_requeues_it_and_clears_the_error(fake_modal):
     u = make_user()
-    p = make_project()
-    make_member(u, p)
+    p = make_project(member=u)
     job = _job(p, status="deploying")
     m = _deployed_model(p, job)
     DeployedModel.objects.filter(pk=m.pk).update(
@@ -164,8 +160,7 @@ def test_retrying_a_failed_deployment_requeues_it_and_clears_the_error(fake_moda
 def test_deployed_models_retry_rejects_undeployable_job():
     """A failed training job has no checkpoint — the deploy task would no-op and park it QUEUED."""
     u = make_user()
-    p = make_project()
-    make_member(u, p)
+    p = make_project(member=u)
     job = _job(p, status="failed")
     m = _deployed_model(p, job)
     DeployedModel.objects.filter(pk=m.pk).update(status=DeployedModel.Status.FAILED)
@@ -178,24 +173,10 @@ def test_deployed_models_retry_rejects_undeployable_job():
 
 
 @pytest.mark.covers("ledger")
-def test_inference_pricing_estimate_and_unknown_gpu():
-    from overbae.services.inference_pricing import estimate_call_cost, gpu_usd_per_second
-
-    # H100 = $3.95/h → $/sec; 2000 ms of generation.
-    cost = estimate_call_cost("H100", 2000)
-    # Helper rounds to 6 dp, so compare within that resolution.
-    assert cost == pytest.approx(2000 / 1000 * (3.95 / 3600), abs=1e-6)
-    # Unknown GPU or missing timing → honest None, never 0.
-    assert estimate_call_cost("TPUv9", 2000) is None
-    assert estimate_call_cost("H100", None) is None
-    assert gpu_usd_per_second("nope") is None
-
-
 @pytest.mark.covers("measured-facts")
 def test_model_metrics_endpoint_aggregates():
     u = make_user()
-    p = make_project()
-    make_member(u, p)
+    p = make_project(member=u)
     m = _deployed_model(p)
     m.gpu_type = "H100"
     m.save(update_fields=["gpu_type"])
@@ -206,10 +187,18 @@ def test_model_metrics_endpoint_aggregates():
             project=p,
             prompt_tokens=10,
             completion_tokens=5,
-            cost=0.001,
             tokens_per_second=50.0,
             latency_ms=300,
         )
+    # The serving containers' charge for the model, as the container meter writes it.
+    BillingTelemetry.objects.create(
+        user=u,
+        project=p,
+        amount="-0.003",
+        service="inference-ft-model",
+        cause_kind="deployed_model",
+        cause_id=str(m.pk),
+    )
 
     r = auth_client(u).get(reverse("deployedmodel-metrics", args=[str(m.id)]))
     assert r.status_code == status.HTTP_200_OK
@@ -218,7 +207,7 @@ def test_model_metrics_endpoint_aggregates():
     assert r.data["completion_tokens"] == 15
     assert r.data["total_tokens"] == 45
     assert r.data["cost"] == pytest.approx(0.003)
-    assert r.data["cost_is_estimate"] is True
+    assert r.data["cost_is_estimate"] is False
     assert r.data["avg_tokens_per_second"] == pytest.approx(50.0)
     assert r.data["avg_latency_ms"] == pytest.approx(300.0)
 

@@ -14,6 +14,8 @@ Deploy:
 
 import asyncio
 import contextlib
+import functools
+import inspect
 import json
 import os
 import shutil
@@ -27,6 +29,7 @@ from pathlib import Path
 
 import modal
 
+from modal_shared import container_meter
 from modal_shared.context_budget import (
     CONTEXT_BUDGET_MESSAGE,
     completion_body,
@@ -298,6 +301,44 @@ def _make_worker(
         max_lora_rank=max_lora_rank,
         **identity,
     ), cls_name
+
+
+def _billing_ref(worker, kwargs) -> str:
+    """The deployment a request serves: its adapter's served name on a shared base, else the
+    container's own model. A ref the API sends overrides it, as for an evaluation's calls."""
+    headers = {key.lower(): value for key, value in (kwargs.get("headers") or {}).items()}
+    adapter = kwargs.get("adapter")
+    served = adapter[0] if adapter else getattr(worker, "model_name", "")
+    return headers.get(container_meter.REF_HEADER) or f"served_model:{served}"
+
+
+def _meter(worker, kwargs):
+    return container_meter.serving(
+        _billing_ref(worker, kwargs),
+        function=type(worker).__name__,
+        cpu=getattr(worker, "meter_cpu", None),
+        memory_gib=getattr(worker, "meter_memory_gib", None),
+    )
+
+
+def _metered(method):
+    """Count a request's seconds toward the deployment it serves (modal_shared/container_meter)."""
+    if inspect.isasyncgenfunction(method):
+
+        @functools.wraps(method)
+        async def stream(self, **kwargs):
+            with _meter(self, kwargs):
+                async for item in method(self, **kwargs):
+                    yield item
+
+        return stream
+
+    @functools.wraps(method)
+    async def call(self, **kwargs):
+        with _meter(self, kwargs):
+            return await method(self, **kwargs)
+
+    return call
 
 
 class _BaseVLLMWorker:
@@ -629,6 +670,13 @@ class _BaseVLLMWorker:
         # A parametrized web endpoint 303s and drops POST. A port forward does not.
         self._tunnel_cm = modal.forward(VLLM_PORT)
         self._tunnel = self._tunnel_cm.__enter__()
+        # Its whole life serves the one deployment it was started for.
+        container_meter.METER.configure(
+            type(self).__name__,
+            cpu=getattr(self, "meter_cpu", None),
+            memory_gib=getattr(self, "meter_memory_gib", None),
+            ref=f"served_model:{self.model_name}",
+        )
 
     @modal.method()
     def direct_url(self) -> str:
@@ -703,6 +751,7 @@ class _BaseVLLMWorker:
             )
 
     @modal.method()
+    @_metered
     async def infer(
         self,
         *,
@@ -776,6 +825,7 @@ class _BaseVLLMWorker:
         }
 
     @modal.method()
+    @_metered
     async def infer_stream(
         self,
         *,
@@ -1166,6 +1216,9 @@ def _register_worker(
         "enable_lora": modal.parameter(default=runtime_lora or lora),
         "max_lora_rank": modal.parameter(default=16),
         "gpu_type": gpu_type,
+        # What Modal bills at least, read by the container meter.
+        "meter_cpu": cpu_count if lora or pin_resources else None,
+        "meter_memory_gib": memory_mib / 1024 if lora or pin_resources else None,
     }
     if runtime_lora:
         parameters["__annotations__"]["base_identity"] = str
@@ -1272,6 +1325,8 @@ def _register_kev_dedicated(cls_name: str, gpu_type: str, target_app, owner) -> 
         self.engine = "sglang_kev"
         self.direct_vllm = True
         self.gpu_type = gpu_type
+        self.meter_cpu = 2
+        self.meter_memory_gib = {"L4": 32, "L40S": 64}.get(gpu_type, 64)
         for name in (
             "_startup_inner",
             "_open_direct",
@@ -1352,7 +1407,7 @@ def _register_kev_dedicated(cls_name: str, gpu_type: str, target_app, owner) -> 
             "snapshot_engine": modal.parameter(default=False),
             "gpu_type": gpu_type,
             "startup": modal.enter()(startup),
-            "infer": modal.method()(infer),
+            "infer": modal.method()(_metered(infer)),
             "direct_url": modal.method()(direct_url),
             "shutdown": modal.exit()(shutdown),
         },
