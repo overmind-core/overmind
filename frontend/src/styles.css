@@ -786,7 +786,6 @@ body:has(
     transform: translateX(0);
   }
 
-
   .assistant-dock[data-resizing="true"] {
     user-select: none;
     transition: none;
