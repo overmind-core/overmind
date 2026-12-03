@@ -853,7 +853,7 @@ export function ExplorerTab({
                               className="inline-flex items-center gap-1 rounded-xs border border-info/40 bg-info/10 px-2 py-0.5 text-xs font-medium text-info transition-colors hover:bg-info/20"
                               params={{ traceId: ex.traceId }}
                               search={{ projectId }}
-                              to="/telemetry/$traceId"
+                              to="/observability/$traceId"
                             >
                               View trace
                               <Icon.externalLink className="size-3" />
@@ -1013,7 +1013,7 @@ function RawSampleRow({
               onClick={(e) => e.stopPropagation()}
               params={{ traceId: point.traceId }}
               search={{ projectId }}
-              to="/telemetry/$traceId"
+              to="/observability/$traceId"
             >
               {point.traceId.slice(0, 10)}…
             </Link>

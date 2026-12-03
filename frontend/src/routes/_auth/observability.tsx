@@ -14,8 +14,6 @@ import {
   serializeFiltersToSearchParams,
   useRecentFilterParams,
 } from "@/components/traces/filters";
-import { RunDetail } from "@/components/traces/run-detail";
-import { sessionsColumns } from "@/components/traces/sessions-columns";
 import { SignalEvents } from "@/components/traces/signal-events";
 import { TraceSelectionBar } from "@/components/traces/trace-selection-bar";
 import { tracesColumns } from "@/components/traces/traces-columns";
@@ -23,7 +21,6 @@ import {
   resolveTimeRange,
   type TimeRangePreset,
   TracesTableToolbar,
-  type TracesViewMode,
 } from "@/components/traces/traces-table-toolbar";
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
@@ -41,32 +38,14 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { TraceSelectionSpec } from "@/hooks/use-datasets";
 import { usePersistedState } from "@/hooks/use-persisted-state";
-import { type SessionRow, useSessionDetail, useSessionsList } from "@/hooks/use-sessions";
-import { type TraceRef, type TraceRow, UNBOUND_CAPABILITY } from "@/hooks/use-traces";
+import { useSessionDetail } from "@/hooks/use-sessions";
+import type { TraceRef, TraceRow } from "@/hooks/use-traces";
 import { featureFlags } from "@/lib/feature-flags";
 import { useCollectorTracesList } from "@/lib/otel-rpc/observability-traces";
 import { tracesSearchSchema } from "@/lib/schemas";
 import { newWorkspaceTab } from "@/lib/workspace-navigation";
 
 const DEFAULT_TRACES_ORDERING = "-start_time_ns";
-const DEFAULT_SESSIONS_ORDERING = "-last_span_ns";
-
-// The shared `ordering` param can carry trace fields this view rejects.
-const SESSION_ORDERING_FIELDS = new Set([
-  "capability",
-  "capability__name",
-  "created_at",
-  "external_id",
-  "first_span_ns",
-  "last_span_ns",
-  "model",
-  "name",
-  "span_count",
-  "timespan",
-  "total_cost",
-  "total_tokens",
-  "trace_count",
-]);
 
 // A cleared sort lands back on the view default; clearing the default column
 // flips its direction instead, so the click is never a no-op.
@@ -101,9 +80,7 @@ function TracesPage() {
     session,
     signal_event: signalEvent,
   } = search;
-  const isSessionsView = view === "sessions";
   const isSignalsView = featureFlags.signals && view === "signals";
-  const tracesView: TracesViewMode = isSessionsView ? "sessions" : "roots";
 
   const status: "all" | "success" | "error" =
     error__isnull === "true" ? "error" : error__isnull === "false" ? "success" : "all";
@@ -120,7 +97,7 @@ function TracesPage() {
     !!searchTerm ||
     timeRange !== "all" ||
     status !== "all" ||
-    (!isSessionsView && !!session) ||
+    !!session ||
     (featureFlags.signals && !!signalEvent);
 
   const [searchInput, setSearchInput] = useState(searchTerm ?? "");
@@ -190,17 +167,17 @@ function TracesPage() {
     navigate({
       search: {
         detailExpanded: false,
-        ordering: isSessionsView ? DEFAULT_SESSIONS_ORDERING : DEFAULT_TRACES_ORDERING,
+        ordering: DEFAULT_TRACES_ORDERING,
         page: 1,
         page_size: pageSize,
         projectId: projectId!,
         timeRange: "all" as const,
-        view: tracesView,
+        view: "roots" as const,
       } as never,
       to: "/observability",
     });
     setSearchInput("");
-  }, [isSessionsView, navigate, pageSize, projectId, tracesView]);
+  }, [navigate, pageSize, projectId]);
 
   const apiFilters = useMemo(() => {
     const f: Record<string, string | undefined> = {};
@@ -229,20 +206,10 @@ function TracesPage() {
     signalEvent,
   ]);
 
-  const activeCapabilityId = useMemo(() => {
-    const entry = advancedFilters.find(
-      (f) => f.field === "capability" && f.lookup === "eq" && !!f.value && f.value !== "__any__"
-    );
-    return entry?.value;
-  }, [advancedFilters]);
-  // The Unbound sentinel is not a UUID; sessions have no unbound axis.
-  const unboundOnly = activeCapabilityId === UNBOUND_CAPABILITY;
-  const capabilityUuidFilter = unboundOnly ? undefined : activeCapabilityId;
-
   const tracesOrdering = ordering ?? DEFAULT_TRACES_ORDERING;
 
   const { data, isFetched, isRefetching, error, refetch } = useCollectorTracesList({
-    enabled: !isSessionsView && !isSignalsView,
+    enabled: !isSignalsView,
     filters: apiFilters,
     ordering: tracesOrdering,
     page,
@@ -251,36 +218,11 @@ function TracesPage() {
     search: searchTerm || undefined,
   });
 
-  const sessionOrdering = useMemo(() => {
-    const raw = ordering ?? DEFAULT_SESSIONS_ORDERING;
-    return SESSION_ORDERING_FIELDS.has(raw.replace(/^-/, "")) ? raw : DEFAULT_SESSIONS_ORDERING;
-  }, [ordering]);
-
-  const {
-    data: sessionsData,
-    isFetched: sessionsFetched,
-    isRefetching: sessionsRefetching,
-    error: sessionsError,
-    refetch: refetchSessions,
-  } = useSessionsList({
-    capability: capabilityUuidFilter,
-    enabled: isSessionsView,
-    ordering: sessionOrdering,
-    page,
-    pageSize,
-    project_id: projectId!,
-    search: searchTerm || undefined,
-  });
-
-  const { data: sessionDetail } = useSessionDetail(!isSessionsView ? session : undefined);
+  const { data: sessionDetail } = useSessionDetail(session);
 
   const rows = useMemo(() => data?.results ?? [], [data]);
-  const activeCount = (isSessionsView ? sessionsData?.count : data?.count) ?? 0;
+  const activeCount = data?.count ?? 0;
 
-  const [runColumns, setRunColumns] = usePersistedState<VisibilityState>(
-    "observability:runColumnVisibility",
-    { capability: false, session_score: false, span_count: false, total_tokens: false }
-  );
   const [columnVisibility, setColumnVisibility] = usePersistedState<VisibilityState>(
     "traces:columnVisibility",
     {
@@ -385,7 +327,6 @@ function TracesPage() {
     [navigate, search]
   );
 
-  // Keeps `session`, so closing a trace opened from a run returns to that run.
   const handleCloseTrace = useCallback(() => {
     navigate({
       resetScroll: false,
@@ -393,8 +334,6 @@ function TracesPage() {
       to: "/observability",
     });
   }, [navigate, search]);
-  const runOpen = isSessionsView && !!session;
-  const closeInspector = traceId ? handleCloseTrace : () => setSearch({ session: undefined });
 
   const header = <PageHeader title="Observability" variant="workspace" />;
 
@@ -409,9 +348,9 @@ function TracesPage() {
   const toolbarProps = {
     customTimeRange,
     filters: advancedFilters,
-    isRefetching: isSessionsView ? sessionsRefetching : isRefetching,
+    isRefetching,
     onFiltersChange: handleFiltersChange,
-    onRefresh: () => (isSessionsView ? refetchSessions() : refetch()),
+    onRefresh: () => refetch(),
     onResetAll: handleResetAll,
     onSearchChange: setSearchInput,
     onStatusChange: handleStatusChange,
@@ -420,10 +359,9 @@ function TracesPage() {
     searchValue: searchInput,
     status,
     timeRange: timeRange as TimeRangePreset,
-    view: tracesView,
   };
 
-  const viewTabs = (
+  const viewTabs = featureFlags.signals ? (
     <Tabs
       className="w-fit shrink-0"
       onValueChange={(next) => {
@@ -434,19 +372,18 @@ function TracesPage() {
         setSearchInput("");
         handleClearSelection();
       }}
-      value={view === "signals" && !featureFlags.signals ? "roots" : view}
+      value={view}
     >
       <TabsList aria-label="Observability views">
-        <TabsTrigger value="sessions">Runs</TabsTrigger>
-        {featureFlags.signals && <TabsTrigger value="signals">Signals</TabsTrigger>}
         <TabsTrigger value="roots">Traces</TabsTrigger>
+        <TabsTrigger value="signals">Signals</TabsTrigger>
       </TabsList>
     </Tabs>
-  );
+  ) : null;
 
   return (
     <PageShell header={header} variant="full">
-      {isSignalsView && <div className="pb-3">{viewTabs}</div>}
+      {isSignalsView && viewTabs && <div className="pb-3">{viewTabs}</div>}
       {isSignalsView ? (
         <SignalEvents
           onChange={setSearch}
@@ -469,45 +406,6 @@ function TracesPage() {
           session={session}
           signal={search.signal}
           unseen={!!search.unseen}
-        />
-      ) : isSessionsView ? (
-        <DataTable<SessionRow>
-          columns={sessionsColumns}
-          columnVisibility={runColumns}
-          data={sessionsData}
-          emptyState={<SessionsEmptyState />}
-          error={sessionsError}
-          getRowId={(row) => row.id}
-          hasActiveFilters={hasActiveFilters}
-          // `isFetched`, not `isLoading`: a disabled or unstarted query reports
-          // isLoading false while holding no rows, which would render the empty
-          // state over data still on its way.
-          isLoading={!sessionsFetched}
-          isRowActive={(row) => session === row.id}
-          onClearFilters={handleResetAll}
-          onColumnVisibilityChange={setRunColumns}
-          onOrderingChange={(next) =>
-            setSearch({
-              ordering: nextOrdering(next, sessionOrdering, DEFAULT_SESSIONS_ORDERING),
-              page: 1,
-            })
-          }
-          onPageChange={(p) => setSearch({ page: p })}
-          onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
-          onRetry={() => refetchSessions()}
-          onRowClick={(row) => setSearch({ detailExpanded: false, session: row.id })}
-          onRowOpenInTab={(row) =>
-            setSearch({
-              detailExpanded: false,
-              session: row.id,
-              workspaceTab: newWorkspaceTab("/observability"),
-            })
-          }
-          ordering={sessionOrdering}
-          page={page}
-          pageSize={pageSize}
-          storageKey="traces:sessions-cols"
-          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} viewTabs={viewTabs} />}
         />
       ) : (
         <DataTable<TraceRow>
@@ -555,7 +453,9 @@ function TracesPage() {
           error={error}
           getRowId={(row) => row.spanId || row.traceId}
           hasActiveFilters={hasActiveFilters}
-          // See the sessions table above: settledness is `isFetched`, not `isLoading`.
+          // `isFetched`, not `isLoading`: a disabled or unstarted query reports
+          // isLoading false while holding no rows, which would render the empty
+          // state over data still on its way.
           isLoading={!isFetched}
           isRowActive={(row) => !!traceId && row.traceId === traceId}
           onClearFilters={handleResetAll}
@@ -581,7 +481,7 @@ function TracesPage() {
         />
       )}
 
-      {!isSessionsView && !isSignalsView && (
+      {!isSignalsView && (
         <TraceSelectionBar
           allPagesSelected={allPagesSelection != null}
           onAddToDataset={featureFlags.datasets ? () => setShowAddToDataset(true) : undefined}
@@ -615,62 +515,29 @@ function TracesPage() {
       <Sheet
         modal={false}
         onOpenChange={(next) => {
-          if (!next) closeInspector();
+          if (!next) handleCloseTrace();
         }}
-        open={!!traceId || runOpen}
+        open={!!traceId}
       >
         <SheetContent
           blurBackgroundOnHover
-          className={traceId ? undefined : "max-w-full"}
-          onEscapeKeyDown={closeInspector}
+          onEscapeKeyDown={handleCloseTrace}
           onInteractOutside={(e) => e.preventDefault()}
           showCloseButton={false}
           showOverlay={false}
           side="right"
-          size={traceId ? (detailExpanded ? "viewport" : "inspector") : "md"}
+          size={detailExpanded ? "viewport" : "inspector"}
         >
-          <SheetTitle className="sr-only">{traceId ? "Trace detail" : "Run detail"}</SheetTitle>
+          <SheetTitle className="sr-only">Trace detail</SheetTitle>
           <SheetDescription className="sr-only">
-            {traceId
-              ? "Spans, timings and payloads for the selected trace."
-              : "Recorded traces for the selected run."}
+            Spans, timings and payloads for the selected trace.
           </SheetDescription>
           <SheetBody className="flex flex-col overflow-hidden p-0">
-            {/* Stays mounted under an open trace, so its page survives "Back to run". */}
-            {runOpen && (
-              <div className={traceId ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
-                <RunDetail
-                  key={session}
-                  onClose={() => setSearch({ session: undefined })}
-                  onOpenTrace={handleTraceClick}
-                  projectId={projectId}
-                  sessionId={session}
-                />
-              </div>
-            )}
             {traceId && <Outlet />}
           </SheetBody>
         </SheetContent>
       </Sheet>
     </PageShell>
-  );
-}
-
-function SessionsEmptyState() {
-  return (
-    <EmptyState
-      className="flex-1"
-      description={
-        <>
-          Stamp a <code className="font-mono text-sm">conversation.id</code> on your traces (e.g.
-          via the SDK&apos;s <code className="font-mono text-sm">set_conversation_id</code>) to
-          group multi-turn interactions into runs.
-        </>
-      }
-      icon={Icon.session}
-      size="section"
-      title="No runs found"
-    />
   );
 }
 

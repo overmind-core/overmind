@@ -55,8 +55,7 @@ type Badge = { count: number; tone: JobNotificationBadgeTone };
 const platformNav: NavLeaf[] = (
   [
     { icon: Icon.agent, label: "Agent", to: "/agent" },
-    { icon: Icon.observability, label: "Observability", to: "/observability" },
-    { icon: Icon.observability, label: "Traces", to: "/telemetry" },
+    { icon: Icon.observability, label: "Traces", to: "/observability" },
     { icon: Icon.notify, label: "Signals", to: "/telemetry/signals" },
     { icon: Icon.chartBar, label: "Metrics", to: "/telemetry/metrics" },
     { icon: Icon.gitBranch, label: "Graph", to: "/telemetry/graph" },
@@ -133,7 +132,6 @@ function NavDestination({ leaf, onClick, ...props }: ComponentProps<"a"> & { lea
       search={(prev) => ({
         projectId: prev.projectId,
         workspaceTab: undefined,
-        ...(leaf.to === "/observability" && { view: "sessions" }),
       })}
       to={leaf.to}
     />

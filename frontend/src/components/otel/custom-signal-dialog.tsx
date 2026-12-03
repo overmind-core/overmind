@@ -968,7 +968,7 @@ function CustomSignalForm({
                         className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground transition-colors duration-150 hover:text-foreground"
                         params={{ traceId: sample.traceId }}
                         search={{ projectId }}
-                        to="/telemetry/$traceId"
+                        to="/observability/$traceId"
                       >
                         View trace
                         <Icon.circle className="size-3" />

@@ -184,7 +184,7 @@ export function PathInspector({ pathId, onClose }: PathInspectorProps) {
                     key={trace.traceId}
                     params={{ traceId: trace.traceId }}
                     search={{ projectId }}
-                    to="/telemetry/$traceId"
+                    to="/observability/$traceId"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">

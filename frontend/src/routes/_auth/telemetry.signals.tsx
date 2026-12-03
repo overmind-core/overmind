@@ -549,7 +549,7 @@ function SignalDetailPanel({
                 <Link
                   params={{ traceId: event.traceId }}
                   search={{ projectId }}
-                  to="/telemetry/$traceId"
+                  to="/observability/$traceId"
                 >
                   View trace
                   <Icon.circle />
@@ -671,7 +671,7 @@ function EvidenceCard({ evidence }: { evidence: SignalEvidence }) {
           <Link
             params={{ traceId: evidence.traceId }}
             search={{ projectId }}
-            to="/telemetry/$traceId"
+            to="/observability/$traceId"
           >
             Open trace
             <Icon.circle />

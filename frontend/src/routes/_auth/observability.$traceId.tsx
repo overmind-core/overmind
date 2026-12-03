@@ -42,7 +42,7 @@ function TraceDetailPage() {
           action={
             <Button asChild size="sm" variant="secondary">
               <Link search={{ ...search, detailExpanded: false }} to="/observability">
-                {search.view === "sessions" && search.session ? "Back to run" : "Back to traces"}
+                Back to traces
               </Link>
             </Button>
           }
