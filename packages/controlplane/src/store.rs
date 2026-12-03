@@ -12,7 +12,10 @@ use uuid::Uuid;
 use crate::{
     auth::verified_key_from_scope,
     crypto::sha256_hex,
-    model::{ControlPlaneError, Project, Result, User, VerifiedApiKey},
+    model::{
+        ControlPlaneError, PgEvalMatrixRow, PgProjectEvalConfig, Project, Result, User,
+        VerifiedApiKey,
+    },
 };
 
 const KEY_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -193,6 +196,75 @@ impl PgControlPlaneStore {
                 .insert(digest, (Instant::now(), verified.clone()));
         }
         Ok(Some(verified))
+    }
+
+    /// Loads enabled `eval_matrix` rows and live capability descriptions for a project.
+    pub async fn load_project_eval_config(&self, project_id: Uuid) -> Result<PgProjectEvalConfig> {
+        let total_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM eval_matrix WHERE project_id = $1")
+                .bind(project_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(storage)?;
+
+        let matrix_rows = sqlx::query(
+            "SELECT id, project_id, capability_id, name, type, source, span_type, span_name, enabled
+             FROM eval_matrix
+             WHERE project_id = $1 AND enabled = TRUE
+             ORDER BY name ASC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+
+        let mut enabled_rows = Vec::with_capacity(matrix_rows.len());
+        for row in matrix_rows {
+            enabled_rows.push(PgEvalMatrixRow {
+                id: row.try_get("id").map_err(storage)?,
+                project_id: row.try_get("project_id").map_err(storage)?,
+                capability_id: row.try_get("capability_id").map_err(storage)?,
+                name: row.try_get("name").map_err(storage)?,
+                row_type: row.try_get("type").map_err(storage)?,
+                source: row.try_get("source").map_err(storage)?,
+                span_type: row.try_get("span_type").map_err(storage)?,
+                span_name: row.try_get("span_name").map_err(storage)?,
+                enabled: row.try_get("enabled").map_err(storage)?,
+            });
+        }
+
+        let cap_rows = sqlx::query(
+            "SELECT id, description
+             FROM overbae_capability
+             WHERE project_id = $1 AND status <> 'deleted' AND description <> ''",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+
+        let mut capability_descriptions = HashMap::with_capacity(cap_rows.len());
+        for row in cap_rows {
+            let id: Uuid = row.try_get("id").map_err(storage)?;
+            let description: String = row.try_get("description").map_err(storage)?;
+            capability_descriptions.insert(id, description);
+        }
+
+        Ok(PgProjectEvalConfig {
+            enabled_rows,
+            has_any_rows: total_rows > 0,
+            capability_descriptions,
+        })
+    }
+
+    /// Lists all active project IDs (used by CLI batch runners).
+    pub async fn list_active_project_ids(&self) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT id FROM overbae_project WHERE is_active = TRUE ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)
     }
 
     fn cached_key(&self, digest: &str) -> Option<VerifiedApiKey> {

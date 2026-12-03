@@ -35,7 +35,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --no-default-features -p server \
     && cp /app/target/release/server /app/server-bin
 
-# Stage 3: Lean runtime image
+# Official Caddy release binaries are static, so the alpine image's binary runs on glibc.
+FROM caddy:2-alpine AS caddy-bin
+
+# Stage 3: Lean runtime image. One image runs both `server` and the Caddy sidecar.
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -45,6 +48,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=rust-builder /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so
 RUN ldconfig
 COPY --from=rust-builder /app/server-bin /usr/local/bin/server
-RUN mkdir -p /data
+COPY --from=caddy-bin /usr/bin/caddy /usr/bin/caddy
+COPY collector/Caddyfile /etc/caddy/Caddyfile
+RUN caddy version && mkdir -p /data
 EXPOSE 8080
 CMD ["/usr/local/bin/server"]

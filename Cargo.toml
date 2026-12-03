@@ -5,6 +5,7 @@ members = [
     "packages/otel",
     "packages/signals",
     "packages/graph",
+    "packages/evals",
     "packages/server",
 ]
 resolver = "2"

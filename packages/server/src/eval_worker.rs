@@ -1,27 +1,42 @@
-use std::{
-    collections::{HashSet, VecDeque},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+//! Background and CLI runner wiring `packages/evals` into `packages/server`,
+//! `packages/otel`, and `packages/controlplane`.
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result};
+use controlplane::{PgControlPlaneStore, normalize_uuid};
+use evals::{
+    DEFAULT_MAX_SPANS_PER_TICK, DEFAULT_SCAN_SPAN_LIMIT, DEFAULT_WINDOW_DAYS, DecisionBackend,
+    EvalMatrixProvider, EvalMatrixRow, EvalRowType, EvalRunner, EvalTickReport, JevClientConfig,
+    OpenRouterJevClient, ProjectEvalConfig, TraceReader, jev::BoxFuture,
 };
+use otel::{IngestQueue, Store};
+use trace_types::{SpanEventRecord, SpanSource};
 
-use otel::{IngestQueue, SpanEventRecord, SpanRecord, Store};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use crate::project_pool::{ProjectContext, ProjectPoolConfig, ProjectStorePool};
 
-const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_EVAL_MODEL: &str = "openai/gpt-5-mini";
-const DEFAULT_EVAL_INTERVAL_SECS: u64 = 60;
-const DEFAULT_EVAL_MAX_PER_TICK: usize = 2;
-const INITIAL_DELAY_SECS: u64 = 10;
-const REQUEST_TIMEOUT_SECS: u64 = 20;
-const MAX_TRACKED_TRACES: usize = 10_000;
-const MAX_TEXT_CHARS: usize = 1_000;
-const MAX_REASON_CHARS: usize = 240;
+const DEFAULT_EVAL_INTERVAL_SECS: u64 = 30;
 
+pub const CLI_USAGE: &str = "\
+Usage: server run-evals [OPTIONS]
+
+Run live span and trajectory evaluations in Rust against project DuckDB stores.
+
+Options:
+  --project <UUID>     Evaluate a single project (default: all active projects with a DuckDB file)
+  --trace <TRACE_ID>   Evaluate only one trace (requires --project)
+  --limit <N>          Maximum spans to evaluate per project (default: 64)
+  --data-dir <PATH>    Override DATA_DIR
+  -h, --help           Show this help message
+";
+
+#[derive(Debug, Clone)]
 pub struct EvalWorkerConfig {
-    api_key: String,
-    pub model: String,
     pub interval: Duration,
-    pub max_per_tick: usize,
+    pub window_days: i64,
+    pub scan_span_limit: usize,
+    pub max_spans_per_tick: usize,
+    pub jev: JevClientConfig,
 }
 
 impl EvalWorkerConfig {
@@ -37,423 +52,493 @@ impl EvalWorkerConfig {
             return None;
         }
 
-        let api_key = std::env::var("OPENROUTER_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| {
-                std::env::var("OVERMIND_OPENROUTER_API_KEY")
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-            })?;
-
-        let model = std::env::var("EVALS_MODEL")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| DEFAULT_EVAL_MODEL.to_string());
-
         let interval_secs = std::env::var("EVALS_INTERVAL_SECS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(DEFAULT_EVAL_INTERVAL_SECS)
             .max(5);
 
-        let max_per_tick = std::env::var("EVALS_MAX_PER_TICK")
+        let window_days = std::env::var("EVALS_WINDOW_DAYS")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(DEFAULT_WINDOW_DAYS)
+            .max(1);
+
+        let scan_span_limit = std::env::var("EVALS_SCAN_SPAN_LIMIT")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(DEFAULT_EVAL_MAX_PER_TICK)
-            .clamp(1, 20);
+            .unwrap_or(DEFAULT_SCAN_SPAN_LIMIT)
+            .max(1);
+
+        let max_spans_per_tick = std::env::var("EVALS_MAX_SPANS_PER_TICK")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .or_else(|| {
+                std::env::var("EVALS_MAX_PER_TICK")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(DEFAULT_MAX_SPANS_PER_TICK)
+            .clamp(1, 512);
 
         Some(Self {
-            api_key,
-            model,
             interval: Duration::from_secs(interval_secs),
-            max_per_tick,
+            window_days,
+            scan_span_limit,
+            max_spans_per_tick,
+            jev: JevClientConfig::from_env(),
         })
     }
 }
 
-pub fn build_http_client() -> anyhow::Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        .build()
-        .map_err(Into::into)
-}
-
-/// Runs a single bounded OpenRouter evaluation tick for one project store.
-/// Never blocks ingest; records seen trace IDs before outbound requests so
-/// transient provider errors cannot cause retry storms.
-pub async fn tick_once(
-    client: &reqwest::Client,
-    store: &Store,
-    ingest_queue: Option<&IngestQueue>,
-    config: &EvalWorkerConfig,
-    seen: &mut BoundedTraceSet,
-) {
-    run_tick(client, store, ingest_queue, config, seen).await;
-}
-
-/// Spawns a strictly async, non-blocking background OpenRouter evaluation task.
-/// Never blocks `/v1/traces` ingest; exits cleanly if disabled or API key is unset.
-pub fn spawn_eval_worker(
+pub struct OtelTraceReader {
     store: Store,
     ingest_queue: Option<IngestQueue>,
-) -> Option<tokio::task::JoinHandle<()>> {
-    let Some(config) = EvalWorkerConfig::from_env() else {
-        tracing::info!("async openrouter eval worker disabled (no API key or EVALS_ENABLED=0)");
-        return None;
-    };
+}
 
-    let client = match build_http_client() {
-        Ok(c) => c,
+impl OtelTraceReader {
+    pub fn new(store: Store, ingest_queue: Option<IngestQueue>) -> Self {
+        Self {
+            store,
+            ingest_queue,
+        }
+    }
+}
+
+impl TraceReader for OtelTraceReader {
+    fn recent_spans(
+        &self,
+        since_received_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<trace_types::SpanRecord>> {
+        self.store.recent_spans(since_received_ms, limit)
+    }
+
+    fn trace_spans(&self, trace_id: &str) -> Result<Vec<trace_types::SpanRecord>> {
+        self.store.trace_spans(trace_id)
+    }
+
+    fn write_score_events(&self, events: Vec<SpanEventRecord>) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        if let Some(queue) = &self.ingest_queue {
+            if let Err(err) = queue.try_enqueue_events(events.clone()) {
+                tracing::warn!(error = %err, "eval worker ingest queue full; writing score events directly");
+                let _ = self.store.insert_span_events(events)?;
+            }
+            return Ok(());
+        }
+        let _ = self.store.insert_span_events(events)?;
+        Ok(())
+    }
+}
+
+pub struct PgEvalMatrixProvider {
+    controlplane: PgControlPlaneStore,
+}
+
+impl PgEvalMatrixProvider {
+    pub fn new(controlplane: PgControlPlaneStore) -> Self {
+        Self { controlplane }
+    }
+}
+
+impl EvalMatrixProvider for PgEvalMatrixProvider {
+    fn load_project_config<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BoxFuture<'a, Result<ProjectEvalConfig>> {
+        let store = self.controlplane.clone();
+        let pid = project_id.to_string();
+        Box::pin(async move {
+            let uuid = normalize_uuid(&pid).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let pg = store
+                .load_project_eval_config(uuid)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let enabled_rows = pg
+                .enabled_rows
+                .into_iter()
+                .filter_map(|row| {
+                    let row_type = EvalRowType::parse(&row.row_type)?;
+                    Some(EvalMatrixRow {
+                        id: Some(row.id.to_string()),
+                        project_id: row.project_id.to_string(),
+                        capability_id: row.capability_id.map(|id| id.to_string()),
+                        name: row.name,
+                        row_type,
+                        source: row.source,
+                        span_type: row.span_type,
+                        span_name: row.span_name,
+                        enabled: row.enabled,
+                        judge_options: None,
+                    })
+                })
+                .collect();
+            let capability_descriptions = pg
+                .capability_descriptions
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            Ok(ProjectEvalConfig {
+                enabled_rows,
+                has_any_rows: pg.has_any_rows,
+                capability_descriptions,
+            })
+        })
+    }
+}
+
+pub fn build_backend(config: &EvalWorkerConfig) -> Result<Arc<dyn DecisionBackend>> {
+    let client = OpenRouterJevClient::new(config.jev.clone())?;
+    Ok(Arc::new(client))
+}
+
+pub fn runner_for_project(
+    ctx: &ProjectContext,
+    matrix_provider: Arc<dyn EvalMatrixProvider>,
+    backend: Arc<dyn DecisionBackend>,
+    config: &EvalWorkerConfig,
+) -> EvalRunner {
+    let reader = Arc::new(OtelTraceReader::new(
+        ctx.trace_store.clone(),
+        ctx.ingest_queue.clone(),
+    ));
+    EvalRunner::new(
+        ctx.project_id.clone(),
+        reader,
+        ctx.eval_store.clone(),
+        matrix_provider,
+        backend,
+    )
+    .with_window_days(config.window_days)
+    .with_scan_span_limit(config.scan_span_limit)
+    .with_max_spans_per_tick(config.max_spans_per_tick)
+}
+
+pub async fn tick_project(
+    ctx: &ProjectContext,
+    matrix_provider: Arc<dyn EvalMatrixProvider>,
+    backend: Arc<dyn DecisionBackend>,
+    config: &EvalWorkerConfig,
+) -> Option<EvalTickReport> {
+    let runner = runner_for_project(ctx, matrix_provider, backend, config);
+    match runner.run_once().await {
+        Ok(report) => {
+            if report.spans_finalized > 0 || report.trajectories_finalized > 0 {
+                tracing::info!(
+                    project_id = %ctx.project_id,
+                    spans_evaluated = report.spans_evaluated,
+                    spans_finalized = report.spans_finalized,
+                    trajectories_finalized = report.trajectories_finalized,
+                    "background evals tick completed"
+                );
+            }
+            Some(report)
+        }
         Err(error) => {
-            tracing::error!(?error, "failed to build http client for eval worker");
-            return None;
+            tracing::warn!(project_id = %ctx.project_id, ?error, "background evals tick failed");
+            None
         }
-    };
+    }
+}
 
-    tracing::info!(
-        model = %config.model,
-        interval_secs = config.interval.as_secs(),
-        max_per_tick = config.max_per_tick,
-        "starting async openrouter eval worker"
-    );
+#[derive(Debug)]
+pub enum CliAction {
+    Help,
+    Run(RunEvalsCliConfig),
+}
 
-    Some(tokio::spawn(async move {
-        let mut seen = BoundedTraceSet::new(MAX_TRACKED_TRACES);
-        tokio::time::sleep(Duration::from_secs(INITIAL_DELAY_SECS)).await;
+#[derive(Debug)]
+pub struct RunEvalsCliConfig {
+    pub project_id: Option<String>,
+    pub trace_id: Option<String>,
+    pub limit: usize,
+    pub data_dir: Option<PathBuf>,
+}
 
-        let mut ticker = tokio::time::interval(config.interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+pub fn parse_cli_args(mut args: impl Iterator<Item = String>) -> Result<CliAction> {
+    let mut project_id = None;
+    let mut trace_id = None;
+    let mut limit = DEFAULT_MAX_SPANS_PER_TICK;
+    let mut data_dir = None;
 
-        loop {
-            ticker.tick().await;
-            tick_once(&client, &store, ingest_queue.as_ref(), &config, &mut seen).await;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "--project" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--project requires a UUID argument"))?;
+                project_id = Some(value);
+            }
+            "--trace" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--trace requires a trace_id argument"))?;
+                trace_id = Some(value);
+            }
+            "--limit" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--limit requires a positive integer"))?;
+                limit = value
+                    .parse::<usize>()
+                    .context("parsing --limit")?
+                    .max(1);
+            }
+            "--data-dir" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--data-dir requires a path"))?;
+                data_dir = Some(PathBuf::from(value));
+            }
+            other => anyhow::bail!("unknown option `{other}` (pass --help for usage)"),
         }
+    }
+
+    if trace_id.is_some() && project_id.is_none() {
+        anyhow::bail!("--trace requires --project <UUID>");
+    }
+
+    Ok(CliAction::Run(RunEvalsCliConfig {
+        project_id,
+        trace_id,
+        limit,
+        data_dir,
     }))
 }
 
-async fn run_tick(
-    client: &reqwest::Client,
-    store: &Store,
-    ingest_queue: Option<&IngestQueue>,
-    config: &EvalWorkerConfig,
-    seen: &mut BoundedTraceSet,
-) {
-    let fetch_limit = config
-        .max_per_tick
-        .saturating_mul(4)
-        .max(config.max_per_tick);
-    let query_store = store.clone();
-    let candidates =
-        match tokio::task::spawn_blocking(move || query_store.recent_eval_candidates(fetch_limit))
-            .await
-        {
-            Ok(Ok(spans)) => spans,
-            Ok(Err(error)) => {
-                tracing::warn!(?error, "eval worker candidate query failed");
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(?error, "eval worker candidate query panicked");
-                return;
-            }
-        };
+/// One-shot CLI entrypoint: `server run-evals`.
+pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
+    let mut pool_cfg = ProjectPoolConfig::from_env();
+    pool_cfg.ingest_buffered = false;
+    if let Some(dir) = cli.data_dir {
+        pool_cfg.data_dir = dir;
+    }
 
-    let mut evaluated = 0usize;
-    for span in candidates {
-        if evaluated >= config.max_per_tick {
-            break;
-        }
-        if seen.contains(&span.trace_id) {
-            continue;
-        }
-        let Some((input, output)) = extract_input_output(&span) else {
-            continue;
-        };
+    let database_url = std::env::var("DATABASE_URL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
 
-        // Mark before the outbound call so transient errors cannot cause retry loops or overspend.
-        seen.insert(span.trace_id.clone());
-        evaluated += 1;
-
-        match evaluate_span(client, config, &input, &output).await {
-            Ok(verdict) => {
-                let ts_ms = now_ms();
-                let event = SpanEventRecord {
-                    trace_id: span.trace_id.clone(),
-                    span_id: span.span_id.clone(),
-                    span_name: span.name.clone(),
-                    service_name: span.service_name.clone(),
-                    name: "overmind.score".to_string(),
-                    time_ns: ts_ms * 1_000_000,
-                    attributes: json!({
-                        "score.name": "auto_quality",
-                        "score.value": verdict.score,
-                        "score.reason": verdict.reason,
-                        "score.model": config.model,
-                    }),
-                    received_at_ms: ts_ms,
-                };
-
-                if let Some(queue) = ingest_queue {
-                    if let Err(err) = queue.try_enqueue_events(vec![event]) {
-                        tracing::warn!(
-                            trace_id = %span.trace_id,
-                            error = %err,
-                            "eval worker dropped score event (ingest queue full)"
-                        );
-                    } else {
-                        tracing::info!(
-                            trace_id = %span.trace_id,
-                            score = verdict.score,
-                            model = %config.model,
-                            "enqueued async auto_quality score"
-                        );
-                    }
-                } else {
-                    let write_store = store.clone();
-                    match tokio::task::spawn_blocking(move || {
-                        write_store.insert_span_events(vec![event])
-                    })
+    let (controlplane, matrix_provider): (Option<PgControlPlaneStore>, Arc<dyn EvalMatrixProvider>) =
+        match database_url {
+            Some(url) => {
+                let pg = PgControlPlaneStore::connect(&url)
                     .await
-                    {
-                        Ok(Ok(_)) => {
-                            tracing::info!(
-                                trace_id = %span.trace_id,
-                                score = verdict.score,
-                                model = %config.model,
-                                "stored async auto_quality score"
-                            );
-                        }
-                        Ok(Err(error)) => {
-                            tracing::warn!(?error, trace_id = %span.trace_id, "storing eval score failed");
-                        }
-                        Err(error) => {
-                            tracing::warn!(?error, trace_id = %span.trace_id, "storing eval score panicked");
-                        }
-                    }
-                }
+                    .context("connecting to django postgres")?;
+                let provider = Arc::new(PgEvalMatrixProvider::new(pg.clone()));
+                (Some(pg), provider)
             }
-            Err(error) => {
-                tracing::warn!(
-                    trace_id = %span.trace_id,
-                    error = %error,
-                    "openrouter eval request failed"
-                );
-            }
-        }
-    }
-}
+            None => (None, Arc::new(evals::StaticMatrixProvider::default())),
+        };
 
-#[derive(Debug, Deserialize)]
-struct OpenRouterResponse {
-    choices: Vec<OpenRouterChoice>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenRouterChoice {
-    message: OpenRouterMessage,
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenRouterMessage {
-    content: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct EvalVerdict {
-    score: f64,
-    reason: String,
-}
-
-async fn evaluate_span(
-    client: &reqwest::Client,
-    config: &EvalWorkerConfig,
-    input: &str,
-    output: &str,
-) -> Result<EvalVerdict, String> {
-    let payload = json!({
-        "model": config.model,
-        "response_format": { "type": "json_object" },
-        "reasoning": { "effort": "low" },
-        "max_tokens": 1024,
-        "messages": [
-            {
-                "role": "system",
-                "content": "You are a strict trace quality evaluator. Return ONLY valid JSON: {\"score\": <number from 0.0 to 1.0>, \"reason\": \"<concise 1-sentence reason>\"}."
-            },
-            {
-                "role": "user",
-                "content": format!("Input:\n{input}\n\nOutput:\n{output}")
-            }
-        ]
+    let mut worker_cfg = EvalWorkerConfig::from_env().unwrap_or(EvalWorkerConfig {
+        interval: Duration::from_secs(DEFAULT_EVAL_INTERVAL_SECS),
+        window_days: DEFAULT_WINDOW_DAYS,
+        scan_span_limit: DEFAULT_SCAN_SPAN_LIMIT,
+        max_spans_per_tick: cli.limit,
+        jev: JevClientConfig::from_env(),
     });
+    worker_cfg.max_spans_per_tick = cli.limit;
+    let backend = build_backend(&worker_cfg)?;
 
-    let response = client
-        .post(OPENROUTER_URL)
-        .bearer_auth(&config.api_key)
-        .header("HTTP-Referer", "https://overmind.dev")
-        .header("X-Title", "Overmind OTel Eval Worker")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("http error: {e}"))?;
-
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "openrouter status {status}: {}",
-            truncate(&body, 200)
-        ));
-    }
-
-    let parsed: OpenRouterResponse = response
-        .json()
-        .await
-        .map_err(|e| format!("invalid openrouter json: {e}"))?;
-
-    let content = parsed
-        .choices
-        .into_iter()
-        .next()
-        .and_then(|c| c.message.content)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "missing completion content".to_string())?;
-
-    parse_verdict(&content)
-}
-
-fn parse_verdict(raw: &str) -> Result<EvalVerdict, String> {
-    let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .map(str::trim)
-        .unwrap_or(trimmed);
-
-    let mut verdict: EvalVerdict =
-        serde_json::from_str(stripped).map_err(|e| format!("invalid verdict json: {e}"))?;
-    if !verdict.score.is_finite() {
-        return Err("non-finite score".to_string());
-    }
-    verdict.score = verdict.score.clamp(0.0, 1.0);
-    verdict.reason = truncate(verdict.reason.trim(), MAX_REASON_CHARS);
-    Ok(verdict)
-}
-
-fn extract_input_output(span: &SpanRecord) -> Option<(String, String)> {
-    let attrs = span.attributes.as_object()?;
-    let input = attrs
-        .get("overmind.input")
-        .or_else(|| attrs.get("gen_ai.input.messages"))
-        .and_then(value_to_text)?;
-    let output = attrs
-        .get("overmind.output")
-        .or_else(|| attrs.get("gen_ai.output.messages"))
-        .and_then(value_to_text)?;
-    Some((
-        truncate(&input, MAX_TEXT_CHARS),
-        truncate(&output, MAX_TEXT_CHARS),
-    ))
-}
-
-fn value_to_text(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        }
-        other => {
-            let text = other.to_string();
-            (!text.is_empty() && text != "[]" && text != "{}").then_some(text)
-        }
-    }
-}
-
-fn truncate(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let truncated: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{truncated}...")
+    let project_ids: Vec<String> = if let Some(pid) = cli.project_id {
+        vec![normalize_uuid(&pid).map_err(|e| anyhow::anyhow!("{e}"))?.to_string()]
+    } else if let Some(pg) = &controlplane {
+        pg.list_active_project_ids()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .into_iter()
+            .map(|u| u.to_string())
+            .filter(|id| {
+                controlplane::project_db_path(&pool_cfg.data_dir, id)
+                    .map(|p| p.exists())
+                    .unwrap_or(false)
+            })
+            .collect()
     } else {
-        truncated
-    }
-}
+        anyhow::bail!("--project <UUID> is required when DATABASE_URL is not set");
+    };
 
-pub struct BoundedTraceSet {
-    cap: usize,
-    set: HashSet<String>,
-    order: VecDeque<String>,
-}
+    let pool = Arc::new(ProjectStorePool::new(pool_cfg));
 
-impl Default for BoundedTraceSet {
-    fn default() -> Self {
-        Self::new(MAX_TRACKED_TRACES)
-    }
-}
-
-impl BoundedTraceSet {
-    pub fn new(cap: usize) -> Self {
-        Self {
-            cap: cap.max(1),
-            set: HashSet::new(),
-            order: VecDeque::new(),
+    for pid in project_ids {
+        let ctx = pool.get_or_open_async(&pid).await?;
+        let runner = runner_for_project(
+            &ctx,
+            Arc::clone(&matrix_provider),
+            Arc::clone(&backend),
+            &worker_cfg,
+        );
+        if let Some(trace_id) = cli.trace_id.as_deref() {
+            let report = runner.evaluate_trace(trace_id).await?;
+            println!(
+                "project={pid} trace={trace_id} spans={} trajectory_score={:?} passed={:?}",
+                report.span_evals.len(),
+                report.trajectory.as_ref().and_then(|t| t.score),
+                report.trajectory.as_ref().and_then(|t| t.passed),
+            );
+        } else {
+            let report = runner.run_once().await?;
+            println!(
+                "project={pid} spans_evaluated={} spans_finalized={} trajectories_finalized={}",
+                report.spans_evaluated, report.spans_finalized, report.trajectories_finalized,
+            );
         }
     }
 
-    fn contains(&self, trace_id: &str) -> bool {
-        self.set.contains(trace_id)
-    }
-
-    fn insert(&mut self, trace_id: String) {
-        if self.set.contains(&trace_id) {
-            return;
-        }
-        if self.order.len() >= self.cap
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.set.remove(&oldest);
-        }
-        self.set.insert(trace_id.clone());
-        self.order.push_back(trace_id);
-    }
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or_default()
+    pool.shutdown_all().await;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use evals::{ChoiceAnswer, ChoiceQuestion, DecisionError, EvalStore, StaticMatrixProvider};
+    use serde_json::{Value, json};
+    use trace_types::{SpanRecord, SpanUsage};
+
     use super::*;
 
-    #[test]
-    fn parses_plain_and_fenced_verdict_json() {
-        let v1 = parse_verdict(r#"{"score": 0.87, "reason": "Clear answer."}"#).unwrap();
-        assert!((v1.score - 0.87).abs() < 1e-9);
-        assert_eq!(v1.reason, "Clear answer.");
+    struct FakeDecisionBackend;
 
-        let v2 = parse_verdict("```json\n{\"score\": 1.5, \"reason\": \"Clamped.\"}\n```").unwrap();
-        assert_eq!(v2.score, 1.0);
-        assert_eq!(v2.reason, "Clamped.");
+    impl DecisionBackend for FakeDecisionBackend {
+        fn decide<'a>(
+            &'a self,
+            _project_id: &'a str,
+            _workload: &'a str,
+            _contract: &'a str,
+            _state: &'a Value,
+            _question: &'a ChoiceQuestion,
+        ) -> BoxFuture<'a, Result<ChoiceAnswer, DecisionError>> {
+            Box::pin(async {
+                Ok(ChoiceAnswer {
+                    kind: "choice".into(),
+                    choice: "yes".into(),
+                    probabilities: BTreeMap::from([
+                        ("yes".into(), 0.9),
+                        ("partial".into(), 0.1),
+                        ("no".into(), 0.0),
+                    ]),
+                    confidence: 0.9,
+                })
+            })
+        }
+
+        fn explain<'a>(&'a self, _prompt: &'a str) -> BoxFuture<'a, Result<String, String>> {
+            Box::pin(async { Ok("reason".into()) })
+        }
     }
 
-    #[test]
-    fn bounded_trace_set_evicts_oldest() {
-        let mut s = BoundedTraceSet::new(2);
-        s.insert("t1".into());
-        s.insert("t2".into());
-        assert!(s.contains("t1"));
-        assert!(s.contains("t2"));
-        s.insert("t3".into());
-        assert!(!s.contains("t1"));
-        assert!(s.contains("t2"));
-        assert!(s.contains("t3"));
+    #[tokio::test]
+    async fn executes_evals_against_shared_otel_duckdb_and_emits_score_events() {
+        let trace_store = Store::in_memory().unwrap();
+        let eval_conn = trace_store.try_clone_connection().unwrap();
+        let eval_store = EvalStore::from_shared_connection(eval_conn, 2).unwrap();
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        trace_store
+            .insert_spans(vec![
+                SpanRecord {
+                    span_id: "root-span".into(),
+                    trace_id: "trace-rust-eval".into(),
+                    parent_span_id: None,
+                    name: "agent.run".into(),
+                    kind: 1,
+                    start_time_ns: 1_000,
+                    end_time_ns: 1_500_001_000,
+                    duration_ns: 1_500_000_000,
+                    status_code: 1,
+                    status_message: String::new(),
+                    service_name: "demo".into(),
+                    resource_attrs: json!({}),
+                    scope_name: String::new(),
+                    scope_version: String::new(),
+                    attributes: json!({
+                        "overmind.span.type": "workflow",
+                        "overmind.input": "Return JSON with status open",
+                        "overmind.output": r#"{"status": "open"}"#,
+                        "overmind.reference_trajectory": ["lookup_ticket"]
+                    }),
+                    events: json!([]),
+                    links: json!([]),
+                    usage: SpanUsage::default(),
+                    received_at_ms: now_ms,
+                },
+                SpanRecord {
+                    span_id: "tool-span".into(),
+                    trace_id: "trace-rust-eval".into(),
+                    parent_span_id: Some("root-span".into()),
+                    name: "lookup_ticket".into(),
+                    kind: 1,
+                    start_time_ns: 2_000,
+                    end_time_ns: 200_002_000,
+                    duration_ns: 200_000_000,
+                    status_code: 1,
+                    status_message: String::new(),
+                    service_name: "demo".into(),
+                    resource_attrs: json!({}),
+                    scope_name: String::new(),
+                    scope_version: String::new(),
+                    attributes: json!({
+                        "overmind.span.type": "tool_call",
+                        "overmind.arg.ticket_id": "42",
+                        "overmind.output": r#"{"id": 42}"#
+                    }),
+                    events: json!([]),
+                    links: json!([]),
+                    usage: SpanUsage::default(),
+                    received_at_ms: now_ms,
+                },
+            ])
+            .unwrap();
+
+        let reader = Arc::new(OtelTraceReader::new(trace_store.clone(), None));
+        let matrix = Arc::new(StaticMatrixProvider::with_rows(vec![
+            EvalMatrixRow::deterministic("proj-1", "output_is_valid_json"),
+            EvalMatrixRow::deterministic("proj-1", "tool_selection"),
+            EvalMatrixRow::llm("proj-1", "answers_request", "Returns the ticket status."),
+        ]));
+        let runner = EvalRunner::new(
+            "proj-1",
+            reader,
+            eval_store.clone(),
+            matrix,
+            Arc::new(FakeDecisionBackend),
+        );
+
+        let report = runner.run_once().await.unwrap();
+        assert_eq!(report.spans_finalized, 2);
+        assert_eq!(report.trajectories_finalized, 1);
+
+        let traj = eval_store
+            .get_trajectory_eval("trace-rust-eval")
+            .unwrap()
+            .unwrap();
+        assert_eq!(traj.passed, Some(true));
+        assert!(traj.metrics.contains_key("outcome"));
+        assert!(traj.metrics.contains_key("efficiency"));
+        assert!(traj.metrics.contains_key("path_judge"));
+        assert!(traj.metrics.contains_key("reference"));
+
+        let events = trace_store
+            .list_events(
+                &otel::pb::ListEventsRequest {
+                    trace_id: "trace-rust-eval".into(),
+                    ..Default::default()
+                },
+                0,
+                50,
+            )
+            .unwrap()
+            .events;
+        assert!(events.iter().any(|e| e.name == "overmind.score"));
     }
 }

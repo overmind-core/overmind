@@ -1,6 +1,14 @@
-# Edge process on the Rust machine. Upstreams are host:port on separate machines.
-# Collector paths are matched first so they never fall through to Django.
-:{$PORT:80} {
+# Edge on the collector task. Collector paths stay on this host; everything else
+# goes to Django. The public ALB terminates TLS and sends X-Forwarded-Proto.
+{
+	auto_https off
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$PORT:8080} {
 	@collector path /healthz /v1/traces /v1/metrics /v1/logs /api/v1/traces /api/v1/metrics /api/v1/logs /api.v1.TraceService/* /api.v1.SignalService/* /api.v1.GraphService/*
 	handle @collector {
 		reverse_proxy {$RUST_UPSTREAM:127.0.0.1:4318}

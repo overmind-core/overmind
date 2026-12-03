@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::Context;
 use axum::Router;
+use evals::EvalStore;
 use graph::{GraphBuilder, GraphStore};
 use otel::{IngestConfig, IngestFlusher, IngestQueue};
 use signals::{
@@ -112,6 +113,7 @@ pub struct ProjectContext {
     pub signal_runner: Arc<SignalRunner>,
     pub graph_store: GraphStore,
     pub graph_builder: Arc<GraphBuilder>,
+    pub eval_store: EvalStore,
     pub ingest_queue: Option<IngestQueue>,
     pub rpc_service: Router,
     flusher: Mutex<Option<IngestFlusher>>,
@@ -253,6 +255,12 @@ impl ProjectStorePool {
         let graph_store = GraphStore::from_shared_connection(graph_conn, read_pool_size)
             .context("initializing shared graph store")?;
 
+        let eval_conn = trace_store
+            .try_clone_connection()
+            .context("cloning duckdb connection for evals")?;
+        let eval_store = EvalStore::from_shared_connection(eval_conn, read_pool_size)
+            .context("initializing shared eval store")?;
+
         let (ingest_queue, ingest_flusher) = if self.config.ingest_buffered {
             let (queue, flusher) =
                 IngestQueue::spawn(trace_store.clone(), self.config.ingest_config.clone());
@@ -301,6 +309,7 @@ impl ProjectStorePool {
             signal_runner,
             graph_store,
             graph_builder,
+            eval_store,
             ingest_queue,
             rpc_service,
             flusher: Mutex::new(ingest_flusher),

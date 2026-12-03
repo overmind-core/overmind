@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -34,6 +37,27 @@ pub struct Project {
     pub id: Uuid,
     pub slug: String,
     pub name: String,
+}
+
+/// Mirrors a row of Django's `eval_matrix` table.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PgEvalMatrixRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub capability_id: Option<Uuid>,
+    pub name: String,
+    pub row_type: String,
+    pub source: String,
+    pub span_type: String,
+    pub span_name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PgProjectEvalConfig {
+    pub enabled_rows: Vec<PgEvalMatrixRow>,
+    pub has_any_rows: bool,
+    pub capability_descriptions: HashMap<Uuid, String>,
 }
 
 /// A Django `APIToken` after the hash, expiry, IP and membership checks.

@@ -675,19 +675,7 @@ async fn ingests_multi_path_traces_with_loops_and_serves_graph_rpcs() {
 }
 
 #[tokio::test]
-async fn serves_healthz_and_static_spa_alongside_connect_rpcs() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "overmind_static_test_{}_{}",
-        std::process::id(),
-        now_ns()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    std::fs::write(
-        tmp_dir.join("index.html"),
-        "<!doctype html><html><title>overmind</title></html>",
-    )
-    .unwrap();
-
+async fn serves_healthz_alongside_connect_rpcs() {
     let trace_store = otel::Store::in_memory().unwrap();
     let signal_store = SignalStore::in_memory().unwrap();
     let runner = Arc::new(SignalRunner::new(
@@ -701,17 +689,8 @@ async fn serves_healthz_and_static_spa_alongside_connect_rpcs() {
         30,
     ));
 
-    let app = server::router_with_options(
-        trace_store,
-        signal_store,
-        runner,
-        graph_store,
-        graph_builder,
-        None,
-        Some(tmp_dir.clone()),
-    );
+    let app = server::router(trace_store, signal_store, runner, graph_store, graph_builder);
 
-    // GET /healthz returns 200 OK {"status":"ok"}
     let health = app
         .clone()
         .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
@@ -722,25 +701,6 @@ async fn serves_healthz_and_static_spa_alongside_connect_rpcs() {
         serde_json::from_slice(&to_bytes(health.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(health_body, json!({"status": "ok"}));
 
-    // GET / and SPA fallback /traces serve index.html
-    for path in ["/", "/traces", "/graph"] {
-        let resp = app
-            .clone()
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK, "path {path}");
-        let html = String::from_utf8(
-            to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap()
-                .to_vec(),
-        )
-        .unwrap();
-        assert!(html.contains("<title>overmind</title>"));
-    }
-
-    // ConnectRPC still works alongside ServeDir fallback
     let (status, traces) = post_json(&app, "/api.v1.TraceService/ListTraces", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(traces["totalCount"].as_str().unwrap_or("0"), "0");
@@ -749,8 +709,6 @@ async fn serves_healthz_and_static_spa_alongside_connect_rpcs() {
         post_json(&app, "/api.v1.SignalService/ListSignalCatalog", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!catalog["items"].as_array().unwrap().is_empty());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 async fn send_json(
@@ -865,7 +823,7 @@ async fn multi_project_isolation_single_duckdb_per_project() {
     let auth =
         controlplane::AuthRegistry::new(store.clone(), b"test-secret".to_vec(), None).unwrap();
     let app =
-        server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true, None);
+        server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
 
     let trace_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let trace_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1165,7 +1123,7 @@ async fn healthz_returns_200_when_healthy_and_503_when_db_invalidated() {
     }));
     let ctx = pool.get_or_open(&project_id).unwrap();
     let auth = controlplane::AuthRegistry::new(cp.clone(), b"test-secret".to_vec(), None).unwrap();
-    let multi_app = server::multi_project_router(cp, auth, Arc::clone(&pool), false, None);
+    let multi_app = server::multi_project_router(cp, auth, Arc::clone(&pool), false);
 
     let (status, body) = send_json(&multi_app, "GET", "/healthz", &[], None).await;
     assert_eq!(status, StatusCode::OK);
@@ -1275,7 +1233,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
         .sign_access_token(bob.user_id, 4_102_444_800)
         .unwrap();
     let app =
-        server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true, None);
+        server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
 
     let proj_b = bob.project_id.to_string();
     let key_a = alice.raw_key.clone();

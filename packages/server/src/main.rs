@@ -1,10 +1,10 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
 use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
-    eval_worker::{self, BoundedTraceSet, EvalWorkerConfig},
+    eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
     migrate::{self, CliAction},
 };
 
@@ -24,14 +24,25 @@ async fn main() -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
+            "run-evals" => {
+                match eval_worker::parse_cli_args(cli_args)? {
+                    eval_worker::CliAction::Help => print!("{}", eval_worker::CLI_USAGE),
+                    eval_worker::CliAction::Run(config) => {
+                        eval_worker::run_cli(config).await?;
+                    }
+                }
+                return Ok(());
+            }
             "-h" | "--help" => {
-                println!("Usage: server [migrate-from-postgres [OPTIONS]]");
+                println!("Usage: server [migrate-from-postgres | run-evals [OPTIONS]]");
                 println!();
                 println!("Run without arguments to start the HTTP/ConnectRPC collector server.");
                 println!("Set MIGRATE_FROM_POSTGRES=1 to run the idempotent Postgres -> DuckDB migration on startup.");
                 return Ok(());
             }
-            other => anyhow::bail!("unknown subcommand `{other}` (expected `migrate-from-postgres`)"),
+            other => anyhow::bail!(
+                "unknown subcommand `{other}` (expected `migrate-from-postgres` or `run-evals`)"
+            ),
         }
     }
 
@@ -40,11 +51,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let pool_config = ProjectPoolConfig::from_env();
-    let database_url = std::env::var("DATABASE_URL")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .context("DATABASE_URL is required (Django Postgres)")?;
+    let database_url = database_url_from_env()?;
     let auth_required = std::env::var("AUTH_REQUIRED")
         .ok()
         .map(|v| {
@@ -63,12 +70,6 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(15)
         .max(1);
-    let static_dir = std::env::var("STATIC_DIR")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir());
 
     let controlplane = PgControlPlaneStore::connect(&database_url)
         .await
@@ -78,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
 
     let worker_handle = spawn_unified_worker(
         Arc::clone(&pool),
+        controlplane.clone(),
         Duration::from_secs(signals_interval_secs),
         Duration::from_secs(graph_interval_secs),
     );
@@ -119,7 +121,6 @@ async fn main() -> anyhow::Result<()> {
         auth,
         Arc::clone(&pool),
         auth_required,
-        static_dir.clone(),
     );
 
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -133,7 +134,6 @@ async fn main() -> anyhow::Result<()> {
         auth_required,
         max_open_projects = cfg.max_open,
         ingest_buffered = cfg.ingest_buffered,
-        static_dir = ?static_dir,
         signals_interval_secs,
         signals_window_days = cfg.signals_window_days,
         signals_span_limit = cfg.signals_span_limit,
@@ -154,31 +154,34 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Spawns ONE unified async background scheduler that periodically ticks signals,
-/// execution graph, and optional OpenRouter evals across all open/active projects
+/// execution graph, and Rust live span/trajectory evals across all open projects
 /// without ever blocking OTLP ingest.
 fn spawn_unified_worker(
     pool: Arc<ProjectStorePool>,
+    controlplane: PgControlPlaneStore,
     signals_interval: Duration,
     graph_interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
-    let eval_state =
-        EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_http_client() {
-            Ok(client) => {
-                tracing::info!(
-                    model = %cfg.model,
-                    interval_secs = cfg.interval.as_secs(),
-                    max_per_tick = cfg.max_per_tick,
-                    "starting unified multi-project openrouter eval worker"
-                );
-                Some((client, cfg))
-            }
-            Err(error) => {
-                tracing::error!(?error, "failed to build http client for eval worker");
-                None
-            }
-        });
+    let eval_state = EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_backend(&cfg) {
+        Ok(backend) => {
+            let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
+                Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
+            tracing::info!(
+                decision_model = %cfg.jev.decision_model,
+                jev_configured = cfg.jev.is_configured(),
+                interval_secs = cfg.interval.as_secs(),
+                max_spans_per_tick = cfg.max_spans_per_tick,
+                "starting unified multi-project rust eval worker"
+            );
+            Some((matrix_provider, backend, cfg))
+        }
+        Err(error) => {
+            tracing::error!(?error, "failed to build eval backend");
+            None
+        }
+    });
     if eval_state.is_none() {
-        tracing::info!("async openrouter eval worker disabled (no API key or EVALS_ENABLED=0)");
+        tracing::info!("async rust eval worker disabled (EVALS_ENABLED=0)");
     }
 
     tokio::spawn(async move {
@@ -192,11 +195,10 @@ fn spawn_unified_worker(
 
         let eval_interval = eval_state
             .as_ref()
-            .map(|(_, cfg)| cfg.interval)
+            .map(|(_, _, cfg)| cfg.interval)
             .unwrap_or_else(|| Duration::from_secs(3600));
         let mut eval_tick = tokio::time::interval_at(now + Duration::from_secs(10), eval_interval);
         eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut eval_seen: HashMap<String, BoundedTraceSet> = HashMap::new();
 
         loop {
             tokio::select! {
@@ -259,20 +261,16 @@ fn spawn_unified_worker(
                     }
                 }
                 _ = eval_tick.tick(), if eval_state.is_some() => {
-                    if let Some((ref client, ref cfg)) = eval_state {
+                    if let Some((ref matrix_provider, ref backend, ref cfg)) = eval_state {
                         for ctx in pool.open_projects() {
                             if ctx.trace_store.is_invalidated() {
                                 continue;
                             }
-                            let seen = eval_seen
-                                .entry(ctx.project_id.clone())
-                                .or_default();
-                            eval_worker::tick_once(
-                                client,
-                                &ctx.trace_store,
-                                ctx.ingest_queue.as_ref(),
+                            eval_worker::tick_project(
+                                &ctx,
+                                Arc::clone(matrix_provider),
+                                Arc::clone(backend),
                                 cfg,
-                                seen,
                             )
                             .await;
                         }
@@ -281,6 +279,54 @@ fn spawn_unified_worker(
             }
         }
     })
+}
+
+fn env_trimmed(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// RDS passwords include `:`, `@`, and `/`. Those must be percent-encoded in the userinfo.
+fn percent_encode_userinfo(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn postgres_url_from_parts(user: &str, password: &str, host: &str, port: &str, db: &str) -> String {
+    format!(
+        "postgresql://{}:{}@{}:{}/{}",
+        percent_encode_userinfo(user),
+        percent_encode_userinfo(password),
+        host,
+        port,
+        db,
+    )
+}
+
+fn database_url_from_env() -> anyhow::Result<String> {
+    if let Some(url) = env_trimmed("DATABASE_URL") {
+        return Ok(url);
+    }
+    let user = env_trimmed("POSTGRES_USER")
+        .context("DATABASE_URL or POSTGRES_USER is required (Django Postgres)")?;
+    let password = env_trimmed("POSTGRES_PASSWORD")
+        .context("POSTGRES_PASSWORD is required when DATABASE_URL is unset (Django Postgres)")?;
+    let host = env_trimmed("POSTGRES_HOST")
+        .context("POSTGRES_HOST is required when DATABASE_URL is unset (Django Postgres)")?;
+    let port = env_trimmed("POSTGRES_PORT").unwrap_or_else(|| "5432".into());
+    let db = env_trimmed("POSTGRES_DB")
+        .context("POSTGRES_DB is required when DATABASE_URL is unset (Django Postgres)")?;
+    Ok(postgres_url_from_parts(&user, &password, &host, &port, &db))
 }
 
 async fn shutdown_signal() {
@@ -309,5 +355,29 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::postgres_url_from_parts;
+
+    #[test]
+    fn composes_a_url_and_encodes_rds_password_delimiters() {
+        let url = postgres_url_from_parts(
+            "overmind",
+            "!#$%&*()-_=+[]{}<>:?",
+            "proxy.internal",
+            "5432",
+            "overmind",
+        );
+        assert_eq!(
+            url,
+            "postgresql://overmind:%21%23%24%25%26%2A%28%29-_%3D%2B%5B%5D%7B%7D%3C%3E%3A%3F@proxy.internal:5432/overmind"
+        );
+        assert_eq!(
+            postgres_url_from_parts("user", "p@ss/word", "db.internal", "5432", "app"),
+            "postgresql://user:p%40ss%2Fword@db.internal:5432/app"
+        );
     }
 }

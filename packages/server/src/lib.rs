@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Extension, Json, Router,
@@ -17,10 +17,7 @@ use graph::{GraphBuilder, GraphStore};
 use serde_json::{Value, json};
 use signals::{SignalRunner, SignalStore};
 use tower::ServiceExt;
-use tower_http::{
-    cors::{AllowOrigin, Any, CorsLayer},
-    services::{ServeDir, ServeFile},
-};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 pub mod auth;
 pub mod eval_worker;
@@ -61,7 +58,6 @@ pub fn router(
         graph_store,
         graph_builder,
         None,
-        None,
     )
 }
 
@@ -72,7 +68,6 @@ pub fn router_with_options(
     graph_store: GraphStore,
     graph_builder: Arc<GraphBuilder>,
     ingest_queue: Option<otel::IngestQueue>,
-    static_dir: Option<PathBuf>,
 ) -> Router {
     let ingest_routes = match ingest_queue {
         Some(queue) => Router::new()
@@ -115,15 +110,7 @@ pub fn router_with_options(
         .merge(ingest_routes)
         .route_service("/api.v1.TraceService/{*method}", rpc_service.clone())
         .route_service("/api.v1.SignalService/{*method}", rpc_service.clone())
-        .route_service("/api.v1.GraphService/{*method}", rpc_service.clone());
-
-    let app = match static_dir.filter(|dir| dir.is_dir()) {
-        Some(dir) => {
-            let spa = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
-            app.fallback_service(spa)
-        }
-        None => app.fallback_service(rpc_service),
-    };
+        .route_service("/api.v1.GraphService/{*method}", rpc_service);
 
     app.layer(CorsLayer::permissive())
 }
@@ -142,7 +129,6 @@ pub fn multi_project_router(
     auth: AuthRegistry,
     pool: Arc<ProjectStorePool>,
     auth_required: bool,
-    static_dir: Option<PathBuf>,
 ) -> Router {
     let state = MultiProjectState {
         controlplane,
@@ -175,14 +161,6 @@ pub fn multi_project_router(
         .merge(rpc_routes)
         .layer(middleware::from_fn_with_state(auth, attach_auth_context))
         .merge(health_route);
-
-    let app = match static_dir.filter(|dir| dir.is_dir()) {
-        Some(dir) => {
-            let spa = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
-            app.fallback_service(spa)
-        }
-        None => app,
-    };
 
     app.layer(cors_layer())
 }

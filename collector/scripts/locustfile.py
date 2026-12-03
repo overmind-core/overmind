@@ -2,27 +2,27 @@
 
 Usage:
   # Pure trace ingestion benchmark (100% POST /v1/traces, 3 spans/req):
-  locust -f benchmarks/locustfile.py --host https://overmind-otel-bench.fly.dev \
+  locust -f collector/scripts/locustfile.py --host http://127.0.0.1:4318 \
       --headless -u 50 -r 25 -t 30s IngestOnlyUser
 
   # Mixed UI + ingest benchmark (3 spans/req):
-  locust -f benchmarks/locustfile.py --host https://overmind-otel-bench.fly.dev \
+  locust -f collector/scripts/locustfile.py --host http://127.0.0.1:4318 \
       --headless -u 50 -r 25 -t 30s MixedWorkloadUser
 
   # High-load multi-process ingest (default 10 spans/req, optional LOCUST_GZIP=1):
-  LOCUST_SPANS_PER_REQ=10 locust -f benchmarks/locustfile.py --host https://overmind-otel-bench.fly.dev \
+  LOCUST_SPANS_PER_REQ=10 locust -f collector/scripts/locustfile.py --host http://127.0.0.1:4318 \
       --headless --processes 4 -u 400 -r 100 -t 30s HighLoadIngestUser
 
   # High-load multi-process mixed ingest + analytics RPCs:
-  LOCUST_SPANS_PER_REQ=10 locust -f benchmarks/locustfile.py --host https://overmind-otel-bench.fly.dev \
+  LOCUST_SPANS_PER_REQ=10 locust -f collector/scripts/locustfile.py --host http://127.0.0.1:4318 \
       --headless --processes 4 -u 400 -r 100 -t 30s HighLoadMixedUser
 
   # Pure OTLP traces ceiling (1 realistic 3-span trace/req, gzip on by default):
-  locust -f benchmarks/locustfile.py --host https://overmind-otel-bench.fly.dev \
+  locust -f collector/scripts/locustfile.py --host http://127.0.0.1:4318 \
       --headless --processes 4 -u 100 -r 50 -t 25s PureTracesIngestUser
 
   # Combined OTLP ingest ceiling (traces + metrics + logs, gzip on by default):
-  locust -f benchmarks/locustfile.py --host https://overmind-otel-bench.fly.dev \
+  locust -f collector/scripts/locustfile.py --host http://127.0.0.1:4318 \
       --headless --processes 4 -u 100 -r 50 -t 25s AllOtlpIngestUser
 """
 
@@ -405,7 +405,9 @@ def make_logs_payload() -> dict:
                                 "observedTimeUnixNano": str(now + 201_000_000),
                                 "severityNumber": 9,
                                 "severityText": "INFO",
-                                "body": {"stringValue": f"llm completion returned ({total_tokens} tokens)"},
+                                "body": {
+                                    "stringValue": f"llm completion returned ({total_tokens} tokens)"
+                                },
                                 "traceId": trace_id,
                                 "spanId": llm_id,
                                 "attributes": [
@@ -486,7 +488,9 @@ def _post_checked(client, path: str, payload: dict, name: str):
 
 
 def _post_batched_traces(client, spans_per_req: int, use_gzip: bool, name: str = "POST /v1/traces"):
-    raw = json.dumps(make_batched_trace_payload(spans_per_req), separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(make_batched_trace_payload(spans_per_req), separators=(",", ":")).encode(
+        "utf-8"
+    )
     if use_gzip:
         body = gzip.compress(raw, compresslevel=1)
         headers = GZIP_JSON_HEADERS
