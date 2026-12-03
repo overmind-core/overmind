@@ -1,0 +1,20 @@
+# Edge process on the Rust machine. Upstreams are host:port on separate machines.
+# Collector paths are matched first so they never fall through to Django.
+:{$PORT:80} {
+	@collector path /healthz /v1/traces /v1/metrics /v1/logs /api/v1/traces /api/v1/metrics /api/v1/logs /api.v1.TraceService/* /api.v1.SignalService/* /api.v1.GraphService/*
+	handle @collector {
+		reverse_proxy {$RUST_UPSTREAM:127.0.0.1:4318}
+	}
+
+	handle {
+		reverse_proxy {$DJANGO_UPSTREAM:127.0.0.1:8000} {
+			flush_interval -1
+			health_uri /health
+			health_interval 10s
+			health_timeout 3s
+			transport http {
+				dial_timeout 2s
+			}
+		}
+	}
+}

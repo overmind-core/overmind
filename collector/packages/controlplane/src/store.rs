@@ -1,0 +1,250 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::{
+    auth::verified_key_from_scope,
+    crypto::sha256_hex,
+    model::{ControlPlaneError, Project, Result, User, VerifiedApiKey},
+};
+
+const KEY_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+pub struct PgControlPlaneStore {
+    pool: PgPool,
+    keys: Arc<Mutex<HashMap<String, (Instant, VerifiedApiKey)>>>,
+}
+
+impl PgControlPlaneStore {
+    pub async fn connect(database_url: &str) -> Result<Self> {
+        let pool = PgPool::connect(database_url)
+            .await
+            .map_err(|err| ControlPlaneError::Storage(anyhow::anyhow!("postgres: {err}")))?;
+        let keys = Arc::new(Mutex::new(HashMap::new()));
+        spawn_key_sweeper(Arc::clone(&keys));
+        Ok(Self { pool, keys })
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub async fn get_user_by_id(&self, id: i64) -> Result<Option<User>> {
+        let row =
+            sqlx::query("SELECT id, email, is_guest, is_active FROM overbae_user WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)?;
+        Ok(row.as_ref().and_then(user_from_row))
+    }
+
+    pub async fn get_user_by_clerk_id(&self, clerk_user_id: &str) -> Result<Option<User>> {
+        let row = sqlx::query(
+            "SELECT id, email, is_guest, is_active FROM overbae_user WHERE clerk_user_id = $1",
+        )
+        .bind(clerk_user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        Ok(row.as_ref().and_then(user_from_row))
+    }
+
+    pub async fn project_is_active(&self, project_id: Uuid) -> Result<bool> {
+        let found: Option<bool> =
+            sqlx::query_scalar("SELECT is_active FROM overbae_project WHERE id = $1")
+                .bind(project_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)?;
+        Ok(found.unwrap_or(false))
+    }
+
+    /// Oldest active membership. Django OTLP ingest uses the same order.
+    pub async fn first_project_for_user(&self, user_id: i64) -> Result<Option<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT pm.project_id FROM overbae_projectmembership pm
+             JOIN overbae_project p ON p.id = pm.project_id
+             WHERE pm.user_id = $1 AND p.is_active = TRUE
+             ORDER BY pm.created_at ASC
+             LIMIT 1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)
+    }
+
+    pub async fn list_active_projects_for_user(&self, user_id: i64) -> Result<Vec<Project>> {
+        let rows = sqlx::query(
+            "SELECT p.id, p.slug, p.name
+             FROM overbae_project p
+             JOIN overbae_projectmembership pm ON pm.project_id = p.id
+             WHERE pm.user_id = $1 AND p.is_active = TRUE
+             ORDER BY pm.created_at ASC",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)?;
+        rows.iter()
+            .map(|row| {
+                Ok(Project {
+                    id: row.try_get("id").map_err(storage)?,
+                    slug: row.try_get("slug").map_err(storage)?,
+                    name: row.try_get("name").map_err(storage)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn memberships(&self, user_id: i64) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT pm.project_id FROM overbae_projectmembership pm
+             JOIN overbae_project p ON p.id = pm.project_id
+             WHERE pm.user_id = $1 AND p.is_active = TRUE",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage)
+    }
+
+    /// SHA-256 of the raw `ovr_` key against `overbae_apitoken`.
+    /// A hit returns the in-memory key. A miss reads Postgres and stores the result.
+    /// `Ok(None)` is an unknown hash. Inactive, expired, empty or IP-blocked keys are unauthorized.
+    /// Keys with an IP allow-list are not cached, so a later address is checked again.
+    pub async fn verify_api_key(
+        &self,
+        raw_key: &str,
+        client_ip: Option<&str>,
+    ) -> Result<Option<VerifiedApiKey>> {
+        let digest = sha256_hex(raw_key);
+        if let Some(cached) = self.cached_key(&digest) {
+            return Ok(Some(cached));
+        }
+        let row = sqlx::query(
+            "SELECT t.id, t.user_id, t.project_id, t.scope, t.allowed_ips, t.is_active,
+                    t.expires_at, u.is_active AS user_active, u.is_guest
+             FROM overbae_apitoken t
+             JOIN overbae_user u ON u.id = t.user_id
+             WHERE t.token_hash = $1",
+        )
+        .bind(&digest)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let networks = string_list(&row.try_get::<Value, _>("allowed_ips").map_err(storage)?);
+        if !crate::auth::ip_allowed(&networks, client_ip) {
+            return Err(ControlPlaneError::Unauthorized(
+                "The API key is not valid for this address.".into(),
+            ));
+        }
+        let active: bool = row.try_get("is_active").map_err(storage)?;
+        let user_active: bool = row.try_get("user_active").map_err(storage)?;
+        let expires_at: Option<DateTime<Utc>> = row.try_get("expires_at").map_err(storage)?;
+        if !active {
+            return Err(ControlPlaneError::Unauthorized(
+                "API key is inactive.".into(),
+            ));
+        }
+        if !user_active {
+            return Err(ControlPlaneError::Unauthorized(
+                "User inactive or deleted.".into(),
+            ));
+        }
+        if expires_at.is_some_and(|at| at < Utc::now()) {
+            return Err(ControlPlaneError::Unauthorized(
+                "API key has expired.".into(),
+            ));
+        }
+        let key_id: Uuid = row.try_get("id").map_err(storage)?;
+        let user_id: i64 = row.try_get("user_id").map_err(storage)?;
+        let project_fk: Option<Uuid> = row.try_get("project_id").map_err(storage)?;
+        let scope: Value = row.try_get("scope").map_err(storage)?;
+        let is_guest: bool = row.try_get("is_guest").map_err(storage)?;
+        let memberships = self.memberships(user_id).await?;
+        let verified =
+            verified_key_from_scope(key_id, user_id, is_guest, project_fk, &scope, &memberships)?;
+        if verified.project_ids.is_empty() {
+            return Err(ControlPlaneError::Unauthorized(
+                "The API key has no accessible project.".into(),
+            ));
+        }
+        let _ = sqlx::query("UPDATE overbae_apitoken SET last_used_at = NOW() WHERE id = $1")
+            .bind(key_id)
+            .execute(&self.pool)
+            .await;
+        if networks.is_empty() {
+            self.keys
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(digest, (Instant::now(), verified.clone()));
+        }
+        Ok(Some(verified))
+    }
+
+    fn cached_key(&self, digest: &str) -> Option<VerifiedApiKey> {
+        let mut guard = self.keys.lock().unwrap_or_else(|err| err.into_inner());
+        let fresh = match guard.get(digest) {
+            Some((seen, key)) if seen.elapsed() < KEY_CACHE_TTL => Some(key.clone()),
+            Some(_) => None,
+            None => return None,
+        };
+        if fresh.is_none() {
+            guard.remove(digest);
+        }
+        fresh
+    }
+}
+
+fn spawn_key_sweeper(keys: Arc<Mutex<HashMap<String, (Instant, VerifiedApiKey)>>>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(KEY_CACHE_TTL);
+        loop {
+            tick.tick().await;
+            keys.lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .retain(|_, (seen, _)| seen.elapsed() < KEY_CACHE_TTL);
+        }
+    });
+}
+
+fn user_from_row(row: &sqlx::postgres::PgRow) -> Option<User> {
+    let active: bool = row.try_get("is_active").ok()?;
+    if !active {
+        return None;
+    }
+    Some(User {
+        id: row.try_get("id").ok()?,
+        email: row.try_get("email").ok()?,
+        is_guest: row.try_get("is_guest").ok()?,
+    })
+}
+
+fn string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn storage(err: sqlx::Error) -> ControlPlaneError {
+    ControlPlaneError::Storage(anyhow::anyhow!(err))
+}

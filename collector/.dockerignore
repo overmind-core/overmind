@@ -1,0 +1,15 @@
+target/
+packages/ui/node_modules/
+packages/ui/dist/
+ui/node_modules/
+ui/dist/
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+projects/
+.git/
+benchmarks/
+docs/
