@@ -61,7 +61,8 @@ impl GraphService for GraphServer {
         let response = self
             .graph_cache
             .get_or_load(&self.read_semaphore, key, move || async move {
-                let graph = blocking(move || store.get_graph(service_name.as_deref(), limit)).await?;
+                let graph =
+                    blocking(move || store.get_graph(service_name.as_deref(), limit)).await?;
                 Ok::<_, ConnectError>(GetGraphResponse {
                     nodes: graph.nodes.into_iter().map(node_to_pb).collect(),
                     edges: graph.edges.into_iter().map(edge_to_pb).collect(),
@@ -84,10 +85,9 @@ impl GraphService for GraphServer {
         let node_id = non_empty(req.node_id);
         let limit = clamp_limit(req.limit, DEFAULT_PATH_LIMIT, MAX_PATH_LIMIT);
         let store = self.store.clone();
-        let paths = blocking(move || {
-            store.list_paths(service_name.as_deref(), node_id.as_deref(), limit)
-        })
-        .await?;
+        let paths =
+            blocking(move || store.list_paths(service_name.as_deref(), node_id.as_deref(), limit))
+                .await?;
         Response::ok(ListPathsResponse {
             paths: paths.into_iter().map(path_to_pb).collect(),
             ..Default::default()
@@ -121,11 +121,7 @@ impl GraphService for GraphServer {
             path: Some(path_to_pb(detail.path)).into(),
             share_of_traces: detail.share_of_traces,
             llm_calls: detail.llm_calls.into_iter().map(llm_call_to_pb).collect(),
-            tool_calls: detail
-                .tool_calls
-                .into_iter()
-                .map(tool_call_to_pb)
-                .collect(),
+            tool_calls: detail.tool_calls.into_iter().map(tool_call_to_pb).collect(),
             evals: detail.evals.into_iter().map(eval_to_pb).collect(),
             code_context: Some(path_code_context_to_pb(detail.code_context)).into(),
             traces: detail.traces.into_iter().map(trace_ref_to_pb).collect(),

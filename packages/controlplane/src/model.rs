@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use ulid::Ulid;
+use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum ControlPlaneError {
@@ -22,210 +22,67 @@ pub enum ControlPlaneError {
 
 pub type Result<T> = std::result::Result<T, ControlPlaneError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MemberRole {
-    Owner,
-    Admin,
-    Member,
-    Viewer,
-}
-
-impl MemberRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Admin => "admin",
-            Self::Member => "member",
-            Self::Viewer => "viewer",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "owner" => Ok(Self::Owner),
-            "admin" => Ok(Self::Admin),
-            "member" => Ok(Self::Member),
-            "viewer" => Ok(Self::Viewer),
-            other => Err(ControlPlaneError::InvalidArgument(format!(
-                "invalid member role: {other}"
-            ))),
-        }
-    }
-
-    pub fn can_manage(self) -> bool {
-        matches!(self, Self::Owner | Self::Admin)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApiKeyScope {
-    Ingest,
-    Read,
-    Admin,
-}
-
-impl ApiKeyScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ingest => "ingest",
-            Self::Read => "read",
-            Self::Admin => "admin",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ingest" => Ok(Self::Ingest),
-            "read" => Ok(Self::Read),
-            "admin" => Ok(Self::Admin),
-            other => Err(ControlPlaneError::InvalidArgument(format!(
-                "invalid api key scope: {other}"
-            ))),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct User {
-    pub id: String,
+    pub id: i64,
     pub email: String,
-    pub display_name: String,
-    pub created_at_ms: i64,
-    pub disabled_at_ms: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Session {
-    pub id: String,
-    pub user_id: String,
-    pub expires_at_ms: i64,
-    pub revoked_at_ms: Option<i64>,
-    pub created_at_ms: i64,
+    pub is_guest: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Project {
-    pub id: String,
+    pub id: Uuid,
     pub slug: String,
     pub name: String,
-    pub owner_user_id: String,
-    pub created_at_ms: i64,
-    pub deleted_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectMember {
-    pub id: String,
-    pub project_id: String,
-    pub user_id: String,
-    pub email: Option<String>,
-    pub display_name: Option<String>,
-    pub role: MemberRole,
-    pub created_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectApiKey {
-    pub id: String,
-    pub project_id: String,
-    pub name: String,
-    pub key_prefix: String,
-    pub scopes: Vec<ApiKeyScope>,
-    pub revoked_at_ms: Option<i64>,
-    pub last_used_at_ms: Option<i64>,
-    pub created_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CreatedApiKey {
-    pub key: ProjectApiKey,
-    pub raw_key: String,
-}
-
+/// A Django `APIToken` after the hash, expiry, IP and membership checks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VerifiedApiKey {
-    pub key_id: String,
-    pub project_id: String,
-    pub scopes: Vec<ApiKeyScope>,
+    pub key_id: Uuid,
+    pub user_id: i64,
+    pub is_guest: bool,
+    /// `scope.scope == "account"`: every membership is reachable.
+    pub account_scoped: bool,
+    /// Memberships this key may act on. One entry for a project-scoped key.
+    pub project_ids: Vec<Uuid>,
+    pub can_read: bool,
+    pub can_write: bool,
 }
 
-impl VerifiedApiKey {
-    pub fn has_scope(&self, required: ApiKeyScope) -> bool {
-        self.scopes.contains(&ApiKeyScope::Admin) || self.scopes.contains(&required)
-    }
+pub fn new_project_id() -> String {
+    Uuid::new_v4().to_string()
 }
 
-/// Generates a new canonical 26-character Crockford Base32 ULID.
-pub fn new_ulid() -> String {
-    Ulid::new().to_string()
-}
-
-/// Returns true iff `raw` parses as a valid 26-character ULID.
-pub fn is_valid_ulid(raw: &str) -> bool {
-    raw.len() == 26 && Ulid::from_string(raw).is_ok()
-}
-
-/// Normalizes a valid ULID string to canonical uppercase Crockford Base32.
-pub fn normalize_ulid(raw: &str) -> Result<String> {
+/// Accepts any `Uuid::parse_str` form and returns the hyphenated lowercase id Django stores.
+pub fn normalize_uuid(raw: &str) -> Result<Uuid> {
     let trimmed = raw.trim();
-    if trimmed.len() != 26 {
-        return Err(ControlPlaneError::InvalidArgument(format!(
-            "invalid ulid: {trimmed}"
-        )));
-    }
-    let parsed = Ulid::from_string(trimmed)
-        .map_err(|_| ControlPlaneError::InvalidArgument(format!("invalid ulid: {trimmed}")))?;
-    Ok(parsed.to_string())
+    Uuid::parse_str(trimmed)
+        .map_err(|_| ControlPlaneError::InvalidArgument(format!("invalid project id: {trimmed}")))
 }
 
-/// Resolves the single per-project DuckDB file path `<data_dir>/projects/<PROJECT_ULID>.duckdb`.
-/// Rejects any non-ULID value so path traversal is impossible.
+/// `<data_dir>/projects/<uuid>.duckdb`. Rejects anything that is not a UUID.
 pub fn project_db_path(data_dir: impl AsRef<Path>, project_id: &str) -> Result<PathBuf> {
-    let ulid = normalize_ulid(project_id)?;
+    let id = normalize_uuid(project_id)?;
     Ok(data_dir
         .as_ref()
         .join("projects")
-        .join(format!("{ulid}.duckdb")))
+        .join(format!("{id}.duckdb")))
 }
 
-pub fn is_valid_slug(slug: &str) -> bool {
-    let bytes = slug.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes
-        .iter()
-        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn slugify(name: &str) -> String {
-    let mut out = String::with_capacity(name.len().min(64));
-    let mut prev_dash = false;
-    for ch in name.trim().chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
-            out.push(lower);
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-        if out.len() >= 64 {
-            break;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    if out.is_empty() {
-        "project".to_string()
-    } else {
-        out
+    #[test]
+    fn uuid_path_rejects_traversal_and_canonicalises() {
+        let id = "550E8400-E29B-41D4-A716-446655440000";
+        let path = project_db_path("/data", id).unwrap();
+        assert_eq!(
+            path,
+            PathBuf::from("/data/projects/550e8400-e29b-41d4-a716-446655440000.duckdb")
+        );
+        assert!(project_db_path("/data", "../etc/passwd").is_err());
+        assert!(project_db_path("/data", "01ARZ3NDEKTSV4RRFFQ69G5FAV").is_err());
     }
 }

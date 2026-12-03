@@ -140,23 +140,25 @@ async fn run_tick(
     config: &EvalWorkerConfig,
     seen: &mut BoundedTraceSet,
 ) {
-    let fetch_limit = config.max_per_tick.saturating_mul(4).max(config.max_per_tick);
+    let fetch_limit = config
+        .max_per_tick
+        .saturating_mul(4)
+        .max(config.max_per_tick);
     let query_store = store.clone();
-    let candidates = match tokio::task::spawn_blocking(move || {
-        query_store.recent_eval_candidates(fetch_limit)
-    })
-    .await
-    {
-        Ok(Ok(spans)) => spans,
-        Ok(Err(error)) => {
-            tracing::warn!(?error, "eval worker candidate query failed");
-            return;
-        }
-        Err(error) => {
-            tracing::warn!(?error, "eval worker candidate query panicked");
-            return;
-        }
-    };
+    let candidates =
+        match tokio::task::spawn_blocking(move || query_store.recent_eval_candidates(fetch_limit))
+            .await
+        {
+            Ok(Ok(spans)) => spans,
+            Ok(Err(error)) => {
+                tracing::warn!(?error, "eval worker candidate query failed");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(?error, "eval worker candidate query panicked");
+                return;
+            }
+        };
 
     let mut evaluated = 0usize;
     for span in candidates {
@@ -300,7 +302,10 @@ async fn evaluate_span(
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("openrouter status {status}: {}", truncate(&body, 200)));
+        return Err(format!(
+            "openrouter status {status}: {}",
+            truncate(&body, 200)
+        ));
     }
 
     let parsed: OpenRouterResponse = response

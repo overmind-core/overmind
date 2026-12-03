@@ -5,15 +5,19 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.104"
-argon2 = "0.5"
 base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4.3"
-rand_core = { version = "0.6", features = ["getrandom"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+ipnet = "2"
 jsonwebtoken = "9"
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.1"
-ureq = "3"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "chrono", "json"] }
 thiserror = "2"
-ulid = "1.2"
+tokio = { version = "1.54.1", features = ["rt", "time"] }
+ureq = "3"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

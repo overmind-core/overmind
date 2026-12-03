@@ -1,13 +1,6 @@
 # syntax=docker/dockerfile:1
-# Stage 1: Build React UI with Bun
-FROM oven/bun:1 AS ui-builder
-WORKDIR /app/ui
-COPY ui/package.json ui/bun.lock ./
-RUN bun install --frozen-lockfile
-COPY ui/ ./
-RUN bun run build
-
-# Stage 2: Build unified Rust server binary against official prebuilt DuckDB v2.0.0
+# Build unified Rust server binary against official prebuilt DuckDB v2.0.0.
+# The Console lives in overmind-platform and calls this process over ConnectRPC.
 FROM rust:1-bookworm AS rust-builder
 COPY --from=bufbuild/buf:1 /usr/local/bin/buf /usr/local/bin/buf
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -45,7 +38,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=rust-builder /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so
 RUN ldconfig
 COPY --from=rust-builder /app/server-bin /usr/local/bin/server
-COPY --from=ui-builder /app/ui/dist /app/ui/dist
 RUN mkdir -p /data
 EXPOSE 8080
 CMD ["/usr/local/bin/server"]

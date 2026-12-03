@@ -448,10 +448,7 @@ impl Store {
             let escaped = trace_types::escape_sql_string(&tmp_dir.to_string_lossy());
             conn.execute_batch(&format!("SET temp_directory = '{escaped}';"))
                 .with_context(|| {
-                    format!(
-                        "setting otel duckdb temp_directory = {}",
-                        tmp_dir.display()
-                    )
+                    format!("setting otel duckdb temp_directory = {}", tmp_dir.display())
                 })?;
             tracing::info!(temp_directory = %tmp_dir.display(), "configured otel duckdb temp_directory");
         }
@@ -533,7 +530,9 @@ impl Store {
         // Avoid scanning a multi-million-row DB on cold open: an empty DB trivially has
         // simple roots; a non-empty DB resolves `simple_roots` lazily on first read.
         let has_spans = conn
-            .query_row("SELECT 1 FROM spans LIMIT 1", [], |row| row.get::<_, i64>(0))
+            .query_row("SELECT 1 FROM spans LIMIT 1", [], |row| {
+                row.get::<_, i64>(0)
+            })
             .optional()?
             .is_some();
         let initial_simple_roots = if has_spans {
@@ -541,10 +540,7 @@ impl Store {
         } else {
             SIMPLE_ROOTS_TRUE
         };
-        tracing::info!(
-            has_spans,
-            "initialized otel duckdb store"
-        );
+        tracing::info!(has_spans, "initialized otel duckdb store");
         let readers = (0..read_pool_size)
             .map(|_| conn.try_clone())
             .collect::<duckdb::Result<Vec<_>>>()?;
@@ -662,21 +658,21 @@ impl Store {
             latest.insert(span.span_id.clone(), span);
         }
 
-        let batch_preserves_simple_roots =
-            if self.simple_roots.load(Ordering::Relaxed) != SIMPLE_ROOTS_FALSE
-                && !latest.is_empty()
-            {
-                let mut root_counts: HashMap<&str, usize> = HashMap::new();
-                for s in latest.values() {
-                    let count = root_counts.entry(s.trace_id.as_str()).or_insert(0);
-                    if s.parent_span_id.as_deref().is_none_or(str::is_empty) {
-                        *count += 1;
-                    }
+        let batch_preserves_simple_roots = if self.simple_roots.load(Ordering::Relaxed)
+            != SIMPLE_ROOTS_FALSE
+            && !latest.is_empty()
+        {
+            let mut root_counts: HashMap<&str, usize> = HashMap::new();
+            for s in latest.values() {
+                let count = root_counts.entry(s.trace_id.as_str()).or_insert(0);
+                if s.parent_span_id.as_deref().is_none_or(str::is_empty) {
+                    *count += 1;
                 }
-                root_counts.values().all(|&c| c == 1)
-            } else {
-                true
-            };
+            }
+            root_counts.values().all(|&c| c == 1)
+        } else {
+            true
+        };
 
         let mut conn = lock(&self.writer);
         if self.is_invalidated() {
@@ -708,7 +704,14 @@ impl Store {
                         let _ = conn.execute_batch("ROLLBACK;");
                     }
                     let all_ids: Vec<&str> = latest.keys().map(String::as_str).collect();
-                    insert_batch_replace(&mut conn, &latest, &all_ids, &metrics, &logs, &extra_events)
+                    insert_batch_replace(
+                        &mut conn,
+                        &latest,
+                        &all_ids,
+                        &metrics,
+                        &logs,
+                        &extra_events,
+                    )
                 }
                 Err(err) => Err(err),
             }
@@ -1076,7 +1079,9 @@ impl Store {
 
         if rows.is_empty() && offset > 0 {
             total_count = conn.query_row(
-                &format!("WITH {with_sql} SELECT CAST(count(*) AS BIGINT) FROM base WHERE {where_sql}"),
+                &format!(
+                    "WITH {with_sql} SELECT CAST(count(*) AS BIGINT) FROM base WHERE {where_sql}"
+                ),
                 params_from_iter(args.iter()),
                 |row| row.get(0),
             )?;
@@ -1292,7 +1297,10 @@ impl Store {
         self.strings("SELECT DISTINCT model FROM spans WHERE model IS NOT NULL ORDER BY 1")
     }
 
-    pub fn telemetry_metrics(&self, req: &GetTelemetryMetricsRequest) -> Result<TelemetryMetricsData> {
+    pub fn telemetry_metrics(
+        &self,
+        req: &GetTelemetryMetricsRequest,
+    ) -> Result<TelemetryMetricsData> {
         let mut clauses = vec!["TRUE".to_string()];
         let mut args = Vec::new();
         push_service_filter(&mut clauses, &mut args, &req.service_names);
@@ -2126,7 +2134,10 @@ fn insert_batch_replace(
     if !latest.is_empty() {
         for chunk in delete_ids.chunks(DELETE_CHUNK_SIZE) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
-            let args: Vec<SqlValue> = chunk.iter().map(|s| SqlValue::Text((*s).to_string())).collect();
+            let args: Vec<SqlValue> = chunk
+                .iter()
+                .map(|s| SqlValue::Text((*s).to_string()))
+                .collect();
             tx.execute(
                 &format!("DELETE FROM spans WHERE span_id IN ({placeholders})"),
                 params_from_iter(args.iter()),
@@ -2301,7 +2312,11 @@ fn aggregate_histogram_buckets(raw_buckets: &[String]) -> Vec<HistogramBucketSum
 }
 
 fn sortable_f64_key(v: f64) -> u64 {
-    let bits = if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() };
+    let bits = if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    };
     if (bits >> 63) != 0 {
         !bits
     } else {

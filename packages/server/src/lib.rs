@@ -4,27 +4,25 @@ use axum::{
     Extension, Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
 use bytes::Bytes;
 use controlplane::{
-    AuthRegistry, ControlPlaneError, ControlPlaneStore, Principal, ProjectAccess,
-    authorize_project,
+    AuthRegistry, ControlPlaneError, PgControlPlaneStore, ProjectAccess, authorize_project,
 };
 use graph::{GraphBuilder, GraphStore};
-use serde_json::json;
+use serde_json::{Value, json};
 use signals::{SignalRunner, SignalStore};
 use tower::ServiceExt;
 use tower_http::{
-    cors::CorsLayer,
+    cors::{AllowOrigin, Any, CorsLayer},
     services::{ServeDir, ServeFile},
 };
 
 pub mod auth;
-pub mod controlplane_api;
 pub mod eval_worker;
 pub mod graph_service;
 pub mod project_pool;
@@ -97,7 +95,9 @@ pub fn router_with_options(
     };
 
     let rpc_service = connectrpc::Router::new()
-        .add_service(Arc::new(otel::service::TraceServer::new(trace_store.clone())))
+        .add_service(Arc::new(otel::service::TraceServer::new(
+            trace_store.clone(),
+        )))
         .add_service(Arc::new(service::SignalServer::new(signal_store, runner)))
         .add_service(Arc::new(graph_service::GraphServer::new(
             graph_store,
@@ -113,10 +113,7 @@ pub fn router_with_options(
         .merge(health_route)
         .merge(ingest_routes)
         .route_service("/api.v1.TraceService/{*method}", rpc_service.clone())
-        .route_service(
-            "/api.v1.SignalService/{*method}",
-            rpc_service.clone(),
-        )
+        .route_service("/api.v1.SignalService/{*method}", rpc_service.clone())
         .route_service("/api.v1.GraphService/{*method}", rpc_service.clone());
 
     let app = match static_dir.filter(|dir| dir.is_dir()) {
@@ -132,35 +129,23 @@ pub fn router_with_options(
 
 #[derive(Clone)]
 struct MultiProjectState {
-    controlplane: ControlPlaneStore,
+    controlplane: PgControlPlaneStore,
     pool: Arc<ProjectStorePool>,
-    default_project_id: String,
     auth_required: bool,
 }
 
-/// Multi-tenant router backed by SQLite controlplane (`controlplane.sqlite`) and
-/// one unified DuckDB file per project (`<DATA_DIR>/projects/<ULID>.duckdb`).
-/// Every route sees an [`AuthContext`] built by `auth` from the request's token headers.
+/// Multi-tenant router. Identity and projects come from Django's Postgres.
+/// Telemetry for each project lives in `<DATA_DIR>/projects/<uuid>.duckdb`.
 pub fn multi_project_router(
-    controlplane: ControlPlaneStore,
+    controlplane: PgControlPlaneStore,
     auth: AuthRegistry,
     pool: Arc<ProjectStorePool>,
-    default_project_id: String,
     auth_required: bool,
     static_dir: Option<PathBuf>,
 ) -> Router {
-    let cp_api = controlplane_api::router(controlplane_api::ControlPlaneApiState {
-        controlplane: controlplane.clone(),
-        auth: auth.clone(),
-        pool: Arc::clone(&pool),
-        default_project_id: default_project_id.clone(),
-        auth_required,
-    });
-
     let state = MultiProjectState {
         controlplane,
         pool,
-        default_project_id,
         auth_required,
     };
 
@@ -180,15 +165,11 @@ pub fn multi_project_router(
 
     let rpc_routes = Router::new()
         .route("/api.v1.TraceService/{*method}", any(dispatch_rpc))
-        .route(
-            "/api.v1.SignalService/{*method}",
-            any(dispatch_rpc),
-        )
+        .route("/api.v1.SignalService/{*method}", any(dispatch_rpc))
         .route("/api.v1.GraphService/{*method}", any(dispatch_rpc))
         .with_state(state);
 
     let app = Router::new()
-        .nest("/api/controlplane", cp_api)
         .merge(ingest_routes)
         .merge(rpc_routes)
         .layer(middleware::from_fn_with_state(auth, attach_auth_context))
@@ -202,7 +183,51 @@ pub fn multi_project_router(
         None => app,
     };
 
-    app.layer(CorsLayer::permissive())
+    app.layer(cors_layer())
+}
+
+fn cors_layer() -> CorsLayer {
+    let headers = [
+        header::AUTHORIZATION,
+        header::CONTENT_TYPE,
+        HeaderName::from_static("x-project-id"),
+        HeaderName::from_static("x-overmind-project-id"),
+        HeaderName::from_static("x-api-key"),
+        HeaderName::from_static("x-overmind-api-key"),
+        HeaderName::from_static("connect-protocol-version"),
+        HeaderName::from_static("connect-timeout-ms"),
+    ];
+    match std::env::var("CORS_ALLOWED_ORIGINS") {
+        Ok(raw) if !raw.trim().is_empty() && raw.trim() != "*" => {
+            let origins: Vec<HeaderValue> = raw
+                .split(',')
+                .filter_map(|origin| origin.trim().parse().ok())
+                .collect();
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::list(origins))
+                .allow_methods(Any)
+                .allow_headers(headers)
+        }
+        _ => CorsLayer::permissive(),
+    }
+}
+
+fn rpc_access(path: &str) -> ProjectAccess {
+    const WRITE: &[&str] = &[
+        "RunSignals",
+        "MarkSignalsSeen",
+        "SetSignalSubscription",
+        "CreateCustomSignal",
+        "UpdateCustomSignal",
+        "DeleteCustomSignal",
+        "TestCustomSignal",
+        "RebuildGraph",
+    ];
+    if WRITE.iter().any(|method| path.ends_with(method)) {
+        ProjectAccess::Write
+    } else {
+        ProjectAccess::Read
+    }
 }
 
 fn error_status(err: &ControlPlaneError) -> (StatusCode, &'static str) {
@@ -233,70 +258,92 @@ fn http_error(err: ControlPlaneError) -> Response {
 
 fn connect_error(err: ControlPlaneError) -> Response {
     let (status, code) = error_status(&err);
-    (status, Json(json!({ "code": code, "message": error_message(err) }))).into_response()
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> controlplane::model::Result<T> + Send + 'static,
-) -> controlplane::model::Result<T> {
-    tokio::task::spawn_blocking(work).await.unwrap_or_else(|err| {
-        Err(ControlPlaneError::Storage(anyhow::anyhow!(
-            "controlplane task panicked: {err}"
-        )))
-    })
+    (
+        status,
+        Json(json!({ "code": code, "message": error_message(err) })),
+    )
+        .into_response()
 }
 
 async fn resolve_project_id(
     state: &MultiProjectState,
     auth: &AuthContext,
     access: ProjectAccess,
+    fallback_project_id: Option<&str>,
 ) -> controlplane::model::Result<String> {
     let requested = auth.requested_project_id.clone();
     match auth.principal()? {
-        // API keys resolve from the in-memory key cache alone: no SQLite on the ingest path.
-        Some(principal @ Principal::ApiKey { .. }) => {
-            authorize_project(&state.controlplane, principal, requested.as_deref(), access)
-        }
-        Some(principal) => {
-            let cp = state.controlplane.clone();
-            let principal = principal.clone();
-            blocking(move || authorize_project(&cp, &principal, requested.as_deref(), access))
-                .await
-        }
+        Some(principal) => authorize_project(
+            &state.controlplane,
+            principal,
+            requested.as_deref(),
+            fallback_project_id,
+            access,
+        )
+        .await
+        .map(|id| id.to_string()),
         None if state.auth_required => Err(ControlPlaneError::Unauthorized(
             "authentication token required".into(),
         )),
         None => {
-            let Some(raw) = requested else {
-                return Ok(state.default_project_id.clone());
+            let Some(raw) = requested.as_deref().or(fallback_project_id) else {
+                return Err(ControlPlaneError::InvalidArgument(
+                    "X-Project-Id header required".into(),
+                ));
             };
-            let ulid = controlplane::normalize_ulid(&raw)?;
-            if ulid == state.default_project_id {
-                return Ok(ulid);
+            let id = controlplane::normalize_uuid(raw)?;
+            if !state.controlplane.project_is_active(id).await? {
+                return Err(ControlPlaneError::NotFound(format!("project {id}")));
             }
-            let cp = state.controlplane.clone();
-            blocking(move || {
-                cp.get_project(&ulid)?
-                    .map(|p| p.id)
-                    .ok_or_else(|| ControlPlaneError::NotFound(format!("project {ulid}")))
-            })
-            .await
+            Ok(id.to_string())
         }
     }
+}
+
+fn project_id_from_otlp_json(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    for key in ["resourceSpans", "resourceMetrics", "resourceLogs"] {
+        let Some(resources) = value.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for resource in resources {
+            let Some(attrs) = resource
+                .get("resource")
+                .and_then(|item| item.get("attributes"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for attr in attrs {
+                let name = attr.get("key").and_then(Value::as_str).unwrap_or("");
+                if name == "overmind.project.id" || name == "overmind.project_id" {
+                    return attr
+                        .get("value")
+                        .and_then(|item| item.get("stringValue"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+            }
+        }
+    }
+    None
 }
 
 async fn resolve_project_context(
     state: &MultiProjectState,
     auth: &AuthContext,
     access: ProjectAccess,
+    fallback_project_id: Option<&str>,
 ) -> controlplane::model::Result<Arc<ProjectContext>> {
-    let project_id = resolve_project_id(state, auth, access).await?;
+    let project_id = resolve_project_id(state, auth, access, fallback_project_id).await?;
     state
         .pool
         .get_or_open_async(&project_id)
         .await
         .map_err(|err| {
-            ControlPlaneError::Storage(err.context(format!("opening project database {project_id}")))
+            ControlPlaneError::Storage(
+                err.context(format!("opening project database {project_id}")),
+            )
         })
 }
 
@@ -306,10 +353,14 @@ async fn ingest_traces(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ctx = match resolve_project_context(&state, &auth, ProjectAccess::Ingest).await {
-        Ok(ctx) => ctx,
-        Err(err) => return http_error(err),
-    };
+    let fallback = project_id_from_otlp_json(&body);
+    let ctx =
+        match resolve_project_context(&state, &auth, ProjectAccess::Ingest, fallback.as_deref())
+            .await
+        {
+            Ok(ctx) => ctx,
+            Err(err) => return http_error(err),
+        };
     ctx.mark_ingested();
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::traces_buffered(State(queue), headers, body).await,
@@ -323,10 +374,14 @@ async fn ingest_metrics(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ctx = match resolve_project_context(&state, &auth, ProjectAccess::Ingest).await {
-        Ok(ctx) => ctx,
-        Err(err) => return http_error(err),
-    };
+    let fallback = project_id_from_otlp_json(&body);
+    let ctx =
+        match resolve_project_context(&state, &auth, ProjectAccess::Ingest, fallback.as_deref())
+            .await
+        {
+            Ok(ctx) => ctx,
+            Err(err) => return http_error(err),
+        };
     ctx.mark_ingested();
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::metrics_buffered(State(queue), headers, body).await,
@@ -340,10 +395,14 @@ async fn ingest_logs(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ctx = match resolve_project_context(&state, &auth, ProjectAccess::Ingest).await {
-        Ok(ctx) => ctx,
-        Err(err) => return http_error(err),
-    };
+    let fallback = project_id_from_otlp_json(&body);
+    let ctx =
+        match resolve_project_context(&state, &auth, ProjectAccess::Ingest, fallback.as_deref())
+            .await
+        {
+            Ok(ctx) => ctx,
+            Err(err) => return http_error(err),
+        };
     ctx.mark_ingested();
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::logs_buffered(State(queue), headers, body).await,
@@ -356,7 +415,8 @@ async fn dispatch_rpc(
     Extension(auth): Extension<AuthContext>,
     req: Request<Body>,
 ) -> Response {
-    let ctx = match resolve_project_context(&state, &auth, ProjectAccess::Read).await {
+    let access = rpc_access(req.uri().path());
+    let ctx = match resolve_project_context(&state, &auth, access, None).await {
         Ok(ctx) => ctx,
         Err(err) => return connect_error(err),
     };

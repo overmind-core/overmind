@@ -7,6 +7,7 @@ use axum::{
 use controlplane::{AuthRegistry, ControlPlaneError, Principal};
 
 pub const HEADER_PROJECT_ID: &str = "x-project-id";
+const HEADER_PROJECT_ALT: &str = "x-overmind-project-id";
 const TOKEN_HEADERS: [&str; 3] = ["x-overmind-api-key", "x-api-key", "x-auth-token"];
 const AUTHORIZATION_SCHEMES: [&str; 3] = ["bearer", "apikey", "token"];
 
@@ -14,7 +15,7 @@ const AUTHORIZATION_SCHEMES: [&str; 3] = ["bearer", "apikey", "token"];
 pub enum Credential {
     Anonymous,
     Authenticated(Principal),
-    /// A token was sent but no extension accepted it.
+    /// A token was sent but no verifier accepted it.
     Rejected(String),
     /// Verification itself failed (storage error), so the request cannot be judged.
     Unavailable,
@@ -24,11 +25,11 @@ pub enum Credential {
 pub struct AuthContext {
     pub credential: Credential,
     pub requested_project_id: Option<String>,
+    pub client_ip: Option<String>,
 }
 
 impl AuthContext {
-    /// `Ok(None)` for anonymous callers; a sent-but-invalid token is always an error,
-    /// whether or not the server requires authentication.
+    /// `Ok(None)` for anonymous callers. A sent-but-invalid token is always an error.
     pub fn principal(&self) -> Result<Option<&Principal>, ControlPlaneError> {
         match &self.credential {
             Credential::Anonymous => Ok(None),
@@ -51,7 +52,10 @@ fn header_str<'a>(headers: &'a HeaderMap, name: impl header::AsHeaderName) -> Op
 
 /// Token headers in priority order, then `Authorization: Bearer|ApiKey|Token <token>`.
 pub fn extract_token(headers: &HeaderMap) -> Option<&str> {
-    if let Some(token) = TOKEN_HEADERS.iter().find_map(|name| header_str(headers, *name)) {
+    if let Some(token) = TOKEN_HEADERS
+        .iter()
+        .find_map(|name| header_str(headers, *name))
+    {
         return Some(token);
     }
     let (scheme, token) = header_str(headers, header::AUTHORIZATION)?.split_once(' ')?;
@@ -60,32 +64,41 @@ pub fn extract_token(headers: &HeaderMap) -> Option<&str> {
         .then_some(token)
 }
 
+fn client_ip(headers: &HeaderMap) -> Option<String> {
+    header_str(headers, "fly-client-ip")
+        .or_else(|| {
+            header_str(headers, "x-forwarded-for")
+                .map(|value| value.split(',').next().unwrap_or(value).trim())
+        })
+        .map(str::to_string)
+}
+
 pub async fn attach_auth_context(
     State(registry): State<AuthRegistry>,
     mut req: Request,
     next: Next,
 ) -> Response {
-    let credential = match extract_token(req.headers()).map(ToOwned::to_owned) {
+    let headers = req.headers().clone();
+    let ip = client_ip(&headers);
+    let credential = match extract_token(&headers).map(ToOwned::to_owned) {
         None => Credential::Anonymous,
-        Some(token) => {
-            match tokio::task::spawn_blocking(move || registry.authenticate_token(&token)).await {
-                Ok(Ok(principal)) => Credential::Authenticated(principal),
-                Ok(Err(ControlPlaneError::Storage(err))) => {
-                    tracing::error!(?err, "credential verification failed");
-                    Credential::Unavailable
-                }
-                Ok(Err(err)) => Credential::Rejected(err.to_string()),
-                Err(err) => {
-                    tracing::error!(?err, "credential verification task panicked");
-                    Credential::Unavailable
-                }
+        Some(token) => match registry.authenticate_token(&token, ip.as_deref()).await {
+            Ok(principal) => Credential::Authenticated(principal),
+            Err(ControlPlaneError::Storage(err)) => {
+                tracing::error!(?err, "credential verification failed");
+                Credential::Unavailable
             }
-        }
+            Err(ControlPlaneError::Unauthorized(msg)) => Credential::Rejected(msg),
+            Err(err) => Credential::Rejected(err.to_string()),
+        },
     };
-    let requested_project_id = header_str(req.headers(), HEADER_PROJECT_ID).map(ToOwned::to_owned);
+    let requested_project_id = header_str(&headers, HEADER_PROJECT_ID)
+        .or_else(|| header_str(&headers, HEADER_PROJECT_ALT))
+        .map(ToOwned::to_owned);
     req.extensions_mut().insert(AuthContext {
         credential,
         requested_project_id,
+        client_ip: ip,
     });
     next.run(req).await
 }

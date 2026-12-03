@@ -33,7 +33,6 @@ pub struct ProjectPoolConfig {
     pub signals_span_limit: usize,
     pub graph_window_days: u32,
     pub graph_span_limit: usize,
-    pub default_project_id: Option<String>,
 }
 
 impl Default for ProjectPoolConfig {
@@ -47,7 +46,6 @@ impl Default for ProjectPoolConfig {
             signals_span_limit: DEFAULT_SIGNALS_SPAN_LIMIT,
             graph_window_days: DEFAULT_GRAPH_WINDOW_DAYS,
             graph_span_limit: DEFAULT_GRAPH_SPAN_LIMIT,
-            default_project_id: None,
         }
     }
 }
@@ -102,13 +100,7 @@ impl ProjectPoolConfig {
             signals_span_limit,
             graph_window_days,
             graph_span_limit,
-            default_project_id: None,
         }
-    }
-
-    pub fn with_default_project_id(mut self, id: impl Into<String>) -> Self {
-        self.default_project_id = Some(id.into());
-        self
     }
 }
 
@@ -202,11 +194,6 @@ pub struct ProjectStorePool {
 impl ProjectStorePool {
     pub fn new(mut config: ProjectPoolConfig) -> Self {
         config.max_open = config.max_open.max(1);
-        if let Some(ref default_id) = config.default_project_id
-            && let Ok(normalized) = controlplane::normalize_ulid(default_id)
-        {
-            config.default_project_id = Some(normalized);
-        }
         Self {
             config,
             open: RwLock::new(HashMap::new()),
@@ -230,19 +217,20 @@ impl ProjectStorePool {
     /// All telemetry (`spans`, `metrics`, `logs`), `signals`, and `graph` tables share
     /// `<data_dir>/projects/<PROJECT_ULID>.duckdb` via cloned DuckDB connections.
     pub fn get_or_open(&self, project_id: &str) -> anyhow::Result<Arc<ProjectContext>> {
-        let ulid = controlplane::normalize_ulid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let id = controlplane::normalize_uuid(project_id)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .to_string();
 
-        if let Some(ctx) = self.get_cached(&ulid) {
+        if let Some(ctx) = self.get_cached(&id) {
             return Ok(ctx);
         }
 
         let _gate = self.open_gate.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(ctx) = self.get_cached(&ulid) {
+        if let Some(ctx) = self.get_cached(&id) {
             return Ok(ctx);
         }
 
-        let db_path = controlplane::project_db_path(&self.config.data_dir, &ulid)
+        let db_path = controlplane::project_db_path(&self.config.data_dir, &id)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)
@@ -288,7 +276,9 @@ impl ProjectStorePool {
         );
 
         let connect_svc = connectrpc::Router::new()
-            .add_service(Arc::new(otel::service::TraceServer::new(trace_store.clone())))
+            .add_service(Arc::new(otel::service::TraceServer::new(
+                trace_store.clone(),
+            )))
             .add_service(Arc::new(SignalServer::new(
                 signal_store.clone(),
                 Arc::clone(&signal_runner),
@@ -304,7 +294,7 @@ impl ProjectStorePool {
             .saturating_mul(2)
             .max(100);
         let ctx = Arc::new(ProjectContext {
-            project_id: ulid.clone(),
+            project_id: id.clone(),
             db_path: db_path.clone(),
             trace_store,
             signal_store,
@@ -325,8 +315,8 @@ impl ProjectStorePool {
 
         let evicted = {
             let mut map = self.open.write().unwrap_or_else(|p| p.into_inner());
-            map.insert(ulid.clone(), Arc::clone(&ctx));
-            self.evict_lru_locked(&mut map, &ulid)
+            map.insert(id.clone(), Arc::clone(&ctx));
+            self.evict_lru_locked(&mut map, &id)
         };
 
         for victim in evicted {
@@ -341,7 +331,7 @@ impl ProjectStorePool {
         }
 
         tracing::info!(
-            project_id = %ulid,
+            project_id = %id,
             db_path = %db_path.display(),
             read_pool_size,
             ingest_buffered = self.config.ingest_buffered,
@@ -355,13 +345,14 @@ impl ProjectStorePool {
         self: &Arc<Self>,
         project_id: &str,
     ) -> anyhow::Result<Arc<ProjectContext>> {
-        let ulid = controlplane::normalize_ulid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        if let Some(ctx) = self.get_cached(&ulid) {
+        let id = controlplane::normalize_uuid(project_id)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .to_string();
+        if let Some(ctx) = self.get_cached(&id) {
             return Ok(ctx);
         }
         let pool = Arc::clone(self);
-        tokio::task::spawn_blocking(move || pool.get_or_open(&ulid))
+        tokio::task::spawn_blocking(move || pool.get_or_open(&id))
             .await
             .context("project db open task panicked")?
     }
@@ -373,14 +364,9 @@ impl ProjectStorePool {
     ) -> Vec<Arc<ProjectContext>> {
         let mut evicted = Vec::new();
         while map.len() > self.config.max_open {
-            let default_id = self.config.default_project_id.as_deref();
-            // Prefer evicting an idle handle (strong_count == 1) that is neither the default
-            // nor the just-opened project. Fall back to any non-default, non-current entry.
             let victim_key = map
                 .iter()
-                .filter(|(id, _)| {
-                    id.as_str() != keep_id && default_id != Some(id.as_str())
-                })
+                .filter(|(id, _)| id.as_str() != keep_id)
                 .min_by_key(|(_, ctx)| {
                     let active_penalty = u8::from(Arc::strong_count(ctx) > 1);
                     (active_penalty, ctx.last_used_ms())
@@ -397,66 +383,18 @@ impl ProjectStorePool {
         evicted
     }
 
-    /// Migrates a legacy `<data_dir>/otel.duckdb` (and `.wal` if present) into
-    /// `<data_dir>/projects/<default_project_id>.duckdb` on first boot so existing
-    /// telemetry data is preserved with zero data loss.
-    pub fn migrate_legacy_default_db(&self, default_project_id: &str) -> anyhow::Result<bool> {
-        let ulid = controlplane::normalize_ulid(default_project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let target_db = controlplane::project_db_path(&self.config.data_dir, &ulid)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let legacy_db = self.config.data_dir.join("otel.duckdb");
-
-        if target_db.exists() || !legacy_db.exists() {
-            return Ok(false);
-        }
-
-        if let Some(parent) = target_db.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating projects directory {}", parent.display()))?;
-        }
-
-        std::fs::rename(&legacy_db, &target_db).with_context(|| {
-            format!(
-                "migrating legacy {} to {}",
-                legacy_db.display(),
-                target_db.display()
-            )
-        })?;
-
-        let legacy_wal = self.config.data_dir.join("otel.duckdb.wal");
-        if legacy_wal.exists() {
-            let target_wal = target_db.with_extension("duckdb.wal");
-            if let Err(err) = std::fs::rename(&legacy_wal, &target_wal) {
-                tracing::warn!(
-                    ?err,
-                    from = %legacy_wal.display(),
-                    to = %target_wal.display(),
-                    "failed to move legacy otel.duckdb.wal"
-                );
-            }
-        }
-
-        tracing::info!(
-            project_id = %ulid,
-            from = %legacy_db.display(),
-            to = %target_db.display(),
-            "migrated legacy otel.duckdb into unified default project database"
-        );
-        Ok(true)
-    }
-
     /// Evicts a project from the pool, drains its ingest flusher, closes DuckDB handles,
     /// and deletes `<data_dir>/projects/<project_id>.duckdb*` from disk.
     pub async fn evict_and_delete(&self, project_id: &str) -> anyhow::Result<()> {
-        let ulid = controlplane::normalize_ulid(project_id)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let db_path = controlplane::project_db_path(&self.config.data_dir, &ulid)
+        let id = controlplane::normalize_uuid(project_id)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .to_string();
+        let db_path = controlplane::project_db_path(&self.config.data_dir, &id)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let removed = {
             let mut map = self.open.write().unwrap_or_else(|p| p.into_inner());
-            map.remove(&ulid)
+            map.remove(&id)
         };
 
         if let Some(ctx) = removed {
@@ -468,7 +406,7 @@ impl ProjectStorePool {
 
         // Remove the database file and any DuckDB sidecar files (.wal, .tmp).
         let projects_dir = self.config.data_dir.join("projects");
-        let prefix = format!("{ulid}.duckdb");
+        let prefix = format!("{id}.duckdb");
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             if projects_dir.is_dir() {
                 for entry in std::fs::read_dir(&projects_dir)? {
@@ -492,7 +430,7 @@ impl ProjectStorePool {
         .await
         .context("project db delete task panicked")??;
 
-        tracing::info!(project_id = %ulid, "evicted and deleted project duckdb files");
+        tracing::info!(project_id = %id, "evicted and deleted project duckdb files");
         Ok(())
     }
 

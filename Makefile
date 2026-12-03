@@ -6,12 +6,9 @@ OTEL_URL ?= http://127.0.0.1:4318
 # Tuning matches fly.toml. Paths are local stand-ins for the Fly volume and image.
 PROD_ENV = \
 	OTEL_LISTEN_ADDR=0.0.0.0:8080 \
-	STATIC_DIR=$(CURDIR)/ui/dist \
 	DATA_DIR=$(CURDIR)/data \
-	CONTROLPLANE_DB_PATH=$(CURDIR)/data/controlplane.sqlite \
 	PROJECT_DB_MEMORY_LIMIT=1536MB \
 	PROJECT_POOL_MAX_OPEN=2 \
-	AUTH_REQUIRED=0 \
 	DUCKDB_MAX_TEMP_SIZE=6GB \
 	DUCKDB_THREADS=2 \
 	DUCKDB_READ_POOL_SIZE=2 \

@@ -911,12 +911,7 @@ async fn telemetry_metrics_computes_red_genai_buckets_and_breakdowns() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, res) = rpc(
-        &app,
-        "GetTelemetryMetrics",
-        json!({"bucketSeconds": "60"}),
-    )
-    .await;
+    let (status, res) = rpc(&app, "GetTelemetryMetrics", json!({"bucketSeconds": "60"})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["totalTraces"], "2");
     assert_eq!(res["totalSpans"], "3");
@@ -1046,8 +1041,16 @@ async fn query_metrics_returns_catalog_grouped_series_histograms_and_exemplars()
     assert_eq!(status, StatusCode::OK);
     assert_eq!(auto["catalog"].as_array().unwrap().len(), 2);
     assert_eq!(auto["selectedMetric"]["name"], "http.requests");
-    assert_eq!(auto["selectedMetric"]["attributeKeys"], json!(["http.route"]));
-    assert!(!auto["selectedMetric"]["sparkline"].as_array().unwrap().is_empty());
+    assert_eq!(
+        auto["selectedMetric"]["attributeKeys"],
+        json!(["http.route"])
+    );
+    assert!(
+        !auto["selectedMetric"]["sparkline"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(auto["summary"]["totalPoints"], "3");
 
     let series = auto["series"].as_array().unwrap();
@@ -1197,12 +1200,7 @@ async fn list_traces_root_fast_path_paginates_and_aggregates_usage() {
         "anthropic/claude-sonnet-4.5"
     );
 
-    let (status, page2) = rpc(
-        &app,
-        "ListTraces",
-        json!({"pageSize": 1, "pageToken": "1"}),
-    )
-    .await;
+    let (status, page2) = rpc(&app, "ListTraces", json!({"pageSize": 1, "pageToken": "1"})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page2["totalCount"], "2");
     assert!(page2.get("nextPageToken").is_none());
@@ -1229,7 +1227,10 @@ fn telemetry_tables_have_no_art_indexes_and_drop_legacy_secondary_indexes() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(index_count, 0, "append-only telemetry tables must not create ART indexes");
+        assert_eq!(
+            index_count, 0,
+            "append-only telemetry tables must not create ART indexes"
+        );
 
         let pk_count: i64 = conn
             .query_row(
@@ -1240,7 +1241,10 @@ fn telemetry_tables_have_no_art_indexes_and_drop_legacy_secondary_indexes() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(pk_count, 0, "spans table must not have a PRIMARY KEY ART index");
+        assert_eq!(
+            pk_count, 0,
+            "spans table must not have a PRIMARY KEY ART index"
+        );
     }
     let _ = std::fs::remove_file(&fresh_path);
     let _ = std::fs::remove_dir_all(trace_types::temp_dir_for_db(&fresh_path));
@@ -1281,7 +1285,10 @@ fn telemetry_tables_have_no_art_indexes_and_drop_legacy_secondary_indexes() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(after, 0, "legacy secondary ART indexes must be dropped on open");
+        assert_eq!(
+            after, 0,
+            "legacy secondary ART indexes must be dropped on open"
+        );
     }
     let _ = std::fs::remove_file(&legacy_path);
     let _ = std::fs::remove_dir_all(trace_types::temp_dir_for_db(&legacy_path));

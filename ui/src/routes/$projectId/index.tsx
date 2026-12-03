@@ -13,6 +13,7 @@ import {
 
 import { CustomSignalDialog } from "@/components/custom-signal-dialog"
 import { SignalChecksSheet } from "@/components/signal-checks-sheet"
+import { SignalMixChart } from "@/components/signal-mix-chart"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,7 +25,6 @@ import {
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import type {
-  DailyCount,
   SignalCatalogItem,
   SignalEvent,
   SignalEvidence,
@@ -131,15 +131,9 @@ function SignalsPage() {
   }
 
   const insightList = insights.data?.insights ?? []
-  const dailyCounts = insights.data?.dailyCounts ?? []
-  const activeDailyCounts =
-    signalType && insightList.find((i) => i.signalType === signalType)?.dailyCounts
-      ? (insightList.find((i) => i.signalType === signalType)?.dailyCounts ?? dailyCounts)
-      : dailyCounts
 
   return (
     <main className="flex h-[calc(100svh-3.5rem)] flex-col bg-background">
-      {/* Top: Signal Insights + Daily Trend Strip */}
       <section className="grid gap-3 border-b border-border/70 bg-card px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -159,7 +153,6 @@ function SignalsPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <DailyTrendStrip days={activeDailyCounts} />
             <Select
               value={String(days)}
               onValueChange={(value) =>
@@ -181,29 +174,44 @@ function SignalsPage() {
         </div>
 
         {insights.isPending ? (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {Array.from({ length: 4 }, (_, idx) => (
-              <Skeleton key={idx} className="h-20 w-full" />
-            ))}
+          <div className="grid gap-3">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {Array.from({ length: 4 }, (_, idx) => (
+                <Skeleton key={idx} className="h-20 w-full" />
+              ))}
+            </div>
+            <Skeleton className="h-44 w-full" />
           </div>
         ) : insights.isError ? (
           <p className="text-xs text-destructive">{errorMessage(insights.error)}</p>
         ) : insightList.length > 0 ? (
-          <div className="flex gap-2 overflow-x-auto pb-0.5">
-            {insightList.map((insight) => (
-              <InsightCard
-                key={insight.signalType}
-                insight={insight}
-                active={signalType === insight.signalType}
-                onSelect={() => {
-                  update({
-                    signal: signalType === insight.signalType ? undefined : insight.signalType,
-                    event: undefined,
-                  })
-                }}
-              />
-            ))}
-          </div>
+          <>
+            <div className="flex gap-2 overflow-x-auto pb-0.5">
+              {insightList.map((insight) => (
+                <InsightCard
+                  key={insight.signalType}
+                  insight={insight}
+                  active={signalType === insight.signalType}
+                  onSelect={() => {
+                    update({
+                      signal: signalType === insight.signalType ? undefined : insight.signalType,
+                      event: undefined,
+                    })
+                  }}
+                />
+              ))}
+            </div>
+            <SignalMixChart
+              insights={insightList}
+              selectedType={signalType}
+              onSelect={(next) => {
+                update({
+                  signal: signalType === next ? undefined : next,
+                  event: undefined,
+                })
+              }}
+            />
+          </>
         ) : (
           <p className="prose-body text-xs text-muted-foreground">
             No signals triggered in the last {days} days. Run a check after ingesting traces.
@@ -407,38 +415,6 @@ function SignalsPage() {
         services={services.data?.serviceNames ?? []}
       />
     </main>
-  )
-}
-
-function DailyTrendStrip({ days }: { days: DailyCount[] }) {
-  if (days.length === 0) return null
-  const max = days.reduce((acc, d) => (Number(d.count) > acc ? Number(d.count) : acc), 0)
-
-  return (
-    <div
-      className="hidden h-7 items-end gap-0.5 sm:flex"
-      aria-label="Daily signal trend"
-      title={`Daily signals (${days[0]?.date} to ${days[days.length - 1]?.date})`}
-    >
-      {days.map((day) => {
-        const count = Number(day.count)
-        const heightPct = max > 0 ? Math.max(count > 0 ? 18 : 6, Math.round((count / max) * 100)) : 8
-        return (
-          <div
-            key={day.date}
-            title={`${day.date}: ${count} signal${count === 1 ? "" : "s"}`}
-            className="flex h-full w-1.5 items-end"
-          >
-            <div
-              className={`w-full rounded-t-xs transition-colors duration-150 ${
-                count > 0 ? "bg-cat-1" : "bg-control"
-              }`}
-              style={{ height: `${heightPct}%` }}
-            />
-          </div>
-        )
-      })}
-    </div>
   )
 }
 

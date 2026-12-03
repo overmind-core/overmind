@@ -248,8 +248,10 @@ async fn flush_pending(store: &Store, pending: &mut PendingBatch) {
     let logs = std::mem::take(&mut pending.logs);
     let events = std::mem::take(&mut pending.events);
     let store_clone = store.clone();
-    match tokio::task::spawn_blocking(move || store_clone.insert_batch(spans, metrics, logs, events))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        store_clone.insert_batch(spans, metrics, logs, events)
+    })
+    .await
     {
         Ok(Ok((s, m, l, e))) => {
             tracing::debug!(

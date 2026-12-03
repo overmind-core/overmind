@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
-use controlplane::{AuthRegistry, ClerkAuthExtension, ControlPlaneStore, load_or_create_jwt_secret};
+use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
     eval_worker::{self, BoundedTraceSet, EvalWorkerConfig},
@@ -12,19 +12,18 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
     let pool_config = ProjectPoolConfig::from_env();
-    let controlplane_db_path = std::env::var("CONTROLPLANE_DB_PATH")
+    let database_url = std::env::var("DATABASE_URL")
         .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| pool_config.data_dir.join("controlplane.sqlite"));
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .context("DATABASE_URL is required (Django Postgres)")?;
     let auth_required = std::env::var("AUTH_REQUIRED")
         .ok()
         .map(|v| {
             let low = v.trim().to_ascii_lowercase();
-            matches!(low.as_str(), "1" | "true" | "yes" | "on")
+            !matches!(low.as_str(), "0" | "false" | "no" | "off")
         })
-        .unwrap_or(false);
+        .unwrap_or(true);
     let addr = std::env::var("OTEL_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:4318".into());
     let signals_interval_secs: u64 = std::env::var("SIGNALS_INTERVAL_SECS")
         .ok()
@@ -43,24 +42,11 @@ async fn main() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
 
-    let controlplane = ControlPlaneStore::open(&controlplane_db_path).with_context(|| {
-        format!(
-            "opening controlplane sqlite at {}",
-            controlplane_db_path.display()
-        )
-    })?;
-    let default_project = controlplane
-        .ensure_default_project()
-        .context("bootstrapping default project")?;
+    let controlplane = PgControlPlaneStore::connect(&database_url)
+        .await
+        .context("connecting to django postgres")?;
 
-    let pool = Arc::new(ProjectStorePool::new(
-        pool_config.with_default_project_id(default_project.id.clone()),
-    ));
-    pool.migrate_legacy_default_db(&default_project.id)
-        .context("migrating legacy otel.duckdb")?;
-    let default_ctx = pool
-        .get_or_open(&default_project.id)
-        .context("pre-opening default project database")?;
+    let pool = Arc::new(ProjectStorePool::new(pool_config));
 
     let worker_handle = spawn_unified_worker(
         Arc::clone(&pool),
@@ -68,58 +54,42 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(graph_interval_secs),
     );
 
-    let jwt_secret = match std::env::var("JWT_SECRET")
+    let django_secret = std::env::var("DJANGO_SECRET_KEY")
         .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .context("DJANGO_SECRET_KEY is required")?;
+    let clerk = match std::env::var("CLERK_API_SECRET_KEY")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
     {
-        Some(secret) => secret.into_bytes(),
-        None => {
-            let path = pool.config().data_dir.join("jwt.secret");
-            tracing::info!(path = %path.display(), "JWT_SECRET unset; using persisted jwt secret file");
-            load_or_create_jwt_secret(&path).context("loading jwt secret")?
+        Some(secret) => {
+            let parties = std::env::var("CLERK_AUTHORIZED_PARTIES")
+                .ok()
+                .map(|value| {
+                    value
+                        .split(',')
+                        .map(|party| party.trim().to_string())
+                        .filter(|party| !party.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            tracing::info!("clerk session tokens are accepted");
+            Some(
+                ClerkAuthExtension::new(controlplane.clone(), secret, parties)
+                    .context("building clerk auth")?,
+            )
         }
+        None => None,
     };
-    let superuser_email = std::env::var("SUPERUSER_EMAIL")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    if let Some(email) = superuser_email.as_deref() {
-        let superuser = controlplane
-            .ensure_superuser(email)
-            .with_context(|| format!("assigning every project to {email}"))?;
-        tracing::info!(user_id = %superuser.id, email = %superuser.email, "superuser owns every project");
-    }
-
-    let mut auth = AuthRegistry::new(controlplane.clone(), jwt_secret).context("building auth registry")?;
-    let clerk_secret = std::env::var("CLERK_API_SECRET_KEY")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let clerk_enabled = clerk_secret.is_some();
-    if let Some(secret) = clerk_secret {
-        let parties = std::env::var("CLERK_AUTHORIZED_PARTIES")
-            .ok()
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(|party| party.trim().to_string())
-                    .filter(|party| !party.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let clerk = ClerkAuthExtension::new(controlplane.clone(), secret, parties)
-            .context("building clerk auth")?;
-        auth = auth.with_extension_before_jwt(Arc::new(clerk));
-        tracing::info!("clerk session tokens are accepted");
-    }
-    let auth_required = auth_required || clerk_enabled;
+    let auth = AuthRegistry::new(controlplane.clone(), django_secret.into_bytes(), clerk)
+        .context("building auth registry")?;
 
     let app = server::multi_project_router(
         controlplane,
         auth,
         Arc::clone(&pool),
-        default_project.id.clone(),
         auth_required,
         static_dir.clone(),
     );
@@ -132,9 +102,6 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         %addr,
         data_dir = %cfg.data_dir.display(),
-        controlplane_db = %controlplane_db_path.display(),
-        default_project_id = %default_project.id,
-        default_project_db = %default_ctx.db_path.display(),
         auth_required,
         max_open_projects = cfg.max_open,
         ingest_buffered = cfg.ingest_buffered,
@@ -166,8 +133,8 @@ fn spawn_unified_worker(
     signals_interval: Duration,
     graph_interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
-    let eval_state = EvalWorkerConfig::from_env().and_then(|cfg| {
-        match eval_worker::build_http_client() {
+    let eval_state =
+        EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_http_client() {
             Ok(client) => {
                 tracing::info!(
                     model = %cfg.model,
@@ -181,15 +148,15 @@ fn spawn_unified_worker(
                 tracing::error!(?error, "failed to build http client for eval worker");
                 None
             }
-        }
-    });
+        });
     if eval_state.is_none() {
         tracing::info!("async openrouter eval worker disabled (no API key or EVALS_ENABLED=0)");
     }
 
     tokio::spawn(async move {
         let now = tokio::time::Instant::now();
-        let mut signals_tick = tokio::time::interval_at(now + Duration::from_secs(2), signals_interval);
+        let mut signals_tick =
+            tokio::time::interval_at(now + Duration::from_secs(2), signals_interval);
         signals_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut graph_tick = tokio::time::interval_at(now + Duration::from_secs(5), graph_interval);

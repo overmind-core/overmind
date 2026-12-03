@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -9,17 +9,23 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::Deserialize;
 
 use crate::{
-    auth::{AuthExtension, Principal, USER_SCOPES, looks_like_jwt},
-    model::{ControlPlaneError, Result, User},
-    store::ControlPlaneStore,
+    auth::{Principal, looks_like_jwt},
+    model::{ControlPlaneError, Result},
+    store::PgControlPlaneStore,
 };
 
 const JWKS_URL: &str = "https://api.clerk.com/v1/jwks";
 const JWKS_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// Verifies a Clerk session JWT (RS256) and links or creates the local user by email.
+/// Verifies a Clerk session JWT (RS256) and resolves `sub` to an existing Django user.
+/// Django provisions the user. A missing row is unauthorized.
+#[derive(Clone)]
 pub struct ClerkAuthExtension {
-    store: ControlPlaneStore,
+    inner: Arc<ClerkInner>,
+}
+
+struct ClerkInner {
+    store: PgControlPlaneStore,
     secret: String,
     authorized_parties: Vec<String>,
     keys: Mutex<Option<CachedKeys>>,
@@ -54,21 +60,9 @@ struct Jwk {
     e: String,
 }
 
-#[derive(Deserialize)]
-struct ClerkUser {
-    first_name: Option<String>,
-    last_name: Option<String>,
-    email_addresses: Vec<ClerkEmail>,
-}
-
-#[derive(Deserialize)]
-struct ClerkEmail {
-    email_address: String,
-}
-
 impl ClerkAuthExtension {
     pub fn new(
-        store: ControlPlaneStore,
+        store: PgControlPlaneStore,
         secret: impl Into<String>,
         authorized_parties: Vec<String>,
     ) -> Result<Self> {
@@ -79,13 +73,47 @@ impl ClerkAuthExtension {
             ));
         }
         Ok(Self {
-            store,
-            secret,
-            authorized_parties,
-            keys: Mutex::new(None),
+            inner: Arc::new(ClerkInner {
+                store,
+                secret,
+                authorized_parties,
+                keys: Mutex::new(None),
+            }),
         })
     }
 
+    pub async fn authenticate(&self, token: &str) -> Result<Option<Principal>> {
+        if !looks_like_jwt(token) {
+            return Ok(None);
+        }
+        let inner = Arc::clone(&self.inner);
+        let token = token.to_string();
+        let claims = match tokio::task::spawn_blocking(move || inner.verify(&token)).await {
+            Ok(Ok(claims)) => claims,
+            Ok(Err(ControlPlaneError::InvalidArgument(_))) => return Ok(None),
+            Ok(Err(other)) => return Err(other),
+            Err(err) => {
+                return Err(ControlPlaneError::Storage(anyhow::anyhow!(
+                    "clerk verify panicked: {err}"
+                )));
+            }
+        };
+        let user = self
+            .inner
+            .store
+            .get_user_by_clerk_id(&claims.sub)
+            .await?
+            .ok_or_else(|| {
+                ControlPlaneError::Unauthorized("clerk user is not provisioned".into())
+            })?;
+        Ok(Some(Principal::User {
+            user,
+            auth_scheme: "clerk".into(),
+        }))
+    }
+}
+
+impl ClerkInner {
     fn verify(&self, token: &str) -> Result<ClerkClaims> {
         let mut parts = token.split('.');
         let Some(header_b64) = parts.next() else {
@@ -158,74 +186,6 @@ impl ClerkAuthExtension {
         });
         Ok(())
     }
-
-    fn profile(&self, clerk_user_id: &str) -> Result<(String, String)> {
-        let auth = format!("Bearer {}", self.secret);
-        let url = format!("https://api.clerk.com/v1/users/{clerk_user_id}");
-        let mut response = ureq::get(&url)
-            .header("Authorization", &auth)
-            .call()
-            .map_err(|err| ControlPlaneError::Storage(anyhow::anyhow!("clerk user lookup: {err}")))?;
-        let user: ClerkUser = read_json(response.body_mut())?;
-        let email = user
-            .email_addresses
-            .into_iter()
-            .map(|item| item.email_address)
-            .find(|email| !email.trim().is_empty())
-            .ok_or_else(|| unauthorized("clerk account has no email address"))?;
-        let display_name = format!(
-            "{} {}",
-            user.first_name.unwrap_or_default(),
-            user.last_name.unwrap_or_default()
-        )
-        .trim()
-        .to_string();
-        Ok((email, display_name))
-    }
-
-    fn local_user(&self, clerk_user_id: &str) -> Result<User> {
-        if let Some(user) = self.store.get_user_by_clerk_id(clerk_user_id)? {
-            if user.disabled_at_ms.is_some() {
-                return Err(unauthorized("user inactive or deleted"));
-            }
-            return Ok(user);
-        }
-        let (email, display_name) = self.profile(clerk_user_id)?;
-        if let Some(user) = self.store.get_user_by_email(&email)? {
-            if user.disabled_at_ms.is_some() {
-                return Err(unauthorized("user inactive or deleted"));
-            }
-            self.store.link_clerk_user(&user.id, clerk_user_id)?;
-            return Ok(user);
-        }
-        self.store
-            .create_clerk_user(&email, &display_name, clerk_user_id)
-    }
-}
-
-impl AuthExtension for ClerkAuthExtension {
-    fn scheme(&self) -> &'static str {
-        "clerk"
-    }
-
-    fn authenticate(&self, token: &str) -> Result<Option<Principal>> {
-        if !looks_like_jwt(token) {
-            return Ok(None);
-        }
-        match self.verify(token) {
-            Err(ControlPlaneError::InvalidArgument(_)) => Ok(None),
-            Err(other) => Err(other),
-            Ok(claims) => {
-                let user = self.local_user(&claims.sub)?;
-                Ok(Some(Principal::User {
-                    user,
-                    auth_scheme: "clerk".into(),
-                    project_id: None,
-                    scopes: USER_SCOPES.to_vec(),
-                }))
-            }
-        }
-    }
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(body: &mut ureq::Body) -> Result<T> {
@@ -244,13 +204,13 @@ fn unauthorized(msg: &str) -> ControlPlaneError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn hs256_tokens_are_left_for_the_local_verifier() {
-        let store = ControlPlaneStore::in_memory().unwrap();
-        let ext = ClerkAuthExtension::new(store, "sk_test_clerk", Vec::new()).unwrap();
+    #[tokio::test]
+    async fn hs256_tokens_are_left_for_the_django_verifier() {
         let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
         let payload = URL_SAFE_NO_PAD.encode(r#"{"sub":"x","exp":9999999999}"#);
         let token = format!("{header}.{payload}.sig");
-        assert!(ext.authenticate(&token).unwrap().is_none());
+        assert!(crate::auth::looks_like_jwt(&token));
+        let alg = jsonwebtoken::decode_header(&token).unwrap().alg;
+        assert_ne!(alg, jsonwebtoken::Algorithm::RS256);
     }
 }

@@ -256,7 +256,12 @@ impl SignalService for SignalServer {
         let item = saved.to_catalog_item();
         let enabled = saved.enabled;
         Response::ok(CreateCustomSignalResponse {
-            item: Some(catalog_to_pb(item, enabled, JsonValue::Object(JsonMap::new()))).into(),
+            item: Some(catalog_to_pb(
+                item,
+                enabled,
+                JsonValue::Object(JsonMap::new()),
+            ))
+            .into(),
             ..Default::default()
         })
     }
@@ -298,7 +303,12 @@ impl SignalService for SignalServer {
         let item = saved.to_catalog_item();
         let enabled = saved.enabled;
         Response::ok(UpdateCustomSignalResponse {
-            item: Some(catalog_to_pb(item, enabled, JsonValue::Object(JsonMap::new()))).into(),
+            item: Some(catalog_to_pb(
+                item,
+                enabled,
+                JsonValue::Object(JsonMap::new()),
+            ))
+            .into(),
             ..Default::default()
         })
     }
