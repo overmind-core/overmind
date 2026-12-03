@@ -7,6 +7,7 @@ x-env-common: &env-common
   DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,api}
   SANDBOX_URL: http://sandbox:8080
   SANDBOX_TOKEN: ${SANDBOX_TOKEN:-change-me-in-production}
+  OTEL_PROJECTION_TOKEN: ${OTEL_PROJECTION_TOKEN:-otel-projection-local}
   DATABASE_URL: postgresql://overbae:overbae@postgres:5432/overbae
   CELERY_BROKER_URL: redis://redis:6379/0
   CELERY_RESULT_BACKEND: redis://redis:6379/0
@@ -120,6 +121,8 @@ services:
       CHOKIDAR_INTERVAL: "300"
       VITE_SELF_HOSTED: "true"
       VITE_CLERK_PUBLISHABLE_KEY: ""
+      # Vite proxies /api.v1. to the Rust collector on the host.
+      OTEL_URL: ${OTEL_URL:-http://host.docker.internal:4318}
     ports:
       - "5173:5173"
     volumes:

@@ -56,6 +56,10 @@ const platformNav: NavLeaf[] = (
   [
     { icon: Icon.agent, label: "Agent", to: "/agent" },
     { icon: Icon.observability, label: "Observability", to: "/observability" },
+    { icon: Icon.observability, label: "Traces", to: "/telemetry" },
+    { icon: Icon.notify, label: "Signals", to: "/telemetry/signals" },
+    { icon: Icon.chartBar, label: "Metrics", to: "/telemetry/metrics" },
+    { icon: Icon.gitBranch, label: "Graph", to: "/telemetry/graph" },
     { flag: "datasets", icon: Icon.dataset, label: "Datasets", to: "/datasets" },
     { flag: "evaluations", icon: Icon.eval, label: "Evaluations", to: "/evaluations" },
     { flag: "finetuning", icon: Icon.training, label: "Training", to: "/training" },
@@ -71,8 +75,18 @@ export const navLinks: NavLeaf[] = [
   { icon: Icon.integrations, label: "Integrations", to: "/integrations" },
 ];
 
-const isActive = (pathname: string, to: string) =>
-  pathname.startsWith(to) || (to === "/agent" && pathname.startsWith("/capabilities"));
+const isActive = (pathname: string, to: string) => {
+  if (to === "/telemetry") {
+    return (
+      pathname === "/telemetry" ||
+      (pathname.startsWith("/telemetry/") &&
+        !pathname.startsWith("/telemetry/signals") &&
+        !pathname.startsWith("/telemetry/metrics") &&
+        !pathname.startsWith("/telemetry/graph"))
+    );
+  }
+  return pathname.startsWith(to) || (to === "/agent" && pathname.startsWith("/capabilities"));
+};
 
 const JOB_ROUTE: Record<RunningJobKind, string> = { eval: "/evaluations", finetuning: "/training" };
 

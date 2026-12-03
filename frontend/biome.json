@@ -40,7 +40,13 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/src/openapi/**/*.ts", "!**/routeTree.gen.ts", "!**/*.svg"]
+    "includes": [
+      "**",
+      "!**/src/openapi/**/*.ts",
+      "!**/src/lib/otel-rpc/gen",
+      "!**/routeTree.gen.ts",
+      "!**/*.svg"
+    ]
   },
   "formatter": {
     "attributePosition": "auto",

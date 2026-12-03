@@ -9,6 +9,10 @@
 			"name": "overmind-docs",
 			"path": "../docs"
 		},
+		{
+			"name": "overmind-rust",
+			"path": "../rust-tut"
+		},
 	],
 	"launch": {
 		"compounds": [],

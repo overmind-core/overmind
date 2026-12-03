@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // covers: measured-facts
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -40,12 +41,15 @@ const root: SpanRow = {
 };
 const child: SpanRow = { ...root, name: "Lookup", parentSpanId: "root", spanId: "child" };
 function Fixture({ children }: { children: React.ReactNode }) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return (
-    <TraceDataProvider
-      value={{ isLoading: false, projectId: "project", spans: [root, child], traceId: "trace" }}
-    >
-      <TraceSelectionProvider>{children}</TraceSelectionProvider>
-    </TraceDataProvider>
+    <QueryClientProvider client={client}>
+      <TraceDataProvider
+        value={{ isLoading: false, projectId: "project", spans: [root, child], traceId: "trace" }}
+      >
+        <TraceSelectionProvider>{children}</TraceSelectionProvider>
+      </TraceDataProvider>
+    </QueryClientProvider>
   );
 }
 afterEach(cleanup);
@@ -136,6 +140,29 @@ describe("Trace inspector", () => {
     expect(screen.getByText("Team A won.")).toBeTruthy();
     expect(screen.getByText("web_search")).toBeTruthy();
     expect(screen.queryByText(/Search result/)).toBeNull();
+  });
+  it("shows declared expectations and recorded feedback", () => {
+    render(
+      <Fixture>
+        <SpanDetailView
+          span={{
+            ...root,
+            events: [{ attributes: { comment: "too vague" }, name: "user.feedback" }],
+            spanAttributes: {
+              "overmind.expectations": JSON.stringify([
+                { id: "refund-policy", type: "contains", value: "refund" },
+              ]),
+            },
+          }}
+        />
+      </Fixture>
+    );
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Expectations (1)" }));
+    expect(screen.getByText("contains")).toBeTruthy();
+    expect(screen.getByText("refund")).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Feedback (1)" }));
+    expect(screen.getByText("user.feedback")).toBeTruthy();
+    expect(screen.getByText(/too vague/)).toBeTruthy();
   });
   it("reveals matching descendants without changing the saved collapsed state", () => {
     const { rerender } = render(

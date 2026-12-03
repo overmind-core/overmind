@@ -42,13 +42,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { TraceSelectionSpec } from "@/hooks/use-datasets";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { type SessionRow, useSessionDetail, useSessionsList } from "@/hooks/use-sessions";
-import {
-  type TraceRef,
-  type TraceRow,
-  UNBOUND_CAPABILITY,
-  useTracesList,
-} from "@/hooks/use-traces";
+import { type TraceRef, type TraceRow, UNBOUND_CAPABILITY } from "@/hooks/use-traces";
 import { featureFlags } from "@/lib/feature-flags";
+import { useCollectorTracesList } from "@/lib/otel-rpc/observability-traces";
 import { tracesSearchSchema } from "@/lib/schemas";
 import { newWorkspaceTab } from "@/lib/workspace-navigation";
 
@@ -245,7 +241,7 @@ function TracesPage() {
 
   const tracesOrdering = ordering ?? DEFAULT_TRACES_ORDERING;
 
-  const { data, isFetched, isRefetching, error, refetch } = useTracesList({
+  const { data, isFetched, isRefetching, error, refetch } = useCollectorTracesList({
     enabled: !isSessionsView && !isSignalsView,
     filters: apiFilters,
     ordering: tracesOrdering,

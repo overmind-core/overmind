@@ -219,14 +219,14 @@ def _classify_span_type(span_name: str, attrs: dict[str, Any]) -> str:
     return Span.SpanType.LLM_CALL
 
 
-def _operation_from(span_proto, attrs: dict[str, Any]) -> str:
+def _operation_from(name: str, attrs: dict[str, Any]) -> str:
     """Trimmed to the column width."""
     op = (
         attrs.get("gen_ai.operation.name")
         or attrs.get("operation")
         or attrs.get(oc_attrs.TOOL_NAME)
     )
-    return str(op or span_proto.name or "")[:512]
+    return str(op or name or "")[:512]
 
 
 def resolve_project_for_ingest(request, resource_attrs: dict[str, Any]) -> Project | None:
@@ -606,7 +606,7 @@ def _build_span(
         parent_span_id=_parent_hex_or_none(span_proto),
         project=project,
         span_type=_classify_span_type(span_proto.name, attrs),
-        operation=_fit("operation", _operation_from(span_proto, attrs)),
+        operation=_fit("operation", _operation_from(span_proto.name or "", attrs)),
         name=_fit("name", span_proto.name or ""),
         kind=int(span_proto.kind),
         start_time_ns=start,
@@ -776,6 +776,55 @@ def otlp_traces(request):
             continue
         all_spans.extend(spans)
 
+    return JsonResponse(accept_spans(all_spans))
+
+
+def span_from_record(project: Project, record: dict[str, Any]) -> Span:
+    """A product ``Span`` from a collector ``SpanRecord``. No protobuf on this path."""
+    attrs = _coalesce_genai_attrs(dict(record.get("attributes") or {}))
+    start = int(record["start_time_ns"])
+    end = int(record["end_time_ns"])
+    stamp_span_cost(attrs, start_time_ns=start)
+    name = str(record.get("name") or "")
+    parent = record.get("parent_span_id") or None
+    duration = record.get("duration_ns")
+    if duration is None:
+        duration = max(end - start, 0)
+    return Span(
+        span_id=str(record["span_id"]),
+        trace_id=str(record["trace_id"]),
+        parent_span_id=parent,
+        project=project,
+        span_type=_classify_span_type(name, attrs),
+        operation=_fit("operation", _operation_from(name, attrs)),
+        name=_fit("name", name),
+        kind=int(record.get("kind") or 0),
+        start_time_ns=start,
+        end_time_ns=end,
+        duration_ns=int(duration),
+        status_code=int(record.get("status_code") or 0),
+        status_message=str(record.get("status_message") or ""),
+        service_name=_fit("service_name", str(record.get("service_name") or "")),
+        resource_attrs=dict(record.get("resource_attrs") or {}),
+        scope_name=_fit("scope_name", _normalize_scope_name(str(record.get("scope_name") or ""))),
+        scope_version=_fit("scope_version", str(record.get("scope_version") or "")),
+        attributes=attrs,
+        usage=usage_slice(attrs),
+        events=list(record.get("events") or []),
+        links=list(record.get("links") or []),
+    )
+
+
+def project_span_records(project: Project, records: list[dict[str, Any]]) -> dict[str, int]:
+    """The collector's product write. The project id is the one it already authorized."""
+    return accept_spans([span_from_record(project, record) for record in records])
+
+
+def accept_spans(all_spans: list[Span]) -> dict[str, int]:
+    """Upsert, bind capability and conversation, then enqueue scoring.
+
+    One poison span must not fail the batch: exporters retry a 500 forever.
+    """
     storable = [span for span in all_spans if _storable(span)]
     rejected = len(all_spans) - len(storable)
     all_spans = storable
@@ -793,8 +842,6 @@ def otlp_traces(request):
                     action="Received first trace",
                 )
 
-    # Spans are already persisted, so one poison span must not 500 the batch:
-    # OTel exporters retry a 500 forever, re-ingesting the same payload.
     post_processed = 0
     for span in all_spans:
         try:
@@ -804,14 +851,11 @@ def otlp_traces(request):
             logger.exception("post-processing failed for span %s", span.span_id)
 
     enqueue_scoring(unscored)
-
-    return JsonResponse(
-        {
-            "spans_ingested": len(all_spans),
-            "spans_post_processed": post_processed,
-            "spans_rejected": rejected,
-        }
-    )
+    return {
+        "spans_ingested": len(all_spans),
+        "spans_post_processed": post_processed,
+        "spans_rejected": rejected,
+    }
 
 
 _TEXT_FIELDS = (
