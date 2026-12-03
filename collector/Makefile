@@ -31,18 +31,18 @@ PROD_ENV = \
 proto:
 	buf lint && buf generate
 
-# Rust server, dev defaults (0.0.0.0:4318).
+# Rust server, dev defaults (0.0.0.0:4318). The workspace Cargo.toml is at the repo root.
 rust:
-	cargo run -p server
+	cargo run --manifest-path $(CURDIR)/../Cargo.toml -p server
 
 # Rust server crate.
 test-backend:
-	cargo test -p server
+	cargo test --manifest-path $(CURDIR)/../Cargo.toml -p server
 
 # Rust server with the production limits from fly.toml. Serves ui/dist when it exists.
 rust-prod:
 	mkdir -p data
-	$(PROD_ENV) cargo run -p server
+	$(PROD_ENV) cargo run --manifest-path $(CURDIR)/../Cargo.toml -p server
 
 ui:
 	cd ui && OTEL_URL=$(OTEL_URL) bun run dev
@@ -53,7 +53,7 @@ go:
 
 # Rust workspace.
 test-rust:
-	cargo test --workspace
+	cargo test --manifest-path $(CURDIR)/../Cargo.toml --workspace
 
 test-go:
 	cd pkg && go test ./...

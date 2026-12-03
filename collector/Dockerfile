@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build unified Rust server binary against official prebuilt DuckDB v2.0.0.
-# The Console lives in overmind-platform and calls this process over ConnectRPC.
+# Context is the repo root: docker build -f collector/Dockerfile .
+# The Console calls this process over ConnectRPC.
 FROM rust:1-bookworm AS rust-builder
 COPY --from=bufbuild/buf:1 /usr/local/bin/buf /usr/local/bin/buf
 RUN apt-get update && apt-get install -y --no-install-recommends \
