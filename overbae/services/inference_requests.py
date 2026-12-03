@@ -300,6 +300,8 @@ def finalize(request_id):
             .first()
         )
         if request and not InferenceCall.objects.filter(pk=request.pk).exists():
+            content = request.result.get("content")
+            output = {"role": "assistant", "content": content} if isinstance(content, str) else None
             record_inference_call(
                 request.deployment,
                 request.result.get("usage"),
@@ -312,6 +314,9 @@ def finalize(request_id):
                 error_code=request.error_code,
                 source=request.payload.get("source", "mcp"),
                 requested_model=request.payload.get("model_id") or "",
+                messages=request.payload.get("messages"),
+                output_message=output,
+                started_at=request.created_at,
             )
 
 

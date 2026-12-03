@@ -8,6 +8,8 @@ Span-only: there is no Trace table. A trace is the spans sharing a `trace_id`; t
 
 `POST /api/v1/traces` (alias `/v1/traces`) accepts an OTLP protobuf or JSON export of at most `MAX_EXPORT_BYTES` (20 MiB) before and after gzip, else 413 → flatten `ResourceSpans → ScopeSpans → Span` → bulk upsert on `span_id` → `process_span` → `enqueue_scoring`, which adds `LiveScoringWork` rows and wakes `dispatch_live_scoring`; `execute_live_scoring` then runs `span_processor.score_spans`. Connector imports use the same path.
 
+A served chat completion that carries its messages writes one `llm_call` span from `record_inference_call` (`service_name` `overmind.inference`) and joins that same `process_span` / `enqueue_scoring` path. Decision calls, which have no chat transcript, stay on `InferenceCall` only. `overmind/<capability id>` binds the capability; otherwise the fine-tune's job capability does. A W3C `traceparent` makes the span a child of the caller's trace. The span carries the request and assistant turn when they fit, and `genai.time_to_first_token_seconds` when vLLM reported it. It does not set `genai.cost`: gateway billing stays on the container meter and the OpenRouter charge.
+
 Span cost has one owner: `services/span_pricing.stamp_span_cost` runs on every OTLP and connector span before storage. A reported cost (any alias, coalesced to `genai.cost`) is kept; otherwise `genai-prices` prices it from model, tokens and cache reads. The SDK never prices. Gateway billing is separate on purpose: it charges what OpenRouter reports (`usage.cost`), with `model_catalog.estimate_cost` list prices as the fallback.
 
 ## Read surface

@@ -91,6 +91,57 @@ def _settle_frontier(found, model_id: str, captured: dict | None) -> None:
     )
 
 
+def _remember_output(captured: dict[str, Any], obj: dict) -> None:
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return
+    choice = choices[0]
+    reason = choice.get("finish_reason")
+    if isinstance(reason, str) and reason:
+        captured["finish_reason"] = reason
+    message = choice.get("message")
+    if isinstance(message, dict):
+        captured["output_message"] = message
+        return
+    delta = choice.get("delta")
+    if not isinstance(delta, dict):
+        return
+    acc = captured.setdefault("output_message", {"role": "assistant", "content": ""})
+    if isinstance(delta.get("role"), str):
+        acc["role"] = delta["role"]
+    if isinstance(delta.get("content"), str):
+        acc["content"] = f"{acc.get('content') or ''}{delta['content']}"
+    for fragment in delta.get("tool_calls") or []:
+        if not isinstance(fragment, dict):
+            continue
+        calls = acc.setdefault("tool_calls", [])
+        index = fragment.get("index", len(calls))
+        if not isinstance(index, int) or not 0 <= index <= 32:
+            continue
+        while len(calls) <= index:
+            calls.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+        slot = calls[index]
+        if fragment.get("id"):
+            slot["id"] = fragment["id"]
+        function = fragment.get("function") or {}
+        if function.get("name"):
+            slot["function"]["name"] += function["name"]
+        if function.get("arguments"):
+            slot["function"]["arguments"] += function["arguments"]
+
+
+def _served_call_kwargs(request, data: dict, captured: dict, *, streaming: bool) -> dict:
+    tools = data.get("tools")
+    return {
+        "messages": data.get("messages") if isinstance(data.get("messages"), list) else None,
+        "output_message": captured.get("output_message"),
+        "tools": tools if isinstance(tools, list) else None,
+        "traceparent": request.headers.get("traceparent"),
+        "streaming": streaming,
+        "finish_reason": captured.get("finish_reason") or "",
+    }
+
+
 def _process_stream_chunk(raw: str, captured: dict[str, Any], include_usage: bool) -> str | None:
     """Capture the final usage + per-request ``metrics`` from a streamed SSE line.
 
@@ -117,6 +168,7 @@ def _process_stream_chunk(raw: str, captured: dict[str, Any], include_usage: boo
     # The generation id that the provider bills the stream under.
     if obj.get("id") and "id" not in captured:
         captured["id"], captured["model"] = obj["id"], obj.get("model")
+    _remember_output(captured, obj)
 
     usage = obj.get("usage")
     if usage:
@@ -641,6 +693,7 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
                     outcome=outcome,
                     error_code=error_code,
                     **call_context,
+                    **_served_call_kwargs(request, data, captured, streaming=True),
                 )
 
         return StreamingHttpResponse(
@@ -696,6 +749,9 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
         yield json.dumps(held["result"])
 
     def record():
+        captured: dict[str, Any] = {}
+        if isinstance(held.get("result"), dict):
+            _remember_output(captured, held["result"])
         record_inference_call(
             deployed,
             held.get("usage"),
@@ -705,6 +761,7 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
             outcome=held["outcome"],
             error_code=held["error_code"],
             **call_context,
+            **_served_call_kwargs(request, data, captured, streaming=False),
         )
 
     chunks = iter_keeping_idle_alive(body(), ping=JSON_IDLE_PING, initial_ping=False)
@@ -785,6 +842,9 @@ def _dedicated_chat(request, model_id: str, data: dict, started_at):
             usage = parsed.get("usage") if isinstance(parsed, dict) else None
         except json.JSONDecodeError:
             parsed = None
+    captured: dict[str, Any] = {}
+    if isinstance(parsed, dict):
+        _remember_output(captured, parsed)
     record_inference_call(
         row.deployed_model,
         usage,
@@ -793,6 +853,8 @@ def _dedicated_chat(request, model_id: str, data: dict, started_at):
         error_code="" if upstream < 400 else "inference_rejected",
         source="application" if isinstance(request.auth, APIToken) else "internal",
         requested_model=model_id,
+        started_at=started_at,
+        **_served_call_kwargs(request, data, captured, streaming=False),
     )
     if "text/event-stream" in content_type:
         return StreamingHttpResponse(
@@ -909,6 +971,8 @@ def _dedicated_chat_stream(request, row, data: dict, started_at):
                 error_code=error_code,
                 source="application" if isinstance(request.auth, APIToken) else "internal",
                 requested_model=public_id,
+                started_at=started_at,
+                **_served_call_kwargs(request, data, captured, streaming=True),
             )
 
     return StreamingHttpResponse(

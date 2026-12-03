@@ -286,6 +286,8 @@ class InferenceCall(models.Model):
     # vLLM model time (TTFT + decode), excluding queue/network/cold-start; falls
     # back to gateway wall-clock when metrics are absent.
     latency_ms = models.FloatField(null=True, blank=True)
+    # vLLM time to first token. Null when the worker sent no per-request metrics.
+    ttft_ms = models.FloatField(null=True, blank=True)
     # Set at the gateway from recent activity, not guessed from latency: the call
     # almost certainly paid a container cold start. Cold calls stay out of the
     # warm latency and throughput averages.
