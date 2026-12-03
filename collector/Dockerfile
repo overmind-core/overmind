@@ -13,15 +13,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/*
-RUN mkdir -p /opt/duckdb \
-    && curl -fsSL https://install.duckdb.org/v2.0.0/duckdb-shared-libs-linux-amd64.tar.gz \
+ARG TARGETARCH
+RUN case "$$TARGETARCH" in \
+      amd64|arm64) ;; \
+      *) echo "unsupported TARGETARCH $$TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p /opt/duckdb \
+    && curl -fsSL "https://install.duckdb.org/v2.0.0/duckdb-shared-libs-linux-$$TARGETARCH.tar.gz" \
        | tar -xzf - -C /opt/duckdb \
     && cp /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so \
     && ldconfig
 WORKDIR /app
 COPY Cargo.toml Cargo.lock buf.yaml buf.lock ./
 COPY api/ ./api/
-COPY build/ ./build/
+COPY scripts/connect_rust.rs ./scripts/connect_rust.rs
 COPY packages/ ./packages/
 ENV DUCKDB_LIB_DIR=/opt/duckdb \
     DUCKDB_INCLUDE_DIR=/opt/duckdb
@@ -34,6 +39,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    curl \
     libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=rust-builder /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so

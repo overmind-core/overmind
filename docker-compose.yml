@@ -121,8 +121,8 @@ services:
       CHOKIDAR_INTERVAL: "300"
       VITE_SELF_HOSTED: "true"
       VITE_CLERK_PUBLISHABLE_KEY: ""
-      # Vite proxies /api.v1. to the Rust collector on the host.
-      OTEL_URL: ${OTEL_URL:-http://host.docker.internal:4318}
+      # Vite proxies /api.v1. to the collector service.
+      OTEL_URL: ${OTEL_URL:-http://collector:4318}
     ports:
       - "5173:5173"
     volumes:
@@ -140,6 +140,38 @@ services:
       start_period: 60s
     depends_on:
       api:
+        condition: service_healthy
+      collector:
+        condition: service_healthy
+
+  collector:
+    image: overmind-collector
+    build:
+      context: .
+      dockerfile: collector/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://overbae:overbae@postgres:5432/overbae
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-production}
+      OTEL_LISTEN_ADDR: 0.0.0.0:4318
+      DATA_DIR: /data
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      EVALS_MODEL: openai/gpt-5-mini
+      CLERK_API_SECRET_KEY: ${CLERK_API_SECRET_KEY:-}
+      CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:-http://localhost:5173}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+    ports:
+      - "4318:4318"
+    volumes:
+      - collector_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4318/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    depends_on:
+      postgres:
         condition: service_healthy
 
   # Celery has no built-in autoreloader; watchmedo restarts on .py changes under overbae/.
@@ -327,6 +359,7 @@ volumes:
   grafana_data:
   frontend_node_modules:
   workspaces:
+  collector_data:
 
 networks:
   sandbox_net:
