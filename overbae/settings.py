@@ -301,6 +301,8 @@ STRIPE_CREDIT_PRICE_ID = os.environ.get("STRIPE_CREDIT_PRICE_ID")
 SALES_DASHBOARD_TOKEN = os.environ.get("SALES_DASHBOARD_TOKEN", "")
 # Bearer token for the collector's span projection. Blank disables the route.
 OTEL_PROJECTION_TOKEN = os.environ.get("OTEL_PROJECTION_TOKEN", "")
+# Base URL of the OTel collector ConnectRPC server. Blank uses Postgres Span rows only.
+OTEL_URL = os.environ.get("OTEL_URL", "").strip().rstrip("/")
 
 AUTH_USER_MODEL = "overbae.User"
 

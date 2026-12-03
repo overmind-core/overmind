@@ -61,8 +61,14 @@ export function collectorListRequest(request: TracesListRequest): ListTracesRequ
   const durationLte = request.durationNsLte ?? msToNs(request.maxDurationMs);
   if (durationGte != null) list.durationNsGte = asBigInt(durationGte);
   if (durationLte != null) list.durationNsLte = asBigInt(durationLte);
-  if (request.startTimeNsGte != null) list.startTimeNsGte = asBigInt(request.startTimeNsGte);
-  if (request.startTimeNsLte != null) list.startTimeNsLte = asBigInt(request.startTimeNsLte);
+  const startTimeGte =
+    request.startTimeNsGte ??
+    (request.receivedAtGte ? request.receivedAtGte.getTime() * 1_000_000 : undefined);
+  const startTimeLte =
+    request.startTimeNsLte ??
+    (request.receivedAtLte ? request.receivedAtLte.getTime() * 1_000_000 : undefined);
+  if (startTimeGte != null) list.startTimeNsGte = asBigInt(startTimeGte);
+  if (startTimeLte != null) list.startTimeNsLte = asBigInt(startTimeLte);
   if (request.totalTokensGte != null) list.totalTokensGte = asBigInt(request.totalTokensGte);
   if (request.totalTokensLte != null) list.totalTokensLte = asBigInt(request.totalTokensLte);
   if (request.totalCostGte != null) list.totalCostGte = request.totalCostGte;

@@ -7,6 +7,7 @@ x-env-common: &env-common
   DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,api}
   SANDBOX_URL: http://sandbox:8080
   SANDBOX_TOKEN: ${SANDBOX_TOKEN:-change-me-in-production}
+  OTEL_URL: ${OTEL_URL:-http://collector:4318}
   OTEL_PROJECTION_TOKEN: ${OTEL_PROJECTION_TOKEN:-otel-projection-local}
   DATABASE_URL: postgresql://overbae:overbae@postgres:5432/overbae
   CELERY_BROKER_URL: redis://redis:6379/0

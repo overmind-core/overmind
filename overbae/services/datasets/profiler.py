@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from overbae.models import DatasetContext, Span
+from overbae.services import otel_collector
 from overbae.services.benchmarks.classify import classify_task_type
 from overbae.services.datasets.rows import count as row_count
 from overbae.services.datasets.rows import dataset_stats, sample_rows
@@ -56,12 +57,22 @@ def profile_dataset(dataset, *, sample_size: int = _SAMPLE_SIZE) -> dict[str, An
         project_id = getattr(dataset, "project_id", None) or getattr(
             getattr(dataset, "capability", None), "project_id", None
         )
-        span_qs = Span.objects.filter(trace_id__in=trace_ids)
-        if project_id:
-            span_qs = span_qs.filter(project_id=project_id)
         by_trace: dict[str, list] = {}
-        for span in span_qs:
-            by_trace.setdefault(span.trace_id, []).append(span)
+        remaining = trace_ids
+        if project_id and otel_collector.enabled():
+            try:
+                by_trace = otel_collector.fetch_traces(project_id, trace_ids)
+                remaining = [tid for tid in trace_ids if tid not in by_trace]
+            except otel_collector.CollectorError:
+                logger.warning(
+                    "Collector unavailable while profiling dataset %s", getattr(dataset, "id", None)
+                )
+        if remaining:
+            span_qs = Span.objects.filter(trace_id__in=remaining)
+            if project_id:
+                span_qs = span_qs.filter(project_id=project_id)
+            for span in span_qs:
+                by_trace.setdefault(span.trace_id, []).append(span)
         for spans in by_trace.values():
             # Must go through reconstruct_spans: without folding standalone tool
             # spans in, multi-lane/MCP capabilities give a false ``has_tool_calls`` and

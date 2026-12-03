@@ -16,13 +16,16 @@ import {
   type TraceSelectionState,
 } from "@/components/traces/trace-bulk-source-picker";
 
-const mocks = vi.hoisted(() => ({ capabilitiesList: vi.fn(), tracesList: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  capabilitiesList: vi.fn(),
+  resolveToken: vi.fn(),
+}));
 
 vi.mock("@/client", () => ({
   default: {
     capabilities: { capabilitiesList: mocks.capabilitiesList },
-    traces: { tracesList: mocks.tracesList },
   },
+  resolveToken: mocks.resolveToken,
 }));
 
 const PROJECT_ID = "00000000-0000-4000-8000-000000000001";
@@ -36,11 +39,18 @@ describe("TraceBulkSourcePicker", () => {
   beforeEach(() => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mocks.capabilitiesList.mockReset().mockResolvedValue({ results: [] });
-    mocks.tracesList.mockReset().mockResolvedValue({ count: 100, results: [] });
+    mocks.resolveToken.mockReset().mockResolvedValue("test-token");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ rows: [], totalCount: "100" }), {
+        headers: { "Content-Type": "application/json" },
+        status: 200,
+      })
+    );
   });
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
