@@ -141,6 +141,15 @@ pub struct SpanPage {
     pub total_count: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgMigrationState {
+    pub pg_span_count: i64,
+    pub max_received_at_ms: Option<i64>,
+    pub pg_signal_event_count: i64,
+    pub pg_signal_subscription_count: i64,
+    pub migrated_at_ms: i64,
+}
+
 pub struct MetricPage {
     pub points: Vec<MetricPoint>,
     pub total_count: i64,
@@ -610,6 +619,93 @@ impl Store {
         }
         let (count, _, _, _) = self.insert_batch(spans, Vec::new(), Vec::new(), Vec::new())?;
         Ok(count)
+    }
+
+    /// Loads every `span_id` currently in `spans` in one columnar scan so bulk
+    /// migrations can skip already-present rows without per-batch table scans.
+    pub fn existing_span_ids(&self) -> Result<HashSet<String>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare("SELECT span_id FROM spans")?;
+        let mut ids = HashSet::new();
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            ids.insert(row?);
+        }
+        Ok(ids)
+    }
+
+    /// Earliest non-empty `service_name` seen for each `trace_id`.
+    pub fn trace_service_names(&self) -> Result<HashMap<String, String>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT trace_id, arg_min(service_name, start_time_ns)
+             FROM spans
+             WHERE service_name <> ''
+             GROUP BY trace_id",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<duckdb::Result<HashMap<_, _>>>()?;
+        Ok(rows)
+    }
+
+    /// Flushes the DuckDB WAL into the main database file before closing.
+    pub fn checkpoint(&self) -> Result<()> {
+        let conn = lock(&self.writer);
+        conn.execute_batch("CHECKPOINT;")
+            .context("checkpointing otel duckdb")?;
+        Ok(())
+    }
+
+    pub fn pg_migration_state(&self) -> Result<Option<PgMigrationState>> {
+        let conn = lock(&self.writer);
+        ensure_pg_migration_table(&conn)?;
+        let row = conn
+            .query_row(
+                "SELECT pg_span_count, max_received_at_ms, pg_signal_event_count,
+                        pg_signal_subscription_count, migrated_at_ms
+                 FROM pg_migration_state
+                 WHERE id = 1",
+                [],
+                |row| {
+                    Ok(PgMigrationState {
+                        pg_span_count: row.get(0)?,
+                        max_received_at_ms: row.get(1)?,
+                        pg_signal_event_count: row.get(2)?,
+                        pg_signal_subscription_count: row.get(3)?,
+                        migrated_at_ms: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn record_pg_migration_state(&self, state: &PgMigrationState) -> Result<()> {
+        let conn = lock(&self.writer);
+        ensure_pg_migration_table(&conn)?;
+        conn.execute(
+            "INSERT INTO pg_migration_state (
+                 id, pg_span_count, max_received_at_ms, pg_signal_event_count,
+                 pg_signal_subscription_count, migrated_at_ms
+             ) VALUES (1, ?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET
+                 pg_span_count = EXCLUDED.pg_span_count,
+                 max_received_at_ms = EXCLUDED.max_received_at_ms,
+                 pg_signal_event_count = EXCLUDED.pg_signal_event_count,
+                 pg_signal_subscription_count = EXCLUDED.pg_signal_subscription_count,
+                 migrated_at_ms = EXCLUDED.migrated_at_ms",
+            params![
+                state.pg_span_count,
+                state.max_received_at_ms,
+                state.pg_signal_event_count,
+                state.pg_signal_subscription_count,
+                state.migrated_at_ms,
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn insert_metric_points(&self, points: Vec<MetricPoint>) -> Result<usize> {
@@ -1923,6 +2019,21 @@ impl SpanSource for Store {
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(spans)
     }
+}
+
+fn ensure_pg_migration_table(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pg_migration_state (
+             id INTEGER PRIMARY KEY,
+             pg_span_count BIGINT NOT NULL,
+             max_received_at_ms BIGINT,
+             pg_signal_event_count BIGINT NOT NULL,
+             pg_signal_subscription_count BIGINT NOT NULL,
+             migrated_at_ms BIGINT NOT NULL
+         );",
+    )
+    .context("creating pg_migration_state table")?;
+    Ok(())
 }
 
 /// Detects DuckDB fatal errors that permanently invalidate the database instance.

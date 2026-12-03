@@ -14,12 +14,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 ARG TARGETARCH
-RUN case "$$TARGETARCH" in \
+RUN case "$TARGETARCH" in \
       amd64|arm64) ;; \
-      *) echo "unsupported TARGETARCH $$TARGETARCH" >&2; exit 1 ;; \
+      *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; \
     esac \
     && mkdir -p /opt/duckdb \
-    && curl -fsSL "https://install.duckdb.org/v2.0.0/duckdb-shared-libs-linux-$$TARGETARCH.tar.gz" \
+    && curl -fsSL "https://install.duckdb.org/v2.0.0/duckdb-shared-libs-linux-$TARGETARCH.tar.gz" \
        | tar -xzf - -C /opt/duckdb \
     && cp /opt/duckdb/libduckdb.so /usr/local/lib/libduckdb.so \
     && ldconfig

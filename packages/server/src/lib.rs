@@ -25,6 +25,7 @@ use tower_http::{
 pub mod auth;
 pub mod eval_worker;
 pub mod graph_service;
+pub mod migrate;
 pub mod project_pool;
 pub mod service;
 

@@ -5,11 +5,39 @@ use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
     eval_worker::{self, BoundedTraceSet, EvalWorkerConfig},
+    migrate::{self, CliAction},
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
+
+    let mut cli_args = std::env::args().skip(1);
+    if let Some(first) = cli_args.next() {
+        match first.as_str() {
+            "migrate-from-postgres" => {
+                match migrate::parse_cli_args(cli_args)? {
+                    CliAction::Help => print!("{}", migrate::CLI_USAGE),
+                    CliAction::Run(config) => {
+                        migrate::run(config).await?;
+                    }
+                }
+                return Ok(());
+            }
+            "-h" | "--help" => {
+                println!("Usage: server [migrate-from-postgres [OPTIONS]]");
+                println!();
+                println!("Run without arguments to start the HTTP/ConnectRPC collector server.");
+                println!("Set MIGRATE_FROM_POSTGRES=1 to run the idempotent Postgres -> DuckDB migration on startup.");
+                return Ok(());
+            }
+            other => anyhow::bail!("unknown subcommand `{other}` (expected `migrate-from-postgres`)"),
+        }
+    }
+
+    if let Some(migrate_cfg) = migrate::MigrateConfig::from_env_if_enabled()? {
+        migrate::run(migrate_cfg).await?;
+    }
 
     let pool_config = ProjectPoolConfig::from_env();
     let database_url = std::env::var("DATABASE_URL")

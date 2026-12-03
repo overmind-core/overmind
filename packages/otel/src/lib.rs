@@ -13,7 +13,7 @@ pub mod store;
 pub use cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 
 pub use ingest::{IngestBatch, IngestConfig, IngestFlusher, IngestQueue};
-pub use store::Store;
+pub use store::{PgMigrationState, Store};
 pub use trace_types::{
     LogEntry, MetricPoint, SpanEventRecord, SpanRecord, SpanSource, SpanUsage, UsageTotals,
     semconv, usage,

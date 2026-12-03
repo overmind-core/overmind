@@ -1,4 +1,4 @@
-.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker sandbox check-migrations collector collector-test up
+.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker sandbox check-migrations collector collector-migrate collector-test up
 
 install-hooks:
 	uv run pre-commit install
@@ -38,6 +38,12 @@ collector:
 	DJANGO_SECRET_KEY=$${DJANGO_SECRET_KEY:-change-me-in-production} \
 	OTEL_LISTEN_ADDR=$${OTEL_LISTEN_ADDR:-0.0.0.0:4318} \
 	cargo run -p server
+
+# Migrate existing Postgres spans and signal data into per-project DuckDB files.
+collector-migrate:
+	DATABASE_URL=$${DATABASE_URL:-postgresql://overbae:overbae@127.0.0.1:5432/overbae} \
+	DATA_DIR=$${DATA_DIR:-.} \
+	cargo run -p server -- migrate-from-postgres $(ARGS)
 
 collector-test:
 	cargo test --workspace
