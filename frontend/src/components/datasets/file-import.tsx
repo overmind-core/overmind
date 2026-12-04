@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useRef, useState } from "react";
+import { Fragment, type KeyboardEvent, useRef, useState } from "react";
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
@@ -92,7 +92,12 @@ export function FileImport({
               formatBytes(entry.file.size),
             ]
               .filter(Boolean)
-              .join(", ")}
+              .map((fact, index) => (
+                <Fragment key={String(fact)}>
+                  {index > 0 && ", "}
+                  <span>{fact}</span>
+                </Fragment>
+              ))}
           </p>
         </div>
         <Button

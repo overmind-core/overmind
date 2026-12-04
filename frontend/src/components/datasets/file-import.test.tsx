@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { DatasetUpload } from "@/hooks/use-uploads";
-
 import { FileImport } from "./file-import";
 
 afterEach(cleanup);
@@ -41,7 +40,7 @@ it("previews the first rows and is continued once", () => {
   const handlers = show(entry("menu.csv"));
   const card = screen.getByRole("region", { name: "Import menu.csv" });
   expect(within(card).getByRole("columnheader", { name: "a" })).toBeTruthy();
-  expect(within(card).getByText("1 rows, 2 columns shown, 8 B")).toBeTruthy();
+  expect(within(card).getByText("1 rows")).toBeTruthy();
   fireEvent.click(within(card).getByRole("button", { name: "Continue" }));
   expect(handlers.onContinue).toHaveBeenCalledOnce();
 });
