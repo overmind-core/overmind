@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useBlocker } from "@tanstack/react-router";
 import z from "zod";
 
@@ -26,6 +26,7 @@ import { StageCard, StageReport } from "@/components/experiments/stage-card";
 import { StageResults } from "@/components/experiments/stage-results";
 import { StageSettings } from "@/components/experiments/stage-settings";
 import { ExperimentTriggers } from "@/components/experiments/triggers";
+import { VersionHistory } from "@/components/experiments/version-history";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -186,6 +187,33 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
     onSuccess: () => setError(""),
   });
   const runAction = useRunActionMutation(detail.id);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<{ number: number; key: string } | null>(null);
+  const revisions = useQuery({
+    queryFn: () => apiClient.experiments.experimentsRevisionsList({ id: detail.id }),
+    queryKey: ["experiment-revisions", detail.id, detail.version],
+  });
+  const restore = useMutation({
+    mutationFn: (target: { number: number; key: string }) =>
+      apiClient.experiments.experimentsRestoreCreate({
+        experimentRestoreRequest: {
+          expectedVersion: detail.version,
+          requestKey: target.key,
+          revision: target.number,
+        },
+        id: detail.id,
+      }),
+    onSuccess: (saved) => {
+      const savedFlow = asFlow(saved.document);
+      shownFlow.current = savedFlow;
+      setDraft(savedFlow);
+      setHistory(null);
+      setHistoryDatasets([]);
+      setBase(saved.version);
+      setExperiment(qc, saved);
+      setRestoreTarget(null);
+    },
+  });
 
   const load = (flow: FlowDocument, revision: number | null, datasets: PinnedDataset[] = []) => {
     shownFlow.current = flow;
@@ -344,6 +372,34 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
         </div>
         <div className="absolute top-3 right-12 z-10 flex gap-1.5" hidden={!!focusedNode}>
           <NotesAndSpend detail={detail} />
+          <Popover onOpenChange={setHistoryOpen} open={historyOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                aria-label={`Version history, viewing version ${history ?? detail.version}`}
+                size="sm"
+                variant="outline"
+              >
+                <Icon.history />v{history ?? detail.version}
+                <Icon.chevronDown />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              className="flex max-h-(--radix-popover-content-available-height) w-[580px] max-w-[calc(100vw-1.5rem)] flex-col overflow-y-auto p-4"
+            >
+              <VersionHistory
+                disabled={dirty || invalid || save.isPending || !!selectedRun}
+                live={detail.version}
+                onRestore={(number) => {
+                  restore.reset();
+                  setRestoreTarget({ key: crypto.randomUUID(), number });
+                }}
+                onSelect={(number) => void loadRevision(number === detail.version ? null : number)}
+                revisions={revisions.data ?? []}
+                selected={history}
+              />
+            </PopoverContent>
+          </Popover>
           <Popover>
             <PopoverTrigger asChild>
               <Button aria-label="Experiment options" size="icon-sm" variant="outline">
@@ -432,27 +488,6 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                   <option key={item.id} value={item.id}>
                     r{item.revision} · {new Date(item.createdAt).toLocaleString()} ·{" "}
                     {runLabel(item)}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Experiment revision"
-                className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
-                disabled={dirty || !!selectedRun || save.isPending}
-                onChange={(event) =>
-                  void loadRevision(
-                    event.target.value === "latest" ? null : Number(event.target.value)
-                  )
-                }
-                value={history ?? "latest"}
-              >
-                <option value="latest">r{detail.version} · Latest</option>
-                {Array.from(
-                  { length: Math.max(0, detail.version - 1) },
-                  (_, index) => detail.version - 1 - index
-                ).map((number) => (
-                  <option key={number} value={number}>
-                    r{number}
                   </option>
                 ))}
               </select>
@@ -570,6 +605,23 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
           />
         </ChatPanel>
       </div>
+      {restoreTarget && (
+        <ConfirmDialog
+          confirmLabel="Restore version"
+          description="This saves the selected flow as a new live version."
+          error={restore.error}
+          isPending={restore.isPending}
+          keepOpenOnError
+          onConfirm={async () => {
+            await restore.mutateAsync(restoreTarget);
+          }}
+          onOpenChange={(open) => {
+            if (!open) setRestoreTarget(null);
+          }}
+          open
+          title={`Restore version ${restoreTarget.number}?`}
+        />
+      )}
       <ConfirmDialog
         confirmLabel="Load latest"
         description={`Revision ${detail.version} replaces this draft.`}

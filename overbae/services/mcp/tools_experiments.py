@@ -146,6 +146,7 @@ def _inspect_sync(payload: InspectExperimentInput, context: MCPContext) -> Inspe
         notes=found.notes,
         spend=describe.spend(found),
         proposals=records.proposals(found),
+        history=records.history(found, limit=20),
         catalog=catalog.describe() if payload.catalog else None,
         resource_links=_links(found),
     )
@@ -158,6 +159,23 @@ def _revise_sync(payload: ReviseExperimentInput, context: MCPContext) -> ReviseE
             found = records.rename(found, payload.name)
         if payload.notes is not None:
             found = records.write_notes(found, payload.notes)
+        if payload.restore is not None:
+            saved = records.restore(
+                found,
+                context.user,
+                number=payload.restore,
+                expected_version=payload.expected_version,
+                request_key=payload.request_key,
+                agent=_origin(context) == ExperimentRun.Origin.ASSISTANT,
+            )
+            found.refresh_from_db()
+            return ReviseExperimentOutput(
+                summary=f"Restored revision {payload.restore} as revision {saved.number}.",
+                experiment=_contract(found),
+                revision=saved.number,
+                problems=flow.problems(saved.document),
+                resource_links=_links(found),
+            )
         if payload.flow is None and payload.changes is None:
             saved = records.revision(found)
             return ReviseExperimentOutput(
@@ -184,6 +202,7 @@ def _revise_sync(payload: ReviseExperimentInput, context: MCPContext) -> ReviseE
             expected_version=payload.expected_version,
             request_key=payload.request_key,
             agent=_origin(context) == ExperimentRun.Origin.ASSISTANT,
+            note=payload.note,
         )
     except InputValidationError as exc:
         raise _refused(exc) from None

@@ -47,6 +47,10 @@ class ExperimentRevision(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+"
     )
     request_key = models.CharField(max_length=128, blank=True, default="")
+    # What the save changes, in its author's words; blank for a save that gave none.
+    note = models.CharField(max_length=500, blank=True, default="")
+    # The earlier revision whose document this one restored.
+    restored_from = models.PositiveIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

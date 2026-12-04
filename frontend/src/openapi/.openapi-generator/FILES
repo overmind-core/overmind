@@ -223,7 +223,9 @@ models/ExperimentPlanEntry.ts
 models/ExperimentProblem.ts
 models/ExperimentRequestRequest.ts
 models/ExperimentRequestStageEnum.ts
+models/ExperimentRestoreRequest.ts
 models/ExperimentReviseRequest.ts
+models/ExperimentRevision.ts
 models/ExperimentRun.ts
 models/ExperimentRunOptionsRequest.ts
 models/ExperimentRunOriginEnum.ts
@@ -413,6 +415,7 @@ models/ReasonEnum.ts
 models/RepositorySnapshot.ts
 models/RepositorySnapshotRequest.ts
 models/RetainedCheckpoint.ts
+models/RevisionChange.ts
 models/RoleEnum.ts
 models/RolesEnum.ts
 models/RootSpanList.ts

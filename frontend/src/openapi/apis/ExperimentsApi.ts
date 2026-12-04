@@ -19,7 +19,9 @@ import type {
   ExperimentCreateRequest,
   ExperimentDetail,
   ExperimentPlan,
+  ExperimentRestoreRequest,
   ExperimentReviseRequest,
+  ExperimentRevision,
   ExperimentRun,
   ExperimentRunOptionsRequest,
   ExperimentStartRequest,
@@ -38,8 +40,12 @@ import {
     ExperimentDetailToJSON,
     ExperimentPlanFromJSON,
     ExperimentPlanToJSON,
+    ExperimentRestoreRequestFromJSON,
+    ExperimentRestoreRequestToJSON,
     ExperimentReviseRequestFromJSON,
     ExperimentReviseRequestToJSON,
+    ExperimentRevisionFromJSON,
+    ExperimentRevisionToJSON,
     ExperimentRunFromJSON,
     ExperimentRunToJSON,
     ExperimentRunOptionsRequestFromJSON,
@@ -88,6 +94,11 @@ export interface ExperimentsProposalsCreateRequest {
     proposalDecisionRequest: ProposalDecisionRequest;
 }
 
+export interface ExperimentsRestoreCreateRequest {
+    id: string;
+    experimentRestoreRequest: ExperimentRestoreRequest;
+}
+
 export interface ExperimentsRetrieveRequest {
     id: string;
     revision?: number;
@@ -96,6 +107,10 @@ export interface ExperimentsRetrieveRequest {
 export interface ExperimentsReviseCreateRequest {
     id: string;
     experimentReviseRequest: ExperimentReviseRequest;
+}
+
+export interface ExperimentsRevisionsListRequest {
+    id: string;
 }
 
 export interface ExperimentsRunCreateRequest {
@@ -553,6 +568,73 @@ export class ExperimentsApi extends runtime.BaseAPI {
     /**
      * Experiments: saved flows of stages, their runs, triggers and live channel. The conversation is an assistant thread (``thread``).
      */
+    async experimentsRestoreCreateRaw(requestParameters: ExperimentsRestoreCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentDetail>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling experimentsRestoreCreate().'
+            );
+        }
+
+        if (requestParameters['experimentRestoreRequest'] == null) {
+            throw new runtime.RequiredError(
+                'experimentRestoreRequest',
+                'Required parameter "experimentRestoreRequest" was null or undefined when calling experimentsRestoreCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/experiments/{id}/restore/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: ExperimentRestoreRequestToJSON(requestParameters['experimentRestoreRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => ExperimentDetailFromJSON(jsonValue));
+    }
+
+    /**
+     * Experiments: saved flows of stages, their runs, triggers and live channel. The conversation is an assistant thread (``thread``).
+     */
+    async experimentsRestoreCreate(requestParameters: ExperimentsRestoreCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentDetail> {
+        const response = await this.experimentsRestoreCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Experiments: saved flows of stages, their runs, triggers and live channel. The conversation is an assistant thread (``thread``).
+     */
     async experimentsRetrieveRaw(requestParameters: ExperimentsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ExperimentDetail>> {
         if (requestParameters['id'] == null) {
             throw new runtime.RequiredError(
@@ -675,6 +757,63 @@ export class ExperimentsApi extends runtime.BaseAPI {
      */
     async experimentsReviseCreate(requestParameters: ExperimentsReviseCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ExperimentDetail> {
         const response = await this.experimentsReviseCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * The newest 100 revisions, each with its note and its changes.
+     */
+    async experimentsRevisionsListRaw(requestParameters: ExperimentsRevisionsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ExperimentRevision>>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling experimentsRevisionsList().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/experiments/{id}/revisions/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ExperimentRevisionFromJSON));
+    }
+
+    /**
+     * The newest 100 revisions, each with its note and its changes.
+     */
+    async experimentsRevisionsList(requestParameters: ExperimentsRevisionsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ExperimentRevision>> {
+        const response = await this.experimentsRevisionsListRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

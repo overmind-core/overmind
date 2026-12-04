@@ -216,6 +216,26 @@ class ExperimentReviseSerializer(serializers.Serializer):
     request_key = serializers.CharField(max_length=128)
 
 
+class RevisionChangeSerializer(serializers.Serializer):
+    label = serializers.CharField()
+    detail = serializers.CharField()
+
+
+class ExperimentRevisionSerializer(serializers.Serializer):
+    number = serializers.IntegerField()
+    note = serializers.CharField(allow_blank=True)
+    created_at = serializers.DateTimeField()
+    created_by = serializers.EmailField(allow_null=True)
+    restored_from = serializers.IntegerField(allow_null=True)
+    changes = RevisionChangeSerializer(many=True)
+
+
+class ExperimentRestoreSerializer(serializers.Serializer):
+    revision = serializers.IntegerField(min_value=1)
+    expected_version = serializers.IntegerField(min_value=0)
+    request_key = serializers.CharField(max_length=128)
+
+
 class ExperimentRunOptionsSerializer(serializers.Serializer):
     revision = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)
     parameters = serializers.DictField(default=dict)
@@ -384,6 +404,33 @@ class ExperimentViewSet(ProjectPipelineViewSet):
         body.is_valid(raise_exception=True)
         try:
             records.revise(found, request.user, **body.validated_data)
+        except InputValidationError as exc:
+            raise _refused(exc) from None
+        found.refresh_from_db()
+        return Response(self._detail(found))
+
+    @extend_schema(responses=ExperimentRevisionSerializer(many=True))
+    @action(detail=True, methods=["get"])
+    def revisions(self, request, pk=None):
+        """The newest 100 revisions, each with its note and its changes."""
+        found = self._experiment(pk)
+        return Response(ExperimentRevisionSerializer(records.history(found), many=True).data)
+
+    @extend_schema(request=ExperimentRestoreSerializer, responses=ExperimentDetailSerializer)
+    @action(detail=True, methods=["post"])
+    def restore(self, request, pk=None):
+        found = self._experiment(pk)
+        body = ExperimentRestoreSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        try:
+            records.restore(
+                found,
+                request.user,
+                number=data["revision"],
+                expected_version=data["expected_version"],
+                request_key=data["request_key"],
+            )
         except InputValidationError as exc:
             raise _refused(exc) from None
         found.refresh_from_db()
