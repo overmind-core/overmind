@@ -732,6 +732,14 @@ def _read_parts(run, targets, progress):
         "project_id": run.dataset.project_id,
         "ocr_languages": source.get("ocr_languages", []),
     }
+    if (
+        source.get("uploads")
+        and not source.get("datasets")
+        and not source.get("pasted")
+        and not split
+    ):
+        groups = landing.read_upload_groups(source["uploads"], on_progress=progress, **extraction)
+        return _column_groups(run, targets[0], groups), Dataset.State.IDLE
     if source.get("pasted"):
         read = replace(
             landing.read_uploads(source["uploads"], on_progress=progress, **extraction),
@@ -742,13 +750,16 @@ def _read_parts(run, targets, progress):
     elif source.get("uploads") or source.get("datasets"):
         read = _read_selection(run, source, progress, extraction)
     elif source.get("upload_id"):
-        read = landing.read_file(
+        groups = landing.read_file_groups(
             files.upload_data_path(source["upload_id"]),
             filename=source.get("filename") or files.upload_filename(source["upload_id"]),
             json_rows_field=source.get("json_rows_field"),
             on_progress=progress,
             **extraction,
         )
+        if not split:
+            return _column_groups(run, targets[0], groups), Dataset.State.IDLE
+        read = landing.single(groups)
     elif source.get("traces") is not None:
         read = landing.read_traces(
             run.dataset.project_id,
@@ -833,6 +844,38 @@ def _read_parts(run, targets, progress):
     ], Dataset.State.IDLE
 
 
+def _column_groups(run, primary, groups):
+    """The first set of columns lands in ``primary``; each other set lands in a dataset of
+    its own, saved only when the landing publishes. Every landed dataset lists them all."""
+    if len(groups) == 1:
+        return [(primary, groups[0])]
+    targets = [primary]
+    for index, group in enumerate(groups[1:], start=1):
+        first = group.spec["files"][0]
+        name = first["filename"].removesuffix(".gz").rsplit(".", 1)[0] or "Untitled dataset"
+        targets.append(
+            Dataset(
+                id=uuid.uuid5(run.pk, f"columns:{index}"),
+                project_id=primary.project_id,
+                name=(f"{name} · {first['sheet']}" if "sheet" in first else name)[:255],
+                capability_id=primary.capability_id,
+                intent=primary.intent,
+                train_format=primary.train_format,
+                ocr_languages=primary.ocr_languages,
+                created_by_id=primary.created_by_id,
+                state=Dataset.State.LANDING,
+            )
+        )
+    listed = [
+        {"dataset": str(target.pk), "files": group.spec["files"]}
+        for target, group in zip(targets, groups, strict=True)
+    ]
+    return [
+        (target, replace(group, spec={**group.spec, "column_groups": listed}))
+        for target, group in zip(targets, groups, strict=True)
+    ]
+
+
 def execute(task_id, inputs):
     dataset = Dataset.objects.filter(pk=inputs["dataset_id"]).first()
     if dataset is None:
@@ -877,6 +920,7 @@ def execute(task_id, inputs):
             events.publish(target.pk, {"type": "land_started", "dataset_id": str(target.pk)})
         progress = _landing_progress(run, targets)
         parts, state = _read_parts(run, targets, progress)
+        saved = {target.pk for target in targets}
         prepared = [
             (
                 target,
@@ -903,6 +947,8 @@ def execute(task_id, inputs):
         with publication(claimed) as locked:
             rows = 0
             for target, result in prepared:
+                if target.pk not in saved:
+                    target.save(force_insert=True)
                 landing.publish(target, result, user=user)
                 source_ready(target, result.cell_id, user)
                 rows += result.cell_fields["rows"]

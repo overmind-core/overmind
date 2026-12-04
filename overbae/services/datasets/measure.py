@@ -97,8 +97,7 @@ def describe_frame(
     null_rates = store.null_rates(path)
     fingerprint = store.file_sha256(path)
     stats = statistics.result()
-    if analytics.decisions:
-        stats["analytics"] = {**analytics.report(), "fingerprint": fingerprint}
+    stats["analytics"] = {**analytics.report(), "fingerprint": fingerprint}
     stats["profile"] = column_profile.measure(path, manifest)
     return dict(
         state=Cell.State.OK,

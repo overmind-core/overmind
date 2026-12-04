@@ -37,6 +37,7 @@ from overbae.services.datasets import (
     operations,
     paths,
     selection,
+    spreadsheets,
     store,
 )
 from overbae.services.datasets.partition import split_rows
@@ -144,7 +145,7 @@ def prepare(
             dataset.project_id, pd.DataFrame.from_records(store.head(path, 500))
         ),
     }
-    measured = Dataset.objects.select_related("capability").get(pk=dataset.pk)
+    measured = Dataset.objects.select_related("capability").filter(pk=dataset.pk).first() or dataset
     if infer_capability and measured.capability_id is None and fields["capability_rank"]:
         best = fields["capability_rank"][0]
         if best["score"] > 0:
@@ -240,7 +241,35 @@ def commit(dataset, landing, *, user=None, state=Dataset.State.IDLE, infer_capab
 
 
 def read_file(path: Path, **options) -> Landing:
-    return _require_rows(_read_one(path, **options))
+    return single(read_file_groups(path, **options))
+
+
+def read_file_groups(path: Path, **options) -> list[Landing]:
+    return [_require_rows(group) for group in _group(_read_file_parts(path, **options))]
+
+
+def _read_file_parts(path: Path, **options) -> list[Landing]:
+    read_options = options.get("read_options") or {}
+    if options["filename"].lower().endswith(".xlsx") and not read_options.get("sheet"):
+        try:
+            sheets = spreadsheets.sheet_names(path)
+        except spreadsheets.SpreadsheetError as exc:
+            raise LandError(str(exc)) from exc
+        return [
+            _read_one(path, **{**options, "read_options": {**read_options, "sheet": sheet}})
+            for sheet in sheets
+        ]
+    return [_read_one(path, **options)]
+
+
+def single(groups: list[Landing]) -> Landing:
+    """The one column set a split or an added batch needs."""
+    if len(groups) > 1:
+        raise LandError(
+            f"These files hold {len(groups)} different sets of columns. "
+            "Add files that share one set of columns."
+        )
+    return groups[0]
 
 
 def _require_rows(landing: Landing) -> Landing:
@@ -301,6 +330,8 @@ def _read_one(
             )
             if read_options:
                 extraction["read_options"] = read_options
+                if filename.lower().endswith(".xlsx") and read_options.get("sheet"):
+                    extraction["sheet"] = read_options["sheet"]
     except (files.FileError, documents.DocumentError) as exc:
         progress({"stage": "failed"})
         raise LandError(str(exc), code=getattr(exc, "code", "import_failed")) from exc
@@ -335,6 +366,10 @@ class SourceRows:
     def __iter__(self):
         return iter(self.source)
 
+    @property
+    def columns(self) -> frozenset[str]:
+        return frozenset(name.lower() for name in self.source.names.values())
+
 
 @dataclass
 class UploadRows:
@@ -346,6 +381,58 @@ class UploadRows:
     def __iter__(self):
         for source in self.sources:
             yield from source
+
+
+def _group(parts: list[Landing]) -> list[Landing]:
+    """Parts with the same column names land together, in the order they came; each sheet
+    of a workbook lands alone. Names compare as the store does, ignoring case; types do not
+    split a group, so a column of integers in one file and decimals in another stays one. A
+    document with no text has no columns: its source is recorded with the first group."""
+    groups: dict[Any, list[Landing]] = {}
+    empty = []
+    for index, part in enumerate(parts):
+        if not len(part.rows):
+            empty.append(part)
+            continue
+        sheet = part.spec["sources"][0]["extraction"].get("sheet")
+        key = ("sheet", index) if sheet is not None else part.rows.columns
+        groups.setdefault(key, []).append(part)
+    if empty:
+        first = next(iter(groups.values()), None)
+        if first is None:
+            groups[None] = empty
+        else:
+            first.extend(empty)
+    landings = []
+    for members in groups.values():
+        # The store matches names ignoring case: a later file writes the first file's spelling.
+        spelling = {}
+        for part in members:
+            names = part.rows.source.names
+            for name in names.values():
+                spelling.setdefault(name.lower(), name)
+            part.rows.source.names = {raw: spelling[name.lower()] for raw, name in names.items()}
+        sources = [source for part in members for source in part.spec["sources"]]
+        landings.append(
+            Landing(
+                UploadRows([part.rows for part in members]),
+                spec={
+                    "sources": sources,
+                    "files": [
+                        {
+                            **{k: item[k] for k in ("filename", "bytes", "rows")},
+                            **(
+                                {"sheet": item["extraction"]["sheet"]}
+                                if "sheet" in item["extraction"]
+                                else {}
+                            ),
+                        }
+                        for item in sources
+                    ],
+                },
+            )
+        )
+    return landings
 
 
 def _read_each(upload_ids, *, on_progress, project_id, ocr_languages) -> list[Landing]:
@@ -360,8 +447,8 @@ def _read_each(upload_ids, *, on_progress, project_id, ocr_languages) -> list[La
             if on_progress:
                 on_progress({"completed": index, "total": len(upload_ids), **detail})
 
-        parts.append(
-            _read_one(
+        parts.extend(
+            _read_file_parts(
                 path,
                 filename=filename,
                 on_progress=progress,
@@ -384,6 +471,19 @@ def _file_spec(parts: list[Landing]) -> dict[str, Any]:
     }
 
 
+def read_upload_groups(
+    upload_ids: list[str],
+    *,
+    on_progress: Callable[[dict], None] | None = None,
+    project_id=None,
+    ocr_languages=None,
+) -> list[Landing]:
+    parts = _read_each(
+        upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
+    )
+    return [_require_rows(group) for group in _group(parts)]
+
+
 def read_uploads(
     upload_ids: list[str],
     *,
@@ -391,10 +491,11 @@ def read_uploads(
     project_id=None,
     ocr_languages=None,
 ) -> Landing:
-    parts = _read_each(
-        upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
+    return single(
+        read_upload_groups(
+            upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
+        )
     )
-    return _require_rows(Landing(UploadRows([part.rows for part in parts]), spec=_file_spec(parts)))
 
 
 @dataclass
