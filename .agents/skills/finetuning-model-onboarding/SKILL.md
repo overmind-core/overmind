@@ -116,7 +116,11 @@ Write the context that finished a step into `training_type.lora.context_length` 
 
 A new SGLang image can 403 `/load_lora_adapter` until the server and the caller share `SGLANG_ADMIN_API_KEY`. Generate that key in the process and send it as a bearer token. Do not put it on the command line. The request still has to set `lora_path` or the server answers from the base.
 
-## 11. Retiring a model
+## 11. Copy the base checkpoint to staging and prod after dev is done
+
+Each Modal environment has its own weights volume. A snapshot on `overmind-dev` is not visible to staging or prod. Dev is where the proof runs, including the base download. Once finetuning, serverless inference, and dedicated inference all work end to end for that row, call `fetch_base_model` on `overmind-register` for the same `hf_model_id` in `overmind-staging` and `overmind-prod`. That function is the only writer, and it also pulls the draft when the row has one. Do this after the proof, not during it. A row that is still `disabled`, or whose adapter completion did not select the LoRA, does not get a staging or prod download.
+
+## 12. Retiring a model
 
 A row leaves finetuning, serverless inference, and dedicated inference together by deleting it from `models.json`. Do not leave it `disabled`. `disabled` is for a row that stays in the catalog but cannot be offered yet, such as a checkpoint whose thinking cannot be turned off.
 
@@ -145,3 +149,4 @@ Current successor removals: every Qwen 2.5 row, Qwen 3 except `Qwen3-0.6B`, `Qwe
 - [ ] Existing pinned vLLM and SGLang images were booted when the architecture might already load. A miss is a new stack key and a new image, digest-pinned, not an edit to a live pin
 - [ ] Modal dev (`--env overmind-dev`) ran a short LoRA through the new train function, then serverless and dedicated completions of that adapter. Both servings selected the LoRA, and `content` is the answer with thinking off
 - [ ] Quick LoRA (`MAX_STEPS=2`) and a longer run went through Docker Compose, then serverless base and LoRA completions, then dedicated tokens/s on that adapter
+- [ ] After that proof, `fetch_base_model` has sealed the base (and its draft, when the row has one) on `overmind-staging` and `overmind-prod` as well as `overmind-dev`
