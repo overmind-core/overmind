@@ -8,7 +8,6 @@ import { SignalChecksSheet } from "@/components/otel/signal-checks-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
-import { lazyChart } from "@/components/ui/lazy-chart";
 import {
   Select,
   SelectContent,
@@ -42,14 +41,6 @@ export const Route = createFileRoute("/_auth/telemetry/signals")({
   },
   validateSearch: parseSignalsSearch,
 });
-
-const SignalMixChart = lazyChart(
-  () =>
-    import("@/components/otel/signal-mix-chart").then((module) => ({
-      default: module.SignalMixChart,
-    })),
-  { minHeight: 176 }
-);
 
 const WINDOW_OPTIONS = [
   { label: "7 days", value: "7" },
@@ -186,38 +177,25 @@ function SignalsPage() {
                 <Skeleton className="h-20 w-full" key={idx} />
               ))}
             </div>
-            <Skeleton className="h-44 w-full" />
           </div>
         ) : insights.isError ? (
           <p className="text-xs text-destructive">{errorMessage(insights.error)}</p>
         ) : insightList.length > 0 ? (
-          <>
-            <div className="flex gap-2 overflow-x-auto pb-0.5">
-              {insightList.map((insight) => (
-                <InsightCard
-                  active={signalType === insight.signalType}
-                  insight={insight}
-                  key={insight.signalType}
-                  onSelect={() => {
-                    update({
-                      event: undefined,
-                      signal: signalType === insight.signalType ? undefined : insight.signalType,
-                    });
-                  }}
-                />
-              ))}
-            </div>
-            <SignalMixChart
-              insights={insightList}
-              onSelect={(next) => {
-                update({
-                  event: undefined,
-                  signal: signalType === next ? undefined : next,
-                });
-              }}
-              selectedType={signalType}
-            />
-          </>
+          <div className="flex gap-2 overflow-x-auto pb-0.5">
+            {insightList.map((insight) => (
+              <InsightCard
+                active={signalType === insight.signalType}
+                insight={insight}
+                key={insight.signalType}
+                onSelect={() => {
+                  update({
+                    event: undefined,
+                    signal: signalType === insight.signalType ? undefined : insight.signalType,
+                  });
+                }}
+              />
+            ))}
+          </div>
         ) : (
           <p className="text-xs text-muted-foreground">
             No signals triggered in the last {days} days. Run a check after ingesting traces.
