@@ -17,7 +17,6 @@ from typing import Any
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from overbae.models.traces import Span
 from overbae.services.datasets.contract import cut_at_landing, training_line
 from overbae.services.datasets.land import STATUS_ERROR, LandError, Landing, bounded_row
 from overbae.services.finetuning_tool_validation import tool_schema_errors
@@ -122,21 +121,65 @@ class Selection:
         return out
 
     def count(self, project_id: Any) -> int:
-        return self._queryset(project_id).count()
+        from overbae.services.otel_collector import list_trace_page
 
-    def _queryset(self, project_id: Any):
-        query = Span.objects.filter(
-            project_id=project_id,
-            span_type=Span.SpanType.LLM_CALL,
-            capability_id=self.capability_id,
-            received_at__gte=self.since,
+        page = list_trace_page(
+            project_id,
+            filters=self.filters(),
+            page_size=1,
+            all_spans=True,
         )
+        return int(page.get("totalCount") or 0)
+
+    def filters(self) -> dict[str, Any]:
+        filters: dict[str, Any] = {
+            "capability": self.capability_id,
+            "span_type": "llm_call",
+            "received_at__gte": self.since.isoformat(),
+        }
         if self.until is not None:
-            query = query.filter(received_at__lte=self.until)
-        return query.order_by("-received_at")
+            filters["received_at__lte"] = self.until.isoformat()
+        return filters
+
+    def iter_spans(self, project_id: Any):
+        from types import SimpleNamespace
+
+        from overbae.services.otel_collector import list_trace_page
+
+        token = ""
+        seen = 0
+        while seen < CANDIDATE_CAP:
+            page = list_trace_page(
+                project_id,
+                filters=self.filters(),
+                ordering="-start_time_ns",
+                page_size=200,
+                page_token=token,
+                all_spans=True,
+            )
+            rows = page.get("rows") or []
+            if not rows:
+                break
+            for row in rows:
+                raw = row.get("span") or {}
+                attributes = dict(raw.get("attributes") or {})
+                yield SimpleNamespace(
+                    span_id=str(raw.get("spanId") or ""),
+                    trace_id=str(raw.get("traceId") or ""),
+                    status_code=int(raw.get("statusCode") or 0),
+                    attributes=attributes,
+                    usage={},
+                    capability_id=attributes.get("overmind.capability.id") or self.capability_id,
+                )
+                seen += 1
+                if seen >= CANDIDATE_CAP:
+                    break
+            token = str(page.get("nextPageToken") or "")
+            if not token:
+                break
 
 
-def _model_name(span: Span) -> str:
+def _model_name(span) -> str:
     usage = span.usage or {}
     for key in chatml.MODEL_KEYS:
         if usage.get(key):
@@ -188,7 +231,7 @@ def _tools(attrs: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def call_record(span: Span) -> dict[str, Any] | None:
+def call_record(span) -> dict[str, Any] | None:
     """The request, the recorded assistant turn, and both dataset shapes.
 
     ``None`` when the span is an error or has no request and completion.
@@ -276,15 +319,7 @@ def read(project_id: Any, spec: dict[str, Any], *, intents: Iterable[str]) -> La
     selection = Selection.parse(spec)
     kept: list[dict[str, Any]] = []
     skipped = 0
-    query = selection._queryset(project_id).only(
-        "span_id",
-        "trace_id",
-        "status_code",
-        "attributes",
-        "usage",
-        "capability_id",
-    )
-    for span in query[:CANDIDATE_CAP]:
+    for span in selection.iter_spans(project_id):
         if selection.model and _model_name(span) != selection.model:
             skipped += 1
             continue

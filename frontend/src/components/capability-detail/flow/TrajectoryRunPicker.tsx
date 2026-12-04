@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 
-import apiClient from "@/client";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -24,6 +23,7 @@ import { LoadingState } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { count } from "@/lib/formatters";
+import { traceClient } from "@/lib/otel-rpc/connect";
 
 const PAGE_SIZE = 25;
 
@@ -52,17 +52,25 @@ export function TrajectoryRunPicker({
   );
   const runs = useQuery({
     enabled: open,
-    queryFn: () =>
-      apiClient.traces.tracesList({
-        capability,
-        hasError: status === "all" ? undefined : status === "error",
-        ordering: "-start_time_ns",
-        page,
+    queryFn: async () => {
+      const pageToken = page > 1 ? String((page - 1) * PAGE_SIZE) : "";
+      const response = await traceClient.listTraces({
+        capabilityId: capability,
+        hasError: status === "error" ? true : status === "no-error" ? false : undefined,
+        nameContains: query,
         pageSize: PAGE_SIZE,
-        project,
-        search: query || undefined,
-        startTimeNsGte: since,
-      }),
+        pageToken,
+        startTimeNsGte: since === undefined ? undefined : BigInt(Math.trunc(since)),
+      });
+      return {
+        count: Number(response.totalCount),
+        next: response.nextPageToken || null,
+        results: response.rows.map((row) => ({
+          startTimeNs: Number(row.span?.startTimeNs ?? 0),
+          traceId: row.span?.traceId ?? "",
+        })),
+      };
+    },
     queryKey: ["trajectory-run-search", project, capability, query, page, status, since],
   });
   const choose = (id: string) => {

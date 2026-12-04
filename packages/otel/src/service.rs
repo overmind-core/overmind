@@ -9,18 +9,22 @@ use tokio::sync::Semaphore;
 
 use crate::cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 use crate::pb::{
-    GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest, GetTraceResponse,
-    HistogramBucketSummary, ListEventsRequest, ListEventsResponse, ListLogsRequest,
-    ListLogsResponse, ListMetricsRequest, ListMetricsResponse, ListModelsRequest,
-    ListModelsResponse, ListServicesRequest, ListServicesResponse, ListTracesRequest,
-    ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint, MetricSeries,
-    MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, QueryMetricsRequest,
-    QueryMetricsResponse, ServiceMetricSummary, Span, SpanEvent, SpanRow, TelemetryBucket,
-    TraceService, Usage,
+    DeleteConnectorSpansRequest, DeleteConnectorSpansResponse, DemoScore, DemoSignalEvent,
+    FailureRow, GetCapabilityHealthRequest, GetCapabilityHealthResponse, GetProjectTraceStatsRequest,
+    GetProjectTraceStatsResponse, GetSessionRequest, GetSessionResponse, GetTelemetryMetricsRequest,
+    GetTelemetryMetricsResponse, GetTraceRequest, GetTraceResponse, HealthMetric,
+    HistogramBucketSummary, ImportDemoStateRequest, ImportDemoStateResponse, ListEventsRequest,
+    ListEventsResponse, ListFailuresRequest, ListFailuresResponse, ListLogsRequest, ListLogsResponse,
+    ListMetricsRequest, ListMetricsResponse, ListModelsRequest, ListModelsResponse,
+    ListServicesRequest, ListServicesResponse, ListTraceScoresRequest, ListTraceScoresResponse,
+    ListTracesRequest, ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint,
+    MetricSeries, MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, QueryMetricsRequest,
+    QueryMetricsResponse, RelabelCapabilitySpansRequest, RelabelCapabilitySpansResponse,
+    ServiceMetricSummary, Span, SpanEvent, SpanRow, TelemetryBucket, TraceScore, TraceService, Usage,
 };
 use crate::store::{
-    LogEntry, MetricCatalogEntryData, MetricPoint as StoreMetricPoint, SpanEventRecord, SpanRecord,
-    Store, UsageTotals,
+    DemoSignalRow, LogEntry, MetricCatalogEntryData, MetricPoint as StoreMetricPoint,
+    SpanEventRecord, SpanRecord, Store, TraceScoreRow, UsageTotals,
 };
 
 const DEFAULT_PAGE_SIZE: i64 = 50;
@@ -389,6 +393,231 @@ impl TraceService for TraceServer {
             .await?;
         Response::ok(response)
     }
+
+    async fn list_trace_scores(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ListTraceScoresRequest>,
+    ) -> ServiceResult<ListTraceScoresResponse> {
+        let req = request.to_owned_message();
+        let store = self.store.clone();
+        let scores = blocking(move || store.list_trace_scores(&req.trace_id, &req.span_id)).await?;
+        Response::ok(ListTraceScoresResponse {
+            scores: scores
+                .into_iter()
+                .map(|row| TraceScore {
+                    source_type: row.source_type,
+                    source_id: row.source_id,
+                    trace_id: row.trace_id,
+                    score: row.score,
+                    metrics_json: row.metrics_json,
+                    created_at_ms: row.created_at_ms,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_capability_health(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, GetCapabilityHealthRequest>,
+    ) -> ServiceResult<GetCapabilityHealthResponse> {
+        let req = request.to_owned_message();
+        let days = i64::from(req.days.max(1));
+        let since_ns = (chrono_now_ms() - days * 86_400_000) * 1_000_000;
+        let capability_id = req.capability_id.clone();
+        let store = self.store.clone();
+        let health = blocking(move || store.capability_health(&capability_id, since_ns)).await?;
+        let error_rate = if health.traces > 0 {
+            Some(health.errors as f64 / health.traces as f64)
+        } else {
+            None
+        };
+        let coverage = if health.spans > 0 {
+            Some(health.scored as f64 / health.spans as f64)
+        } else {
+            None
+        };
+        Response::ok(GetCapabilityHealthResponse {
+            traces: health.traces,
+            errors: health.errors,
+            error_rate,
+            avg_duration_ms: health.avg_duration_ms,
+            p95_duration_ms: health.p95_duration_ms,
+            scored: health.scored,
+            metrics: health
+                .metrics
+                .into_iter()
+                .map(|m| HealthMetric {
+                    name: m.name,
+                    pass_rate: m.pass_rate,
+                    avg_score: m.avg_score,
+                    scored: m.scored,
+                    ..Default::default()
+                })
+                .collect(),
+            spans: health.spans,
+            coverage,
+            avg_score: health.avg_score,
+            pass_rate: health.pass_rate,
+            ..Default::default()
+        })
+    }
+
+    async fn list_failures(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ListFailuresRequest>,
+    ) -> ServiceResult<ListFailuresResponse> {
+        let req = request.to_owned_message();
+        let days = i64::from(req.since_days.max(1));
+        let since_ns = (chrono_now_ms() - days * 86_400_000) * 1_000_000;
+        let limit = i64::from(req.limit.clamp(1, 200));
+        let capability_id = req.capability_id.clone();
+        let store = self.store.clone();
+        let rows = blocking(move || store.list_failures(&capability_id, since_ns, limit)).await?;
+        Response::ok(ListFailuresResponse {
+            failures: rows
+                .into_iter()
+                .map(|row| FailureRow {
+                    trace_id: row.trace_id,
+                    summary: row.summary,
+                    tools_json: row.tools_json,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_project_trace_stats(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, GetProjectTraceStatsRequest>,
+    ) -> ServiceResult<GetProjectTraceStatsResponse> {
+        let store = self.store.clone();
+        let stats = blocking(move || store.project_trace_stats()).await?;
+        Response::ok(GetProjectTraceStatsResponse {
+            span_count: stats.span_count,
+            trace_count: stats.trace_count,
+            error_traces: stats.error_traces,
+            last_start_time_ns: stats.last_start_time_ns,
+            ..Default::default()
+        })
+    }
+
+    async fn get_session(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, GetSessionRequest>,
+    ) -> ServiceResult<GetSessionResponse> {
+        let req = request.to_owned_message();
+        if req.conversation_id.is_empty() {
+            return Err(ConnectError::new(
+                ErrorCode::InvalidArgument,
+                "conversation_id is required",
+            ));
+        }
+        let conversation_id = req.conversation_id.clone();
+        let store = self.store.clone();
+        let summary = blocking(move || store.session_summary(&conversation_id)).await?;
+        let Some(summary) = summary else {
+            return Err(ConnectError::new(
+                ErrorCode::NotFound,
+                format!("session {} not found", req.conversation_id),
+            ));
+        };
+        Response::ok(GetSessionResponse {
+            conversation_id: req.conversation_id,
+            span_count: summary.span_count,
+            trace_count: summary.trace_count,
+            start_time_ns: summary.start_time_ns,
+            end_time_ns: summary.end_time_ns,
+            ..Default::default()
+        })
+    }
+
+    async fn delete_connector_spans(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, DeleteConnectorSpansRequest>,
+    ) -> ServiceResult<DeleteConnectorSpansResponse> {
+        let req = request.to_owned_message();
+        let store = self.store.clone();
+        let deleted = blocking(move || store.delete_connector_spans(&req.credential_id)).await?;
+        Response::ok(DeleteConnectorSpansResponse {
+            deleted,
+            ..Default::default()
+        })
+    }
+
+    async fn relabel_capability_spans(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, RelabelCapabilitySpansRequest>,
+    ) -> ServiceResult<RelabelCapabilitySpansResponse> {
+        let req = request.to_owned_message();
+        let store = self.store.clone();
+        let updated =
+            blocking(move || store.relabel_capability_spans(&req.credential_id, &req.capability_id))
+                .await?;
+        Response::ok(RelabelCapabilitySpansResponse {
+            updated,
+            ..Default::default()
+        })
+    }
+
+    async fn import_demo_state(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ImportDemoStateRequest>,
+    ) -> ServiceResult<ImportDemoStateResponse> {
+        let req = request.to_owned_message();
+        let scores: Vec<TraceScoreRow> = req
+            .scores
+            .into_iter()
+            .map(|score: DemoScore| TraceScoreRow {
+                source_type: score.source_type,
+                source_id: score.source_id,
+                trace_id: score.trace_id,
+                score: score.score,
+                metrics_json: score.metrics_json,
+                created_at_ms: 0,
+            })
+            .collect();
+        let events: Vec<DemoSignalRow> = req
+            .signal_events
+            .into_iter()
+            .map(|event: DemoSignalEvent| DemoSignalRow {
+                id: event.id,
+                signal_type: event.signal_type,
+                severity: event.severity,
+                service_name: event.service_name,
+                message: event.message,
+                trace_id: event.trace_id,
+                conversation_id: event.conversation_id,
+                dedupe_key: event.dedupe_key,
+                occurred_at_ms: event.occurred_at_ms,
+            })
+            .collect();
+        let store = self.store.clone();
+        let (scores, signal_events) =
+            blocking(move || store.import_demo_state(&scores, &events)).await?;
+        Response::ok(ImportDemoStateResponse {
+            scores,
+            signal_events,
+            ..Default::default()
+        })
+    }
+}
+
+fn chrono_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn pagination(page_size: i32, page_token: &str) -> Result<(i64, i64), ConnectError> {

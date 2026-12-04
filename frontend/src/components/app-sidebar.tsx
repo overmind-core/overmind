@@ -1,5 +1,6 @@
 import { type ComponentProps, type ComponentType, type SVGProps, useEffect, useState } from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 
 import { identifyUser, trackEvent } from "@/analytics";
@@ -31,9 +32,9 @@ import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useGuestGate } from "@/hooks/use-guest-gate";
-import { useUnseenSignalCountQuery } from "@/hooks/use-signals";
 import { featureFlags } from "@/lib/feature-flags";
 import { isGuestAllowedPath } from "@/lib/guest";
+import { signalInsightsQuery } from "@/lib/otel-rpc/queries";
 import { isMac } from "@/lib/platform";
 import { buildRunningJobs, type RunningJobKind } from "@/lib/running-jobs";
 import {
@@ -58,7 +59,7 @@ const platformNav: NavLeaf[] = (
     { icon: Icon.observability, label: "Traces", to: "/observability" },
     { icon: Icon.notify, label: "Signals", to: "/telemetry/signals" },
     { icon: Icon.chartBar, label: "Metrics", to: "/telemetry/metrics" },
-    { icon: Icon.gitBranch, label: "Graph", to: "/telemetry/graph" },
+    { icon: Icon.gitBranch, label: "Execution graph", to: "/telemetry/graph" },
     { flag: "datasets", icon: Icon.dataset, label: "Datasets", to: "/datasets" },
     { flag: "evaluations", icon: Icon.eval, label: "Evaluations", to: "/evaluations" },
     { flag: "finetuning", icon: Icon.training, label: "Training", to: "/training" },
@@ -96,7 +97,10 @@ function useNavBadges(projectId: string | undefined): Record<string, Badge> {
     finetuning: useFinetuningJobsQuery(projectId).data?.results,
   });
   const unseen = useUnseenCompletions();
-  const signals = useUnseenSignalCountQuery(featureFlags.signals ? projectId : undefined).data;
+  const signals = useQuery({
+    ...signalInsightsQuery(7),
+    enabled: !!projectId,
+  }).data?.totalUnseen;
   const badges: Record<string, Badge> = {};
   for (const route of Object.values(JOB_ROUTE)) {
     const unseenCount = unseen.filter((job) => JOB_ROUTE[job.kind] === route).length;
@@ -104,7 +108,7 @@ function useNavBadges(projectId: string | undefined): Record<string, Badge> {
     if (unseenCount) badges[route] = { count: unseenCount, tone: "success" };
     else if (runningCount) badges[route] = { count: runningCount, tone: "running" };
   }
-  if (signals) badges["/observability"] = { count: signals, tone: "success" };
+  if (signals) badges["/telemetry/signals"] = { count: Number(signals), tone: "success" };
   return badges;
 }
 

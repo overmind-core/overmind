@@ -19,6 +19,7 @@ import { DeltaChip, fromScore } from "@/components/ui/delta-chip";
 import { datasetDetailQuery, intentLabel, intentOf } from "@/hooks/use-datasets";
 import { jobCostUsd } from "@/lib/finetuning-cost";
 import { StatusBadge } from "@/lib/job-status";
+import { traceClient } from "@/lib/otel-rpc/connect";
 import { scorePct } from "@/lib/utils";
 import type { EvalRunProgress } from "@/openapi";
 
@@ -287,12 +288,12 @@ export function ProjectCard({ id, name }: { id: string; name: string }) {
 
 export function TraceCard({ id, name }: { id: string; name: string }) {
   const { data, isPending } = useQuery({
-    queryFn: () => apiClient.traces.tracesRetrieve({ traceId: id }),
+    queryFn: () => traceClient.getTrace({ traceId: id }),
     queryKey: ["trace-summary", id],
   });
   if (isPending) return <EntityCardSkeleton kind="trace" name={name} />;
   if (!data) return <EntityCardMissing kind="trace" name={name} />;
-  const spans = data.spans?.length;
+  const spans = data.spans?.length ?? data.spanCount;
   return (
     <EntityCardShell kind="trace" name={name}>
       <Row label="Spans">{spans?.toLocaleString()}</Row>

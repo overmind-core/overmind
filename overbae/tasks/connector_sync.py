@@ -12,12 +12,9 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.db.models import F, Q
 from django.utils import timezone
 
-from overbae.api.otlp import enqueue_scoring
 from overbae.services.connectors.progress import checkpoint_progress
-from overbae.services.connectors.schema import CONNECTOR_VERSION_ATTR
 from overbae.services.connectors.sync import connector_imported_spans
 from overbae.services.datasets import heartbeat
-from overbae.services.span_pricing import stamp_span_cost
 
 logger = logging.getLogger(__name__)
 
@@ -30,81 +27,6 @@ _CHUNK_HARD_TIME_LIMIT = 60 * 20
 _CHUNK_SOFT_TIME_LIMIT = 60 * 18
 
 
-def _match_capabilities_by_name(project, spans: list) -> None:
-    """Assign capabilities to unsaved spans through identity.lookup, so renamed
-    and merged capabilities still claim their connector spans."""
-    from overbae.services.capabilities import identity  # noqa: PLC0415
-
-    cache: dict[str, Any] = {}
-    for span in spans:
-        if span.capability_id is not None or not span.name:
-            continue
-        key = span.name.lower()
-        if key not in cache:
-            cache[key] = identity.lookup(project.id, span.name)
-        if cache[key] is not None:
-            span.capability = cache[key]
-
-
-def _stamp_conversations(project, spans: list) -> None:
-    """Resolve each span's ``conversation.id`` attribute to a session FK."""
-    from overbae.models import Conversation  # noqa: PLC0415
-
-    cache: dict[str, Any] = {}
-    for span in spans:
-        external_id = (span.attributes or {}).get("conversation.id")
-        if not external_id or not isinstance(external_id, str):
-            continue
-        external_id = external_id[:512]
-        if external_id not in cache:
-            cache[external_id], _ = Conversation.objects.get_or_create(
-                project=project, external_id=external_id
-            )
-        conversation = cache[external_id]
-        span.conversation = conversation
-        if conversation.capability_id is None and span.capability_id is not None:
-            conversation.capability_id = span.capability_id
-            conversation.save(update_fields=["capability"])
-
-
-def _row_version(span_or_dict) -> int | None:
-    """Provider row version from span attributes, or None when the provider is insert-only."""
-    attrs = (
-        span_or_dict.get("attributes")
-        if isinstance(span_or_dict, dict)
-        else getattr(span_or_dict, "attributes", None)
-    ) or {}
-    raw = attrs.get(CONNECTOR_VERSION_ATTR)
-    if raw is None:
-        return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return None
-
-
-_UPDATE_FIELDS = (
-    "trace_id",
-    "parent_span_id",
-    "span_type",
-    "name",
-    "start_time_ns",
-    "end_time_ns",
-    "duration_ns",
-    "status_code",
-    "status_message",
-    "operation",
-    "attributes",
-    "usage",
-    "events",
-    "links",
-    "capability",
-    # Carries the credential's name, so a rename would otherwise stick on every
-    # span imported before it.
-    "service_name",
-)
-
-
 def _upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, job=None) -> int:
     """Idempotently insert spans keyed by ``span_id``; returns rows created.
 
@@ -115,69 +37,14 @@ def _upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, jo
     """
     if not span_dicts:
         return 0
-    from overbae.models import Span
-    from overbae.models.traces import usage_slice
+    from overbae.services.otel_collector import CollectorError, ingest_spans
 
-    existing = {
-        span.span_id: span
-        for span in Span.objects.filter(span_id__in=[s["span_id"] for s in span_dicts])
-    }
-    new_spans = []
-    updated_spans = []
-    repaired_spans = []
-    for s in span_dicts:
-        capability = s.get("capability")
-        fields = {k: v for k, v in s.items() if k not in ("span_id", "capability")}
-        if fields.get("attributes"):
-            stamp_span_cost(fields["attributes"], start_time_ns=fields.get("start_time_ns"))
-        fields["usage"] = usage_slice(fields.get("attributes"))
-        current = existing.get(s["span_id"])
-        if current is None:
-            new_spans.append(
-                Span(project=project, span_id=s["span_id"], capability=capability, **fields)
-            )
-            continue
-        incoming_version = _row_version(s)
-        current_version = _row_version(current)
-        repaired = bool(
-            (current.attributes or {}).get("connector.incomplete_ancestry")
-            and not (s.get("attributes") or {}).get("connector.incomplete_ancestry")
-            and (
-                incoming_version is None
-                or incoming_version >= (current_version if current_version is not None else -1)
-            )
-        )
-        if not repaired and (
-            incoming_version is None
-            or incoming_version <= (current_version if current_version is not None else -1)
-        ):
-            continue
-        if repaired:
-            current.eval_attributes = {}
-            current.eval_claimed_at = None
-            repaired_spans.append(current)
-        for key in _UPDATE_FIELDS:
-            if key == "capability":
-                current.capability = capability
-            elif key in fields:
-                setattr(current, key, fields[key])
-        updated_spans.append(current)
-
-    if updated_spans:
-        _match_capabilities_by_name(project, updated_spans)
-        _stamp_conversations(project, updated_spans)
-        Span.objects.bulk_update(updated_spans, [*_UPDATE_FIELDS, "conversation"])
-
-    if repaired_spans:
-        Span.objects.bulk_update(repaired_spans, ["eval_attributes", "eval_claimed_at"])
-        enqueue_scoring(repaired_spans)
-
-    if new_spans:
-        _match_capabilities_by_name(project, new_spans)
-        _stamp_conversations(project, new_spans)
-        Span.objects.bulk_create(new_spans, ignore_conflicts=True)
-        enqueue_scoring(new_spans)
-    return len(new_spans)
+    try:
+        ingest_spans(project.id, span_dicts)
+    except CollectorError:
+        logger.exception("Connector spans were not stored for project %s", project.id)
+        return 0
+    return len(span_dicts)
 
 
 def _save_sync_state(credential, **fields) -> None:

@@ -8,9 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/client", () => ({
   default: {
     capabilities: { capabilitiesList: vi.fn().mockResolvedValue({ results: [] }) },
-    traces: {
-      tracesModelsRetrieve: vi.fn().mockResolvedValue(["claude-sonnet-4-5", "gpt-5-nano"]),
-    },
   },
 }));
 
@@ -80,8 +77,12 @@ afterEach(() => {
 });
 
 function renderFilters(onFiltersChange = vi.fn(), filters: FilterEntry[] = []) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  client.setQueryData(["traces", "models", "proj-1"], ["claude-sonnet-4-5", "gpt-5-nano"]);
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <TracesFilters filters={filters} onFiltersChange={onFiltersChange} projectId="proj-1" />
     </QueryClientProvider>
   );

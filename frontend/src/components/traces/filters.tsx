@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { UNBOUND_CAPABILITY } from "@/hooks/use-traces";
+import { traceClient } from "@/lib/otel-rpc/connect";
 import { localStore } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 
@@ -609,7 +610,7 @@ function FilterRow({
   // Read with the same expression `?model=` matches on, so every option returns rows.
   const { data: modelsData } = useQuery({
     enabled: def?.valueType === "model" && !!projectId,
-    queryFn: () => apiClient.traces.tracesModelsRetrieve({ project: projectId! }),
+    queryFn: async () => (await traceClient.listModels({})).models,
     queryKey: ["traces", "models", projectId],
   });
 

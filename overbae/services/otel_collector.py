@@ -372,8 +372,10 @@ def _translate_selection(
         req["model"] = str(clean["model"]).strip()
     if "has_model" in clean:
         req["hasModel"] = _parse_bool(clean["has_model"], "has_model")
-    elif clean.get("span_type") == Span.SpanType.LLM_CALL:
+    elif clean.get("span_type") == "llm_call":
         req["hasModel"] = True
+    if "span_type" in clean and clean.get("span_type") != "llm_call":
+        req["spanType"] = str(clean["span_type"])
 
     if "total_tokens__gte" in clean:
         req["totalTokensGte"] = str(_parse_int(clean["total_tokens__gte"], "total_tokens__gte"))
@@ -387,8 +389,18 @@ def _translate_selection(
     capability_id = (
         _parse_uuid(clean["capability"], "capability") if "capability" in clean else None
     )
+    if capability_id:
+        req["capabilityId"] = capability_id
     unbound = _parse_bool(clean["unbound"], "unbound") if "unbound" in clean else None
+    if unbound:
+        req["unboundOnly"] = True
     kind = _parse_int(clean["kind"], "kind") if "kind" in clean else None
+    if kind is not None:
+        req["spanKind"] = kind
+    if "signal_type" in clean:
+        req["signalType"] = str(clean["signal_type"])
+    if "has_failure" in clean:
+        req["hasFailure"] = _parse_bool(clean["has_failure"], "has_failure")
 
     conversation_external_id = None
     session_key = clean.get("session") or clean.get("conversation")
@@ -565,3 +577,265 @@ def iter_selection_trace_ids(
             if not next_token or not rows:
                 return
             page_token = next_token
+
+
+_RPC_LIST_SCORES = "/api.v1.TraceService/ListTraceScores"
+_RPC_HEALTH = "/api.v1.TraceService/GetCapabilityHealth"
+_RPC_FAILURES = "/api.v1.TraceService/ListFailures"
+_RPC_STATS = "/api.v1.TraceService/GetProjectTraceStats"
+_RPC_SESSION = "/api.v1.TraceService/GetSession"
+_RPC_DELETE_CONNECTOR = "/api.v1.TraceService/DeleteConnectorSpans"
+_RPC_RELABEL = "/api.v1.TraceService/RelabelCapabilitySpans"
+_RPC_IMPORT_DEMO = "/api.v1.TraceService/ImportDemoState"
+_RPC_SIGNALS_CATALOG = "/api.v1.SignalService/ListSignalCatalog"
+_RPC_SIGNALS_SET = "/api.v1.SignalService/SetSignalSubscription"
+_RPC_SIGNALS_EVENTS = "/api.v1.SignalService/ListSignalEvents"
+_RPC_SIGNALS_INSIGHTS = "/api.v1.SignalService/GetSignalInsights"
+_RPC_SIGNALS_RUN = "/api.v1.SignalService/RunSignals"
+_RPC_LIST_MODELS = "/api.v1.TraceService/ListModels"
+_RPC_LIST_SERVICES = "/api.v1.TraceService/ListServices"
+_RPC_REBUILD_GRAPH = "/api.v1.GraphService/RebuildGraph"
+
+
+def _call(project_id: Any, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not enabled():
+        raise CollectorError("Trace collector is not configured.")
+    with _client(project_id) as client:
+        return _rpc(client, path, body or {}, project_id=project_id) or {}
+
+
+def list_trace_page(
+    project_id: Any,
+    *,
+    filters: Mapping[str, Any],
+    ordering: str = "",
+    page_size: int = 50,
+    page_token: str = "",
+    all_spans: bool = False,
+) -> dict[str, Any]:
+    query = _translate_selection(project_id, filters, ordering=ordering)
+    if query.empty:
+        return {"rows": [], "totalCount": 0, "nextPageToken": ""}
+    body = {**query.request, "pageSize": page_size, "allSpans": all_spans}
+    if page_token:
+        body["pageToken"] = page_token
+    return _call(project_id, _RPC_LIST_TRACES, body)
+
+
+def list_models(project_id: Any) -> list[str]:
+    data = _call(project_id, _RPC_LIST_MODELS)
+    return [str(model) for model in data.get("models") or []]
+
+
+def list_services(project_id: Any) -> list[str]:
+    data = _call(project_id, _RPC_LIST_SERVICES)
+    return [str(name) for name in data.get("serviceNames") or []]
+
+
+def list_trace_scores(project_id: Any, trace_id: str, span_id: str = "") -> list[dict[str, Any]]:
+    data = _call(
+        project_id,
+        _RPC_LIST_SCORES,
+        {"traceId": trace_id, "spanId": span_id},
+    )
+    return list(data.get("scores") or [])
+
+
+def capability_health(project_id: Any, capability_id: str = "", days: int = 7) -> dict[str, Any]:
+    return _call(
+        project_id,
+        _RPC_HEALTH,
+        {"capabilityId": capability_id, "days": days},
+    )
+
+
+def list_failures(
+    project_id: Any, capability_id: str = "", since_days: int = 7, limit: int = 50
+) -> list[dict[str, Any]]:
+    data = _call(
+        project_id,
+        _RPC_FAILURES,
+        {"capabilityId": capability_id, "sinceDays": since_days, "limit": limit},
+    )
+    return list(data.get("failures") or [])
+
+
+def project_trace_stats(project_id: Any) -> dict[str, Any]:
+    return _call(project_id, _RPC_STATS)
+
+
+def get_session(project_id: Any, conversation_id: str) -> dict[str, Any] | None:
+    if not enabled():
+        return None
+    with _client(project_id) as client:
+        return _rpc(
+            client,
+            _RPC_SESSION,
+            {"conversationId": conversation_id},
+            project_id=project_id,
+            allow_not_found=True,
+        )
+
+
+def delete_connector_spans(project_id: Any, credential_id: str) -> int:
+    data = _call(project_id, _RPC_DELETE_CONNECTOR, {"credentialId": credential_id})
+    return int(data.get("deleted") or 0)
+
+
+def relabel_capability_spans(project_id: Any, credential_id: str, capability_id: str) -> int:
+    data = _call(
+        project_id,
+        _RPC_RELABEL,
+        {"credentialId": credential_id, "capabilityId": capability_id},
+    )
+    return int(data.get("updated") or 0)
+
+
+def list_signal_catalog(project_id: Any, service_name: str = "") -> dict[str, Any]:
+    return _call(project_id, _RPC_SIGNALS_CATALOG, {"serviceName": service_name})
+
+
+def set_signal_subscription(
+    project_id: Any,
+    *,
+    signal_type: str,
+    enabled_flag: bool,
+    service_name: str = "",
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return _call(
+        project_id,
+        _RPC_SIGNALS_SET,
+        {
+            "serviceName": service_name,
+            "signalType": signal_type,
+            "enabled": enabled_flag,
+            "config": config or {},
+        },
+    )
+
+
+def list_signal_events(project_id: Any, **body: Any) -> dict[str, Any]:
+    return _call(project_id, _RPC_SIGNALS_EVENTS, body)
+
+
+def signal_insights(project_id: Any, days: int = 7, service_name: str = "") -> dict[str, Any]:
+    return _call(
+        project_id,
+        _RPC_SIGNALS_INSIGHTS,
+        {"days": days, "serviceName": service_name},
+    )
+
+
+def run_signals(project_id: Any) -> dict[str, Any]:
+    return _call(project_id, _RPC_SIGNALS_RUN, {})
+
+
+def rebuild_graph(project_id: Any) -> dict[str, Any]:
+    return _call(project_id, _RPC_REBUILD_GRAPH, {})
+
+
+def import_demo_state(
+    project_id: Any,
+    scores: list[dict[str, Any]],
+    signal_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return _call(
+        project_id,
+        _RPC_IMPORT_DEMO,
+        {"scores": scores, "signalEvents": signal_events},
+    )
+
+
+def json_config(config: dict[str, Any]) -> str:
+    import json
+
+    return json.dumps(config)
+
+
+def ingest_otlp_json(project_id: Any, body: dict[str, Any]) -> None:
+    """Push an OTLP/JSON export to the collector. The collector is the trace store."""
+    import json
+
+    if not enabled():
+        raise CollectorError("Trace collector is not configured.")
+    token = _token_for_project(project_id)
+    headers = _headers(project_id, token)
+    headers["Content-Type"] = "application/json"
+    try:
+        response = httpx.post(
+            f"{_base_url()}/v1/traces",
+            headers=headers,
+            content=json.dumps(body),
+            timeout=_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as exc:
+        raise CollectorError("Trace collector is unreachable.") from exc
+    if response.status_code >= 400:
+        raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
+
+
+def _otlp_value(value: Any) -> dict[str, Any]:
+    if isinstance(value, bool):
+        return {"boolValue": value}
+    if isinstance(value, int):
+        return {"intValue": str(value)}
+    if isinstance(value, float):
+        return {"doubleValue": value}
+    if isinstance(value, (dict, list)):
+        import json
+
+        return {"stringValue": json.dumps(value)}
+    return {"stringValue": "" if value is None else str(value)}
+
+
+def _otlp_attributes(attributes: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    return [
+        {"key": str(key), "value": _otlp_value(value)} for key, value in (attributes or {}).items()
+    ]
+
+
+def spans_to_otlp(spans: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Turn product span dicts into one OTLP/JSON export."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for span in spans:
+        service = str(span.get("service_name") or "overmind")
+        attributes = dict(span.get("attributes") or {})
+        if span.get("span_type"):
+            attributes.setdefault("overmind.span.type", span["span_type"])
+        capability = span.get("capability")
+        capability_id = getattr(capability, "id", None) or span.get("capability_id")
+        if capability_id:
+            attributes.setdefault("overmind.capability.id", str(capability_id))
+        otlp_span = {
+            "traceId": str(span.get("trace_id") or ""),
+            "spanId": str(span.get("span_id") or ""),
+            "name": str(span.get("name") or ""),
+            "kind": int(span.get("kind") or 1),
+            "startTimeUnixNano": str(span.get("start_time_ns") or 0),
+            "endTimeUnixNano": str(span.get("end_time_ns") or 0),
+            "attributes": _otlp_attributes(attributes),
+            "status": {"code": int(span.get("status_code") or 0)},
+        }
+        if span.get("parent_span_id"):
+            otlp_span["parentSpanId"] = str(span["parent_span_id"])
+        if span.get("status_message"):
+            otlp_span["status"]["message"] = str(span["status_message"])
+        grouped.setdefault(service, []).append(otlp_span)
+    return {
+        "resourceSpans": [
+            {
+                "resource": {
+                    "attributes": [{"key": "service.name", "value": {"stringValue": service}}]
+                },
+                "scopeSpans": [{"spans": items}],
+            }
+            for service, items in grouped.items()
+        ]
+    }
+
+
+def ingest_spans(project_id: Any, spans: Iterable[Mapping[str, Any]]) -> None:
+    payload = list(spans)
+    if payload:
+        ingest_otlp_json(project_id, spans_to_otlp(payload))

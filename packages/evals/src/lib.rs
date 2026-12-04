@@ -12,7 +12,7 @@ pub mod trajectory;
 pub use checks::{BuiltinCheck, default_catalog_rows, evaluate_deterministic, parse_header_constants};
 pub use jev::{
     ChoiceAnswer, ChoiceQuestion, DecisionBackend, DecisionError, JevClientConfig,
-    OpenRouterJevClient,
+    OpenRouterJevClient, ProviderSpend, SpendQueue,
 };
 pub use model::{
     EvalMatrixRow, EvalRowType, JudgeOption, Metric, SpanEvalState, SpanMetric,
