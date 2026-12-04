@@ -12,7 +12,7 @@ All finetuning runs on Modal with Unsloth (`overbae/services/sft_assets/engine_u
 `engine_unsloth.py` and `overbae/services/finetuning_runner.py`/`finetuning_policy.py` are shared by every model. If a new model needs different behavior:
 
 - Do **not** add `if model_id == "..."` or `if family == "..."` branches to the engine, runner, or policy.
-- Do add/extend a family hooks module under `overbae/services/sft_assets/families/<family>.py`, subclassing `DefaultHooks` (`families/__init__.py`) and overriding only the hook methods you need (`env_overrides`, `load_kwargs`, `post_load`, `device_map`, `sft_config_overrides`, `peft_lora_dropout`, `peft_gradient_checkpointing`, `fast_model_cls`). Export a single `hooks = XxxHooks()`.
+- Do add/extend a family hooks module under `overbae/services/sft_assets/families/<family>.py`, subclassing `DefaultHooks` (`families/__init__.py`) and overriding only the hook methods you need (`env_overrides`, `load_kwargs`, `post_load`, `device_map`, `sft_config_overrides`, `peft_lora_dropout`, `peft_gradient_checkpointing`, `peft_kwargs`, `fast_model_cls`). Export a single `hooks = XxxHooks()`.
 - Register the family in `modal_shared/modelfam/families.py` as a `FamilySpec` (patterns, images, `hooks_module="families.<family>"`), then add it to the ordered `_FAMILIES` tuple in `modal_shared/modelfam/registry.py` — **specific patterns before general ones** (e.g. `qwen38`, `qwen35` and `qwen3_coder` before `qwen_mm` before `qwen`).
 - The engine calls hooks uniformly (`load_hooks(_spec.hooks_module)` then `_hooks.<method>(...)`) — it never knows which family it's running. That's the contract to preserve.
 
@@ -100,7 +100,23 @@ A catalog row that only trains is unfinished. Serving is measured on Modal `--en
 1. **GPUs.** After one engine loads, repeat on every dedicated GPU that fits: L4, L40S, A100-80GB, H100, H200. Record tokens/s. A missing cell in `serving_benchmarks.json` stays unmeasured in the Console.
 1. **Order.** Catalog row first. Then a `MAX_STEPS=2` LoRA through Docker Compose (the Training API, not a side Modal app), which also checks pretok Path A. Then serverless completions of the base and of that adapter. Then dedicated speed on that same adapter (`lora_bf16`, and `merged_fp8` only when `fp8_supported` is true), including H100 when the weights fit in 80 GB. A longer training run can overlap the serving sweep. Context-length probes still follow §4 and are what flips `validated_context_length`.
 
-## 9. Retiring a model
+## 9. A pinned image that cannot load the model gets a new image, not a pin edit
+
+`modal_shared/stacks.py` pins are immutable. When the current Unsloth, vLLM, or SGLang pin cannot load the architecture (missing `model_type`, transformers cap, parser, kernel), add a new stack key, a new `Image`, a canary for a train stack, and point only that family at it. Do not change the pip or docker pin on a key other families already use.
+
+Boot the existing pinned vLLM image and the existing pinned SGLang image once, on the smallest GPU that could hold the weights, and record the refusal. The image that actually loads is a new key. Pin a digest or an immutable tag, not a floating tag such as `:qwen4`. A checkpoint whose weight bytes are already larger than a GPU's VRAM is not a probe target on that GPU: record the comparison and start at the first tier that can hold the weights.
+
+## 10. Prove the row on Modal dev before it is onboarding-done
+
+Run the proof with `modal run --env overmind-dev`. Independent jobs (weight fetch, a short LoRA, a base completion) may run at the same time. Context sweeps stay on one GPU so a larger length starts only after the shorter one finishes a step.
+
+The product path, not a side app, is the one that has to work for a user: the Training API on the new train function, then a serverless completion and a dedicated completion of that same adapter. Both servings must load the LoRA. A completion that only hits the base model does not count. Serverless applies the adapter with `/load_lora_adapter` and `lora_path`. Dedicated folds that adapter at boot. `enable_thinking=false` (or the family's off switch) has to come back in `content`.
+
+Write the context that finished a step into `training_type.lora.context_length` and set `validated_context_length` only then. The step counts when `num_tokens` is that length. Setting `max_seq_length` on a short row does not. A 131,072-token step that OOMs leaves the last finished length in place. Write measured tokens/s into `serving_benchmarks.json` for every GPU that actually served. Leave an unmeasured GPU out.
+
+A new SGLang image can 403 `/load_lora_adapter` until the server and the caller share `SGLANG_ADMIN_API_KEY`. Generate that key in the process and send it as a bearer token. Do not put it on the command line. The request still has to set `lora_path` or the server answers from the base.
+
+## 11. Retiring a model
 
 A row leaves finetuning, serverless inference, and dedicated inference together by deleting it from `models.json`. Do not leave it `disabled`. `disabled` is for a row that stays in the catalog but cannot be offered yet, such as a checkpoint whose thinking cannot be turned off.
 
@@ -126,4 +142,6 @@ Current successor removals: every Qwen 2.5 row, Qwen 3 except `Qwen3-0.6B`, `Qwe
 - [ ] Dedicated engine chosen from a pinned-image bake-off (vLLM, SGLang, then a vendor image only if both refuse). `inference.dedicated_engine` and `inference.serverless_engine` match the measured winners
 - [ ] Speculative decoding recorded: native MTP, DFlash, or DFlash2 when a head or draft exists; otherwise left off
 - [ ] `overbae/modal/serving_benchmarks.json` has a row per eligible GPU and serving shape (`lora_bf16`, `merged_fp8`, and `decision` where that contract exists), including H100 when the model fits in 80 GB. Leave a GPU out and the Console shows that speed as unmeasured. Nothing benches from the API process
+- [ ] Existing pinned vLLM and SGLang images were booted when the architecture might already load. A miss is a new stack key and a new image, digest-pinned, not an edit to a live pin
+- [ ] Modal dev (`--env overmind-dev`) ran a short LoRA through the new train function, then serverless and dedicated completions of that adapter. Both servings selected the LoRA, and `content` is the answer with thinking off
 - [ ] Quick LoRA (`MAX_STEPS=2`) and a longer run went through Docker Compose, then serverless base and LoRA completions, then dedicated tokens/s on that adapter

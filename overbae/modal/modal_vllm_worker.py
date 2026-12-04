@@ -129,6 +129,7 @@ from modal_shared.images.serve import (  # noqa: E402
     dedicated_sglang_inkling_image,
     dedicated_sglang_kev_image,
     dedicated_sglang_lfm3_image,
+    dedicated_sglang_qwen4_image,
     dedicated_vllm_image,
 )
 from modal_shared.stacks import GPU_TIER, WORKER_CLS, WORKER_MEMORY_MIB  # noqa: E402
@@ -563,7 +564,12 @@ class _BaseVLLMWorker:
 
             # gpt-oss has no thinking-off switch. The parser keeps analysis out of content.
             lora_targets = spec.sglang_serve_lora_targets or spec.lora_target_modules or ""
-            cmd = build_sglang_args(
+            builder = build_sglang_args
+            if spec.sglang_args_module:
+                import importlib
+
+                builder = importlib.import_module(spec.sglang_args_module).build_args
+            cmd = builder(
                 model_path=full_path,
                 served_name=self.model_name,
                 port=VLLM_PORT,
@@ -725,6 +731,7 @@ class _BaseVLLMWorker:
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source, staged)
             engine = str(getattr(self, "engine", "vllm"))
+            headers: dict = {}
             if engine.startswith("sglang"):
                 from modal_shared.modelfam import resolve
                 from modal_shared.serving.sglang import normalize_sglang_adapter
@@ -734,11 +741,17 @@ class _BaseVLLMWorker:
                 normalize_sglang_adapter(staged, keep_targets=keep_targets)
                 load_url = f"http://localhost:{VLLM_PORT}/load_lora_adapter"
                 payload = {"lora_name": name, "lora_path": str(staged)}
+                if spec.sglang_process_env:
+                    import importlib
+
+                    headers = getattr(
+                        importlib.import_module(spec.sglang_process_env), "admin_headers", dict
+                    )()
             else:
                 load_url = f"http://localhost:{VLLM_PORT}/v1/load_lora_adapter"
                 payload = lora_load_request(name, str(staged))
             async with httpx.AsyncClient(timeout=300) as client:
-                resp = await client.post(load_url, json=payload)
+                resp = await client.post(load_url, json=payload, headers=headers)
             text = resp.text or ""
             # vLLM answers 400 "has already been loaded" when another container in this pool
             # got there first, which is success as far as the caller is concerned.
@@ -1488,6 +1501,21 @@ def register_dedicated_classes(target_app, owner) -> None:
             image_override=dedicated_sglang_inkling_image,
         )
         owner[inkling_name] = inkling_slot[inkling_name]
+        qwen4_name = f"{token}_sglang_qwen4_dedicated"
+        qwen4_slot = {}
+        _register_worker(
+            qwen4_name,
+            gpu_type,
+            "vllm",
+            target_app=target_app,
+            pin_resources=True,
+            snapshot=False,
+            engine="sglang_qwen4",
+            max_containers=8,
+            owner=qwen4_slot,
+            image_override=dedicated_sglang_qwen4_image,
+        )
+        owner[qwen4_name] = qwen4_slot[qwen4_name]
         kev_name = f"{token}_sglang_kev_dedicated"
         _register_kev_dedicated(kev_name, gpu_type, target_app, owner)
 

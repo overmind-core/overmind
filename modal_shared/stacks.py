@@ -30,6 +30,8 @@ TRAIN_U2026_10_7 = "u2026_10_7"
 TRAIN_U2026_11_9 = "u2026_11_9"
 # Inkling2Loop landed in transformers 5.24. The 2026.11.9 image caps below 5.15.
 TRAIN_INKLING = "inkling_174067b"
+# Qwen4 MoE needs transformers 5.26. Every released Unsloth wheel caps below that.
+TRAIN_QWEN4 = "qwen4_56397f9"
 TRAIN_DECISION = "u2026_10_3_decision"
 # Kev's trainer is not Unsloth and refuses torch 2.10. Own image, own key.
 TRAIN_KEV = "kev_2026_11"
@@ -48,6 +50,7 @@ TRAIN_STACKS: tuple[str, ...] = (
     TRAIN_U2026_10_7,
     TRAIN_U2026_11_9,
     TRAIN_INKLING,
+    TRAIN_QWEN4,
     TRAIN_DECISION,
     TRAIN_KEV,
 )
@@ -84,6 +87,7 @@ TRAIN_STACK_PINS: dict[str, str] = {
     TRAIN_U2026_10_7: "unsloth[cu128-torch2100]==2026.10.7 / unsloth_zoo==2026.10.7 / torch==2.10.0 / transformers==5.17.0 / trl v1.10.0",
     TRAIN_U2026_11_9: "unsloth[cu128-torch2100]==2026.11.9 / unsloth_zoo==2026.11.9 / torch==2.10.0 / transformers>=5.10.2,<5.15 / trl v1.10.0",
     TRAIN_INKLING: "unsloth@174067b17e794edd9f39bec0f1b182d9790fcbec / unsloth_zoo==2026.11.9 / torch==2.10.0 / transformers==5.24.1 / compressed-tensors>=0.15.0 / trl v1.10.0",
+    TRAIN_QWEN4: "unsloth@56397f9d7b06177d035239ebed233a17646e5d42 / unsloth_zoo@12361e94e592c794d5b90032cac55babc61deaa5 / torch==2.10.0 / transformers==5.26.0 / trl v1.10.0",
 }
 
 
@@ -111,6 +115,8 @@ SERVE_SGLANG_LFM3 = "sglang_lfm3"
 SERVE_SGLANG_KEV = "sglang_kev"
 # Inkling2Loop is not in v0.5.22. The vendor image is the one that loads it.
 SERVE_SGLANG_INKLING = "sglang_inkling"
+# Qwen4 MoE is not in v0.5.22. This digest is lmsysorg/sglang:qwen4 (linux/amd64).
+SERVE_SGLANG_QWEN4 = "sglang_qwen4"
 
 SERVE_STACKS: tuple[str, ...] = (
     SERVE_VLLM,
@@ -118,6 +124,7 @@ SERVE_STACKS: tuple[str, ...] = (
     SERVE_SGLANG_LFM3,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_INKLING,
+    SERVE_SGLANG_QWEN4,
 )
 
 SERVE_STACK_PINS: dict[str, str] = {
@@ -126,6 +133,7 @@ SERVE_STACK_PINS: dict[str, str] = {
     SERVE_SGLANG_LFM3: "lmsysorg/sglang:dev-lfm3",
     SERVE_SGLANG_KEV: "lmsysorg/sglang:v0.5.23",
     SERVE_SGLANG_INKLING: "lmsysorg/sglang:inkling-2-mini",
+    SERVE_SGLANG_QWEN4: "lmsysorg/sglang@sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",
 }
 
 # (gpu_type, serve_image) pairs we deploy. Cls name is ``{gpu}_{serve_image}``
@@ -216,6 +224,7 @@ TRAIN_CANARIES: tuple[TrainCanary, ...] = (
     TrainCanary(TRAIN_U2026_8_TF510, "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16", "Lora", 8.0, "pr"),
     TrainCanary(TRAIN_U2026_11_9, "unsloth/gemma-4-E2B-it", "Lora", 5.1, "pr"),
     TrainCanary(TRAIN_INKLING, "unsloth/Inkling-2-Mini", "Lora", 26.4, "nightly"),
+    TrainCanary(TRAIN_QWEN4, "Qwen/Qwen4-35B-A3B", "Lora", 35.0, "nightly"),
     TrainCanary(TRAIN_U2026_7, "Qwen/Qwen3-0.6B", "Lora", 0.6, "nightly"),
     TrainCanary(TRAIN_U2026_8_TF515, "unsloth/Muse-Glimmer-30B", "Lora", 30.0, "nightly"),
     TrainCanary(

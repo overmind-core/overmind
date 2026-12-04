@@ -88,8 +88,8 @@ class TestRecommendFiltersByDatasetContext:
 
     @override_settings(FINETUNING_BACKEND="modal")
     def test_no_candidate_survives_rows_past_every_context_limit(self):
-        # Past every SFT max.
-        max_tokens = 1_000_000
+        # Past every SFT max. Qwen4-35B-A3B trains at 1,048,576.
+        max_tokens = 1_048_576
         eligible, _excluded = eligible_models(has_tool_calling=False, max_row_tokens=max_tokens)
         assert not eligible
 
@@ -107,7 +107,7 @@ class TestRecommendFiltersByDatasetContext:
         # A model with no enabled training kind at all is rejected before context is
         # even considered — that reason names no dataset size, unlike every other one.
         assert all(
-            "1,000,000" in e["reason"] or e["reason"] == "No supported fine-tuning method"
+            "1,048,576" in e["reason"] or e["reason"] == "No supported fine-tuning method"
             for e in analysis["excluded"]
         )
 

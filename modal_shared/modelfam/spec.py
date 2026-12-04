@@ -80,6 +80,8 @@ class FamilySpec:
     sglang_adapter_targets: str = ""
     # Module with process_env(), imported for that engine only.
     sglang_process_env: str = ""
+    # Module exposing build_args() with the same signature as serving.sglang.build_sglang_args.
+    sglang_args_module: str = ""
     vllm_process_env: str = ""
     # Mistral tokenizers reject chat_template_kwargs. Their instruct templates
     # do not open a think block, so the request must not carry enable_thinking.

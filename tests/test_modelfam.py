@@ -412,6 +412,20 @@ def test_serve_strips_training_chat_template(tmp_path) -> None:
     assert Path(served).read_text(encoding="utf-8") == "hi"
 
 
+def test_qwen4_resolves_before_generic_qwen() -> None:
+    spec = resolve("Qwen/Qwen4-35B-A3B")
+    assert spec.key == "qwen4"
+    assert spec.train_image == "qwen4_56397f9"
+    assert spec.serve_image == "sglang_qwen4"
+    assert spec.tool_call_parser == "qwen4"
+    assert spec.reasoning_parser == "qwen4"
+    assert spec.sglang_args_module == "modal_shared.serving.qwen4"
+    assert spec.hooks_module == "families.qwen4"
+    assert spec.lora_target_modules == "o_proj"
+    assert spec.sglang_process_env == "modal_shared.serving.qwen4"
+    assert resolve("Qwen/Qwen3-0.6B").key == "qwen"
+
+
 def test_inkling_lora_targets() -> None:
     spec = resolve("unsloth/Inkling-2-Mini")
     assert spec.key == "inkling"

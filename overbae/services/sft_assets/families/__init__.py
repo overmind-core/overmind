@@ -26,6 +26,8 @@ class TrainerHooks(Protocol):
 
     def peft_lora_dropout(self, default: float, *, model_id: str) -> float: ...
 
+    def peft_kwargs(self) -> dict[str, Any]: ...
+
     def normalize_messages(
         self, messages: list[dict], tools: list[dict] | None
     ) -> tuple[list[dict], list[dict] | None]: ...
@@ -55,6 +57,9 @@ class DefaultHooks:
 
     def peft_lora_dropout(self, default: float, *, model_id: str) -> float:
         return default
+
+    def peft_kwargs(self) -> dict[str, Any]:
+        return {}
 
     def normalize_messages(
         self, messages: list[dict], tools: list[dict] | None
