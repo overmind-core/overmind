@@ -146,7 +146,9 @@ class BillingExperimentsView(generics.ListAPIView):
         )
         if isinstance(self.request.auth, APIToken) and not self.request.auth.is_account_scoped:
             rows = rows.filter(project_id__in=self.request.auth.allowed_project_ids())
-        return Experiment.objects.filter(pk__in=rows.values("experiment_id")).order_by("name", "id")
+        return Experiment.objects.filter(
+            project_id=query.validated_data["project"], pk__in=rows.values("experiment_id")
+        ).order_by("name", "id")
 
 
 class CreditTopUpView(APIView):

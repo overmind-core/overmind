@@ -106,6 +106,9 @@ def test_ledger_experiment_choices_keep_retained_history_and_project_key_scope()
         BillingTelemetry.objects.create(
             user=user, project=scope, experiment=experiment, service="evaluation", amount=-1
         )
+    BillingTelemetry.objects.create(
+        user=owner, project=project, experiment=foreign, service="evaluation", amount=-1
+    )
     response = auth_client(owner).get(reverse("billing-experiments"), {"project": project.pk})
     assert response.status_code == 200
     assert response.data == [{"id": str(retained.pk), "name": "Retained"}]
