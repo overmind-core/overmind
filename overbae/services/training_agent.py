@@ -259,6 +259,17 @@ def enforce_allowance(job_id):
     )
 
 
+def expire(job):
+    """Changes the trainer never took once its run ended are not applied."""
+    TrainingControl.objects.filter(
+        job=job, state__in=[State.REQUESTED, State.SENT], operation__in=training_control.DELIVERED
+    ).update(
+        state=State.REJECTED,
+        result={"error": "The run ended before the trainer applied it"},
+        resolved_at=timezone.now(),
+    )
+
+
 def _cause(job, review):
     return billing_ledger.cause(
         job.project_id, BillingService.FINETUNING_JOB, "training_review", review.pk

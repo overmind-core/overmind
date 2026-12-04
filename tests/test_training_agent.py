@@ -147,6 +147,18 @@ def test_changes_reach_the_trainer_and_come_back_with_their_step(job, fake_modal
 
 
 @pytest.mark.django_db
+def test_a_change_the_trainer_never_took_is_not_applied_once_the_run_ends(job, fake_modal):
+    pending = change(job, "checkpoint")
+    training_agent.send(job.pk)
+    training_agent.expire(job)
+    pending.refresh_from_db()
+    assert (pending.state, pending.result) == (
+        "rejected",
+        {"error": "The run ended before the trainer applied it"},
+    )
+
+
+@pytest.mark.django_db
 def test_a_completed_development_check_is_reviewed_once(job, django_capture_on_commit_callbacks):
     with (
         patch("overbae.tasks.training_agent.review_check.delay") as review,

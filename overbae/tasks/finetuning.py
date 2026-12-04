@@ -19,7 +19,12 @@ from django.utils import timezone
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
 from overbae.models import FinetuningJob
-from overbae.services import operational_progress, training_monitoring, training_submission
+from overbae.services import (
+    operational_progress,
+    training_agent,
+    training_monitoring,
+    training_submission,
+)
 from overbae.services.finetuning_runner import get_runner
 from overbae.services.training_preparation import for_job, preparation_error
 from overbae.tasks.training_preparation import inspect_preparation
@@ -264,6 +269,8 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
             collect_training_evidence.apply_async(kwargs={"job_id": str(job.pk)}, countdown=30)
     if snap.state in {"failed", "error", "cancelled"}:
         training_monitoring.interrupt(job, reason=snap.state)
+    if snap.state in {"succeeded", "failed", "error", "cancelled"}:
+        training_agent.expire(job)
     prev = job.progress if isinstance(job.progress, dict) else {}
     for key in (
         "judge_evals",
