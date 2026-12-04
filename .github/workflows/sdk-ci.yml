@@ -50,6 +50,10 @@ jobs:
       - name: Require overmind/pyproject.toml version above ${{ github.base_ref }}
         run: |
           git fetch --depth=1 origin "$GITHUB_BASE_REF"
+          if git diff --quiet "origin/$GITHUB_BASE_REF" HEAD -- overmind; then
+            echo "No changes under overmind/; version bump not required."
+            exit 0
+          fi
           git show "origin/$GITHUB_BASE_REF:overmind/pyproject.toml" > base-pyproject.toml
           python3 - <<'EOF'
           import sys, tomllib
