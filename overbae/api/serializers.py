@@ -330,27 +330,27 @@ def trace_receipt(spans) -> list[dict]:
     """One row per call that :func:`trace_usage_totals` counts, so the receipt sums to
     the totals. Every unreported field stays ``None``."""
     by_id = {span.span_id: span for span in spans}
+    # Full attributes, so twins of one response merge the token detail the usage slice omits.
     rows = _leaf_usage_rows(
         (s.trace_id, s.span_id, s.parent_span_id, s.trace_id, s.scope_name)
-        + (s.start_time_ns, s.end_time_ns, s.usage)
+        + (s.start_time_ns, s.end_time_ns, {**(s.attributes or {}), **s.usage})
         for s in sorted(spans, key=lambda span: span.start_time_ns or 0)
         if s.usage is not None
     )
     receipt = []
-    for _trace_id, span_id, usage in rows:
-        attrs = by_id[span_id].attributes or {}
+    for _trace_id, span_id, facts in rows:
         receipt.append(
             {
                 "span_id": span_id,
                 "name": by_id[span_id].name,
-                "model": _model_from_span_attributes(usage),
-                "total_tokens": _total_tokens_from_span_attributes(usage),
-                "total_cost": _total_cost_from_span_attributes(usage),
-                "input_tokens": _first_int(attrs, PROMPT_TOKEN_KEYS),
-                "output_tokens": _first_int(attrs, COMPLETION_TOKEN_KEYS),
-                "cache_read_tokens": _cache_read_tokens_from_span_attributes(usage),
-                "cache_write_tokens": _first_int(attrs, CACHE_WRITE_TOKEN_KEYS),
-                "reasoning_tokens": _first_int(attrs, REASONING_TOKEN_KEYS),
+                "model": _model_from_span_attributes(facts),
+                "total_tokens": _total_tokens_from_span_attributes(facts),
+                "total_cost": _total_cost_from_span_attributes(facts),
+                "input_tokens": _first_int(facts, PROMPT_TOKEN_KEYS),
+                "output_tokens": _first_int(facts, COMPLETION_TOKEN_KEYS),
+                "cache_read_tokens": _cache_read_tokens_from_span_attributes(facts),
+                "cache_write_tokens": _first_int(facts, CACHE_WRITE_TOKEN_KEYS),
+                "reasoning_tokens": _first_int(facts, REASONING_TOKEN_KEYS),
             }
         )
     return receipt

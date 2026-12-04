@@ -145,16 +145,23 @@ def test_response_ids_decide_twins_when_both_reports_carry_one():
 
 
 def test_one_response_keeps_every_fact_and_an_id_less_twin_stands_for_one_call():
-    """Reports of one response keep its tokens and its cost whichever span carries
-    each; an ID-less framework span overlapping two responses absorbs only one."""
-    _, project = _client_and_project()
+    """Reports of one response keep its tokens, its token detail and its cost whichever
+    span carries each; an ID-less framework span overlapping two responses absorbs only one."""
+    client, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
     root = _span(project, trace_id=trace_id)
     reports = [
         ("openinference.langchain", {"gen_ai.response.id": "resp-1", "genai.cost": 0.03}, 0, 5_000),
         (
             "opentelemetry.instrumentation.openai.v1",
-            {"gen_ai.response.id": "resp-1", "gen_ai.usage.total_tokens": 700},
+            {
+                "gen_ai.response.id": "resp-1",
+                "gen_ai.usage.total_tokens": 700,
+                "gen_ai.usage.input_tokens": 500,
+                "gen_ai.usage.output_tokens": 200,
+                "genai.cache_write_tokens": 12,
+                "genai.reasoning_tokens": 8,
+            },
             100,
             4_900,
         ),
@@ -185,6 +192,11 @@ def test_one_response_keeps_every_fact_and_an_id_less_twin_stands_for_one_call()
     totals = trace_usage_totals([project.id], [trace_id])[trace_id]
     assert totals["total_tokens"] == 700 + 500 + 500
     assert totals["total_cost"] == pytest.approx(0.03 + 0.01)
+
+    detail = client.get(f"{TRACES_URL}{trace_id}/", {"project_id": project.id}).json()
+    call = next(row for row in detail["receipt"] if row["total_cost"] == 0.03)
+    assert (call["total_tokens"], call["input_tokens"], call["output_tokens"]) == (700, 500, 200)
+    assert (call["cache_write_tokens"], call["reasoning_tokens"]) == (12, 8)
 
 
 def test_helper_counts_sequential_identical_calls_separately():
