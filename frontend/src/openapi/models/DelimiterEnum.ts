@@ -14,17 +14,17 @@
 
 
 /**
- * * `,` - ,
- * * `	` -
- * * `;` - ;
- * * `|` - |
+ * * `comma` - comma
+ * * `tab` - tab
+ * * `semicolon` - semicolon
+ * * `pipe` - pipe
  * @export
  */
 export const DelimiterEnum = {
-    Comma: ',',
-    : ' ',
-    Semicolon: ';',
-    Pipe: '|'
+    comma: 'comma',
+    tab: 'tab',
+    semicolon: 'semicolon',
+    pipe: 'pipe'
 } as const;
 export type DelimiterEnum = typeof DelimiterEnum[keyof typeof DelimiterEnum];
 

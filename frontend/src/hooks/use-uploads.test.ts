@@ -52,7 +52,7 @@ describe("dataset uploads", () => {
     await waitFor(() => expect(result.current.files[1].status).toBe("ready"));
     expect(result.current.files.map((file) => file.uploadId)).toEqual(["two.jsonl", "three.csv"]);
     expect(api.uploadsInspectCreate).toHaveBeenCalledWith(
-      { id: "three.csv", inspectUploadRequest: { size: 1 } },
+      { id: "three.csv", inspectUploadRequest: { options: undefined, preview: true, size: 1 } },
       { signal: expect.any(AbortSignal) }
     );
   });
@@ -123,4 +123,29 @@ describe("dataset uploads", () => {
     );
     expect(api.uploadsChunkUpdate).not.toHaveBeenCalled();
   });
+});
+
+it("waits for a review and rereads the same uploaded bytes with new options", async () => {
+  const { result } = renderHook(() => useDatasetUploads());
+  act(() => result.current.add([new File(["a;b\n1;2"], "review.csv")]));
+  await waitFor(() => expect(result.current.files[0].status).toBe("ready"));
+  expect(result.current.files[0].reviewed).toBe(false);
+  act(() => result.current.confirm(result.current.files[0].id));
+  expect(result.current.files[0].reviewed).toBe(true);
+  await act(async () =>
+    result.current.inspect(result.current.files[0], { delimiter: "semicolon", header: false })
+  );
+  expect(result.current.files[0].reviewed).toBe(false);
+  expect(api.uploadsCreate).toHaveBeenCalledTimes(1);
+  expect(api.uploadsInspectCreate).toHaveBeenLastCalledWith(
+    {
+      id: "review.csv",
+      inspectUploadRequest: {
+        options: { delimiter: "semicolon", header: false },
+        preview: true,
+        size: 7,
+      },
+    },
+    { signal: expect.any(AbortSignal) }
+  );
 });

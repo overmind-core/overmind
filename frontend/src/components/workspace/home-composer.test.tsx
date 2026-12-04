@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // covers: console-logic
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -52,7 +52,12 @@ it("refuses data that lands as more datasets than a message takes", async () => 
   fireEvent.change(screen.getByLabelText("Attach dataset files"), {
     target: { files: [new File(["a,b\n1,2\n"], "rows.csv")] },
   });
-  const send = screen.getByRole("button", { name: "Send" });
+  // Each attached file opens its review; Send waits until it is continued.
+  const review = await screen.findByRole("region", { name: "Import rows.csv" });
+  const next = within(review).getByRole("button", { name: "Continue" });
+  await waitFor(() => expect(next.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(next);
+  const send = await screen.findByRole("button", { name: "Send" });
   await waitFor(() => expect(send.hasAttribute("disabled")).toBe(false));
 
   fireEvent.click(send);

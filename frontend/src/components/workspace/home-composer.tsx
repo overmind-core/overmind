@@ -8,6 +8,7 @@ import { MentionTextarea } from "@/components/assistant/mention-textarea";
 import { MessageLimit } from "@/components/assistant/message-limit";
 import { MESSAGE_CHARS } from "@/components/assistant/types";
 import { Attachment } from "@/components/datasets/attachment";
+import { UploadReview } from "@/components/datasets/upload-review";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -214,7 +215,8 @@ export function HomeComposer({
   }));
 
   const uploading = upload.files.some((file) => file.status !== "ready" && file.status !== "error");
-  const ready = upload.files.filter((file) => file.status === "ready");
+  const unreviewed = upload.files.some((file) => file.status !== "ready" || file.reviewed !== true);
+  const ready = upload.files.filter((file) => file.status === "ready" && file.reviewed === true);
   const start = useMutation({
     mutationFn: async ({ message, name }: { message: string; name: string }) => {
       const uploads = ready.map((file) => file.uploadId!);
@@ -302,17 +304,19 @@ export function HomeComposer({
       : "Starting"
     : uploading
       ? "Uploading"
-      : attaching
-        ? "Attaching"
-        : tooMany
-          ? `At most ${MAX_DATASETS} datasets`
-          : empty
-            ? "No message"
-            : text.trim()
-              ? "Send"
-              : "Add data";
+      : unreviewed
+        ? "Review the attached files"
+        : attaching
+          ? "Attaching"
+          : tooMany
+            ? `At most ${MAX_DATASETS} datasets`
+            : empty
+              ? "No message"
+              : text.trim()
+                ? "Send"
+                : "Add data";
   const submit = guard(() => {
-    if (locked || uploading || attaching || tooMany || empty) return;
+    if (locked || uploading || unreviewed || attaching || tooMany || empty) return;
     // The name reads as typed; the message carries each mention's link.
     const name =
       text.trim().split("\n")[0].slice(0, 120) ||
@@ -335,6 +339,7 @@ export function HomeComposer({
   const addFiles = guard((files: File[]) => upload.add(files));
   return (
     <Card className="assistant-surface assistant-composer w-full p-1.5">
+      <UploadReview busy={locked} upload={upload} />
       <form
         aria-label="Start an experiment"
         className="assistant-chat-inner overflow-hidden border border-border/70 bg-muted"
@@ -386,6 +391,7 @@ export function HomeComposer({
                   disabled={locked}
                   entry={entry}
                   key={entry.id}
+                  onPreview={() => upload.setPreviewId(entry.id)}
                   onRemove={() => upload.remove(entry.id)}
                   onRetry={() => upload.retry(entry)}
                 />
@@ -467,7 +473,7 @@ export function HomeComposer({
               <span className="inline-flex">
                 <Button
                   aria-label="Send"
-                  disabled={locked || uploading || attaching || tooMany || empty}
+                  disabled={locked || uploading || unreviewed || attaching || tooMany || empty}
                   size="icon-sm"
                   type="submit"
                   variant="secondary"
