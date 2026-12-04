@@ -106,18 +106,12 @@ def _leaf_usage_rows(rows) -> list[tuple]:
     """Count nested instrumentation at the leaf. Independent context chains need a
     shared provider response ID: overlapping time and equal usage do not identify a call."""
     entries = list(rows)
-    child_parents = {(e[0], e[2]) for e in entries if e[2]}
+    child_parents = {
+        (e[0], e[2])
+        for e in entries
+        if e[2] and (span_total_tokens(e[7]) is not None or span_total_cost(e[7]) is not None)
+    }
     kept = [e for e in entries if (e[0], e[1]) not in child_parents]
-
-    twins: dict[tuple, list[tuple[int, tuple]]] = {}
-    solo: list[tuple[int, tuple]] = []
-    for idx, entry in enumerate(kept):
-        group, _sid, _parent, trace, scope, _start, _end, attrs = entry
-        response_id = attrs.get("gen_ai.response.id")
-        if isinstance(response_id, str) and response_id and scope:
-            twins.setdefault((group, trace, response_id), []).append((idx, entry))
-        else:
-            solo.append((idx, entry))
 
     def _richness(entry) -> tuple:
         attrs = entry[7]
@@ -128,15 +122,21 @@ def _leaf_usage_rows(rows) -> list[tuple]:
             end - start,
         )
 
-    surviving = list(solo)
-    for bucket in twins.values():
-        keep: list[tuple[int, tuple]] = []
-        for idx, entry in sorted(bucket, key=lambda pair: _richness(pair[1])):
-            scope, start, end = entry[4], entry[5] or 0, entry[6] or 0
-            if any(k[4] != scope and start < (k[6] or 0) and (k[5] or 0) < end for _i, k in keep):
-                continue
-            keep.append((idx, entry))
-        surviving.extend(keep)
+    calls = {}
+    solo = []
+    for idx, entry in enumerate(kept):
+        response_id = entry[7].get("gen_ai.response.id")
+        if not isinstance(response_id, str) or not response_id:
+            solo.append((idx, entry))
+            continue
+        key = (entry[0], entry[3], response_id)
+        if key not in calls:
+            calls[key] = (idx, entry)
+            continue
+        first, prior = calls[key]
+        best, other = (entry, prior) if _richness(entry) < _richness(prior) else (prior, entry)
+        calls[key] = (min(idx, first), (*best[:7], {**other[7], **best[7]}))
+    surviving = [*solo, *calls.values()]
 
     surviving.sort(key=lambda pair: pair[0])
     return [entry for _idx, entry in surviving]
@@ -222,7 +222,7 @@ def trace_receipt(spans: list[Span]) -> list[dict]:
             span.scope_name,
             span.start_time_ns,
             span.end_time_ns,
-            span.usage,
+            {**(span.attributes or {}), **span.usage},
         )
         for span in sorted(spans, key=lambda span: span.start_time_ns)
         if span.usage is not None
@@ -230,7 +230,7 @@ def trace_receipt(spans: list[Span]) -> list[dict]:
     receipt = []
     for _group, sid, _parent, _trace, _scope, _start, _end, usage in rows:
         span = by_id[sid]
-        attrs = span.attributes or {}
+        attrs = {**(span.attributes or {}), **usage}
 
         row = {
             "span_id": sid,
