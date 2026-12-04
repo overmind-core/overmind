@@ -194,15 +194,18 @@ def response_usage(payload: dict, elapsed: float) -> dict[str, Any]:
     ):
         cost = None
 
-    def tokens(name):
-        value = usage.get(name)
-        return value if type(value) is int and value >= 0 else None
+    def tokens(*names):
+        for name in names:
+            value = usage.get(name)
+            if type(value) is int and value >= 0:
+                return value
+        return None
 
     return {
         "response_cost": cost,
         "response_ms": round(elapsed * 1000),
-        "prompt_tokens": tokens("input_tokens") or tokens("prompt_tokens"),
-        "completion_tokens": tokens("output_tokens") or tokens("completion_tokens"),
+        "prompt_tokens": tokens("input_tokens", "prompt_tokens"),
+        "completion_tokens": tokens("output_tokens", "completion_tokens"),
         "served_model": str(payload.get("model") or ""),
         "provider": str(payload.get("provider") or "TypeSafe"),
         "request_id": str(payload.get("id") or ""),

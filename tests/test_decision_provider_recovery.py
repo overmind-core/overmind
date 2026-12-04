@@ -200,11 +200,20 @@ def test_external_resume_verifies_changed_input_chunk_without_resubmitting():
 
 
 @pytest.mark.covers("measured-facts")
-def test_an_unreported_token_count_leaves_the_usage_total_unknown():
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        ({"input_tokens": 20, "output_tokens": 0}, (20, 0)),
+        ({"input_tokens": 0, "output_tokens": 10}, (0, 10)),
+        ({"input_tokens": 0, "output_tokens": 0, "prompt_tokens": 20}, (0, 0)),
+        ({"prompt_tokens": 20, "completion_tokens": 0}, (20, 0)),
+    ],
+)
+def test_an_unreported_token_count_leaves_the_usage_total_unknown(usage, expected):
     plan, _, request = fixture()
-    reported = decisions_core.response_usage(payload(), 0.1)
+    reported = decisions_core.response_usage({**payload(), "usage": {"cost": 0.002, **usage}}, 0.1)
     unreported = decisions_core.response_usage({**payload(), "usage": {"cost": 0.002}}, 0.1)
-    assert (reported["prompt_tokens"], reported["completion_tokens"]) == (20, 10)
+    assert (reported["prompt_tokens"], reported["completion_tokens"]) == expected
     assert (unreported["prompt_tokens"], unreported["completion_tokens"]) == (None, None)
     record = DecisionProviderRequest.objects.create(
         plan=plan,
@@ -215,7 +224,7 @@ def test_an_unreported_token_count_leaves_the_usage_total_unknown():
         attempts=[{"usage": reported}],
     )
     totals = decision_providers.usage(plan, "external", "final")
-    assert (totals["tokens"], totals["requests"]) == (30, {"completed": 1})
+    assert (totals["tokens"], totals["requests"]) == (sum(expected), {"completed": 1})
     record.attempts = [{"usage": reported}, {"usage": {"response_cost": None}}]
     record.save()
     assert decision_providers.usage(plan, "external", "final")["tokens"] is None
