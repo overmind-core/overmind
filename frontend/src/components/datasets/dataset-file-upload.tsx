@@ -1,10 +1,11 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
-import { Attachment } from "@/components/datasets/attachment";
-import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icons";
+import {
+  FileImport,
+  FileImportPicker,
+  IMPORT_ACCEPT,
+} from "@/components/ai-components/file-import";
 import type { useDatasetUploads } from "@/hooks/use-uploads";
-import { cn } from "@/lib/utils";
 
 export function DatasetFileUpload({
   upload,
@@ -15,9 +16,8 @@ export function DatasetFileUpload({
   busy?: boolean;
   onError: (message: string | null) => void;
 }) {
-  const [dragging, setDragging] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const addFiles = (files: File[]) => {
+  const input = useRef<HTMLInputElement>(null);
+  const add = (files: File[]) => {
     if (busy) return;
     if (upload.files.length + files.length > 100) {
       onError("Choose up to 100 files.");
@@ -27,74 +27,50 @@ export function DatasetFileUpload({
     upload.add(files);
   };
   return (
-    <section
-      aria-label="Upload files"
-      className={cn(
-        "flex flex-col gap-3 rounded-md border border-dashed p-3 transition-colors",
-        dragging ? "border-primary bg-accent" : "border-border"
-      )}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-      }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!busy) setDragging(true);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setDragging(false);
-        addFiles(Array.from(e.dataTransfer.files));
-      }}
-    >
-      {upload.files.length > 0 && (
-        <ul aria-label="Selected files" className="flex flex-wrap gap-2">
-          {upload.files.map((entry) => (
-            <Attachment
-              detailed
-              disabled={busy}
-              entry={entry}
-              key={entry.id}
-              onRemove={() => upload.remove(entry.id)}
-              onRetry={() => upload.retry(entry)}
-            />
-          ))}
-        </ul>
-      )}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <p className="text-sm">
-            {upload.files.length ? "Drop more files here" : "Drop files here"}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Tables, documents, PNG, JPEG or WebP images
-          </p>
-        </div>
-        <input
-          accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
-          aria-label="Choose dataset files"
-          className="hidden"
-          disabled={busy}
-          multiple
-          onChange={(e) => {
-            addFiles(Array.from(e.target.files ?? []));
-            e.target.value = "";
-          }}
-          ref={fileInputRef}
-          type="file"
+    <div className="flex min-w-0 flex-col gap-3">
+      {upload.files.map((entry) => (
+        <FileImport
+          busy={busy}
+          entry={entry}
+          key={entry.id}
+          onContinue={() => upload.confirm(entry.id)}
+          onRead={(options) => void upload.inspect(entry, options)}
+          onRemove={() => upload.remove(entry.id)}
+          onRetry={() =>
+            entry.uploadId
+              ? void upload.inspect(entry, entry.readOptions ?? {})
+              : upload.retry(entry)
+          }
         />
-        <Button
-          disabled={busy}
-          onClick={() => fileInputRef.current?.click()}
-          size="sm"
-          type="button"
-          variant="secondary"
-        >
-          <Icon.add />
-          {upload.files.length ? "Add files" : "Choose files"}
-        </Button>
-      </div>
-    </section>
+      ))}
+      {upload.files.length > 0 && (
+        <>
+          <input
+            accept={IMPORT_ACCEPT}
+            aria-label="Choose dataset files"
+            className="hidden"
+            disabled={busy}
+            multiple
+            onChange={(event) => {
+              add(Array.from(event.target.files ?? []));
+              event.target.value = "";
+            }}
+            ref={input}
+            type="file"
+          />
+          <button
+            className="self-start text-xs text-muted-foreground underline underline-offset-2"
+            disabled={busy}
+            onClick={() => input.current?.click()}
+            type="button"
+          >
+            Add files
+          </button>
+        </>
+      )}
+      {upload.files.length === 0 && (
+        <FileImportPicker disabled={busy} onError={onError} onFiles={add} />
+      )}
+    </div>
   );
 }

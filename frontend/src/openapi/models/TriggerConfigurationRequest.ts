@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
+import type { IntegrationRuleRequest } from './IntegrationRuleRequest';
+import {
+    IntegrationRuleRequestFromJSON,
+    IntegrationRuleRequestFromJSONTyped,
+    IntegrationRuleRequestToJSON,
+    IntegrationRuleRequestToJSONTyped,
+} from './IntegrationRuleRequest';
 import type { TriggerConfigurationRequestRevision } from './TriggerConfigurationRequestRevision';
 import {
     TriggerConfigurationRequestRevisionFromJSON,
@@ -34,6 +41,12 @@ import {
  * @interface TriggerConfigurationRequest
  */
 export interface TriggerConfigurationRequest {
+    /**
+     *
+     * @type {IntegrationRuleRequest}
+     * @memberof TriggerConfigurationRequest
+     */
+    integration?: IntegrationRuleRequest | null;
     /**
      *
      * @type {ExecutionMandateRequest}
@@ -102,6 +115,7 @@ export function TriggerConfigurationRequestFromJSONTyped(json: any, ignoreDiscri
     }
     return {
 
+        'integration': json['integration'] == null ? undefined : IntegrationRuleRequestFromJSON(json['integration']),
         'mandate': ExecutionMandateRequestFromJSON(json['mandate']),
         'budget': json['budget'] == null ? undefined : json['budget'],
         'revision': json['revision'] == null ? undefined : TriggerConfigurationRequestRevisionFromJSON(json['revision']),
@@ -124,6 +138,7 @@ export function TriggerConfigurationRequestToJSONTyped(value?: TriggerConfigurat
 
     return {
 
+        'integration': IntegrationRuleRequestToJSON(value['integration']),
         'mandate': ExecutionMandateRequestToJSON(value['mandate']),
         'budget': value['budget'],
         'revision': TriggerConfigurationRequestRevisionToJSON(value['revision']),

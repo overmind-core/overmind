@@ -108,7 +108,8 @@ export function launchRecordedTab(input: {
   userId: string | undefined;
   jobKey: string;
   title: string;
-  section: "/training" | "/evaluations";
+  section: "/training" | "/evaluations" | "/datasets";
+  id?: string;
   path: string;
   search: Record<string, string | undefined>;
 }) {
@@ -122,11 +123,13 @@ export function launchRecordedTab(input: {
   if (
     tabs.some(
       (tab) =>
-        tab.jobKey === input.jobKey && tab.userId === input.userId && tab.projectId === projectId
+        (tab.jobKey === input.jobKey || (input.id && tab.id === input.id)) &&
+        tab.userId === input.userId &&
+        tab.projectId === projectId
     )
   )
     return;
-  const id = newWorkspaceTab(input.section);
+  const id = input.id ?? newWorkspaceTab(input.section);
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...input.search, workspaceTab: id })) {
     if (value) params.set(key, value);
@@ -144,6 +147,7 @@ export function launchRecordedTab(input: {
     },
   ];
   emit();
+  return tabs.at(-1);
 }
 
 export function launchJobTab(job: RunningJobItem, projectId: string, userId: string | undefined) {

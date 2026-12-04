@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { getSmoothStepPath, Position } from "@xyflow/react";
 
@@ -11,11 +11,13 @@ import { workshopDeckOutput, workshopLevels } from "./workshop-graph";
 
 export function WorkshopCluster({
   preparation,
+  connections,
   cellWidth,
   collapsed = false,
   referencedCells = [],
 }: {
   preparation: DatasetPreparation;
+  connections?: ReactNode;
   cellWidth: number;
   collapsed?: boolean;
   referencedCells?: string[];
@@ -129,6 +131,7 @@ export function WorkshopCluster({
               capabilityName=""
               cell={entry.cell}
               collapsed={collapsed}
+              connections={entry === top ? connections : undefined}
               datasetId={entry.dataset}
               defaultTableOpen={false}
               editable={false}

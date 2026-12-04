@@ -13,12 +13,44 @@
  */
 
 import { mapValues } from '../runtime';
+import type { UploadReadOptions } from './UploadReadOptions';
+import {
+    UploadReadOptionsFromJSON,
+    UploadReadOptionsFromJSONTyped,
+    UploadReadOptionsToJSON,
+    UploadReadOptionsToJSONTyped,
+} from './UploadReadOptions';
+
 /**
  *
  * @export
  * @interface UploadInspection
  */
 export interface UploadInspection {
+    /**
+     *
+     * @type {Array<string>}
+     * @memberof UploadInspection
+     */
+    columns?: Array<string>;
+    /**
+     *
+     * @type {Array<{ [key: string]: string; }>}
+     * @memberof UploadInspection
+     */
+    preview?: Array<{ [key: string]: string; }>;
+    /**
+     *
+     * @type {Array<string>}
+     * @memberof UploadInspection
+     */
+    sheets?: Array<string>;
+    /**
+     *
+     * @type {UploadReadOptions}
+     * @memberof UploadInspection
+     */
+    readOptions?: UploadReadOptions;
     /**
      *
      * @type {string}
@@ -59,6 +91,10 @@ export function UploadInspectionFromJSONTyped(json: any, ignoreDiscriminator: bo
     }
     return {
 
+        'columns': json['columns'] == null ? undefined : json['columns'],
+        'preview': json['preview'] == null ? undefined : json['preview'],
+        'sheets': json['sheets'] == null ? undefined : json['sheets'],
+        'readOptions': json['read_options'] == null ? undefined : UploadReadOptionsFromJSON(json['read_options']),
         'filename': json['filename'],
         'bytes': json['bytes'],
         'rows': json['rows'],
@@ -76,6 +112,10 @@ export function UploadInspectionToJSONTyped(value?: UploadInspection | null, ign
 
     return {
 
+        'columns': value['columns'],
+        'preview': value['preview'],
+        'sheets': value['sheets'],
+        'read_options': UploadReadOptionsToJSON(value['readOptions']),
         'filename': value['filename'],
         'bytes': value['bytes'],
         'rows': value['rows'],

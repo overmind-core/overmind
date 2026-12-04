@@ -1,3 +1,5 @@
+import { hashKey } from "@tanstack/react-query";
+
 import type { BLOCKS } from "./catalogue";
 
 export { BLOCKS } from "./catalogue";
@@ -26,6 +28,66 @@ export interface ExperimentDocument {
   outputs?: Record<string, { node: string; port: string }>;
   nodes: ExperimentBlock[];
   edges: { source: string; target: string; output: string; input: string }[];
+}
+
+export function revisionChanges(current: ExperimentDocument, previous?: ExperimentDocument) {
+  const before = new Map(previous?.nodes.map((node) => [node.id, node]));
+  const after = new Map(current.nodes.map((node) => [node.id, node]));
+  const changes: { id: string; label: string; detail: string }[] = [];
+  const fields = {
+    config: "Settings",
+    kind: "Type",
+    notes: "Notes",
+    operation: "Operation",
+    position: "Position",
+    title: "Title",
+  } as const;
+
+  for (const node of current.nodes) {
+    const old = before.get(node.id);
+    const changed = old
+      ? (Object.keys(fields) as (keyof typeof fields)[]).filter(
+          (key) => hashKey([old[key]]) !== hashKey([node[key]])
+        )
+      : [];
+    if (!old || changed.length)
+      changes.push({
+        detail: old ? `Updated ${changed.map((key) => fields[key]).join(", ")}` : "Step added",
+        id: node.id,
+        label: node.title,
+      });
+  }
+  for (const node of previous?.nodes ?? []) {
+    if (!after.has(node.id))
+      changes.push({ detail: "Step removed", id: node.id, label: node.title });
+  }
+
+  const oldEdges = new Map(previous?.edges.map((edge) => [hashKey([edge]), edge]));
+  const newEdges = new Map(current.edges.map((edge) => [hashKey([edge]), edge]));
+  for (const [edges, other, detail] of [
+    [newEdges, oldEdges, "Connection added"],
+    [oldEdges, newEdges, "Connection removed"],
+  ] as const) {
+    for (const [id, edge] of edges) {
+      if (other.has(id)) continue;
+      const nodes = edges === oldEdges ? before : after;
+      const from = nodes.get(edge.source)?.title ?? edge.source;
+      const to = nodes.get(edge.target)?.title ?? edge.target;
+      changes.push({
+        detail: `${detail} (${edge.output} → ${edge.input})`,
+        id,
+        label: `${from} → ${to}`,
+      });
+    }
+  }
+  for (const [key, label] of [
+    ["parameters", "Parameters"],
+    ["outputs", "Outputs"],
+  ] as const) {
+    if (hashKey([current[key] ?? {}]) !== hashKey([previous?.[key] ?? {}]))
+      changes.push({ detail: `${label} updated`, id: key, label });
+  }
+  return changes;
 }
 export interface NodeReceipt {
   node: string;
@@ -100,6 +162,14 @@ export interface ExperimentRun {
   artifacts: { id: string; kind: string; name: string; [key: string]: unknown }[];
   result: Record<string, unknown>;
 }
+export interface ExperimentRevision {
+  number: number;
+  node_identities: Record<string, string>;
+  document: ExperimentDocument;
+  note: string;
+  created_at: string;
+}
+
 export interface ExperimentRecord {
   source_references?: { cell: string; dataset: string }[];
   id: string;
@@ -108,13 +178,7 @@ export interface ExperimentRecord {
   version: number;
   document: ExperimentDocument;
   node_identities: Record<string, string>;
-  revisions: {
-    number: number;
-    node_identities: Record<string, string>;
-    document: ExperimentDocument;
-    note: string;
-    created_at: string;
-  }[];
+  revisions: ExperimentRevision[];
   runs: ExperimentRun[];
 }
 export const activeRun = (run?: ExperimentRun) =>

@@ -25,11 +25,25 @@ vi.mock("@/hooks/use-uploads", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+  vi.stubGlobal("matchMedia", () => ({
+    addEventListener() {},
+    matches: true,
+    removeEventListener() {},
+  }));
   mocks.files = [
     {
       file: new File(["input,output\na,b"], "source.csv"),
       id: "file-1",
       percent: 100,
+      reviewed: true,
       rows: 1,
       status: "ready",
       uploadId: "upload-1",
@@ -38,7 +52,10 @@ beforeEach(() => {
   mocks.project.mockResolvedValue({ id: "project-1", name: "Support" });
   mocks.dataset.mockResolvedValue({ id: "dataset-1" });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 function setup() {
   const done = vi.fn();
   render(

@@ -3,8 +3,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { useEffect, useState } from "react";
 
-import type { LanguageModelUsage } from "ai";
-
 import { Icon as AppIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -79,59 +77,6 @@ export const formatTokens = (tokens: number): string => {
     return `${trimDecimal(value / 1000)}K`;
   }
   return `${trimDecimal(value / 1_000_000)}M`;
-};
-
-type UsageInput = Partial<Pick<LanguageModelUsage, "inputTokens" | "outputTokens" | "totalTokens">>;
-
-const usageTokens = (usage: UsageInput | undefined): number | undefined => {
-  if (!usage) {
-    return undefined;
-  }
-  return usage.totalTokens === undefined
-    ? usage.inputTokens !== undefined && usage.outputTokens !== undefined
-      ? clean(usage.inputTokens) + clean(usage.outputTokens)
-      : undefined
-    : clean(usage.totalTokens);
-};
-
-export interface WorkflowResultSource {
-  totalUsage?: UsageInput;
-  usage?: UsageInput;
-  steps?: readonly { performance?: { stepTimeMs?: number } }[];
-  finishReason?: string;
-}
-
-export const workflowRunFromResult = (
-  result: WorkflowResultSource,
-  summary?: string
-): WorkflowStepRun => {
-  const timed = (result.steps ?? []).filter((step) => step.performance?.stepTimeMs !== undefined);
-  let durationMs = 0;
-  for (const step of timed) {
-    durationMs += clean(step.performance?.stepTimeMs);
-  }
-  return {
-    durationMs: timed.length > 0 ? durationMs : undefined,
-    status: result.finishReason === "error" ? "error" : "done",
-    summary,
-    tokens: usageTokens(result.totalUsage ?? result.usage),
-  };
-};
-
-export const workflowRunFromToolPart = (
-  part: { state: string; errorText?: string },
-  startedAt?: number
-): WorkflowStepRun => {
-  if (part.state === "output-available") {
-    return { status: "done" };
-  }
-  if (part.state === "output-error") {
-    return { error: part.errorText, status: "error" };
-  }
-  if (part.state === "output-denied") {
-    return { status: "skipped" };
-  }
-  return { startedAt, status: "running" };
 };
 
 export interface WorkflowStepClassNames {

@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import api from "@/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { BenchmarkModels } from "./benchmark-models";
 import { BenchmarkOverview } from "./benchmark-overview";
 import { benchmarkRows } from "./benchmark-rows";
 import type { ExperimentBlock, ExperimentDocument } from "./document";
@@ -64,32 +66,31 @@ const document: ExperimentDocument = {
 };
 afterEach(cleanup);
 
-it("shows one row per model and data role while retaining repeated execution identities", () => {
-  const rows = benchmarkRows(document, nodes);
-  expect(rows).toHaveLength(4);
+it("groups each model once and retains the connected eval set for each test", () => {
+  const configured = structuredClone(document);
+  const evaluation = configured.nodes.find((node) => node.id === "benchmark-b")!;
+  evaluation.operation = { ...evaluation.operation!, tool: "score" };
+  configured.nodes.push(node("Medical-answer suite", "suite"));
+  configured.edges.push(
+    { input: "suite", output: "suite", source: "Medical-answer suite", target: "benchmark-a" },
+    { input: "suite", output: "suite", source: "Medical-answer suite", target: "benchmark-b" }
+  );
+  const rows = benchmarkRows(
+    configured,
+    configured.nodes.filter((node) => nodes.some(({ id }) => node.id === id))
+  );
+  expect(rows).toHaveLength(2);
+  const trained = rows.find((row) => row.candidate?.kind === "trained");
   expect(
-    rows
-      .filter((row) => row.candidate?.kind === "trained")
-      .map((row) => [row.dataset.partition, row.nodes])
+    trained?.tests.map(({ dataset, evalSet, node }) => [dataset.partition, evalSet?.title, node])
   ).toEqual([
-    ["development", ["benchmark-a", "benchmark-b"]],
-    ["final", ["final"]],
+    ["development", "Medical-answer suite", "benchmark-a"],
+    ["development", "Medical-answer suite", "benchmark-b"],
+    ["final", undefined, "final"],
   ]);
-  expect(
-    rows.every((row) => row.dataset.title === "Medical QA" && row.suite.title === "ROUGE")
-  ).toBe(true);
-  const differentProtocol = structuredClone(document);
-  differentProtocol.nodes.find((node) => node.id === "benchmark-b")!
-    .operation!.arguments.generation = { kind: "rouge", max_new_tokens: 512 };
-  expect(
-    benchmarkRows(
-      differentProtocol,
-      differentProtocol.nodes.filter((node) => nodes.some((item) => item.id === node.id))
-    )
-  ).toHaveLength(5);
 });
 
-it("opens benchmark settings and data while keeping models read-only", () => {
+it("shows three chips per model with dataset and eval set navigation on the chips", async () => {
   const select = vi.fn(),
     edit = vi.fn();
   const client = new QueryClient();
@@ -100,23 +101,98 @@ it("opens benchmark settings and data while keeping models read-only", () => {
       </TooltipProvider>
     </QueryClientProvider>
   );
-  const table = screen.getByRole("table", { name: "Benchmark entries" });
-  expect(
-    within(table)
-      .getAllByRole("columnheader")
-      .map((cell) => cell.textContent)
-  ).toEqual(["Model", "Eval / benchmark set", "Dataset"]);
-  expect(within(table).getAllByRole("row")).toHaveLength(5);
-  expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
-  const modelRow = screen.getByLabelText("Model: Qwen/Qwen3-1.7B").closest("tr")!;
-  fireEvent.click(within(modelRow).getByRole("button", { name: "Benchmark: ROUGE" }));
+  const list = screen.getByRole("list", { name: "Benchmark entries" });
+  const rows = within(list).getAllByRole("listitem");
+  expect(rows).toHaveLength(3);
+  expect(rows.every((row) => row.children.length === 3)).toBe(true);
+  expect(within(list).queryByRole("button", { name: "Settings" })).toBeNull();
+  fireEvent.click(within(rows[2]).getByRole("button", { name: "Eval set: No eval set" }));
   expect(edit).toHaveBeenCalledWith("benchmark-b");
-  const final = screen
-    .getByRole("button", { name: "Dataset: Medical QA · Final holdout" })
-    .closest("tr")!;
-  fireEvent.click(within(final).getByRole("button", { name: "Benchmark: ROUGE" }));
+  const trained = rows[0];
+  fireEvent.keyDown(within(trained).getByRole("button", { name: "Eval set: No eval set" }), {
+    key: "Enter",
+  });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "No eval set · Medical QA · Final holdout" })
+  );
   expect(edit).toHaveBeenLastCalledWith("final");
-  fireEvent.click(within(final).getByRole("button", { name: /Dataset:/ }));
+  fireEvent.keyDown(
+    within(trained).getByRole("button", { name: "Dataset: Medical QA · 2 splits" }),
+    { key: "Enter" }
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Medical QA · Development" }));
   expect(select).toHaveBeenLastCalledWith("split");
   client.clear();
+});
+
+it("adds exact OpenRouter and trained-job identities from the benchmark catalogue", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = () => {};
+  const catalogue = vi.spyOn(api.models, "modelsCatalogRetrieve").mockResolvedValue({
+    models: [{ id: "openai/gpt-4o-mini", name: "OpenAI GPT-4o mini" }],
+    upstreamAvailable: true,
+  } as Awaited<ReturnType<typeof api.models.modelsCatalogRetrieve>>);
+  const jobs = vi.spyOn(api.finetuningJobs, "finetuningJobsList").mockResolvedValue({
+    results: [
+      {
+        baseModel: "meta-llama/Llama-3.2-1B-Instruct",
+        id: "saved-job",
+        name: "Trained support model",
+        trainingContract: { evaluation: "chat_generation" },
+      },
+    ],
+  } as Awaited<ReturnType<typeof api.finetuningJobs.finetuningJobsList>>);
+  const select = vi.fn();
+  const client = new QueryClient();
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <BenchmarkModels locked={false} onChange={select} projectId="project" settings={{}} />
+      </QueryClientProvider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add benchmark model" }));
+    expect(await screen.findByRole("option", { name: /OpenAI GPT-4o mini/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Training catalogue entry/ })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: /OpenAI GPT-4o mini/ }));
+    expect(select).toHaveBeenCalledWith({
+      baseline: expect.any(String),
+      participants: [expect.objectContaining({ kind: "external", model: "openai/gpt-4o-mini" })],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add benchmark model" }));
+    fireEvent.click(screen.getByRole("option", { name: /Trained support model/ }));
+    expect(select).toHaveBeenLastCalledWith({
+      baseline: expect.any(String),
+      participants: [expect.objectContaining({ job: "saved-job", kind: "trained" })],
+    });
+  } finally {
+    cleanup();
+    catalogue.mockRestore();
+    jobs.mockRestore();
+    vi.unstubAllGlobals();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    client.clear();
+  }
+});
+
+it("shows an event-bound model before its model ID is known", () => {
+  const release = benchmark("release", "unused");
+  release.operation!.arguments.participants = [
+    {
+      key: "release",
+      kind: "external",
+      model: { $parameter: "release_model" },
+      name: { $parameter: "release_model" },
+    },
+  ];
+  const rows = benchmarkRows({ edges: [], nodes: [release] }, [release]);
+  expect(rows[0].candidate?.model).toBeUndefined();
+  expect(rows[0].candidate?.title).toBe("New OpenRouter model");
 });

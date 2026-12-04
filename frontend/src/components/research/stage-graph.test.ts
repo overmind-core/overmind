@@ -142,3 +142,35 @@ it("does not present a stage as complete using stale or partial evidence", () =>
     stageRun(nodes, [receipt("score-a", true, "completed"), receipt("score-b", true, "completed")])
   ).toEqual({ status: "done" });
 });
+
+it("shows only consumed datasets, with preparation lineage hidden and consumer ports intact", () => {
+  const flow: ExperimentDocument = {
+    edges: [
+      { input: "data", output: "data", source: "source", target: "prepare" },
+      { input: "data", output: "data", source: "prepare", target: "check" },
+      { input: "data", output: "data", source: "check", target: "split" },
+      { input: "data", output: "train", source: "split", target: "train" },
+      { input: "development", output: "development", source: "split", target: "train" },
+      { input: "data", output: "final", source: "split", target: "eval" },
+    ],
+    nodes: [
+      block("source", "data"),
+      block("prepare", "transform"),
+      block("check", "check_data"),
+      block("split", "split"),
+      block("train", "train"),
+      block("eval", "evaluate"),
+      block("unused", "data"),
+    ],
+  };
+  const graph = stageGraph(flow);
+  expect(graph.steps.map((step) => step.id)).toEqual(["split", "train", "eval"]);
+  expect(
+    graph.edges.map((edge) => [edge.source, edge.sourcePort, edge.target, edge.targetPort])
+  ).toEqual([
+    ["split", "train", "train", "data"],
+    ["split", "development", "train", "development"],
+    ["split", "final", "eval", "data"],
+  ]);
+  expect(flow.nodes).toHaveLength(7);
+});

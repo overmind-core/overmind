@@ -16,7 +16,6 @@ Adapted from the authenticated AI SDK Agents registry on 2026-11-16:
 - https://www.aisdkagents.com/ai-components/chat-thread
 - https://www.aisdkagents.com/ai-components/tool-call-card
 - https://www.aisdkagents.com/ai-components/workflow-step
-- https://www.aisdkagents.com/ai-components/step-picker (search and keyboard selection)
 - https://www.aisdkagents.com/ai-components/workflow-canvas
 
 These are purchased source components, not an assertion of an open-source licence.
@@ -69,3 +68,19 @@ Ratings, message branches and model switching are omitted because this conversat
 - The evaluation benchmark cards and criteria popup also follow the authenticated change-impact and eval-criteria-editor sources inspected on 2026-11-26: pill controls, sliding answer selector, row height transitions, remove confirmation and undo, staggered entry and score-dot motion. Benchmark comparisons use recorded scores only; confidence bands and deployment actions are omitted.
 
 - https://www.aisdkagents.com/ai-components/extension-directory — authenticated source and preview inspected on 2026-11-26. Integrations use compact provider cards and inline connect controls.
+
+- https://www.aisdkagents.com/ai-components/event-trigger — authenticated source inspected in the owner's Chrome session on 2026-12-02. Adapts the original pill dropdowns, aligned condition rows, header switch and match panel. Prompt/template editing is omitted at the owner's request; backend integration schemas and retained catalogue scans own filtering and execution. Provider and family pills suggest catalogue values; family choices are model-slug prefixes filtered by the selected provider. Overmind icons, dark semantic colours and flat bordered surfaces replace the source theme/shadows.
+
+- https://www.aisdkagents.com/ai-components/notify-when-done — authenticated source read in the owner's Chrome session on 2026-12-02. Retains the inline pill, one-press opt-in, channel menu, turn-off action, measured-width transition and motion states. Slack is the supported channel; subscriptions and delivery are server-owned per experiment run. Actual run timestamps replace estimates; Console tokens and shared icons replace the source theme.
+
+## Trigger list
+
+Adapted from the authenticated source at https://www.aisdkagents.com/ai-components/trigger-list, inspected in Chrome on 2 December 2026. Retains the list, header, row geometry and add/edit interaction. Omits manual run and retry controls. Uses Console tokens and shared icons; only supported integration events are offered, so Add opens their editor directly.
+
+- https://www.aisdkagents.com/ai-components/file-import — authenticated source inspected on 2026-12-02. Uploads retain the file header, drop/paste well, five-row preview, reading-settings popover and Continue step. The source was checked again on 2026-12-03: chat review uses this component directly as a 576px popup with 12px padding, without a second visible title or surrounding card. Popups and controls use the platform’s 4px radius; reading settings do not add background blur. The platform parser applies separator, encoding, headers and worksheet selection to retained original bytes; documents and images keep their extraction path. Console tokens and glyphs replace source-specific styling.
+
+- https://www.aisdkagents.com/ai-components/markdown — source inspected in the owner’s Chrome session on 2026-12-03. Chat uses the supplied 15px body, 1.6 line height, heading ratios, block spacing, tables and copyable code blocks through Streamdown. Overmind citations, non-loading remote images, shared icons, 4px radii and semantic colours remain in place.
+
+- https://www.aisdkagents.com/ai-components/swarm-roster and https://www.aisdkagents.com/ai-components/version-history — authenticated source and previews inspected in the owner’s Chrome session on 2026-12-03. The experiment monitoring sidebar adapts the compact agent rows, status count, expandable activity for agent actions and output. Experiment revisions and activity now use native Console disclosure rows. Retained operator, campaign and execution records replace example/chat data. Sections sit directly on the sidebar with dividers, using Console tokens, glyphs and radii; nested card surfaces and shadows are omitted.
+
+- https://www.aisdkagents.com/ai-components/tool-call-card — source inspected in the owner’s Chrome session on 2026-12-03. Workshop handoffs adapt the compact expandable status/name/summary row, with recorded Workshop action summaries in the expanded body. Shared icons, semantic colours and platform radii replace source styling; task completion controls the green tick.

@@ -56,12 +56,12 @@ beforeEach(() => {
   );
   vi.stubGlobal(
     "matchMedia",
-    vi.fn(() => ({ matches: true }))
+    vi.fn(() => ({ addEventListener: vi.fn(), matches: true, removeEventListener: vi.fn() }))
   );
   qc = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  calls.inspect.mockResolvedValue({ rows: 2 });
+  calls.inspect.mockResolvedValue({ columns: ["a", "b"], preview: [{ a: "3", b: "4" }], rows: 2 });
   calls.create.mockResolvedValue({ id: "dataset" });
   calls.retrieve.mockResolvedValue({ active: null, id: "dataset", state: "landing" });
 });
@@ -139,14 +139,18 @@ function setup(selection = false) {
 
 it("waits for all files and landed source, then retries the same agent request without recreating data", async () => {
   const started = setup();
-  const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+  const send = screen.getByRole("button", { hidden: true, name: "Send" }) as HTMLButtonElement;
   expect(send.disabled).toBe(true);
   fireEvent.focus(screen.getByRole("group", { name: "Send" }));
   expect((await screen.findByRole("tooltip")).textContent).toMatch(/attach data/i);
   fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
   expect(calls.create).not.toHaveBeenCalled();
   fireEvent.blur(screen.getByRole("group", { name: "Send" }));
-  let finishInspect: (value: { rows: number }) => void = () => undefined;
+  let finishInspect: (value: {
+    rows: number;
+    columns: string[];
+    preview: Record<string, string>[];
+  }) => void = () => undefined;
   calls.inspect.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
@@ -158,7 +162,38 @@ it("waits for all files and landed source, then retries the same agent request w
   });
   await waitFor(() => expect(calls.inspect).toHaveBeenCalledTimes(1));
   expect(send.disabled).toBe(true);
-  finishInspect({ rows: 1 });
+  finishInspect({ columns: ["a", "b"], preview: [{ a: "1", b: "2" }], rows: 1 });
+  await screen.findByRole("table", { name: "The first 1 rows of first.csv" });
+
+  expect(screen.getByRole("dialog", { name: "Import data" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+    "Prepare a decision dataset"
+  );
+  expect(send.disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Review files" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "View first.csv" }));
+  await screen.findByRole("dialog", { name: "Import data" });
+  expect(calls.inspect.mock.calls[0][0].inspectUploadRequest.preview).toBe(true);
+  expect(send.disabled).toBe(true);
+  expect(calls.create).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole("button", { name: "Continue" })[0]);
+  expect(send.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "View first.csv" }));
+  await screen.findByRole("table", { name: "The first 1 rows of first.csv" });
+  expect(calls.inspect).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: /How the file is read/ }));
+  fireEvent.click(screen.getByRole("radio", { name: "Semicolon" }));
+  await waitFor(() => expect(calls.inspect).toHaveBeenCalledTimes(3));
+  expect(send.disabled).toBe(true);
+  expect(calls.inspect.mock.calls[2][0].inspectUploadRequest.readOptions).toMatchObject({
+    delimiter: ";",
+  });
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "File settings" }), { key: "Escape" });
+  fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await waitFor(() => expect(calls.retrieve).toHaveBeenCalled());
@@ -196,7 +231,7 @@ it("keeps table selections across filters, synchronizes chip removal, and sends 
     state: "idle",
   });
   calls.start.mockResolvedValue({ id: "task" });
-  const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+  const send = screen.getByRole("button", { hidden: true, name: "Send" }) as HTMLButtonElement;
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Passengers to chat" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Ports to chat" }));
   expect(calls.navigate).not.toHaveBeenCalled();
@@ -240,7 +275,7 @@ it("starts on the selected dataset when it is the only attachment", async () => 
   });
   calls.start.mockResolvedValue({ id: "task" });
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Passengers to chat" }));
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  fireEvent.click(screen.getByRole("button", { hidden: true, name: "Send" }));
   await waitFor(() => expect(started).toHaveBeenCalledWith("existing-0"));
   expect(calls.create).not.toHaveBeenCalled();
   expect(calls.start.mock.calls[0][0].workshopStartRequest).toMatchObject({
@@ -261,7 +296,9 @@ it("sends selected datasets and uploaded files as one selection", async () => {
   fireEvent.change(screen.getByLabelText("Attach dataset files"), {
     target: { files: [new File(["a,b\n1,2"], "data.csv")] },
   });
-  const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+  const send = screen.getByRole("button", { hidden: true, name: "Send" }) as HTMLButtonElement;
+  await screen.findByRole("table", { name: "The first 1 rows of data.csv" });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await waitFor(() => expect(started).toHaveBeenCalledWith("dataset"));
@@ -281,7 +318,9 @@ it("retains an errored source for inspection and never sends it to the agent", a
   fireEvent.change(screen.getByLabelText("Attach dataset files"), {
     target: { files: [new File(["a,b\n1,2"], "data.csv")] },
   });
-  const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+  const send = screen.getByRole("button", { hidden: true, name: "Send" }) as HTMLButtonElement;
+  await screen.findByRole("table", { name: "The first 1 rows of data.csv" });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await screen.findByRole("alert");

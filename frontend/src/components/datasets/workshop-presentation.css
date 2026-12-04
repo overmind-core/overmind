@@ -46,8 +46,3 @@
   border-bottom-right-radius: 0;
   border-bottom-left-radius: 0;
 }
-
-.workshop-data-table [data-slot="data-table"] > div > div > div {
-  border: 0;
-  border-radius: 0;
-}

@@ -15,15 +15,24 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Route } from "@/routes/_auth/experiments.$experimentId";
 import type { ExperimentRecord } from "./document";
 
-const network = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn() }));
+const network = vi.hoisted(() => ({
+  plan: vi.fn(),
+  read: vi.fn(),
+  save: vi.fn(),
+  start: vi.fn(),
+  stop: vi.fn(),
+}));
 vi.mock("@/client", () => ({
   default: {
     researchExperiments: {
       researchExperimentsEventsRetrieveRaw: async () => {
         throw new Error("Stream disconnected");
       },
+      researchExperimentsPlanCreate: network.plan,
       researchExperimentsRetrieve: network.read,
       researchExperimentsReviseCreate: network.save,
+      researchExperimentsRunCreate: network.start,
+      researchExperimentsStopCreate: network.stop,
     },
   },
 }));
@@ -33,7 +42,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("locks edits while saving from the inspector and preserves the acknowledged document", async () => {
+it("preserves inspector edits and reviews the acknowledged revision from the canvas", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -102,7 +111,7 @@ it("locks edits while saving from the inspector and preserves the acknowledged d
       </TooltipProvider>
     </QueryClientProvider>
   );
-  const title = await screen.findByLabelText("Step name");
+  const title = await screen.findByLabelText("Step name", {}, { timeout: 10000 });
   await act(async () => {
     fireEvent.change(title, { target: { value: "Revised analysis" } });
   });
@@ -113,5 +122,67 @@ it("locks edits while saving from the inspector and preserves the acknowledged d
   await act(async () => finish());
   await screen.findByText("Saved");
   expect((screen.getByLabelText("Step name") as HTMLInputElement).value).toBe("Revised analysis");
+  network.plan.mockResolvedValue({
+    costUsd: null,
+    entries: [],
+    fingerprint: "saved-revision",
+    inputs: [],
+    nodeAttempts: 0,
+    parameters: {},
+    resources: {},
+    revision: 2,
+  });
+  await act(async () => {
+    await router.navigate({
+      params: { experimentId: "experiment" },
+      search: { projectId: "project" },
+      to: "/experiments/$experimentId",
+    });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Run" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review run" }));
+  await screen.findByRole("region", { name: "Run review" });
+  expect(network.save).toHaveBeenCalledTimes(1);
+  expect(network.plan).toHaveBeenCalledWith({
+    experimentPlanInputRequest: { parameters: {}, revision: 2 },
+    id: "experiment",
+  });
+  network.start.mockImplementation(async ({ experimentRunInputRequest: input }) => {
+    const saved = {
+      messages: [],
+      project: "project",
+      record: {
+        ...record,
+        runs: [
+          {
+            artifacts: [],
+            budget: {},
+            completed_at: null,
+            created_at: "2026-12-04T09:00:00Z",
+            current_revision: 2,
+            execution: "flow",
+            id: "flow-run",
+            nodes: [],
+            request_key: `flow:experiment:${input.requestKey}`,
+            result: {},
+            revision: 2,
+            state: "running",
+          },
+        ],
+        version: 2,
+      },
+    };
+    network.read.mockResolvedValue(saved);
+    return saved;
+  });
+  network.stop.mockImplementation(async () => network.read());
+  fireEvent.click(screen.getByRole("button", { name: "Start reviewed run" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Stop run" }));
+  await waitFor(() =>
+    expect(network.stop).toHaveBeenCalledWith({
+      experimentStopInputRequest: { run: "flow-run" },
+      id: "experiment",
+    })
+  );
   await act(async () => client.clear());
-}, 10000);
+}, 20000);

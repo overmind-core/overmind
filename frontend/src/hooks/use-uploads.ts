@@ -3,7 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import apiClient from "@/client";
 import { isPermanentApiRefusal } from "@/lib/api-error";
 import { formatBytes } from "@/lib/formatters";
-import type { UploadReserved, UploadState } from "@/openapi";
+import type {
+  UploadInspection,
+  UploadReadOptionsRequest,
+  UploadReserved,
+  UploadState,
+} from "@/openapi";
 
 export interface UploadProgress {
   sent: number;
@@ -79,10 +84,14 @@ export interface DatasetUpload {
   uploadId?: string;
   rows?: number | null;
   error?: string;
+  inspection?: UploadInspection;
+  reviewed?: boolean;
+  readOptions?: UploadReadOptionsRequest;
 }
 
 export function useDatasetUploads() {
   const [files, setFiles] = useState<DatasetUpload[]>([]);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const controllers = useRef(new Map<string, AbortController>());
   const queue = useRef(Promise.resolve());
 
@@ -91,6 +100,7 @@ export function useDatasetUploads() {
     controllers.current.clear();
     queue.current = Promise.resolve();
     setFiles([]);
+    setPreviewId(null);
   }, []);
 
   useEffect(() => reset, [reset]);
@@ -117,15 +127,19 @@ export function useDatasetUploads() {
           controller.signal
         );
         if (controller.signal.aborted) return;
-        update({ status: "counting" });
+        update({ status: "counting", uploadId });
         const inspected = await apiClient.uploads.uploadsInspectCreate(
           {
             id: uploadId,
-            inspectUploadRequest: { size: entry.file.size },
+            inspectUploadRequest: {
+              preview: true,
+              readOptions: entry.readOptions,
+              size: entry.file.size,
+            },
           },
           { signal: controller.signal }
         );
-        update({ rows: inspected.rows, status: "ready", uploadId });
+        update({ inspection: inspected, rows: inspected.rows, status: "ready", uploadId });
       } catch (err) {
         if (!controller.signal.aborted) {
           const error = await uploadError(err);
@@ -143,6 +157,7 @@ export function useDatasetUploads() {
         file,
         id: crypto.randomUUID(),
         percent: 0,
+        reviewed: false,
         status: "queued",
       }));
       setFiles((previous) => [...previous, ...entries]);
@@ -166,5 +181,44 @@ export function useDatasetUploads() {
     [enqueue]
   );
 
-  return { add, files, remove, reset, retry };
+  const inspect = useCallback(
+    async (entry: DatasetUpload, readOptions: UploadReadOptionsRequest) => {
+      if (!entry.uploadId) return;
+      const controller = new AbortController();
+      controllers.current.get(entry.id)?.abort();
+      controllers.current.set(entry.id, controller);
+      const update = (patch: Partial<DatasetUpload>) => {
+        if (!controller.signal.aborted)
+          setFiles((previous) =>
+            previous.map((file) => (file.id === entry.id ? { ...file, ...patch } : file))
+          );
+      };
+      update({ error: undefined, readOptions, reviewed: false, status: "counting" });
+      try {
+        const inspection = await apiClient.uploads.uploadsInspectCreate(
+          {
+            id: entry.uploadId,
+            inspectUploadRequest: { preview: true, readOptions, size: entry.file.size },
+          },
+          { signal: controller.signal }
+        );
+        update({ inspection, rows: inspection.rows, status: "ready" });
+      } catch (error) {
+        update({ error: (await uploadError(error)).message, status: "error" });
+      } finally {
+        if (controllers.current.get(entry.id) === controller) controllers.current.delete(entry.id);
+      }
+    },
+    []
+  );
+  const confirm = useCallback(
+    (id: string) =>
+      setFiles((previous) =>
+        previous.map((file) =>
+          file.id === id && file.status === "ready" ? { ...file, reviewed: true } : file
+        )
+      ),
+    []
+  );
+  return { add, confirm, files, inspect, previewId, remove, reset, retry, setPreviewId };
 }

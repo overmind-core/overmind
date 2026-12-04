@@ -108,6 +108,12 @@ export interface TrainingExecution {
     readonly observedSequence: number;
     /**
      *
+     * @type {any}
+     * @memberof TrainingExecution
+     */
+    readonly monitoring: any | null;
+    /**
+     *
      * @type {string}
      * @memberof TrainingExecution
      */
@@ -154,6 +160,7 @@ export function instanceOfTrainingExecution(value: object): value is TrainingExe
     if (!('_configuration' in value) || value['_configuration'] === undefined) return false;
     if (!('revision' in value) || value['revision'] === undefined) return false;
     if (!('observedSequence' in value) || value['observedSequence'] === undefined) return false;
+    if (!('monitoring' in value) || value['monitoring'] === undefined) return false;
     if (!('costUsd' in value) || value['costUsd'] === undefined) return false;
     if (!('startedAt' in value) || value['startedAt'] === undefined) return false;
     if (!('completedAt' in value) || value['completedAt'] === undefined) return false;
@@ -184,6 +191,7 @@ export function TrainingExecutionFromJSONTyped(json: any, ignoreDiscriminator: b
         '_configuration': json['configuration'],
         'revision': json['revision'],
         'observedSequence': json['observed_sequence'],
+        'monitoring': json['monitoring'],
         'costUsd': json['cost_usd'],
         'startedAt': (json['started_at'] == null ? null : new Date(json['started_at'])),
         'completedAt': (json['completed_at'] == null ? null : new Date(json['completed_at'])),
@@ -196,7 +204,7 @@ export function TrainingExecutionToJSON(json: any): TrainingExecution {
     return TrainingExecutionToJSONTyped(json, false);
 }
 
-export function TrainingExecutionToJSONTyped(value?: Omit<TrainingExecution, 'id'|'job'|'context'|'recovery_checkpoint'|'generation'|'state'|'qualification'|'limits'|'configuration'|'revision'|'observed_sequence'|'cost_usd'|'started_at'|'completed_at'|'created_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function TrainingExecutionToJSONTyped(value?: Omit<TrainingExecution, 'id'|'job'|'context'|'recovery_checkpoint'|'generation'|'state'|'qualification'|'limits'|'configuration'|'revision'|'observed_sequence'|'monitoring'|'cost_usd'|'started_at'|'completed_at'|'created_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

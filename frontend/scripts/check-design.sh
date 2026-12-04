@@ -12,6 +12,11 @@ ALLOW='XXX_NO_MATCH_SENTINEL'
 fail=0
 report() {
   local name="$1" pattern="$2" extra_exclude="${3:-$ALLOW}"
+  # Preserve the supplied components' geometry and typography.
+  case "$name" in
+    "arbitrary text-"*|"arbitrary tracking"*|"off-ramp radius"*|"arbitrary radius"*)
+      extra_exclude="$extra_exclude|ai-components/(event-trigger|notify-when-done|trigger-list|file-import).tsx" ;;
+  esac
   local hits
   hits=$(grep -rnE "$pattern" "$SRC" "${INCLUDE[@]}" 2>/dev/null \
     | grep -vE "$extra_exclude" || true)
@@ -58,11 +63,10 @@ report "hsl() wrapping a hex token (drops the declaration)" \
 report "opaque bg-white/bg-black (use bg-foreground / bg-background)" \
   '\bbg-(white|black)[^/a-zA-Z0-9-]' \
   'lib/colors.ts'
-# Allowlisted: login, a bespoke display surface whose type sits off the UI
-# data-scale.
+# Login and the supplied chat Markdown component use their specified type scales.
 report "arbitrary text-[Npx/rem/em] (use scale tokens)" \
   'text-\[[0-9.]+(px|rem|em)\]' \
-  'routes/login.tsx'
+  'routes/login.tsx|ai-components/markdown.tsx'
 # Three faces, three jobs: PP Mondwest = main page title, Geist Pixel = other content
 # (the default), NeueBit = sidebar nav and breadcrumb only. A
 # heading picks a step from lib/typography.ts rather than spelling the face.
@@ -99,7 +103,7 @@ report "font-sidebar outside the nav surfaces (NeueBit is an accent)" \
 # that step and arbitrary values land glyphs between cells.
 report "arbitrary tracking (use tracking-cell, one Geist Pixel grid cell)" \
   'tracking-\[' \
-  'routes/login\.tsx'
+  'routes/login\.tsx|ai-components/markdown\.tsx'
 # Standard shadows are disabled; confirmations use the named shadow-confirmation token.
 report "standard shadow utilities (use flat surfaces or the confirmation token)" \
   '\bshadow-(2xs|xs|sm|md|lg|xl|2xl)\b'

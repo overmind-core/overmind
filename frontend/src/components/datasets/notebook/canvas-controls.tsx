@@ -1,5 +1,6 @@
 import { WorkshopSwitcher } from "@/components/datasets/workshop-sidebar";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { Icon } from "@/components/ui/icons";
 
 export function NotebookControls({
@@ -12,9 +13,9 @@ export function NotebookControls({
   return (
     <nav
       aria-label="Workshop controls"
-      className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-10 flex-col items-center pt-3"
+      className="pointer-events-none absolute top-16 right-3 z-10"
     >
-      <div className="pointer-events-auto flex flex-col items-center rounded-sm border border-border bg-card py-1">
+      <ButtonGroup aria-label="Workshop canvas actions">
         <WorkshopSwitcher iconOnly />
         {onToggleMinimap && (
           <Button
@@ -23,13 +24,12 @@ export function NotebookControls({
             className={showMinimap ? "bg-accent" : undefined}
             onClick={onToggleMinimap}
             size="icon-sm"
-            title={showMinimap ? "Hide minimap" : "Show minimap"}
             variant="ghost"
           >
             <Icon.minimap />
           </Button>
         )}
-      </div>
+      </ButtonGroup>
     </nav>
   );
 }

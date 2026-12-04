@@ -2,6 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 
 import api from "@/client";
 import { ModelProviderChip } from "@/components/model-provider-chip";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -10,20 +11,64 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icons";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { benchmarkRows } from "./benchmark-rows";
+import { type BenchmarkTest, benchmarkRows } from "./benchmark-rows";
 import type { ExperimentBlock, ExperimentDocument } from "./document";
 
-const partitionName = (value?: string) =>
-  ({ development: "Development", final: "Final holdout", train: "Training" })[value ?? ""];
+const partitions: Record<string, string> = {
+  development: "Development",
+  final: "Final holdout",
+  train: "Training",
+};
+
+function datasetLabel(dataset: BenchmarkTest["dataset"]) {
+  const partition = partitions[dataset.partition ?? ""];
+  return partition ? `${dataset.title} · ${partition}` : dataset.title;
+}
+
+function BenchmarkChip({
+  label,
+  icon: Glyph,
+  options,
+  summary,
+}: {
+  label: string;
+  icon: typeof Icon.eval;
+  options: { key: string; label: string; open: () => void }[];
+  summary: string;
+}) {
+  const chip = (
+    <Button
+      aria-label={`${label}: ${summary}`}
+      className="min-w-0 max-w-full justify-start border-border bg-wash-raised"
+      onClick={options.length === 1 ? options[0].open : undefined}
+      size="xs"
+      variant="outline"
+    >
+      <Glyph className="text-muted-foreground" />
+      <span className="truncate">{summary}</span>
+    </Button>
+  );
+  if (options.length === 1)
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>{chip}</TooltipTrigger>
+        <TooltipContent>{summary}</TooltipContent>
+      </Tooltip>
+    );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{chip}</DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {options.map((option) => (
+          <DropdownMenuItem key={option.key} onSelect={option.open}>
+            {option.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 export function BenchmarkOverview({
   document,
@@ -37,7 +82,9 @@ export function BenchmarkOverview({
   onEdit: (id: string) => void;
 }) {
   const rows = benchmarkRows(document, nodes);
-  const setIds = [...new Set(rows.flatMap((row) => (row.suite.id ? [row.suite.id] : [])))];
+  const setIds = [
+    ...new Set(rows.flatMap((row) => row.tests.flatMap(({ evalSet }) => evalSet?.id ?? []))),
+  ];
   const sets = useQueries({
     queries: setIds.map((id) => ({
       queryFn: () => api.evalSets.evalSetsRetrieve({ id }),
@@ -45,130 +92,107 @@ export function BenchmarkOverview({
       staleTime: 30_000,
     })),
   });
+
   return (
-    <div className="nodrag nopan nowheel space-y-2">
-      <Table aria-label="Benchmark entries" className="min-w-0 table-fixed text-xs">
-        <TableHeader>
-          <TableRow className="border-0 hover:bg-transparent">
-            <TableHead className="w-[38%] px-1 font-normal">Model</TableHead>
-            <TableHead className="w-[26%] px-1 font-normal">Eval / benchmark set</TableHead>
-            <TableHead className="w-[36%] px-1 font-normal">Dataset</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((row) => {
-            const candidate = row.candidate;
-            const model = candidate?.model ?? candidate?.title ?? "Not specified";
-            const suite =
-              (row.suite.id ? sets[setIds.indexOf(row.suite.id)]?.data?.name : undefined) ??
-              row.suite.title;
-            return (
-              <TableRow className="border-0" key={row.key}>
-                <TableCell className="px-1 py-1">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span
-                        aria-label={`Model: ${model}${candidate?.kind === "trained" ? " (fine-tuned)" : ""}`}
-                        className="flex min-w-0 flex-col justify-center gap-0.5"
-                      >
-                        {candidate?.model ? (
-                          <ModelProviderChip
-                            className="h-auto max-w-full border-0 bg-transparent p-0 text-xs"
-                            compact
-                            model={candidate.model}
-                            showProviderName={false}
-                          />
-                        ) : (
-                          <span className="max-w-full truncate">{model}</span>
-                        )}
-                        {candidate?.kind === "trained" && (
-                          <span className="text-muted-foreground">Fine-tuned</span>
-                        )}
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {model}
-                      {candidate?.kind === "trained" ? " · Fine-tuned" : ""}
-                    </TooltipContent>
-                  </Tooltip>
-                </TableCell>
-                <TableCell className="px-1 py-1">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        aria-label={`Benchmark: ${suite}`}
-                        className="min-w-0 max-w-full justify-start"
-                        onClick={() => onEdit(row.nodes[0])}
-                        size="xs"
-                        variant="secondary"
-                      >
-                        <Icon.eval className="text-muted-foreground" />
-                        <span className="truncate">{suite}</span>
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{suite}</TooltipContent>
-                  </Tooltip>
-                </TableCell>
-                <TableCell className="px-1 py-1">
-                  <div className="flex min-w-0 flex-col items-start gap-0.5">
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          aria-label={`Dataset: ${row.dataset.title}${partitionName(row.dataset.partition) ? ` · ${partitionName(row.dataset.partition)}` : ""}`}
-                          className="min-w-0 max-w-full justify-start"
-                          onClick={() =>
-                            row.dataset.node ? onSelect(row.dataset.node) : onEdit(row.nodes[0])
-                          }
-                          size="xs"
-                          variant="secondary"
-                        >
-                          <Icon.dataset className="text-muted-foreground" />
-                          <span className="truncate">{row.dataset.title}</span>
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {row.dataset.title}
-                        {partitionName(row.dataset.partition)
-                          ? ` · ${partitionName(row.dataset.partition)}`
-                          : ""}
-                      </TooltipContent>
-                    </Tooltip>
-                    {partitionName(row.dataset.partition) && (
-                      <span className="flex items-center gap-1 text-muted-foreground">
-                        {row.dataset.partition === "final" && <Icon.lock className="size-3" />}
-                        {partitionName(row.dataset.partition)}
-                      </span>
-                    )}
-                  </div>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
-      {nodes.length === 1 ? (
-        <Button onClick={() => onEdit(nodes[0].id)} size="xs" variant="secondary">
-          <Icon.settings />
-          Settings
-        </Button>
-      ) : (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="xs" variant="secondary">
-              <Icon.settings />
-              Settings
-              <Icon.chevronDown />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {nodes.map((node) => (
-              <DropdownMenuItem key={node.id} onSelect={() => onEdit(node.id)}>
-                {node.title}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-    </div>
+    <ul
+      aria-label="Benchmark entries"
+      className="nodrag nopan nowheel m-0 grid list-none gap-1.5 p-0"
+    >
+      {rows.map(({ candidate, key, tests }) => {
+        const model = candidate?.model;
+        const name = candidate?.job ? (candidate.title ?? model) : (model ?? candidate?.title);
+        const datasets = [
+          ...new Map(
+            tests.map(({ dataset, node }) => [
+              JSON.stringify([dataset.node, dataset.partition]),
+              { dataset, node },
+            ])
+          ).values(),
+        ];
+        const datasetTitles = new Set(datasets.map(({ dataset }) => dataset.title));
+        const evaluations = tests.map(({ dataset, evalSet, node }) => ({
+          dataset,
+          evalSet,
+          node,
+          title:
+            (evalSet?.id ? sets[setIds.indexOf(evalSet.id)]?.data?.name : undefined) ??
+            evalSet?.title ??
+            "No eval set",
+        }));
+        const names = new Map(
+          evaluations.flatMap(({ evalSet, title }) =>
+            evalSet ? [[evalSet.id ?? title, title]] : []
+          )
+        );
+        return (
+          <li
+            className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-1.5"
+            key={key}
+          >
+            <div className="min-w-0">
+              {model ? (
+                <ModelProviderChip
+                  compact
+                  model={model}
+                  showModelId={name === model}
+                  showProviderName={false}
+                >
+                  {name !== model && (
+                    <span className="min-w-0 truncate" title={name}>
+                      {name}
+                    </span>
+                  )}
+                </ModelProviderChip>
+              ) : (
+                <Badge
+                  className="max-w-full gap-1 border-border bg-wash-raised font-medium"
+                  size="chip"
+                  variant="outline"
+                >
+                  <Icon.models className="size-3 text-muted-foreground" />
+                  <span className="truncate" title={name}>
+                    {name ?? "No model"}
+                  </span>
+                </Badge>
+              )}
+            </div>
+            <div className="min-w-0">
+              <BenchmarkChip
+                icon={Icon.dataset}
+                label="Dataset"
+                options={datasets.map(({ dataset, node }) => ({
+                  key: JSON.stringify([dataset.node, dataset.partition]),
+                  label: datasetLabel(dataset),
+                  open: () => (dataset.node ? onSelect(dataset.node) : onEdit(node)),
+                }))}
+                summary={
+                  datasets.length === 1
+                    ? datasetLabel(datasets[0].dataset)
+                    : datasetTitles.size === 1
+                      ? `${datasets[0].dataset.title} · ${datasets.length} splits`
+                      : `${datasets.length} datasets`
+                }
+              />
+            </div>
+            <div className="min-w-0">
+              <BenchmarkChip
+                icon={Icon.eval}
+                label="Eval set"
+                options={evaluations.map(({ dataset, node, title }) => ({
+                  key: JSON.stringify([node, dataset.node, dataset.partition]),
+                  label: `${title} · ${datasetLabel(dataset)}`,
+                  open: () => onEdit(node),
+                }))}
+                summary={
+                  names.size > 1
+                    ? `${names.size} eval sets`
+                    : (names.values().next().value ?? "No eval set")
+                }
+              />
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

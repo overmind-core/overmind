@@ -1,33 +1,40 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { hashKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useBlocker } from "@tanstack/react-router";
+import { createFileRoute, useBlocker, useNavigate } from "@tanstack/react-router";
 import z from "zod";
 
 import apiClient from "@/client";
+import { EventTriggerPanel } from "@/components/ai-components/event-trigger";
 import { ExperimentAgent } from "@/components/research/agent";
 import type { CanvasHandle, CanvasViewport } from "@/components/research/canvas";
+import { openDatasetActivityTabs } from "@/components/research/dataset-activity-tabs";
 import {
   currentRun,
   type ExperimentDocument,
   type ExperimentRecord,
-  runLabel,
+  type ExperimentRevision,
 } from "@/components/research/document";
-import { FlowInterface } from "@/components/research/flow-interface";
+import { ExperimentMonitor } from "@/components/research/experiment-monitor";
+import { ExperimentSidePanel } from "@/components/research/experiment-side-panel";
+import { IntegrationTriggers } from "@/components/research/integration-trigger";
 import { RunFlow } from "@/components/research/run-flow";
-import { ExperimentTriggers } from "@/components/research/triggers";
+import { RunNotification } from "@/components/research/run-notification";
+import { VersionHistory } from "@/components/research/version-history";
 import { Alert } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Icon } from "@/components/ui/icons";
 import { PageShell } from "@/components/ui/page-shell";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { LoadingState } from "@/components/ui/spinner";
+import { WorkspaceChatPanel } from "@/components/workspace/workspace-chat-panel";
+import { useAuthContext } from "@/contexts/auth-context";
 import { useExperimentConversation } from "@/hooks/use-experiment-conversation";
 import { errorMessage } from "@/lib/notify";
 import { projectIdSearchSchema } from "@/lib/schemas";
-import { retainWorkspaceTab } from "@/lib/workspace-navigation";
+import { retainWorkspaceTab, workspaceTabDestination } from "@/lib/workspace-navigation";
 import type { ExperimentSource, WorkshopMessage } from "@/openapi";
 
 const ExperimentCanvas = lazy(() =>
@@ -45,18 +52,22 @@ function ExperimentPage() {
   const { experimentId } = Route.useParams();
   const { projectId } = Route.useSearch();
   const stream = useExperimentConversation(experimentId);
+  const { user } = useAuthContext();
+  const navigate = useNavigate();
   const query = useQuery({
     queryFn: () => apiClient.researchExperiments.researchExperimentsRetrieve({ id: experimentId }),
     queryKey: ["research-experiment", experimentId],
-    // The stream carries the chat and says when a run changed; this is what remains when it
-    // is not connected.
-    refetchInterval: stream.connected ? 15000 : 4000,
+    refetchInterval: 4000,
   });
-  const refetch = query.refetch;
-  // A run or a stage changed state: the canvas reads them from the record.
   useEffect(() => {
-    if (stream.record) void refetch();
-  }, [stream.record, refetch]);
+    if (!query.data || (projectId && query.data.project !== projectId)) return;
+    const tab = openDatasetActivityTabs(
+      stream.messages ?? query.data.messages,
+      query.data.project,
+      user?.id
+    );
+    if (tab) void navigate(workspaceTabDestination(tab.href));
+  }, [stream.messages, query.data, projectId, user?.id, navigate]);
   if (!query.data)
     return query.error ? (
       <Alert variant="destructive">
@@ -66,7 +77,12 @@ function ExperimentPage() {
         </Button>
       </Alert>
     ) : (
-      <LoadingState fullPage label="Loading experiment" />
+      <>
+        <LoadingState fullPage label="Loading experiment" />
+        <WorkspaceChatPanel>
+          <LoadingState fullPage label="Loading monitoring" />
+        </WorkspaceChatPanel>
+      </>
     );
   if (projectId && query.data.project !== projectId)
     return <Alert variant="destructive">This experiment belongs to another project.</Alert>;
@@ -83,12 +99,12 @@ function ExperimentPage() {
 function ExperimentEditor({
   record,
   projectId,
-  messages,
   connectionError,
+  messages,
 }: {
+  messages: WorkshopMessage[];
   record: ExperimentRecord;
   projectId: string;
-  messages: WorkshopMessage[];
   connectionError?: unknown;
 }) {
   const client = useQueryClient();
@@ -105,13 +121,18 @@ function ExperimentEditor({
   const [invalidDraft, setInvalidDraft] = useState(false);
   const [error, setError] = useState("");
   const [historyRevision, setHistoryRevision] = useState<number | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<{
+    revision: ExperimentRevision;
+    expectedVersion: number;
+  } | null>(null);
   const selectedRunId = runParam ?? null;
   const setSelectedRunId = (id: string | null) =>
     void navigate({
       search: (previous) => ({ ...previous, focus: undefined, run: id ?? undefined }),
     });
   const selectedRun = record.runs.find((run) => run.id === selectedRunId);
-  const loadedRun = useRef<string | null | undefined>(undefined);
+  const loadedRun = useRef<string | null | undefined>(selectedRunId ? undefined : null);
   const latestRun = currentRun(record);
   const shownRun = selectedRun ?? latestRun;
   const flowRun =
@@ -179,59 +200,84 @@ function ExperimentEditor({
             (next.search as Record<string, unknown>).run)),
     withResolver: true,
   });
-  const update = async () => {
-    if (invalidDraft)
-      throw new Error("Fix invalid node settings before running or sending a message");
-    const document = canvas.current?.document();
-    if (!document) throw new Error("The canvas is loading");
-    if (!dirty && hashKey([document]) === hashKey([canvasSeed.document])) return localVersion;
-    const identity = JSON.stringify([localVersion, document]);
+  const persist = (document: ExperimentDocument, expectedVersion: number, note = "") => {
+    const identity = hashKey([expectedVersion, document, note]);
     if (saveRequest.current.identity !== identity)
       saveRequest.current = { identity, key: crypto.randomUUID() };
-    const saved = await apiClient.researchExperiments.researchExperimentsReviseCreate({
+    return apiClient.researchExperiments.researchExperimentsReviseCreate({
       experimentRevisionInputRequest: {
         document,
-        expectedVersion: localVersion,
+        expectedVersion,
+        note,
         requestKey: saveRequest.current.key,
       },
       id: record.id,
     });
+  };
+  const update = async () => {
+    if (invalidDraft) throw new Error("Fix invalid node settings before saving");
+    const document = canvas.current?.document();
+    if (!document) throw new Error("The canvas is loading");
+    if (!dirty && hashKey([document]) === hashKey([canvasSeed.document])) return localVersion;
+    const saved = await persist(document, localVersion);
     try {
       setDirty(hashKey([canvas.current?.document()]) !== hashKey([document]));
     } catch {
       setDirty(true);
     }
     setLocalVersion(saved.version);
+    setCanvasSeed((seed) => ({ ...seed, document: saved.record.document as ExperimentDocument }));
     client.setQueryData(["research-experiment", record.id], saved);
     return saved.version;
   };
   const save = useMutation({ mutationFn: update, onError: (e) => setError(errorMessage(e)) });
-  const retryRequest = useRef({ key: "", run: "" });
-  const retry = useMutation({
-    mutationFn: async () => {
-      if (!selectedRun) throw new Error("Select an incomplete run");
-      if (retryRequest.current.run !== selectedRun.id)
-        retryRequest.current = { key: crypto.randomUUID(), run: selectedRun.id };
-      return apiClient.researchExperiments.researchExperimentsRetryCreate({
-        experimentRetryInputRequest: { requestKey: retryRequest.current.key, run: selectedRun.id },
+  const stop = useMutation({
+    mutationFn: (run: string) =>
+      apiClient.researchExperiments.researchExperimentsStopCreate({
+        experimentStopInputRequest: { run },
         id: record.id,
-      });
-    },
+      }),
     onError: (e) => setError(errorMessage(e)),
-    onSuccess: (result) => {
-      retryRequest.current = { key: "", run: "" };
+    onSuccess: (saved) => {
       setError("");
-      client.setQueryData(["research-experiment", record.id], result);
+      client.setQueryData(["research-experiment", record.id], saved);
     },
   });
-  const locked = !!selectedRun || historyRevision !== null || save.isPending;
-  const load = (document: ExperimentDocument, version: number | null) => {
+  const viewingSnapshot = !!selectedRun || historyRevision !== null;
+  const load = (
+    document: ExperimentDocument,
+    version: number | null,
+    liveVersion = record.version
+  ) => {
     viewport.current = undefined;
     setCanvasSeed((seed) => ({ document, generation: seed.generation + 1 }));
     setHistoryRevision(version);
     setDirty(false);
-    setLocalVersion(version ?? record.version);
+    setLocalVersion(version ?? liveVersion);
   };
+  const viewVersion = (revision: ExperimentRevision) => {
+    if (selectedRunId) {
+      loadedRun.current = null;
+      setSelectedRunId(null);
+    }
+    load(revision.document, revision.number === record.version ? null : revision.number);
+  };
+  const restore = useMutation({
+    mutationFn: ({ revision, expectedVersion }: NonNullable<typeof restoreTarget>) =>
+      persist(revision.document, expectedVersion, `Restored version ${revision.number}`),
+    onSuccess: (saved) => {
+      const restored = saved.record as unknown as ExperimentRecord;
+      if (selectedRunId) {
+        loadedRun.current = null;
+        setSelectedRunId(null);
+      }
+      load(restored.document, null, saved.version);
+      setError("");
+      client.setQueryData(["research-experiment", record.id], saved);
+    },
+  });
+  const switchingDisabled = dirty || invalidDraft || save.isPending || restore.isPending;
+  const locked = viewingSnapshot || save.isPending || restore.isPending;
   const attach = (sources: ExperimentSource[]) => {
     const current = canvas.current?.document();
     if (!current) return;
@@ -257,27 +303,42 @@ function ExperimentEditor({
         });
       });
   };
+
   return (
     <PageShell className="absolute inset-0 overflow-clip" header={null} variant="full">
-      <ExperimentAgent
-        beforeSend={save.mutateAsync}
-        connectionError={connectionError}
-        messages={
-          (selectedRunId ?? latestRun?.id)
-            ? messages.filter(
-                (message) =>
-                  message.id.startsWith(`${selectedRunId ?? latestRun?.id}:`) ||
-                  message.id === `${record.id}:request`
-              )
-            : messages
-        }
-        onAttach={attach}
-        onSelect={(id) => canvas.current?.select(id)}
-        projectId={projectId}
-        readOnly={historyRevision !== null || !!selectedRun}
-        record={record}
-        runId={selectedRunId ?? undefined}
-      />
+      <WorkspaceChatPanel>
+        <ExperimentSidePanel
+          activity={
+            <ExperimentMonitor
+              connectionError={connectionError}
+              experiment={record}
+              revision={localVersion}
+              run={
+                flowRun?.current_revision === localVersion
+                  ? flowRun
+                  : record.runs.find(
+                      (run) => run.execution === "flow" && run.current_revision === localVersion
+                    )
+              }
+            />
+          }
+          chat={
+            <ExperimentAgent
+              beforeSend={
+                selectedRun?.execution === "flow" ? async () => record.version : save.mutateAsync
+              }
+              connectionError={connectionError}
+              fullScreen
+              messages={messages}
+              onAttach={viewingSnapshot ? undefined : attach}
+              onSelect={(id) => canvas.current?.select(id)}
+              projectId={projectId}
+              readOnly={viewingSnapshot && selectedRun?.execution !== "flow"}
+              record={record}
+            />
+          }
+        />
+      </WorkspaceChatPanel>
       <div className="flex min-h-0 flex-1">
         <div className="relative flex min-w-0 flex-1 flex-col">
           {error && (
@@ -293,7 +354,10 @@ function ExperimentEditor({
               </Button>
             </Alert>
           )}
-          <div className="relative flex min-h-0 flex-1">
+          <div
+            className="relative flex min-h-0 flex-1"
+            onPointerDownCapture={() => setHistoryOpen(false)}
+          >
             <Suspense fallback={<LoadingState fullPage label="Loading canvas" />}>
               <ExperimentCanvas
                 document={canvasSeed.document}
@@ -316,151 +380,110 @@ function ExperimentEditor({
                 projectId={projectId}
                 receipts={receipts}
                 saveDraft={save.mutateAsync}
-                saved={!dirty}
+                saved={!dirty && !invalidDraft}
                 scopes={receipts.length ? flowRun?.scopes : []}
                 sourceReferences={record.source_references}
                 viewport={viewport.current}
               />
             </Suspense>
           </div>
-          <div className="absolute right-3 top-3 z-10" hidden={!!focus}>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button aria-label="Experiment options" size="icon-sm" variant="outline">
-                  <Icon.settings />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="flex w-80 flex-col gap-3">
-                {historyRevision !== null && (
-                  <p className="text-xs text-muted-foreground">
-                    {selectedRun ? runLabel(selectedRun) : `Revision ${historyRevision}`} · Read
-                    only
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    disabled={locked || !dirty || save.isPending}
-                    onClick={() => {
-                      setError("");
-                      save.mutate();
-                    }}
-                    size="sm"
-                    variant="secondary"
-                  >
-                    {save.isPending ? "Saving…" : "Save"}
-                  </Button>
-                  {selectedRun?.execution === "flow" && selectedRun.state === "unmet" && (
-                    <Button
-                      disabled={retry.isPending}
-                      onClick={() => retry.mutate()}
-                      size="sm"
-                      variant="outline"
-                    >
-                      <Icon.refresh />
-                      {retry.isPending ? "Retrying…" : "Retry failed"}
-                    </Button>
-                  )}
-                  <RunFlow
-                    disabled={save.isPending || invalidDraft}
-                    document={canvasSeed.document}
-                    experiment={record.id}
-                    onStarted={(next, runId) => {
-                      const run = next.runs.find((item) => item.id === runId);
-                      if (run) {
-                        setSelectedRunId(run.id);
-                        load(run.document ?? next.document, run.revision);
-                      }
-                      void client.invalidateQueries({
-                        queryKey: ["research-experiment", record.id],
-                      });
-                    }}
-                    previous={
-                      selectedRun ??
-                      record.runs.find(
-                        (run) =>
-                          run.execution === "flow" && ["completed", "unmet"].includes(run.state)
-                      )
-                    }
-                    save={selectedRun ? async () => selectedRun.revision : save.mutateAsync}
-                  />
-                  {dirty && <Badge variant="warning">Unsaved</Badge>}
-                </div>
+          <div className="absolute right-12 top-3 z-10 flex items-center gap-2" hidden={!!focus}>
+            <RunNotification projectId={projectId} run={flowRun} />
+            <ButtonGroup aria-label="Experiment canvas actions">
+              <RunFlow
+                disabled={save.isPending || invalidDraft || viewingSnapshot}
+                document={canvasSeed.document}
+                experiment={record.id}
+                onStarted={(next, runId) => {
+                  client.setQueryData(["research-experiment", record.id], {
+                    messages,
+                    project: projectId,
+                    record: next,
+                  });
+                  const run = next.runs.find((item) => item.id === runId);
+                  if (run) {
+                    setSelectedRunId(run.id);
+                    load(run.document ?? next.document, run.current_revision);
+                  }
+                  void client.invalidateQueries({ queryKey: ["research-experiment", record.id] });
+                }}
+                previous={flowRun}
+                save={save.mutateAsync}
+              />
+              {flowRun && ["running", "blocked", "stopping"].includes(flowRun.state) && (
                 <Button
-                  disabled={dirty || invalidDraft || historyRevision === null}
-                  onClick={() => {
-                    setSelectedRunId(null);
-                    load(record.document, null);
-                  }}
+                  disabled={stop.isPending || flowRun.state === "stopping"}
+                  onClick={() => stop.mutate(flowRun.id)}
                   size="sm"
-                  variant={selectedRun ? "ghost" : "secondary"}
+                  variant="outline"
                 >
-                  Return to latest
+                  <Icon.stop />
+                  {stop.isPending || flowRun.state === "stopping" ? "Stopping…" : "Stop run"}
                 </Button>
-                <select
-                  aria-label="Inspect run"
-                  className="h-8 max-w-56 rounded-sm border border-border bg-card px-2 text-xs"
-                  disabled={dirty || invalidDraft}
-                  onChange={(event) => {
-                    const run = record.runs.find((item) => item.id === event.target.value);
-                    setSelectedRunId(run?.id ?? null);
-                    if (run)
-                      load(
-                        run.document ??
-                          record.revisions.find((item) => item.number === run.current_revision)
-                            ?.document ??
-                          record.document,
-                        run.current_revision
-                      );
-                    else load(record.document, null);
-                  }}
-                  value={selectedRunId ?? ""}
+              )}
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    <Icon.zap />
+                    Triggers
+                  </Button>
+                </PopoverTrigger>
+                <EventTriggerPanel>
+                  <IntegrationTriggers
+                    disabled={dirty || invalidDraft || viewingSnapshot}
+                    record={record}
+                  />
+                </EventTriggerPanel>
+              </Popover>
+              <Popover onOpenChange={setHistoryOpen} open={historyOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    aria-label={`Version history, viewing version ${localVersion}`}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Icon.history />v{localVersion}
+                    <Icon.chevronDown />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="end"
+                  className="flex max-h-[var(--radix-popover-content-available-height)] w-[580px] max-w-[calc(100vw-1.5rem)] flex-col overflow-y-auto p-4"
                 >
-                  <option value="">Inspect a run</option>
-                  {record.runs.map((run) => (
-                    <option key={run.id} value={run.id}>
-                      r{run.revision} · {new Date(run.created_at).toLocaleString()} ·{" "}
-                      {runLabel(run)}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Experiment revision"
-                  className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
-                  disabled={dirty || !!selectedRun || save.isPending}
-                  onChange={(e) => {
-                    const revision = record.revisions.find(
-                      (r) => r.number === Number(e.target.value)
-                    );
-                    load(revision?.document ?? record.document, revision ? revision.number : null);
-                  }}
-                  value={historyRevision ?? "latest"}
-                >
-                  <option value="latest">r{record.version} · Latest</option>
-                  {record.revisions.map((r) => (
-                    <option key={r.number} value={r.number}>
-                      r{r.number} · {new Date(r.created_at).toLocaleString()}
-                    </option>
-                  ))}
-                </select>
-                <FlowInterface
-                  disabled={locked}
-                  document={() => canvas.current?.document() ?? canvasSeed.document}
-                  onChange={(document) => {
-                    viewport.current = canvas.current?.viewport();
-                    setCanvasSeed((seed) => ({ document, generation: seed.generation + 1 }));
-                    setDirty(true);
-                  }}
-                />
-                <ExperimentTriggers
-                  disabled={historyRevision !== null}
-                  experimentId={record.id}
-                  projectId={projectId}
-                />
-              </PopoverContent>
-            </Popover>
+                  <VersionHistory
+                    disabled={switchingDisabled}
+                    live={record.version}
+                    onRestore={(revision) => {
+                      restore.reset();
+                      setRestoreTarget({ expectedVersion: record.version, revision });
+                    }}
+                    onSelect={viewVersion}
+                    revisions={record.revisions}
+                    selected={localVersion}
+                  />
+                </PopoverContent>
+              </Popover>
+            </ButtonGroup>
           </div>
         </div>
       </div>
+      {restoreTarget && (
+        <ConfirmDialog
+          confirmLabel="Restore version"
+          description="This saves the selected flow as a new live version."
+          error={restore.error}
+          isPending={restore.isPending}
+          keepOpenOnError
+          onConfirm={async () => {
+            await restore.mutateAsync(restoreTarget);
+          }}
+          onOpenChange={(open) => {
+            if (!open) setRestoreTarget(null);
+          }}
+          open
+          title={`Restore version ${restoreTarget.revision.number}?`}
+        />
+      )}
       <ConfirmDialog
         confirmLabel="Discard and leave"
         description="Your last saved revision remains available."

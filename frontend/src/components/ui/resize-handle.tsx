@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 
 export function ResizeHandle({
   axis = "x",
+  reverse = false,
   className,
   controls,
   label,
@@ -18,6 +19,7 @@ export function ResizeHandle({
   step = 16,
 }: {
   axis?: "x" | "y";
+  reverse?: boolean;
   className?: string;
   controls?: string;
   label: string;
@@ -48,7 +50,7 @@ export function ResizeHandle({
       data-dragging={dragging}
       onDoubleClick={onReset}
       onKeyDown={(event) => {
-        const delta = step * (event.shiftKey ? 3 : 1);
+        const delta = step * (event.shiftKey ? 3 : 1) * (reverse ? -1 : 1);
         const next =
           event.key === (axis === "x" ? "ArrowRight" : "ArrowDown")
             ? value + delta
@@ -86,7 +88,10 @@ export function ResizeHandle({
       onPointerMove={(event) => {
         const start = drag.current;
         if (!start || event.pointerId !== start.id) return;
-        resize(start.value + (axis === "x" ? event.clientX : event.clientY) - start.start);
+        resize(
+          start.value +
+            ((axis === "x" ? event.clientX : event.clientY) - start.start) * (reverse ? -1 : 1)
+        );
       }}
       ref={ref}
       role="separator"

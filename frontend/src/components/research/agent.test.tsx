@@ -16,6 +16,8 @@ import type { ExperimentRecord } from "./document";
 
 const api = vi.hoisted(() => ({
   change: vi.fn(),
+  create: vi.fn(),
+  inspectUpload: vi.fn(),
   list: vi.fn(),
   send: vi.fn(),
   sources: vi.fn(),
@@ -23,12 +25,20 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/client", () => ({
   default: {
-    datasets: { datasetsList: api.list },
+    datasets: { datasetsCreate: api.create, datasetsList: api.list },
     researchExperiments: {
       researchExperimentsMessagesControlCreate: api.change,
       researchExperimentsMessagesCreate: api.send,
       researchExperimentsSourcesList: api.sources,
       researchExperimentsStopCreate: api.stop,
+    },
+    uploads: {
+      uploadsChunkUpdate: ({ body, offset }: { body: Blob; offset: number }) =>
+        Promise.resolve({ received: offset + body.size }),
+      uploadsCreate: () =>
+        Promise.resolve({ chunkBytes: 1024, maxBytes: 4096, uploadId: "upload" }),
+      uploadsInspectCreate: api.inspectUpload,
+      uploadsRetrieve: () => Promise.resolve({ received: 0 }),
     },
   },
 }));
@@ -123,6 +133,49 @@ function setup(
   fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   return { beforeSend, client };
 }
+
+it("keeps chat available while a separate flow runs", async () => {
+  api.send.mockResolvedValue({ id: "experiment" });
+  const { client } = setup(
+    {
+      ...record,
+      runs: [
+        { ...record.runs[0], execution: "flow", id: "flow" },
+        { ...record.runs[0], state: "completed" },
+      ],
+    },
+    [
+      liveMessages[0],
+      { id: "run:answer", role: "assistant", status: "completed", text: "Saved the flow." },
+      {
+        id: "flow:training",
+        role: "activity",
+        status: "running",
+        text: "Fine-tune candidate",
+        tool: "training",
+      },
+    ]
+  );
+  expect(screen.getByText("Saved the flow.")).toBeTruthy();
+  expect(screen.queryByText("Fine-tune candidate")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Running tools" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: "Research follow-up" }), {
+    target: { value: "Describe the eval criteria" },
+  });
+  expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Research follow-up" }), { key: "Enter" });
+  await waitFor(() =>
+    expect(api.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        experimentMessageInputRequest: expect.objectContaining({
+          text: "Describe the eval criteria",
+        }),
+      })
+    )
+  );
+  client.clear();
+});
 
 it("accepts a progress suggestion with Tab while the experiment is running", async () => {
   const { client } = setup();
@@ -260,15 +313,14 @@ it.each([
   expect(
     activity.querySelector('[data-slot="thinking-state-glyph"][data-status="done"]')
   ).toBeNull();
-  const status = screen.queryByText(label, { exact: true });
-  expect(!!status).toBe(state === "running");
-  expect(!!status?.parentElement?.querySelector('[data-slot="spinner"]')).toBe(
-    state === "running" && !waiting
-  );
   fireEvent.click(screen.getByRole("button", { name: "Minimize chat" }));
   expect(
     screen.getByRole("textbox", { name: "Research follow-up" }).getAttribute("placeholder")
   ).toBe(label);
+  const status = screen.getByText(label, { exact: true });
+  expect(!!status.parentElement?.querySelector('[data-slot="spinner"]')).toBe(
+    state === "running" && !waiting
+  );
   client.clear();
 });
 it("shows real activity, restores a rejected follow-up, and stops the run", async () => {
@@ -328,6 +380,9 @@ it("folds one integration's consecutive calls into a row that opens onto each ca
     call("run:c", "huggingface__hf_fs", "huggingface · hf fs", "cat hf://datasets/a/b/LICENSE"),
     call("run:d", "artifact", "retain artifact", "kind report"),
   ]);
+  const activity = await screen.findByRole("button", { name: /^Ran 4 tools/ });
+  expect(activity.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(activity);
   const row = (await screen.findByText("huggingface · 3 calls")).closest("li")!;
   expect(screen.getByText("retain artifact")).toBeTruthy();
   expect(screen.queryByText(/README\.md/)).toBeNull();
@@ -427,4 +482,35 @@ it("keeps request metrics out of the conversation footer", () => {
     ],
   });
   expect(screen.queryByLabelText("Request figures")).toBeNull();
+});
+
+it("requires review before an experiment can send an uploaded file", async () => {
+  setup();
+  api.inspectUpload.mockResolvedValue({
+    columns: ["name"],
+    preview: [{ name: "Example" }],
+    rows: 1,
+  });
+  api.create.mockRejectedValue(new Error("Retained test stop"));
+  const input = screen.getByRole("textbox", { name: "Research follow-up" });
+  fireEvent.change(input, { target: { value: "Use the attached data" } });
+  fireEvent.change(screen.getByLabelText("Attach files to experiment"), {
+    target: { files: [new File(["name\nExample"], "data.csv")] },
+  });
+  await screen.findByRole("cell", { name: "Example" });
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect((screen.getByRole("button", { name: "Queue" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(api.create).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Review files" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "View data.csv" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "View data.csv" }));
+  await screen.findByRole("cell", { name: "Example" });
+  expect(api.inspectUpload).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+  await waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
 });

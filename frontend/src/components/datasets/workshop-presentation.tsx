@@ -8,11 +8,8 @@ import {
   useState,
 } from "react";
 
-import { Streamdown } from "streamdown";
-
+import { Markdown } from "@/components/ai-components/markdown";
 import { Chart } from "@/components/tool-ui/chart";
-import { DataTable as ToolDataTable } from "@/components/tool-ui/data-table/data-table";
-import { sortData } from "@/components/tool-ui/data-table/utilities";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Icon } from "@/components/ui/icons";
@@ -25,7 +22,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { SortableHeader } from "@/components/ui/sortable-header";
 import { Spinner } from "@/components/ui/spinner";
+import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -36,6 +35,7 @@ import type {
   WorkshopMessage,
   WorkshopPresentation,
 } from "@/openapi";
+import { sortData } from "./workshop-sort";
 import { composerQuestion } from "./workshop-suggestion";
 import { type WorkshopComponent, type WorkshopProps, workshopCatalog } from "./workshop-ui-catalog";
 import "./workshop-presentation.css";
@@ -220,24 +220,54 @@ function DataTable({
             </Tooltip>
           </div>
         </div>
-        <ToolDataTable.Table
-          columns={columns.map((column) => ({
-            align: rows.some((row) => typeof row[column] === "number")
-              ? ("right" as const)
-              : ("left" as const),
-            key: column,
-            label: column,
-            sortable: true,
-          }))}
-          data={filtered.slice(current * 10, current * 10 + 10)}
-          id={props.data}
-          onSortChange={(next) => {
-            setSort(next);
-            setPage(0);
-          }}
-          rowIdKey={rowIdKey}
-          sort={sort}
-        />
+        <div aria-live="polite" className="sr-only">
+          {sort.by
+            ? `Sorted by ${sort.by}, ${sort.direction === "asc" ? "ascending" : "descending"}`
+            : "Original row order"}
+        </div>
+        <Table aria-label={props.title}>
+          <TableHeader>
+            <TableRow>
+              {columns.map((column) => (
+                <SortableHeader
+                  key={column}
+                  label={column}
+                  onSort={(by) => {
+                    setSort(
+                      sort.by !== by
+                        ? { by, direction: "asc" }
+                        : sort.direction === "asc"
+                          ? { by, direction: "desc" }
+                          : {}
+                    );
+                    setPage(0);
+                  }}
+                  sort={sort.by ? { dir: sort.direction ?? "asc", key: sort.by } : null}
+                  sortKey={column}
+                />
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {filtered.slice(current * 10, current * 10 + 10).map((row) => (
+              <TableRow key={row[rowIdKey]}>
+                {columns.map((column) => (
+                  <TableCell
+                    className={cn(
+                      "max-w-sm whitespace-pre-wrap break-words",
+                      rows.some((value) => typeof value[column] === "number") &&
+                        "text-right tabular-nums"
+                    )}
+                    key={column}
+                  >
+                    {row[column] == null || row[column] === "" ? "—" : String(row[column])}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+
         {!filtered.length && <p className="text-xs text-muted-foreground">No matching rows</p>}
         {pages > 1 && (
           <div className="flex items-center justify-end gap-2 border-t border-border/70 px-3 py-2 text-xs text-muted-foreground">
@@ -532,30 +562,20 @@ const components = [
       {renderNode(props.children)}
     </div>
   )),
-  component("Text", (props) => (
-    <Streamdown
-      className="workshop-message-text text-sm leading-relaxed"
-      components={{ img: ({ alt }) => <span>{alt}</span> }}
-      controls={false}
+  component("Text", (props) => <Markdown text={props.text} />),
+  component("Heading", (props) => <p className="text-sm font-semibold">{props.text}</p>),
+  component("Callout", (props) => (
+    <p
+      className={cn(
+        "border-l-2 border-border pl-3 text-sm leading-relaxed text-muted-foreground",
+        props.tone === "warning" && "border-warning text-warning",
+        props.tone === "error" && "border-error text-error",
+        props.tone === "success" && "border-success text-success"
+      )}
     >
       {props.text}
-    </Streamdown>
+    </p>
   )),
-  component("Heading", (props) => <p className="text-sm font-semibold">{props.text}</p>),
-  component("Callout", (props) =>
-    props.tone === "info" || props.tone === "neutral" ? null : (
-      <p
-        className={cn(
-          "border-l-2 border-border pl-3 text-sm leading-relaxed text-muted-foreground",
-          props.tone === "warning" && "border-warning text-warning",
-          props.tone === "error" && "border-error text-error",
-          props.tone === "success" && "border-success text-success"
-        )}
-      >
-        {props.text}
-      </p>
-    )
-  ),
   component("Chart", (props) => <DataChart {...props} />),
   component("Table", (props) => <DataTable {...props} />),
   component("Metric", ({ key, ...props }) => <Metric {...props} metricKey={key} />),
@@ -616,22 +636,14 @@ const components = [
   component("Choices", (props) => <Question {...props} />),
 ];
 
-function isSummary(node: unknown) {
-  if (!node || typeof node !== "object") return false;
-  const value = node as { component?: string; props?: { tone?: string } };
-  return value.component === "Callout" && ["info", "neutral"].includes(value.props?.tone ?? "");
-}
-
 function renderNode(node: unknown, depth = 0): ReactNode {
   if (depth > 24) throw new Error("Result nesting is too deep");
   if (Array.isArray(node))
-    return node
-      .filter((item) => !isSummary(item))
-      .map((item, index) => (
-        <div className="min-w-0" key={index}>
-          {renderNode(item, depth + 1)}
-        </div>
-      ));
+    return node.map((item, index) => (
+      <div className="min-w-0" key={index}>
+        {renderNode(item, depth + 1)}
+      </div>
+    ));
   if (!node || typeof node !== "object") throw new Error("Invalid result");
   const value = node as { component?: string; props?: unknown };
   const entry = components.find((item) => item.name === value.component);

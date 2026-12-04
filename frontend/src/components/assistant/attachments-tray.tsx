@@ -16,6 +16,7 @@ export function AttachmentsTray({
   onRemoveDataset,
   onRemoveFile,
   onRetryFile,
+  onPreviewFile,
 }: {
   datasets: Dataset[];
   files: DatasetUpload[];
@@ -23,6 +24,7 @@ export function AttachmentsTray({
   onRemoveDataset: (id: string) => void;
   onRemoveFile: (id: string) => void;
   onRetryFile: (file: DatasetUpload) => void;
+  onPreviewFile?: (id: string) => void;
 }) {
   const reduce = useReducedMotion();
   if (!datasets.length && !files.length) return null;
@@ -89,6 +91,7 @@ export function AttachmentsTray({
             disabled={locked}
             entry={entry}
             key={entry.id}
+            onPreview={onPreviewFile ? () => onPreviewFile(entry.id) : undefined}
             onRemove={() => onRemoveFile(entry.id)}
             onRetry={() => onRetryFile(entry)}
           />

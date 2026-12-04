@@ -465,14 +465,6 @@ code {
   scrollbar-width: thin;
 }
 
-.workshop-message + .workshop-message {
-  margin-block-start: 1.5rem;
-}
-
-.workshop-message[data-role="activity"] + .workshop-message:not([data-role="user"]) {
-  margin-block-start: 1rem;
-}
-
 .workshop-dock[data-panel="true"] .workshop-composer-stack {
   margin: 0 0.375rem 0.375rem;
 }
@@ -497,66 +489,9 @@ code {
   border-color: var(--input);
 }
 
-.workshop-chat-surface .aui-tool-group-trigger-label-wrapper {
-  font-size: 0.625rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
-.workshop-chat-surface .aui-tool-group-content {
-  padding-inline-start: 1rem;
-}
-
-.workshop-chat-surface .aui-tool-fallback-root {
-  position: relative;
-}
-
-.workshop-chat-surface .aui-tool-fallback-root::before {
-  position: absolute;
-  inset-inline-start: -0.875rem;
-  top: -0.25rem;
-  bottom: -0.25rem;
-  pointer-events: none;
-  content: "";
-  border-inline-start: 1px solid var(--border);
-}
-
-.workshop-chat-surface .aui-tool-fallback-root::after {
-  position: absolute;
-  inset-inline-start: -0.875rem;
-  top: 0.25rem;
-  width: 0.625rem;
-  height: 0.625rem;
-  pointer-events: none;
-  content: "";
-  border-block-end: 1px solid var(--border);
-  border-inline-start: 1px solid var(--border);
-  border-end-start-radius: var(--radius);
-}
-
-.workshop-chat-surface .aui-tool-fallback-root:last-child::before {
-  bottom: auto;
-  height: 0.5rem;
-}
-
-.workshop-tool-code :is(pre, code) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
 /* Terminal output is column-aligned: progress bars and tables need a fixed advance. */
 [data-slot="terminal-result"] :is(code, [data-slot="terminal-result-body"]) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
-.workshop-tool-code [data-streamdown="code-block"] {
-  margin-block: 0.25rem;
-}
-
-.workshop-tool-name {
-  padding: 0.0625rem 0.25rem;
-  letter-spacing: 0.025em;
-  background: var(--wash-raised);
-  border-radius: var(--radius-sm);
 }
 
 .workshop-chat-surface button:active:not(:disabled) {
@@ -565,128 +500,6 @@ code {
 
 .workshop-chat-surface pre {
   font-variant-numeric: tabular-nums;
-}
-
-.workshop-message-text {
-  overflow-wrap: anywhere;
-}
-
-.workshop-message-text > * + * {
-  margin-block-start: 0.75rem;
-}
-
-.workshop-message-text :is(h1, h2, h3, h4, h5, h6) {
-  margin-block: 1rem 0.5rem;
-  font-size: inherit;
-  font-weight: 600;
-  line-height: inherit;
-}
-
-.workshop-message-text > :first-child {
-  margin-block-start: 0;
-}
-
-.workshop-message-text :is(ul, ol) {
-  padding-inline-start: 1.25rem;
-  margin-block: 0.625rem;
-  list-style-position: outside;
-}
-
-.workshop-message-text li {
-  padding-block: 0.125rem;
-}
-
-.workshop-message-text blockquote {
-  padding-inline-start: 0.75rem;
-  margin-block: 0.75rem;
-  color: var(--muted-foreground);
-  border-color: var(--border);
-  border-inline-start-width: 1px;
-}
-
-.workshop-message-text hr {
-  margin-block: 1rem;
-}
-
-.workshop-message-text [data-streamdown="inline-code"] {
-  padding: 0 0.25rem;
-  font-size: inherit;
-  line-height: inherit;
-  background: var(--wash-raised);
-  border-radius: var(--radius-sm);
-}
-
-.workshop-message-text [data-streamdown="code-block"] {
-  gap: 0.5rem;
-  padding: 0.625rem 0.75rem;
-  margin-block: 0.75rem;
-  background: var(--wash-raised);
-  border: 0;
-  border-radius: var(--radius);
-}
-
-.workshop-message-text [data-streamdown="code-block-header"] {
-  height: auto;
-  font-size: 0.75rem;
-  line-height: 1rem;
-}
-
-.workshop-message-text [data-streamdown="code-block-body"] {
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-}
-
-.workshop-message-text pre {
-  font-size: 0.75rem;
-  line-height: 1.5;
-  /* The syntax highlighter supplies its own inline background. */
-  background: transparent !important;
-}
-
-.workshop-message-text [data-streamdown="table-wrapper"] {
-  gap: 0;
-  padding: 0;
-  margin-block: 0.75rem;
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius);
-}
-
-.workshop-message-text [data-streamdown="table-wrapper"] > div {
-  overflow-x: auto;
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: inherit;
-}
-
-.workshop-message-text [data-streamdown="table-header"] {
-  color: var(--foreground);
-  background: var(--accent);
-}
-
-.workshop-message-text :is(table, th, td) {
-  font-size: 0.75rem;
-  line-height: 1.6;
-}
-
-.workshop-message-text :is(th, td) {
-  padding: 0.375rem 0.625rem;
-  vertical-align: top;
-  border-color: var(--border);
-}
-
-.workshop-message-text [data-streamdown="table-row"] {
-  border-color: var(--border);
-}
-
-.workshop-message-text tbody tr:last-child {
-  border-bottom: 0;
-}
-
-.workshop-message-text td code {
-  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1188,7 +1001,7 @@ body:has(
       [data-slot="dropdown-menu-content"],
       [data-slot="select-content"],
       [data-slot="sheet-content"]:not([data-blur-background-on-hover="true"])
-    )[data-state="open"]
+    )[data-state="open"]:not([data-blur-background="false"])
 ) {
   &::after {
     opacity: 1;
@@ -1222,18 +1035,6 @@ body:has(
     outline-offset: -1px;
     animation: none;
   }
-}
-
-.workshop-history::before {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 1;
-  height: 1.5rem;
-  pointer-events: none;
-  content: "";
-  background: linear-gradient(to bottom, var(--muted), transparent);
-  backdrop-filter: blur(3px);
-  mask-image: linear-gradient(to bottom, black, transparent);
 }
 
 /* Registry components share the Console's surfaces, geometry and status tokens. */
@@ -1332,136 +1133,12 @@ body:has(
   isolation: isolate;
 }
 
-.research-asset-row {
-  display: flex;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-.research-asset-row > :is(a, button) {
-  flex: 1 1 0;
-  border: 0;
-  border-radius: 0;
-}
-.research-asset-row > :is(a, button) + :is(a, button) {
-  border-left: 1px solid var(--border);
-}
-
 @layer components {
   /* Assistant chat: a bar at the bottom of the canvas that opens into a panel on the left. */
-  .assistant-dock {
-    interpolate-size: allow-keywords;
-    left: 50%;
-    width: min(48rem, calc(100% - 1.5rem));
-    max-height: calc(100% - 1.5rem);
-    transform: translateX(-50%);
-    transition:
-      left 560ms cubic-bezier(0.16, 1, 0.3, 1),
-      width 560ms cubic-bezier(0.16, 1, 0.3, 1),
-      transform 560ms cubic-bezier(0.16, 1, 0.3, 1),
-      height 560ms cubic-bezier(0.16, 1, 0.3, 1);
-  }
-
-  .assistant-dock[data-panel="true"] {
-    left: 0.75rem;
-    width: min(var(--assistant-panel-width, 26rem), calc(100% - 1.5rem));
-    height: calc(100% - 1.5rem);
-    transform: translateX(0);
-  }
 
   /* Notices stand in the dock's column, above its bar. */
-  .assistant-notices {
-    left: 50%;
-    width: min(48rem, calc(100% - 1.5rem));
-    transform: translateX(-50%);
-  }
 
   /* The open panel covers the canvas's left edge, so the canvas's notices move right. */
-  :has(.assistant-dock[data-panel="true"]) > .assistant-notices {
-    right: 3rem;
-    left: auto;
-    width: min(36rem, calc(100% - 1.5rem));
-    transform: none;
-  }
-
-  .assistant-dock[data-resizing="true"] {
-    user-select: none;
-    transition: none;
-  }
-
-  .assistant-dock-body {
-    display: grid;
-    grid-template-rows: 0fr;
-    opacity: 0;
-    transition:
-      grid-template-rows 420ms cubic-bezier(0.16, 1, 0.3, 1),
-      opacity 180ms ease;
-  }
-
-  .assistant-dock[data-expanded="true"] .assistant-dock-body {
-    grid-template-rows: 1fr;
-    opacity: 1;
-  }
-
-  .assistant-dock-footer {
-    padding: 0.125rem 0.25rem;
-  }
-
-  .assistant-dock[data-panel="true"] .assistant-dock-footer {
-    padding: 0.25rem 0.625rem 0.375rem;
-  }
-
-  .assistant-dock[data-panel="true"] .assistant-composer-stack {
-    margin: 0 0.375rem 0.375rem;
-  }
-
-  .assistant-conversation {
-    padding: 0.75rem 1rem 3.5rem;
-    scroll-padding-block: 1rem 3.5rem;
-    scrollbar-width: thin;
-  }
-
-  /* The transcript fades into the dock surface at both ends. */
-  .assistant-history::before,
-  .assistant-history::after {
-    position: absolute;
-    pointer-events: none;
-    content: "";
-    backdrop-filter: blur(3px);
-  }
-
-  .assistant-history::before {
-    inset: 0 0 auto;
-    z-index: 1;
-    height: 1.5rem;
-    background: linear-gradient(to bottom, var(--muted), transparent);
-    mask-image: linear-gradient(to bottom, black, transparent);
-  }
-
-  .assistant-history::after {
-    inset: auto 0 0;
-    height: 3.5rem;
-    background: linear-gradient(to bottom, transparent, var(--muted) 90%);
-    mask-image: linear-gradient(to bottom, transparent, black 85%);
-  }
-
-  .assistant-message + .assistant-message {
-    margin-block-start: 1.5rem;
-  }
-
-  .assistant-user-prompt {
-    width: fit-content;
-    max-width: 92%;
-    padding: 0.5rem 0.75rem;
-    margin-inline-start: auto;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-    background: var(--wash-raised);
-    border: 1px solid var(--border);
-    border-inline-end: 2px solid var(--input);
-    border-radius: var(--radius-sm);
-  }
 
   .assistant-chat-inner {
     position: relative;
@@ -1473,145 +1150,16 @@ body:has(
     border-color: var(--input);
   }
 
-  .assistant-prompt-mark {
-    position: absolute;
-    top: 0.625rem;
-    left: 0.625rem;
-    font-size: 0.75rem;
-    line-height: 1rem;
-    color: var(--muted-foreground);
-    pointer-events: none;
-  }
-
-  .assistant-dock[data-expanded="false"] .assistant-prompt-mark {
-    display: none;
-  }
-
-  .assistant-chat-inner:focus-within .assistant-prompt-mark {
-    color: var(--foreground);
-  }
-
-  .assistant-chat-input {
-    padding: 0.625rem 0.75rem;
-    caret-color: var(--foreground);
-    caret-shape: block;
-  }
-
-  .assistant-tool-count {
-    font-size: 0.625rem;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-  }
-
   /* The elbow that joins each tool call to its group. */
-  .assistant-tool-row {
-    position: relative;
-  }
-
-  .assistant-tool-row::before {
-    position: absolute;
-    inset-inline-start: -0.875rem;
-    top: -0.25rem;
-    bottom: -0.25rem;
-    pointer-events: none;
-    content: "";
-    border-inline-start: 1px solid var(--border);
-  }
-
-  .assistant-tool-row::after {
-    position: absolute;
-    inset-inline-start: -0.875rem;
-    top: 0.25rem;
-    width: 0.625rem;
-    height: 0.625rem;
-    pointer-events: none;
-    content: "";
-    border-block-end: 1px solid var(--border);
-    border-inline-start: 1px solid var(--border);
-    border-end-start-radius: var(--radius);
-  }
-
-  .assistant-tool-row:last-child::before {
-    bottom: auto;
-    height: 0.5rem;
-  }
 
   .assistant-surface pre {
     font-variant-numeric: tabular-nums;
   }
 
-  .assistant-result {
-    font-size: 0.8125rem;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .assistant-dock,
-    .assistant-dock-body {
-      transition: none;
-    }
-  }
-
   /* Datasets landing: the composer over the star field, the dataset list as a sheet below. */
-  .assistant-stage {
-    --assistant-inset: 1rem;
-    --assistant-sheet-top: 350px;
-    margin: calc(-1 * var(--assistant-inset));
-  }
-
-  @media (min-width: 640px) {
-    .assistant-stage {
-      --assistant-sheet-top: clamp(350px, 56dvh, 560px);
-    }
-  }
-
-  @media (min-width: 768px) {
-    .assistant-stage {
-      --assistant-inset: 1.5rem;
-    }
-  }
-
-  .assistant-hero-content {
-    height: var(--assistant-sheet-top);
-  }
-
-  .assistant-datasets {
-    top: var(--assistant-sheet-top);
-    transition: top 560ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .assistant-datasets[data-expanded="true"] {
-    top: 0;
-  }
 
   /* A tab on the sheet's top border: it sits on the border while the sheet is
      lowered and hangs from it while raised. */
-  .assistant-dataset-handle {
-    top: 0;
-    transform: translate(-50%, -100%);
-    transition:
-      transform 560ms cubic-bezier(0.22, 1, 0.36, 1),
-      background-color 150ms;
-  }
-
-  .assistant-datasets[data-expanded="true"] .assistant-dataset-handle {
-    transform: translate(-50%, 0);
-  }
-
-  .assistant-cursor {
-    width: 0.24em;
-    height: 0.8em;
-    animation: blink 1.1s step-end infinite;
-  }
-
-  .assistant-composer .assistant-prompt-mark {
-    top: 1rem;
-    left: 0.875rem;
-    line-height: 1.25rem;
-  }
-
-  .assistant-composer .assistant-chat-input {
-    padding: 1rem 1rem 1rem 2rem;
-  }
 
   .assistant-attachments {
     scrollbar-width: thin;
@@ -1647,13 +1195,6 @@ body:has(
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .assistant-datasets,
-    .assistant-dataset-handle {
-      transition: none;
-    }
-    .assistant-cursor {
-      animation: none;
-    }
     ::view-transition-group(assistant-chat),
     ::view-transition-old(assistant-chat),
     ::view-transition-new(assistant-chat) {
@@ -1664,14 +1205,6 @@ body:has(
 
 .workspace-home .assistant-surface {
   view-transition-name: none;
-}
-.assistant-fullscreen .assistant-dock-body {
-  display: grid;
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-.assistant-fullscreen .assistant-chat-input {
-  min-height: 72px;
 }
 
 .workspace-home > [aria-hidden="true"] {
@@ -1807,4 +1340,181 @@ body:has(
   flex-shrink: 0;
   gap: 2px;
   padding: 0;
+}
+
+.workspace-chat-panel .workshop-dock[data-fullscreen="true"][data-panel="true"] {
+  max-height: 100%;
+  color: var(--sidebar-foreground);
+  background: var(--sidebar);
+  border: 0;
+  border-radius: 0;
+  transform: none;
+}
+
+.workspace-chat-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  border: 0 solid var(--border);
+  border-radius: var(--radius);
+  opacity: 0;
+  filter: blur(4px);
+  transform: translateX(8px);
+  transition:
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    filter 200ms ease,
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.workspace-chat-panel[data-open="true"] {
+  pointer-events: auto;
+  border-width: 1px;
+  opacity: 1;
+  filter: blur(0);
+  transform: translateX(0);
+}
+.workspace-chat-divider {
+  flex: none;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+.workspace-chat-divider[data-open="true"] {
+  width: 0.625rem;
+  opacity: 1;
+}
+@media (max-width: 639px) {
+  .workspace-chat-panel {
+    grid-column: 1 / -1;
+  }
+}
+@media (min-width: 640px) {
+  .workspace-chat-panel {
+    position: static;
+    width: 0;
+    transform: none;
+  }
+  .workspace-chat-panel[data-open="true"] {
+    width: var(--chat-panel-width);
+  }
+  .workspace-chat-content {
+    width: calc(var(--chat-panel-width) - 2px);
+  }
+}
+.workspace-chat-panel[data-resizing="true"],
+.workspace-chat-divider[data-resizing="true"] {
+  user-select: none;
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-chat-panel,
+  .workspace-chat-divider {
+    filter: none;
+    transform: none;
+    transition: none;
+  }
+}
+
+/* The sidebar shares the shell; only the composer needs its own surface. */
+.workspace-chat-panel .workshop-dock[data-fullscreen="true"][data-panel="true"] {
+  gap: 0;
+  padding: 0;
+  transition: none;
+}
+.workspace-chat-panel [data-slot="chat-thread-content"] {
+  gap: 24px;
+  padding: 8px 12px 20px;
+}
+.workspace-chat-panel [data-slot="markdown"] {
+  font-size: 14px;
+  line-height: 1.45;
+}
+.workspace-chat-panel [data-slot="markdown"] > div {
+  gap: 12px;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(h1, h2) {
+  margin-top: 4px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(h3, h4, h5, h6) {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(ul, ol) {
+  gap: 6px;
+  padding-left: 22px;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(code, table) {
+  font-size: 13px;
+}
+.workspace-chat-panel [data-slot="markdown"] pre code {
+  font-size: inherit;
+}
+.workspace-chat-panel [data-slot="markdown"] pre {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.workspace-chat-panel .workshop-dock .workshop-composer-stack {
+  gap: 8px;
+  padding: 8px 12px 8px;
+  margin: 0;
+}
+.workspace-chat-panel .workshop-dock .workshop-chat-inner {
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+  padding: 10px;
+  background: var(--background);
+  border: 1px solid var(--border);
+}
+.workspace-chat-panel .workshop-dock .workshop-chat-inner:focus-within {
+  border-color: var(--ring);
+}
+.workspace-chat-panel .workshop-chat-input {
+  min-height: 56px;
+  max-height: 160px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.workspace-chat-panel .workshop-dock .workshop-dock-footer {
+  gap: 4px;
+  width: 100%;
+}
+.workspace-chat-panel .workshop-dock .workshop-dock-footer > :last-child {
+  margin-left: auto;
+}
+.workspace-chat-divider .resize-handle {
+  background: none;
+}
+.workspace-chat-divider .resize-handle-grip {
+  width: 2px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.workspace-chat-divider:is(:hover, :focus-within, [data-resizing="true"]) .resize-handle-grip {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-chat-divider .resize-handle-grip {
+    transition: none;
+  }
+}
+
+.workspace-chat-panel [data-slot="chat-thread-scroller"] {
+  scrollbar-color: var(--border) transparent;
+  scrollbar-width: thin;
+}
+.workspace-chat-panel [data-slot="chat-thread-user"] {
+  max-width: 92%;
+  padding: 8px 10px;
+}
+.workspace-chat-panel .workshop-dock .workshop-chat-inner .workspace-ghost {
+  overflow: auto;
+  scrollbar-width: thin;
 }

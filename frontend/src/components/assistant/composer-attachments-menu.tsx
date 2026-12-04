@@ -28,7 +28,7 @@ export function ComposerAttachmentsMenu({
   const [view, setView] = useState<"actions" | "datasets">("actions");
   const [search, setSearch] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  const query = useProjectDatasetsQuery(projectId);
+  const query = useProjectDatasetsQuery(projectId, open && view === "datasets");
   const options = datasetWorkspaces(query.data ?? []).filter((dataset) =>
     datasetDisplayName(dataset).toLowerCase().includes(search.toLowerCase())
   );

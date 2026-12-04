@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -8,6 +8,7 @@ import {
   redirect,
   useRouterState,
 } from "@tanstack/react-router";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import apiClient from "@/client";
 import { AgentFeedbackNotice } from "@/components/agent-feedback";
@@ -16,7 +17,12 @@ import { ConnectionScene } from "@/components/connection-scene";
 import { WorkshopSidebar } from "@/components/datasets/workshop-sidebar";
 import { CreateAccountDialog } from "@/components/guest/create-account-dialog";
 import { AuthenticationLoadingState } from "@/components/route-error";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
+import { ResizeHandle } from "@/components/ui/resize-handle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HomeWorkspace } from "@/components/workspace/home-workspace";
+import { WorkspaceChatPanelContext } from "@/components/workspace/workspace-chat-panel";
 import { WorkspaceTabs } from "@/components/workspace/workspace-tabs";
 import { useAuthContext } from "@/contexts/auth-context";
 import { WorkshopSidebarContext } from "@/contexts/workshop-sidebar-context";
@@ -235,6 +241,32 @@ function RootLayout() {
   const pathname = useRouterState({
     select: (s) => s.location.pathname,
   });
+  const reduceMotion = useReducedMotion();
+  const panelName = pathname.startsWith("/experiments/") ? "Monitoring" : "Chat";
+  const hasChat = /^\/(experiments|datasets)\/[^/]+\/?$/.test(pathname);
+  const [closedChatPath, setClosedChatPath] = useState<string | null>(null);
+  const chatOpen = hasChat && closedChatPath !== pathname;
+  const [chatHost, setChatHost] = useState<HTMLDivElement | null>(null);
+  const [shell, setShell] = useState<HTMLDivElement | null>(null);
+  const [chatWidth, setChatWidth] = useState(384);
+  const [chatMaximum, setChatMaximum] = useState(720);
+  const [chatResizing, setChatResizing] = useState(false);
+  const chatMinimum = 320;
+  const visibleChatWidth = Math.max(chatMinimum, Math.min(chatMaximum, chatWidth));
+  useEffect(() => {
+    const element = shell;
+    if (!element) return;
+    const measure = () => {
+      const width = element.getBoundingClientRect().width;
+      if (width > 0) setChatMaximum(Math.max(320, Math.min(720, width - 376)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [shell]);
+  const chatToggle = useRef<HTMLButtonElement>(null);
+  const toggleChat = () => setClosedChatPath(chatOpen ? pathname : null);
   const mobile = useIsMobile();
   const homeSearch = useRouterState({
     select: (s) =>
@@ -294,70 +326,162 @@ function RootLayout() {
         },
       }}
     >
-      <SidebarProvider defaultOpen={false}>
-        <AppSidebar collapsible="icon" onSearchOpen={() => setCmdOpen(true)} />
-        <CommandPalette onOpenChange={setCmdOpen} open={cmdOpen} />
-        <SidebarInset className="min-w-0 bg-sidebar">
-          <div className="flex h-svh min-w-0 flex-col p-2" data-workspace-shell>
-            <WorkspaceTabs
-              key={projectId ?? "no-project"}
-              onClosed={(id) =>
-                setHomes((old) => old.filter((home) => `chat:${home.workspace}` !== id))
-              }
-              title={crumbs.at(-1)?.label ?? "Workspace"}
-            />
+      <WorkspaceChatPanelContext.Provider value={chatHost}>
+        <SidebarProvider defaultOpen={false}>
+          <AppSidebar collapsible="icon" onSearchOpen={() => setCmdOpen(true)} />
+          <CommandPalette onOpenChange={setCmdOpen} open={cmdOpen} />
+          <SidebarInset className="min-w-0 bg-sidebar">
             <div
-              className={cn(
-                "grid min-h-0 flex-1 min-w-0 overflow-clip rounded-b-md border border-t-0 border-border transition-[grid-template-columns] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-                workshopOpen
-                  ? "grid-cols-[minmax(0,1fr)_0px] duration-300 md:grid-cols-[248px_minmax(0,1fr)]"
-                  : "grid-cols-[0px_minmax(0,1fr)] duration-200"
-              )}
+              className="relative grid h-svh min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] grid-rows-[auto_minmax(0,1fr)] p-2"
+              data-workspace-shell
+              ref={setShell}
             >
-              <WorkshopSidebar open={workshopOpen} />
-              <div
-                aria-hidden={mobile && workshopOpen ? true : undefined}
-                className={cn(
-                  "flex min-h-0 min-w-0 flex-col bg-card",
-                  mobile && workshopOpen && "invisible"
-                )}
-                inert={mobile && workshopOpen}
-              >
-                {flowFull ? null : <AgentFeedbackNotice />}
-                {/* relative: absolute descendants (e.g. sr-only spans in pagination
+              <div className="contents">
+                <div className="relative z-10 col-span-3 min-w-0">
+                  <WorkspaceTabs
+                    key={projectId ?? "no-project"}
+                    onClosed={(id) =>
+                      setHomes((old) => old.filter((home) => `chat:${home.workspace}` !== id))
+                    }
+                    title={crumbs.at(-1)?.label ?? "Workspace"}
+                  />
+                </div>
+                <div
+                  className={cn(
+                    "relative col-start-1 row-start-2 grid min-h-0 flex-1 min-w-0 overflow-clip rounded-md border border-border transition-[grid-template-columns] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                    workshopOpen
+                      ? "grid-cols-[minmax(0,1fr)_0px] duration-300 md:grid-cols-[248px_minmax(0,1fr)]"
+                      : "grid-cols-[0px_minmax(0,1fr)] duration-200"
+                  )}
+                >
+                  <AnimatePresence initial={false}>
+                    {hasChat && (
+                      <motion.div
+                        animate={{ filter: "blur(0px)", opacity: 1 }}
+                        className="absolute right-3 top-3.5 z-30"
+                        exit={{
+                          filter: reduceMotion ? "blur(0px)" : "blur(4px)",
+                          opacity: 0,
+                          pointerEvents: "none",
+                        }}
+                        initial={{ filter: reduceMotion ? "blur(0px)" : "blur(4px)", opacity: 0 }}
+                        key="canvas-chat-toggle"
+                        transition={{ duration: reduceMotion ? 0 : 0.16 }}
+                      >
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              aria-controls="workspace-chat-panel"
+                              aria-expanded={chatOpen}
+                              aria-label={`${chatOpen ? "Close" : "Open"} ${panelName.toLowerCase()} panel`}
+                              onClick={toggleChat}
+                              ref={chatToggle}
+                              size="icon-sm"
+                              variant="send"
+                            >
+                              <Icon.sidebar className="rotate-180" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {`${chatOpen ? "Close" : "Open"} ${panelName.toLowerCase()} panel`}
+                          </TooltipContent>
+                        </Tooltip>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                  <WorkshopSidebar open={workshopOpen} />
+                  <div
+                    aria-hidden={mobile && workshopOpen ? true : undefined}
+                    className={cn(
+                      "flex min-h-0 min-w-0 flex-col bg-card",
+                      mobile && workshopOpen && "invisible"
+                    )}
+                    inert={mobile && workshopOpen}
+                  >
+                    {flowFull ? null : <AgentFeedbackNotice />}
+                    {/* relative: absolute descendants (e.g. sr-only spans in pagination
                   buttons) must resolve their containing block inside this clipper —
                   otherwise they escape to the ICB, extend the hidden-overflow body,
                   and any focus/scrollIntoView shoves the whole shell off screen. */}
-                <div
-                  aria-label={crumbs.at(-1)?.label ?? "Workspace"}
-                  className={cn(
-                    "relative flex min-h-0 flex-1 flex-col",
-                    flowFull || pathname === "/"
-                      ? "overflow-hidden p-0"
-                      : "overflow-y-auto scroll-fade-y p-4 md:p-6"
-                  )}
-                  id="workspace-panel"
-                  role="tabpanel"
-                >
-                  {currentHomes.map((home) => {
-                    const active = pathname === "/" && (home.workspace ?? "home") === homeId;
-                    return (
-                      <div
-                        className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
-                        inert={!active}
-                        key={`${home.projectId}:${home.workspace ?? "home"}`}
-                      >
-                        <HomeWorkspace active={active} search={active ? homeSearch : home} />
-                      </div>
-                    );
-                  })}
-                  <Outlet />
+                    <div
+                      aria-label={crumbs.at(-1)?.label ?? "Workspace"}
+                      className={cn(
+                        "relative flex min-h-0 flex-1 flex-col",
+                        flowFull || pathname === "/"
+                          ? "overflow-hidden p-0"
+                          : "overflow-y-auto scroll-fade-y p-4 md:p-6"
+                      )}
+                      id="workspace-panel"
+                      role="tabpanel"
+                    >
+                      {currentHomes.map((home) => {
+                        const active = pathname === "/" && (home.workspace ?? "home") === homeId;
+                        return (
+                          <div
+                            className={active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+                            inert={!active}
+                            key={`${home.projectId}:${home.workspace ?? "home"}`}
+                          >
+                            <HomeWorkspace active={active} search={active ? homeSearch : home} />
+                          </div>
+                        );
+                      })}
+                      <Outlet />
+                    </div>
+                  </div>
                 </div>
               </div>
+              <div
+                aria-hidden={!chatOpen}
+                className="workspace-chat-divider col-start-2 row-start-2 hidden sm:flex"
+                data-open={chatOpen}
+                data-resizing={chatOpen && chatResizing}
+                inert={!chatOpen}
+              >
+                <ResizeHandle
+                  className="hidden sm:grid"
+                  controls="workspace-chat-panel"
+                  label={`${panelName} panel width`}
+                  max={chatMaximum}
+                  min={chatMinimum}
+                  onReset={() => setChatWidth(384)}
+                  onResize={setChatWidth}
+                  onResizingChange={setChatResizing}
+                  reverse
+                  value={visibleChatWidth}
+                />
+              </div>
+              <aside
+                aria-hidden={!chatOpen}
+                aria-label={`${panelName} panel`}
+                className="workspace-chat-panel col-start-3 row-start-2 flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground"
+                data-open={chatOpen}
+                data-resizing={chatOpen && chatResizing}
+                id="workspace-chat-panel"
+                inert={!chatOpen}
+                style={{ "--chat-panel-width": `${visibleChatWidth}px` } as CSSProperties}
+              >
+                <Button
+                  aria-label={`Close ${panelName.toLowerCase()} panel`}
+                  className="m-2 self-end sm:hidden"
+                  onClick={() => {
+                    setClosedChatPath(pathname);
+                    requestAnimationFrame(() => chatToggle.current?.focus());
+                  }}
+                  size="icon-sm"
+                  variant="send"
+                >
+                  <Icon.sidebar className="rotate-180" />
+                </Button>
+                <div
+                  className="workspace-chat-content flex min-h-0 flex-1 flex-col"
+                  ref={setChatHost}
+                />
+              </aside>
             </div>
-          </div>
-        </SidebarInset>
-      </SidebarProvider>
+          </SidebarInset>
+        </SidebarProvider>
+      </WorkspaceChatPanelContext.Provider>
     </WorkshopSidebarContext.Provider>
   );
 }

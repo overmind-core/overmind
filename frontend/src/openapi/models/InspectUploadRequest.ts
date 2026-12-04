@@ -13,12 +13,32 @@
  */
 
 import { mapValues } from '../runtime';
+import type { UploadReadOptionsRequest } from './UploadReadOptionsRequest';
+import {
+    UploadReadOptionsRequestFromJSON,
+    UploadReadOptionsRequestFromJSONTyped,
+    UploadReadOptionsRequestToJSON,
+    UploadReadOptionsRequestToJSONTyped,
+} from './UploadReadOptionsRequest';
+
 /**
  *
  * @export
  * @interface InspectUploadRequest
  */
 export interface InspectUploadRequest {
+    /**
+     *
+     * @type {boolean}
+     * @memberof InspectUploadRequest
+     */
+    preview?: boolean;
+    /**
+     *
+     * @type {UploadReadOptionsRequest}
+     * @memberof InspectUploadRequest
+     */
+    readOptions?: UploadReadOptionsRequest;
     /**
      *
      * @type {number}
@@ -45,6 +65,8 @@ export function InspectUploadRequestFromJSONTyped(json: any, ignoreDiscriminator
     }
     return {
 
+        'preview': json['preview'] == null ? undefined : json['preview'],
+        'readOptions': json['read_options'] == null ? undefined : UploadReadOptionsRequestFromJSON(json['read_options']),
         'size': json['size'],
     };
 }
@@ -60,6 +82,8 @@ export function InspectUploadRequestToJSONTyped(value?: InspectUploadRequest | n
 
     return {
 
+        'preview': value['preview'],
+        'read_options': UploadReadOptionsRequestToJSON(value['readOptions']),
         'size': value['size'],
     };
 }

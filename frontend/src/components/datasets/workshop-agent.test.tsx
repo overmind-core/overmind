@@ -87,13 +87,14 @@ afterEach(() => {
   cleanup();
   qc.clear();
 });
-function setup(onSelectCell = vi.fn()) {
+function setup(onSelectCell = vi.fn(), fullScreen = false) {
   render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
         <WorkshopAgent
           cells={[cell]}
           datasetId="dataset"
+          fullScreen={fullScreen}
           onSelectCell={onSelectCell}
           projectId="project"
           selectedCell="cell"
@@ -972,4 +973,74 @@ it("keeps the Workshop composer free of canvas reference controls", () => {
   fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
   expect(screen.queryByRole("button", { name: "Reference canvas item" })).toBeNull();
   expect(screen.queryByText("Conversation history will appear here.")).toBeNull();
+});
+
+it("opens the sidebar conversation with a ready composer and no floating dock toggle", async () => {
+  setup(vi.fn(), true);
+  await screen.findByRole("textbox", { name: "Transformation request" });
+  expect(screen.getByRole("region", { name: "Conversation" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open chat" })).toBeNull();
+});
+
+it("retains table ordering, filtering, original-row reset and informational callouts", async () => {
+  const { default: Presentation } = await import("./workshop-presentation");
+  const fixture = structuredClone((await import("./fixtures/workshop-presentation.json")).default);
+  fixture.data.counts.rows = [
+    { class: "Ten", count: 10 },
+    { class: "Two", count: 2 },
+    ...Array.from({ length: 10 }, (_, index) => ({ class: `Other ${index}`, count: 20 + index })),
+  ];
+  fixture.document.root = {
+    component: "Stack",
+    props: {
+      children: [
+        { component: "Callout", props: { text: "Recorded sample only", tone: "info" } },
+        {
+          component: "Callout",
+          props: { text: "Unmeasured columns remain unknown", tone: "neutral" },
+        },
+        { component: "Table", props: { data: "counts", title: "Counts" } },
+      ],
+    },
+  } as typeof fixture.document.root;
+  render(
+    <TooltipProvider>
+      <Presentation
+        message={
+          {
+            id: "table",
+            presentation: fixture,
+            role: "assistant",
+            status: "completed",
+            text: "",
+          } as WorkshopMessage
+        }
+        messages={[]}
+        onCell={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </TooltipProvider>
+  );
+  expect(screen.getByText("Recorded sample only")).toBeTruthy();
+  expect(screen.getByText("Unmeasured columns remain unknown")).toBeTruthy();
+  const values = () =>
+    within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0].textContent);
+  expect(values()[0]).toBe("Ten");
+  const sort = screen.getByRole("button", { name: "Sort by count" });
+  fireEvent.click(sort);
+  expect(values()[0]).toBe("Two");
+  expect(sort.closest("th")?.getAttribute("aria-sort")).toBe("ascending");
+  fireEvent.click(sort);
+  expect(values()[0]).toBe("Other 9");
+  fireEvent.click(sort);
+  expect(values()[0]).toBe("Ten");
+  fireEvent.click(screen.getByRole("button", { name: "Next rows" }));
+  expect(values()).toHaveLength(2);
+  fireEvent.change(screen.getByRole("textbox", { name: "Search Counts" }), {
+    target: { value: "Two" },
+  });
+  expect(values()).toEqual(["Two"]);
 });

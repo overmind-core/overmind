@@ -35,7 +35,9 @@ export function DataProjectForm({
   const upload = useDatasetUploads();
   const dataset = useCreateDatasetMutation();
   const client = useQueryClient();
-  const ready = upload.files.length > 0 && upload.files.every((file) => file.status === "ready");
+  const ready =
+    upload.files.length > 0 &&
+    upload.files.every((file) => file.status === "ready" && file.reviewed === true);
   const create = useMutation({
     mutationFn: async () => {
       if ((!project && !projectRef.current && !name.trim()) || !ready)

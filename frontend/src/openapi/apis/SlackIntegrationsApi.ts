@@ -16,18 +16,24 @@
 import * as runtime from '../runtime';
 import type {
   PatchedSlackPreferencesRequest,
+  PatchedSlackRunNotificationRequest,
   SlackAuthorize,
   SlackDelivery,
+  SlackRunNotification,
   SlackStatus,
   SlackTestRequestRequest,
 } from '../models/index';
 import {
     PatchedSlackPreferencesRequestFromJSON,
     PatchedSlackPreferencesRequestToJSON,
+    PatchedSlackRunNotificationRequestFromJSON,
+    PatchedSlackRunNotificationRequestToJSON,
     SlackAuthorizeFromJSON,
     SlackAuthorizeToJSON,
     SlackDeliveryFromJSON,
     SlackDeliveryToJSON,
+    SlackRunNotificationFromJSON,
+    SlackRunNotificationToJSON,
     SlackStatusFromJSON,
     SlackStatusToJSON,
     SlackTestRequestRequestFromJSON,
@@ -49,6 +55,17 @@ export interface SlackIntegrationsPartialUpdateRequest {
 
 export interface SlackIntegrationsRetrieveRequest {
     id: string;
+}
+
+export interface SlackIntegrationsRunsPartialUpdateRequest {
+    id: string;
+    run: string;
+    patchedSlackRunNotificationRequest?: PatchedSlackRunNotificationRequest;
+}
+
+export interface SlackIntegrationsRunsRetrieveRequest {
+    id: string;
+    run: string;
 }
 
 export interface SlackIntegrationsTestCreateRequest {
@@ -281,6 +298,135 @@ export class SlackIntegrationsApi extends runtime.BaseAPI {
      */
     async slackIntegrationsRetrieve(requestParameters: SlackIntegrationsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SlackStatus> {
         const response = await this.slackIntegrationsRetrieveRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async slackIntegrationsRunsPartialUpdateRaw(requestParameters: SlackIntegrationsRunsPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SlackRunNotification>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling slackIntegrationsRunsPartialUpdate().'
+            );
+        }
+
+        if (requestParameters['run'] == null) {
+            throw new runtime.RequiredError(
+                'run',
+                'Required parameter "run" was null or undefined when calling slackIntegrationsRunsPartialUpdate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/slack-integrations/{id}/runs/{run}/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+        urlPath = urlPath.replace(`{${"run"}}`, encodeURIComponent(String(requestParameters['run'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'PATCH',
+            headers: headerParameters,
+            query: queryParameters,
+            body: PatchedSlackRunNotificationRequestToJSON(requestParameters['patchedSlackRunNotificationRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => SlackRunNotificationFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async slackIntegrationsRunsPartialUpdate(requestParameters: SlackIntegrationsRunsPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SlackRunNotification> {
+        const response = await this.slackIntegrationsRunsPartialUpdateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async slackIntegrationsRunsRetrieveRaw(requestParameters: SlackIntegrationsRunsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SlackRunNotification>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling slackIntegrationsRunsRetrieve().'
+            );
+        }
+
+        if (requestParameters['run'] == null) {
+            throw new runtime.RequiredError(
+                'run',
+                'Required parameter "run" was null or undefined when calling slackIntegrationsRunsRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/slack-integrations/{id}/runs/{run}/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+        urlPath = urlPath.replace(`{${"run"}}`, encodeURIComponent(String(requestParameters['run'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => SlackRunNotificationFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async slackIntegrationsRunsRetrieve(requestParameters: SlackIntegrationsRunsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SlackRunNotification> {
+        const response = await this.slackIntegrationsRunsRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

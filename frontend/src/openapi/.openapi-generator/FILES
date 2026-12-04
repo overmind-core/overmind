@@ -197,6 +197,7 @@ models/DeployedModel.ts
 models/DeployedModelStatusEnum.ts
 models/DeploymentProgress.ts
 models/DirectionEnum.ts
+models/EncodingEnum.ts
 models/EvalCriterion.ts
 models/EvalCriterionRequest.ts
 models/EvalJudgeModelEnum.ts
@@ -230,11 +231,13 @@ models/EvaluationContextSuggestion.ts
 models/EvaluationJudgeOption.ts
 models/EvaluationResumeRequest.ts
 models/EvaluationReuseRequest.ts
+models/EventEnum.ts
 models/EventTypeEnum.ts
 models/ExecutionEnum.ts
 models/ExecutionMandateRequest.ts
 models/ExecutionSourceKindEnum.ts
 models/ExecutionSourceRequest.ts
+models/ExperimentActivity.ts
 models/ExperimentAutomation.ts
 models/ExperimentCandidateRequest.ts
 models/ExperimentCode.ts
@@ -248,6 +251,7 @@ models/ExperimentFire.ts
 models/ExperimentLaunchRequest.ts
 models/ExperimentList.ts
 models/ExperimentMessageInputRequest.ts
+models/ExperimentMonitorAgent.ts
 models/ExperimentPlan.ts
 models/ExperimentPlanInputRequest.ts
 models/ExperimentPreview.ts
@@ -313,6 +317,11 @@ models/InferenceMessageRequest.ts
 models/InferenceMetrics.ts
 models/InferenceReceipt.ts
 models/InspectUploadRequest.ts
+models/IntegrationConditionRequest.ts
+models/IntegrationEvent.ts
+models/IntegrationPartner.ts
+models/IntegrationPreview.ts
+models/IntegrationRuleRequest.ts
 models/IntegrationTypeEnum.ts
 models/IntentEnum.ts
 models/Interaction.ts
@@ -349,10 +358,12 @@ models/NativeModelProgress.ts
 models/NativeMonitor.ts
 models/NativeSample.ts
 models/NativeSamplePrediction.ts
+models/NullEnum.ts
 models/OnboardingMilestone.ts
 models/OpenThreadRequest.ts
 models/OpenrouterStatusEnum.ts
 models/OperationEnum.ts
+models/OperatorEnum.ts
 models/OutputEnum.ts
 models/OverallComparison.ts
 models/Package.ts
@@ -398,6 +409,7 @@ models/Participant.ts
 models/PartitionMember.ts
 models/PartitionPlan.ts
 models/PartitionRequestRequest.ts
+models/PartnerEnum.ts
 models/PatchedCapabilityRequest.ts
 models/PatchedConnectorCredentialRequest.ts
 models/PatchedDatasetRequest.ts
@@ -409,6 +421,7 @@ models/PatchedFinetuningJobRequest.ts
 models/PatchedProjectRequest.ts
 models/PatchedSignalSubscriptionRequest.ts
 models/PatchedSlackPreferencesRequest.ts
+models/PatchedSlackRunNotificationRequest.ts
 models/PatchedUserOnboardingRequest.ts
 models/PatchedUserPreferencesRequest.ts
 models/PerformanceRequestRequest.ts
@@ -474,6 +487,7 @@ models/SignalSubscriptionRequest.ts
 models/SignalTypeEnum.ts
 models/SlackAuthorize.ts
 models/SlackDelivery.ts
+models/SlackRunNotification.ts
 models/SlackStatus.ts
 models/SlackTestRequestRequest.ts
 models/SourceEnum.ts
@@ -530,6 +544,8 @@ models/TriggerConfigurationRequest.ts
 models/TriggerConfigurationRequestRevision.ts
 models/TriggerEnum.ts
 models/UploadInspection.ts
+models/UploadReadOptions.ts
+models/UploadReadOptionsRequest.ts
 models/UploadReserved.ts
 models/UploadState.ts
 models/UserMe.ts
@@ -540,6 +556,8 @@ models/WorkshopCellReference.ts
 models/WorkshopChatEvent.ts
 models/WorkshopControlCommandEnum.ts
 models/WorkshopControlRequest.ts
+models/WorkshopDatasetActivity.ts
+models/WorkshopHandoffAction.ts
 models/WorkshopHistory.ts
 models/WorkshopInteraction.ts
 models/WorkshopInteractionRequest.ts

@@ -142,7 +142,7 @@ export function NewDatasetDialog({
       if (!upload.files.length) return { hint: "Choose files" };
       if (upload.files.some((file) => file.status === "error"))
         return { hint: "Remove or retry files with errors" };
-      if (upload.files.some((file) => file.status !== "ready"))
+      if (upload.files.some((file) => file.status !== "ready" || file.reviewed !== true))
         return { hint: "Uploading and counting rows" };
       return {
         rows: upload.files.every((file) => file.rows != null)
@@ -237,6 +237,23 @@ export function NewDatasetDialog({
     }
   };
 
+  if (
+    sourceType === "file" &&
+    upload.files.length > 0 &&
+    upload.files.some((file) => file.reviewed !== true)
+  ) {
+    return (
+      <Dialog onOpenChange={onOpenChange} open={open}>
+        <DialogContent className="overflow-y-auto" showCloseButton={false} size="md">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Import data</DialogTitle>
+          </DialogHeader>
+          <DatasetFileUpload busy={busy} onError={setError} upload={upload} />
+          <DismissibleAlert message={error} variant="destructive" />
+        </DialogContent>
+      </Dialog>
+    );
+  }
   return (
     <Dialog onOpenChange={(next) => !busy && onOpenChange(next)} open={open}>
       <DialogContent size="md">

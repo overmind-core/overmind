@@ -264,9 +264,9 @@ export async function fetchProjectDatasets(projectId: string, signal?: AbortSign
   }
 }
 
-export function useProjectDatasetsQuery(projectId: string | undefined) {
+export function useProjectDatasetsQuery(projectId: string | undefined, enabled = true) {
   return useQuery({
-    enabled: !!projectId,
+    enabled: !!projectId && enabled,
     queryFn: ({ signal }) => fetchProjectDatasets(projectId!, signal),
     queryKey: ["datasets", "list", projectId, "inventory"],
     refetchInterval: (query) => (query.state.data?.some(isBusy) ? 3000 : 15000),

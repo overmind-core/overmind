@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 
@@ -87,9 +87,11 @@ export function readWorkspaceTabs(raw: string | null, home: WorkspaceTab): Works
 }
 export function WorkspaceTabs({
   title,
+  actions,
   onClosed,
 }: {
   title: string;
+  actions?: ReactNode;
   onClosed: (id: string) => void;
 }) {
   const { location } = useRouterState();
@@ -143,7 +145,7 @@ export function WorkspaceTabs({
     if (target) void navigate(workspaceTabDestination(target.href));
   };
   return (
-    <div className="flex min-w-0 items-end border-b border-border bg-sidebar">
+    <div className="flex min-w-0 items-end">
       <Button
         aria-label="Open sidebar"
         className="mb-1 shrink-0 md:hidden"
@@ -151,7 +153,7 @@ export function WorkspaceTabs({
         size="icon-sm"
         variant="ghost"
       >
-        <Icon.panelLeftOpen />
+        <Icon.sidebar />
       </Button>
       <div className="min-w-0 flex-1">
         <SessionTabs
@@ -192,6 +194,7 @@ export function WorkspaceTabs({
           })}
         />
       </div>
+      {actions}
     </div>
   );
 }

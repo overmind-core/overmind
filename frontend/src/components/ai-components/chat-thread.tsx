@@ -1,20 +1,17 @@
 // Adapted from AI SDK Agents chat-thread; source access recorded in NOTICE.md.
 
 import type { CSSProperties, ReactNode } from "react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import type { ChatStatus, UIMessage } from "ai";
+import type { ChatStatus } from "ai";
 
-import { ToolMark } from "@/components/tool-mark";
 import { Icon as AppIcon } from "@/components/ui/icons";
-import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
-import { ChatCitationText } from "./chat-inline-citation";
 import { ComponentIcon, type IconSvgElement } from "./component-icon";
+import { Markdown } from "./markdown";
 
 const AlertCircleIcon = AppIcon.warning;
 const ArrowDown02Icon = AppIcon.arrowDown;
-const File01Icon = AppIcon.file;
 export interface ChatThreadMessageInfo {
   last: boolean;
   streaming: boolean;
@@ -25,20 +22,22 @@ export interface ChatThreadClassNames {
   scroller?: string;
   content?: string;
   turn?: string;
-  user?: string;
-  assistant?: string;
-  tool?: string;
   error?: string;
   jump?: string;
 }
 
-export interface ChatThreadProps {
-  messages?: readonly UIMessage[];
+interface ThreadMessage {
+  id: string;
+  role: string;
+}
+
+export interface ChatThreadProps<Message extends ThreadMessage> {
+  messages: readonly Message[];
   status?: ChatStatus;
   error?: Error | string | null;
   onRetry?: () => void;
   id?: string;
-  renderMessage?: (message: UIMessage, info: ChatThreadMessageInfo) => ReactNode | undefined;
+  renderMessage: (message: Message, info: ChatThreadMessageInfo) => ReactNode;
   empty?: ReactNode;
   onScrolledChange?: (scrolled: boolean) => void;
   jumpLabel?: string;
@@ -65,49 +64,6 @@ const FOCUS_CLASS = "focus-visible:ring-2 focus-visible:ring-ring/50  focus-visi
 const ENTER_CLASS =
   "animate-in duration-300 ease-[cubic-bezier(0.19,1,0.22,1)] fill-mode-both fade-in-0 slide-in-from-bottom-2 motion-reduce:animate-none";
 
-const TEXT_CLASS = `${PROSE} text-xs leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap`;
-
-type Part = UIMessage["parts"][number];
-
-interface ToolPart {
-  type: string;
-  state?: string;
-  toolName?: string;
-  errorText?: string;
-}
-
-interface FilePart {
-  type: "file";
-  url: string;
-  mediaType: string;
-  filename?: string;
-}
-
-const isToolPart = (part: Part): boolean =>
-  part.type === "dynamic-tool" || part.type.startsWith("tool-");
-
-const isVisible = (part: Part): boolean =>
-  (part.type === "text" && part.text.trim() !== "") || part.type === "file" || isToolPart(part);
-
-const textOf = (message: UIMessage): string =>
-  message.parts
-    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-    .join("\n\n")
-    .trim();
-
-const toolName = (part: ToolPart): string =>
-  part.type === "dynamic-tool" ? (part.toolName ?? "") : part.type.slice("tool-".length);
-
-const toolLabel = (part: ToolPart): string => {
-  const raw = toolName(part) || "tool";
-  const words = raw
-    .replaceAll(/([a-z0-9])([A-Z])/gu, "$1 $2")
-    .replaceAll(/[_-]+/gu, " ")
-    .trim()
-    .toLowerCase();
-  return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}` : "Tool";
-};
-
 const errorText = (error: Error | string | null | undefined): string => {
   const text = typeof error === "string" ? error : (error?.message ?? "");
   return text.trim() || "The reply did not finish.";
@@ -120,45 +76,15 @@ const Icon = ({ className, icon }: { className?: string; icon: IconSvgElement })
   <ComponentIcon aria-hidden="true" className={className} icon={icon} strokeWidth={2} />
 );
 
-const Files = ({ files, end }: { files: FilePart[]; end: boolean }) => (
-  <div className={cn("flex flex-wrap gap-1.5", end && "justify-end")}>
-    {files.map((file, index) =>
-      file.mediaType.startsWith("image/") ? (
-        <img
-          alt={file.filename ?? "Attached image"}
-          className="size-16 rounded-md object-cover  "
-          draggable={false}
-          // Parts carry no id; a message's files keep their order.
-          key={index}
-          src={file.url}
-        />
-      ) : (
-        <span
-          className="inline-flex h-8 max-w-56 items-center gap-1.5 rounded-md bg-(--chat-thread-bubble) px-2 text-xs leading-4 text-card-foreground"
-          key={index}
-        >
-          <Icon className="size-4 flex-none text-muted-foreground" icon={File01Icon} />
-          <span className="truncate">{file.filename ?? "File"}</span>
-        </span>
-      )
-    )}
-  </div>
-);
-
-const filesOf = (message: UIMessage): FilePart[] =>
-  message.parts.flatMap((part) => (part.type === "file" ? [part as FilePart] : []));
-
 export const ChatThreadUserMessage = ({
   className,
-  message,
+  text,
   renderText,
 }: {
   className?: string;
-  message: UIMessage;
+  text: string;
   renderText?: (text: string) => ReactNode;
 }) => {
-  const text = textOf(message);
-  const files = filesOf(message);
   const body = useRef<HTMLDivElement>(null);
   const [folds, setFolds] = useState(false);
   const [open, setOpen] = useState(false);
@@ -175,7 +101,6 @@ export const ChatThreadUserMessage = ({
 
   return (
     <div className="flex min-w-0 flex-col items-end gap-1.5">
-      {files.length > 0 ? <Files end files={files} /> : null}
       {text ? (
         <div
           className={cn(
@@ -186,14 +111,14 @@ export const ChatThreadUserMessage = ({
         >
           <div
             className={cn(
-              TEXT_CLASS,
+              "min-w-0",
               folded &&
                 "overflow-hidden [mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)]"
             )}
             ref={body}
             style={folded ? { maxHeight: FOLD_TO_PX } : undefined}
           >
-            {renderText ? renderText(text) : <ChatCitationText text={text} />}
+            {renderText ? renderText(text) : <Markdown text={text} />}
           </div>
           {folds ? (
             <button
@@ -216,94 +141,21 @@ export const ChatThreadUserMessage = ({
   );
 };
 
-const ToolRow = ({ className, part }: { className?: string; part: ToolPart }) => {
-  const failed = part.state === "output-error";
-  const done = part.state === "output-available";
-  const denied = part.state === "output-denied";
-  const running = !failed && !done && !denied;
-  return (
-    <div
-      className={cn(
-        "flex min-w-0 items-center gap-2 text-xs leading-5 text-muted-foreground",
-        className
-      )}
-      data-slot="chat-thread-tool"
-      data-state={part.state}
-    >
-      <ToolMark className="size-4 flex-none" name={toolName(part)} />
-      <span className="min-w-0 truncate">
-        <span className={cn(running && "text-card-foreground")}>{toolLabel(part)}</span>
-        {failed ? ` failed${part.errorText ? `: ${part.errorText}` : ""}` : null}
-        {denied ? " was not allowed" : null}
-      </span>
-    </div>
-  );
-};
-
-const AssistantMessage = ({
-  classNames,
+function Row<Message extends ThreadMessage>({
+  animate,
+  last,
   message,
+  renderMessage,
+  streaming,
 }: {
-  classNames?: ChatThreadClassNames;
-  message: UIMessage;
-}) => {
-  const files = filesOf(message);
-  return (
-    <div
-      className={cn("flex min-w-0 flex-col gap-3 text-card-foreground", classNames?.assistant)}
-      data-slot="chat-thread-assistant"
-    >
-      {message.parts.map((part, index) => {
-        if (part.type === "text" && part.text.trim() !== "") {
-          return (
-            <div className="flex flex-col gap-3" key={index}>
-              {part.text
-                .trim()
-                .split(/\n{2,}/u)
-                .map((paragraph, at) => (
-                  <p className={cn("m-0", TEXT_CLASS)} key={at}>
-                    <ChatCitationText text={paragraph} />
-                  </p>
-                ))}
-            </div>
-          );
-        }
-        if (isToolPart(part)) {
-          return <ToolRow className={classNames?.tool} key={index} part={part as ToolPart} />;
-        }
-        return null;
-      })}
-      {files.length > 0 ? <Files end={false} files={files} /> : null}
-    </div>
-  );
-};
-
-interface RowProps {
   animate: boolean;
-  classNames?: ChatThreadClassNames;
   last: boolean;
-  message: UIMessage;
-  renderMessage: ChatThreadProps["renderMessage"];
+  message: Message;
+  renderMessage: ChatThreadProps<Message>["renderMessage"];
   streaming: boolean;
-}
-
-const Row = memo(({ animate, classNames, last, message, renderMessage, streaming }: RowProps) => {
-  const custom = renderMessage?.(message, { last, streaming });
-  let body: ReactNode = custom;
-  if (custom === undefined) {
-    if (message.role === "user") {
-      body = <ChatThreadUserMessage className={classNames?.user} message={message} />;
-    } else if (message.role === "assistant") {
-      body = message.parts.some(isVisible) ? (
-        <AssistantMessage classNames={classNames} message={message} />
-      ) : null;
-    } else {
-      body = null;
-    }
-  }
-  if (body === null || body === false) {
-    return null;
-  }
+}) {
+  const body = renderMessage(message, { last, streaming });
+  if (body == null || body === false) return null;
   return (
     <div
       className={cn("min-w-0", animate && message.role === "user" && ENTER_CLASS)}
@@ -314,26 +166,17 @@ const Row = memo(({ animate, classNames, last, message, renderMessage, streaming
       {body}
     </div>
   );
-});
-Row.displayName = "ChatThreadRow";
-
-interface Turn {
-  id: string;
-  messages: UIMessage[];
 }
 
-const turnsOf = (messages: readonly UIMessage[]): Turn[] => {
-  const turns: Turn[] = [];
+function turnsOf<Message extends ThreadMessage>(messages: readonly Message[]) {
+  const turns: { id: string; messages: Message[] }[] = [];
   for (const message of messages) {
     const current = turns.at(-1);
-    if (message.role === "user" || !current) {
-      turns.push({ id: message.id, messages: [message] });
-    } else {
-      current.messages.push(message);
-    }
+    if (message.role === "user" || !current) turns.push({ id: message.id, messages: [message] });
+    else current.messages.push(message);
   }
   return turns;
-};
+}
 
 interface Track {
   baseline: ReadonlySet<string>;
@@ -343,10 +186,8 @@ interface Track {
   anchor: string | null;
 }
 
-const EMPTY: readonly UIMessage[] = [];
-
-export const ChatThread = ({
-  messages = EMPTY,
+export function ChatThread<Message extends ThreadMessage>({
+  messages,
   status = "ready",
   error,
   onRetry,
@@ -359,7 +200,7 @@ export const ChatThread = ({
   className,
   classNames,
   style,
-}: ChatThreadProps) => {
+}: ChatThreadProps<Message>) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -545,9 +386,7 @@ export const ChatThread = ({
   const failed = status === "error" || Boolean(error);
   const waiting =
     !failed &&
-    (status === "submitted" ||
-      (status === "streaming" &&
-        (lastMessage?.role !== "assistant" || !lastMessage.parts.some(isVisible))));
+    (status === "submitted" || (status === "streaming" && lastMessage?.role !== "assistant"));
   const isEmpty = messages.length === 0 && !waiting && !failed;
 
   const tail = (
@@ -673,7 +512,6 @@ export const ChatThread = ({
                   return (
                     <Row
                       animate={!track.baseline.has(message.id)}
-                      classNames={classNames}
                       key={message.id}
                       last={last}
                       message={message}
@@ -712,4 +550,4 @@ export const ChatThread = ({
       </button>
     </div>
   );
-};
+}

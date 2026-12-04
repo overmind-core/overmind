@@ -53,6 +53,7 @@ function useReportHeight(open: boolean) {
 
 export function ExecutionCard({
   title,
+  embedded = false,
   status,
   open,
   onOpenChange,
@@ -61,6 +62,7 @@ export function ExecutionCard({
   summary,
 }: {
   title: string;
+  embedded?: boolean;
   status?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -70,7 +72,9 @@ export function ExecutionCard({
 }) {
   const height = useReportHeight(open);
   return (
-    <Card className="w-full overflow-hidden rounded-md">
+    <Card
+      className={`w-full overflow-hidden rounded-md ${embedded ? "border-0 bg-transparent" : ""}`}
+    >
       <div className="flex items-center gap-2 px-3 py-3">
         <button
           aria-expanded={open}

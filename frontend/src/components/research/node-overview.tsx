@@ -5,8 +5,8 @@ import { Icon } from "@/components/ui/icons";
 import type { EditorBlock } from "./canvas-document";
 import type { ExperimentDocument, NodeReceipt } from "./document";
 import { modelCandidates, nodeFacts, nodeInputs, outputFacts } from "./node-overview-data";
-import { NodeRecipe } from "./node-recipe";
-import { nodeSummary, objectValue } from "./node-summary";
+import { nodeSummary } from "./node-summary";
+import { TrainingNode } from "./training-node";
 
 const portLabel = (port: string) =>
   ({
@@ -42,6 +42,18 @@ export function NodeOverview({
   onChange: (block: EditorBlock) => void;
   locked: boolean;
 }) {
+  if (block.kind === "train")
+    return (
+      <TrainingNode
+        block={block}
+        document={document}
+        locked={locked}
+        onChange={onChange}
+        onEdit={onEdit}
+        onInspect={onInspect}
+        receipt={receipt}
+      />
+    );
   const models = modelCandidates(document, block.id);
   const inputs = nodeInputs(document, block.id).filter((input) => input.port !== "model");
   const outputs = receipt?.current ? Object.entries(receipt.outputs) : [];
@@ -49,10 +61,7 @@ export function NodeOverview({
   const results = outputFacts(receipt).filter(
     ([label, value]) => label !== "Checkpoint" && value !== "Artifact retained"
   );
-  const editableRecipe =
-    block.kind === "train" &&
-    block.tool === "training" &&
-    objectValue(block.arguments).operation === "create";
+
   return (
     <div className="nodrag nopan space-y-3">
       {models.length > 0 && (
@@ -86,11 +95,6 @@ export function NodeOverview({
               </button>
             );
           })}
-          {block.kind === "train" && receipt?.outputs.model?.checkpoint?.step != null && (
-            <p className="text-xs text-muted-foreground">
-              Checkpoint · step {receipt.outputs.model.checkpoint.step}
-            </p>
-          )}
         </div>
       )}
       {inputs.length > 0 && (
@@ -100,11 +104,7 @@ export function NodeOverview({
               className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-2 text-xs"
               key={`${input.port}:${input.id}`}
             >
-              <dt className="text-muted-foreground">
-                {input.port === "data" && block.kind === "train"
-                  ? "Training"
-                  : portLabel(input.port)}
-              </dt>
+              <dt className="text-muted-foreground">{portLabel(input.port)}</dt>
               <dd className="min-w-0">
                 <button
                   aria-label={`Show ${portLabel(input.port).toLowerCase()} input: ${input.title}`}
@@ -122,9 +122,7 @@ export function NodeOverview({
           ))}
         </dl>
       )}
-      {editableRecipe ? (
-        <NodeRecipe block={block} locked={locked} onChange={onChange} receipt={receipt} />
-      ) : facts.length > 0 ? (
+      {facts.length > 0 ? (
         <dl className="space-y-1">
           {facts.map(([label, value]) => (
             <div className="flex items-baseline justify-between gap-3 text-xs" key={label}>
@@ -181,11 +179,7 @@ export function NodeOverview({
         </Button>
         {outputs.length > 0 && (
           <Button onClick={onInspect} size="xs" variant="secondary">
-            {block.kind === "train"
-              ? "Model output"
-              : ["evaluate", "qualify"].includes(block.kind)
-                ? "Results"
-                : "Outputs"}
+            {["evaluate", "qualify"].includes(block.kind) ? "Results" : "Outputs"}
             <Icon.chevronRight />
           </Button>
         )}

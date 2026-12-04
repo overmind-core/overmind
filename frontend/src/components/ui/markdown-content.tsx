@@ -3,17 +3,12 @@ import ReactMarkdown from "react-markdown";
 
 import remarkGfm from "remark-gfm";
 
-import {
-  ChatInlineCitation,
-  entityCitation,
-} from "@/components/ai-components/chat-inline-citation";
 import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 
 export interface MarkdownContentProps {
   children: string;
   compact?: boolean;
-  entityCitations?: boolean;
   dividers?: boolean;
   className?: string;
   renderCodeBlock?: (source: string, language?: string) => ReactNode;
@@ -24,7 +19,6 @@ export interface MarkdownContentProps {
 export default function MarkdownContentImpl({
   children,
   compact = false,
-  entityCitations = false,
   dividers = true,
   className,
   renderCodeBlock,
@@ -34,8 +28,6 @@ export default function MarkdownContentImpl({
       <ReactMarkdown
         components={{
           a: ({ href, children }) => {
-            const target = entityCitations && href ? entityCitation(href) : undefined;
-            if (target) return <ChatInlineCitation target={target}>{children}</ChatInlineCitation>;
             const isExternal = !!href && (href.startsWith("http") || href.startsWith("//"));
             return (
               <a

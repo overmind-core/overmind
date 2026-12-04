@@ -187,28 +187,3 @@ export function ChatCitationDraft({
     </div>
   );
 }
-
-// Authored chat bubbles keep literal text and whitespace. Only serialized entity links
-// are replaced, so text that happens to match a dataset name stays plain text.
-export function ChatCitationText({
-  text,
-  resolve = entityCitation,
-}: {
-  text: string;
-  resolve?: ResolveCitation;
-}) {
-  const nodes: ReactNode[] = [];
-  let cursor = 0;
-  for (const { start, end, href, label } of citationLinks(text)) {
-    const target = resolve(href);
-    if (!target) continue;
-    nodes.push(
-      text.slice(cursor, start),
-      <ChatInlineCitation key={start} target={target}>
-        {label}
-      </ChatInlineCitation>
-    );
-    cursor = end;
-  }
-  return <>{nodes.length ? [...nodes, text.slice(cursor)] : text}</>;
-}

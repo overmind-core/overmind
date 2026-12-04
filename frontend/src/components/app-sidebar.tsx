@@ -447,7 +447,7 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
                   src={overmindEyeIcon}
                 />
                 <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover/brand:opacity-100 group-focus-visible/brand:opacity-100 motion-reduce:transition-none">
-                  {sidebarOpen ? <Icon.panelLeftClose /> : <Icon.panelLeftOpen />}
+                  <Icon.sidebar />
                 </span>
               </Button>
             </TooltipTrigger>

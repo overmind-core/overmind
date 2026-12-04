@@ -57,6 +57,7 @@ export function WorkspaceChat({
   fullScreen = false,
   conversation,
   collapsedActivity,
+  showStatus = false,
   completions = [],
   queue,
   selection,
@@ -86,6 +87,7 @@ export function WorkspaceChat({
   runtime: AssistantRuntime;
   conversation: ReactNode;
   collapsedActivity?: string;
+  showStatus?: boolean;
   completions?: string[];
   queue?: ReactNode;
   selection?: ReactNode;
@@ -382,7 +384,7 @@ export function WorkspaceChat({
               </PromptInput>
             ) : (
               <div className="workshop-composer-stack flex min-w-0 shrink-0 flex-col gap-1">
-                {panel && sending && state && (
+                {panel && (sending || showStatus) && state && (
                   <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground">
                     <span aria-hidden="true" className="flex shrink-0">
                       {requestIcon}

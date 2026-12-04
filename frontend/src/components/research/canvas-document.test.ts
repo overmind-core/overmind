@@ -73,6 +73,29 @@ it("only offers compatible upstream bindings and prevents feedback cycles", () =
   expect(availableBindings(training, "source", "data")).toEqual([]);
 });
 
+it("only offers checkpoints as benchmark model inputs", () => {
+  const source = document.nodes[0];
+  const experiment: ExperimentDocument = {
+    ...document,
+    edges: [],
+    nodes: [
+      { ...source, config: { model: "catalogue/base" }, id: "base", kind: "model" },
+      { ...source, config: { _checkpoint: { job: "trained-job" } }, id: "saved", kind: "model" },
+      { ...source, id: "train", kind: "train" },
+      {
+        ...source,
+        id: "benchmark",
+        kind: "evaluate",
+        operation: { arguments: { operation: "run" }, tool: "benchmark" },
+      },
+    ],
+  };
+
+  expect(
+    availableBindings(experiment, "benchmark", "model").map((option) => option.source)
+  ).toEqual(["saved", "train"]);
+});
+
 it("edits collection bindings individually without dropping other candidates", () => {
   const comparison: ExperimentDocument = {
     edges: ["first", "second"].map((source) => ({
@@ -99,4 +122,29 @@ it("edits collection bindings individually without dropping other candidates", (
   expect(removed.edges.map((edge) => edge.source)).toEqual(["third"]);
   const added = bindInput(removed, "compare", "scores", "first:scores");
   expect(added.edges.map((edge) => edge.source)).toEqual(["third", "first"]);
+});
+
+it("removes declared outputs with their node while retaining other outputs and parameters in nested recipes", async () => {
+  const { removeNode, recipeAt, replaceRecipe } = await import("./canvas-document");
+  const recipe: ExperimentDocument = {
+    ...document,
+    outputs: {
+      input: { node: "source", port: "data" },
+      prepared: { node: "prepare", port: "data" },
+    },
+    parameters: { seed: { default: 37, type: "integer" } },
+  };
+  const parent: ExperimentDocument = {
+    edges: [],
+    nodes: [{ ...document.nodes[0], config: { recipe }, id: "sub", kind: "map" }],
+    outputs: { result: { node: "sub", port: "prepared" } },
+  };
+  const changed = replaceRecipe(parent, ["sub"], removeNode(recipe, "prepare"));
+  const nested = recipeAt(changed, ["sub"])!;
+  expect(nested.nodes.map((node) => node.id)).toEqual(["source"]);
+  expect(nested.edges).toEqual([]);
+  expect(nested.outputs).toEqual({ input: { node: "source", port: "data" } });
+  expect(nested.parameters).toEqual(recipe.parameters);
+  expect(parent.nodes[0].config.recipe).toEqual(recipe);
+  expect(changed.outputs).toEqual(parent.outputs);
 });

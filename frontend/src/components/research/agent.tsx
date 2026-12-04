@@ -4,8 +4,10 @@ import type { AppendMessage } from "@assistant-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import api from "@/client";
+import { IMPORT_ACCEPT } from "@/components/ai-components/file-import";
 import { AttachmentsTray } from "@/components/assistant/attachments-tray";
 import { ComposerAttachmentsMenu } from "@/components/assistant/composer-attachments-menu";
+import { UploadReview } from "@/components/datasets/upload-review";
 import {
   useWorkshopRuntime,
   WorkshopConversation,
@@ -24,7 +26,7 @@ import type {
   WorkshopMessageControlRequest,
 } from "@/openapi";
 import { experimentCompletions } from "./chat-completions";
-import { activeRun, currentRun, type ExperimentRecord, runLabel } from "./document";
+import { activeRun, type ExperimentRecord, runLabel } from "./document";
 
 const referenceIcons: Record<string, { icon: IconName; color: string }> = {
   compare: { color: "text-cat-6", icon: "diff" },
@@ -50,12 +52,11 @@ const messageText = (message: AppendMessage) =>
 export function ExperimentAgent({
   record,
   fullScreen = false,
-  messages,
+  messages: transcript,
   beforeSend,
   readOnly,
   onSelect,
   connectionError,
-  runId,
   projectId,
   onAttach,
 }: {
@@ -65,7 +66,6 @@ export function ExperimentAgent({
   beforeSend: () => Promise<number>;
   readOnly: boolean;
   connectionError?: unknown;
-  runId?: string;
   onSelect: (id: string) => void;
   projectId?: string;
   onAttach?: (sources: ExperimentSource[]) => void;
@@ -83,7 +83,11 @@ export function ExperimentAgent({
   const uploadedDatasets = useRef(new Map<string, string>());
   const request = useRef({ key: "", text: "" });
   const queueRequest = useRef({ identity: "", key: "" });
-  const run = runId ? record.runs.find((item) => item.id === runId) : currentRun(record);
+  const run = record.runs.find((item) => !item.controller && item.execution !== "flow");
+  const messages = transcript.filter(
+    (message) =>
+      message.id === `${record.id}:request` || (run && message.id.startsWith(`${run.id}:`))
+  );
   const active = activeRun(run);
   const stopping = run?.state === "stopping";
   const refresh = (
@@ -96,7 +100,13 @@ export function ExperimentAgent({
     mutationFn: async (text: string) => {
       const datasetIds = selected.map((dataset) => dataset.id);
       for (const file of upload.files) {
-        if (file.status !== "ready" || !file.uploadId || !projectId || !onAttach)
+        if (
+          file.status !== "ready" ||
+          file.reviewed !== true ||
+          !file.uploadId ||
+          !projectId ||
+          !onAttach
+        )
           throw new Error("Wait for the attachments to finish uploading");
         let id = uploadedDatasets.current.get(file.id);
         if (!id) {
@@ -206,7 +216,7 @@ export function ExperimentAgent({
   const queue = messages
     .filter((message) => message.id.startsWith(`${run?.id}:`) && message.status === "pending")
     .sort((a, b) => (a.queuePosition ?? 0) - (b.queuePosition ?? 0));
-  const uploading = upload.files.some((file) => file.status !== "ready");
+  const uploading = upload.files.some((file) => file.status !== "ready" || file.reviewed !== true);
   const disabled = readOnly || stopping || start.isPending || uploading;
   const send = async (text: string) => {
     if (disabled) throw new Error("The experiment is not accepting messages.");
@@ -301,7 +311,7 @@ export function ExperimentAgent({
         projectId && onAttach && !readOnly ? (
           <>
             <input
-              accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
+              accept={IMPORT_ACCEPT}
               aria-label="Attach files to experiment"
               className="hidden"
               multiple
@@ -328,16 +338,20 @@ export function ExperimentAgent({
         ) : null
       }
       attachments={
-        <AttachmentsTray
-          datasets={selected}
-          files={upload.files}
-          locked={start.isPending}
-          onRemoveDataset={(id) =>
-            setSelected((current) => current.filter((item) => item.id !== id))
-          }
-          onRemoveFile={upload.remove}
-          onRetryFile={upload.retry}
-        />
+        <>
+          <UploadReview busy={start.isPending} upload={upload} />
+          <AttachmentsTray
+            datasets={selected}
+            files={upload.files}
+            locked={start.isPending}
+            onPreviewFile={upload.setPreviewId}
+            onRemoveDataset={(id) =>
+              setSelected((current) => current.filter((item) => item.id !== id))
+            }
+            onRemoveFile={upload.remove}
+            onRetryFile={upload.retry}
+          />
+        </>
       }
       collapsedActivity={
         run

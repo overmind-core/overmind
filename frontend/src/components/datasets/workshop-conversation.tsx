@@ -5,12 +5,8 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { UIMessage } from "ai";
-import { Streamdown } from "streamdown";
 
 import {
-  ChatCitationText,
-  ChatInlineCitation,
   entityCitation,
   type ResolveCitation,
 } from "@/components/ai-components/chat-inline-citation";
@@ -18,6 +14,7 @@ import { ChatThread, ChatThreadUserMessage } from "@/components/ai-components/ch
 import { CursorQuestionsPanel } from "@/components/ai-components/cursor-questions-panel";
 import { FileCode } from "@/components/ai-components/file-code";
 import { InterruptedReply } from "@/components/ai-components/interrupted-reply";
+import { Markdown } from "@/components/ai-components/markdown";
 import { MessageActions } from "@/components/ai-components/message-actions";
 import { quoteReply, SelectionActions } from "@/components/ai-components/selection-actions";
 import {
@@ -31,8 +28,6 @@ import { ToolMark } from "@/components/tool-mark";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icons";
-import { workshopCode } from "@/lib/code-highlighting";
-import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 import type {
   Cell,
@@ -43,6 +38,7 @@ import type {
   WorkshopMessage,
 } from "@/openapi";
 import { activityIcon } from "./chat-activity";
+import { WorkshopHandoff } from "./workshop-handoff";
 import { useWorkspaceChatDraft } from "./workspace-chat-draft";
 
 const WorkshopPresentationView = lazy(() => import("./workshop-presentation"));
@@ -87,41 +83,12 @@ function useCitationResolver(): ResolveCitation {
 }
 
 function UserCitations({ text }: { text: string }) {
-  return <ChatCitationText resolve={useCitationResolver()} text={text} />;
+  return <Markdown resolveCitation={useCitationResolver()} text={text} />;
 }
 
 function MessageText({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const resolve = useCitationResolver();
-  return (
-    <Streamdown
-      className={`${PROSE} workshop-message-text text-xs leading-relaxed`}
-      components={{
-        a: ({ href, children }) => {
-          const target = href ? resolve(href) : undefined;
-          if (target) return <ChatInlineCitation target={target}>{children}</ChatInlineCitation>;
-          if (href && /^#(?:node|cell)=/.test(href)) return <span>{children}</span>;
-          return (
-            <a
-              className="text-primary underline-offset-4 hover:underline"
-              href={href && /^(https?:|#|\/)/.test(href) ? href : undefined}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              {children}
-            </a>
-          );
-        },
-        img: ({ alt }) => <span>{alt}</span>,
-        strong: ({ children }) => <strong>{children}</strong>,
-      }}
-      controls={false}
-      isAnimating={streaming}
-      lineNumbers={false}
-      plugins={{ code: workshopCode }}
-    >
-      {text.replace(/\]\(cell:([a-zA-Z0-9-]+)\)/g, "](#cell=$1)")}
-    </Streamdown>
-  );
+  return <Markdown resolveCitation={resolve} streaming={streaming} text={text} />;
 }
 
 // A reasoning summary opens each section with a bold heading; the newest one names the thought.
@@ -131,7 +98,10 @@ const thoughtHeading = (text: string) =>
 
 // A workspace run has its own card; every other step shares the reply's activity list.
 function isActivity(entry: WorkshopMessage) {
-  return entry.role === "thinking" || (entry.role === "activity" && !entry.terminal);
+  return (
+    entry.role === "thinking" ||
+    (entry.role === "activity" && !entry.terminal && !entry.datasetActivity)
+  );
 }
 
 const terminalStatus = (status: string): TerminalResultStatus =>
@@ -149,7 +119,7 @@ const terminalStatus = (status: string): TerminalResultStatus =>
 function replySegments(entries: WorkshopMessage[]) {
   const segments: WorkshopMessage[][] = [[]];
   for (const entry of entries) {
-    if (entry.terminal) segments.push([entry], []);
+    if (entry.terminal || entry.datasetActivity) segments.push([entry], []);
     else segments.at(-1)!.push(entry);
   }
   return segments.filter((segment) => segment.length);
@@ -271,8 +241,9 @@ function ReplyActivity({ entries, active }: { entries: WorkshopMessage[]; active
   const tools = entries.filter((entry) => entry.role === "activity");
   const failed = tools.filter((entry) => entry.status === "failed").length;
   const executing = tools.some(callRunning);
-  const working =
-    active || entries.some((entry) => ["streaming", "running", "preparing"].includes(entry.status));
+  const working = entries.length
+    ? entries.some((entry) => ["streaming", "running", "preparing"].includes(entry.status))
+    : active;
   const thought = entries.filter((entry) => entry.role === "thinking").at(-1);
   const steps = callRuns(entries).map((calls): ThinkingStep => {
     const [entry] = calls;
@@ -475,17 +446,13 @@ export function WorkshopConversation({
 }) {
   const draft = useWorkspaceChatDraft();
   const grouped = useMemo(() => groupMessages(messages), [messages]);
-  const thread: UIMessage[] = grouped.map((message) => ({
-    id: message.id,
-    parts: [{ text: message.text || "Activity", type: "text" }],
-    role: message.role === "user" ? "user" : "assistant",
-  }));
   const currentReply = grouped.at(-1);
   // A message being sent, or sent and not yet replied to, has nothing else to show for it.
   const starting =
     sending || (activeTaskId && currentReply?.role === "user") ? "reply:starting" : undefined;
-  if (starting)
-    thread.push({ id: starting, parts: [{ text: "Thinking", type: "text" }], role: "assistant" });
+  const thread: ConversationMessage[] = starting
+    ? [...grouped, { id: starting, role: "assistant", status: "running", text: "" }]
+    : grouped;
   return (
     <References.Provider value={{ cells, nodes, onNode, onSelect }}>
       <div className="workshop-history relative flex min-h-0 flex-1 flex-col">
@@ -510,15 +477,13 @@ export function WorkshopConversation({
             jumpLabel="Scroll to latest message"
             label="Conversation"
             messages={thread}
-            renderMessage={(value) => {
-              if (value.id === starting)
+            renderMessage={(message) => {
+              if (message.id === starting)
                 return (
                   <article aria-label="Overmind response" className="min-w-0">
                     <ReplyActivity active entries={[]} />
                   </article>
                 );
-              const message = grouped.find((item) => item.id === value.id);
-              if (!message) return null;
               if (message.access && message.question)
                 return (
                   <ToolCallApproval
@@ -607,14 +572,18 @@ export function WorkshopConversation({
                 >
                   {user ? (
                     <ChatThreadUserMessage
-                      message={value}
                       renderText={(text) => <UserCitations text={text} />}
+                      text={message.text}
                     />
                   ) : (
                     <div className="flex min-w-0 flex-col gap-3" data-slot="chat-thread-assistant">
                       {segments.flatMap((segment) => {
                         const activity = segment.filter(isActivity);
                         return segment.map((entry) => {
+                          if (entry.datasetActivity)
+                            return (
+                              <WorkshopHandoff activity={entry.datasetActivity} key={entry.id} />
+                            );
                           if (isActivity(entry))
                             return entry === activity[0] ? (
                               <ReplyActivity

@@ -88,9 +88,27 @@ export function bindInput(
     ...document,
     edges,
     nodes: document.nodes.map((node) => {
-      if (node.id !== id || !option || input !== "model") return node;
+      if (node.id !== id || !option) return node;
+      if (input === "suite" && node.operation?.tool === "benchmark") {
+        const { eval_set: _, suite: __, ...args } = node.operation.arguments;
+        return { ...node, operation: { ...node.operation, arguments: args } };
+      }
+      if (input !== "model") return node;
       const { model: _, ...config } = node.config;
       return { ...node, config };
+    }),
+  };
+}
+
+export function removeNode(document: ExperimentDocument, id: string): ExperimentDocument {
+  return {
+    ...document,
+    edges: document.edges.filter((edge) => edge.source !== id && edge.target !== id),
+    nodes: document.nodes.filter((node) => node.id !== id),
+    ...(document.outputs && {
+      outputs: Object.fromEntries(
+        Object.entries(document.outputs).filter(([, output]) => output.node !== id)
+      ),
     }),
   };
 }
@@ -134,6 +152,7 @@ export function replaceRecipe(
 export function availableBindings(document: ExperimentDocument, target: string, input: string) {
   const targetNode = document.nodes.find((node) => node.id === target);
   const inputType = targetNode ? blockPorts(targetNode, "inputs")[input] : undefined;
+  const benchmarkModel = targetNode?.operation?.tool === "benchmark" && input === "model";
   const downstream = new Set([target]);
   const visit = (id: string) => {
     for (const edge of document.edges.filter((edge) => edge.source === id)) {
@@ -145,7 +164,11 @@ export function availableBindings(document: ExperimentDocument, target: string, 
   };
   visit(target);
   return document.nodes
-    .filter((node) => !downstream.has(node.id))
+    .filter(
+      (node) =>
+        !downstream.has(node.id) &&
+        (!benchmarkModel || node.kind !== "model" || !!node.config._checkpoint)
+    )
     .flatMap((node) =>
       Object.keys(blockPorts(node, "outputs"))
         .filter((port) => blockPorts(node, "outputs")[port] === inputType)

@@ -5,6 +5,8 @@ import { motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 
 import apiClient from "@/client";
+import { IMPORT_ACCEPT } from "@/components/ai-components/file-import";
+import { UploadReview } from "@/components/datasets/upload-review";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -24,8 +26,7 @@ import { MessageLimit } from "./message-limit";
 import { PromptInput } from "./prompt-input";
 import { MESSAGE_CHARS } from "./types";
 
-const ACCEPT =
-  ".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp";
+const ACCEPT = IMPORT_ACCEPT;
 const stripExtension = (name: string) => name.replace(/(\.[a-z0-9]+){1,2}$/i, "");
 
 const MAX_REFERENCES = 30;
@@ -81,9 +82,11 @@ export function AssistantComposer({
   const progress = useRef<{ request: string; key: string; dataset?: string }>(null);
 
   const uploading = upload.files.some((file) => file.status !== "ready" && file.status !== "error");
-  const ready = upload.files.filter((file) => file.status === "ready");
+  const unreviewed = upload.files.some((file) => file.reviewed !== true || file.status !== "ready");
+  const ready = upload.files.filter((file) => file.status === "ready" && file.reviewed === true);
   const start = useMutation({
     mutationFn: async (message: string) => {
+      if (unreviewed) throw new Error("Review the attached files before sending.");
       const uploads = ready.map((file) => file.uploadId!);
       const request = JSON.stringify([message, uploads, datasets.map((dataset) => dataset.id)]);
       if (progress.current?.request !== request)
@@ -146,13 +149,15 @@ export function AssistantComposer({
     ? "Starting"
     : uploading
       ? "Uploading"
-      : tooMany
-        ? `At most ${MAX_REFERENCES} datasets`
-        : !text.trim()
-          ? "No message"
-          : "Send";
+      : unreviewed
+        ? "Review the attached files"
+        : tooMany
+          ? `At most ${MAX_REFERENCES} datasets`
+          : !text.trim()
+            ? "No message"
+            : "Send";
   const submit = guard(() => {
-    if (locked || uploading || tooMany || !text.trim()) return;
+    if (locked || uploading || unreviewed || tooMany || !text.trim()) return;
     // Called only while this page is mounted: a start that ends later moves nobody.
     start.mutate(serializeMentions(text, references).trim(), { onSuccess: onStarted });
   });
@@ -163,6 +168,7 @@ export function AssistantComposer({
       className="assistant-surface assistant-composer w-full p-1.5 data-[dragging=true]:border-ring"
       data-dragging={dragging}
     >
+      <UploadReview busy={locked} upload={upload} />
       <form
         aria-label="Start with the assistant"
         className="assistant-chat-inner overflow-hidden border border-border/70 bg-muted"
@@ -185,6 +191,7 @@ export function AssistantComposer({
           datasets={datasets}
           files={upload.files}
           locked={locked}
+          onPreviewFile={upload.setPreviewId}
           onRemoveDataset={onRemoveDataset}
           onRemoveFile={upload.remove}
           onRetryFile={upload.retry}
@@ -285,7 +292,7 @@ export function AssistantComposer({
               >
                 <Button
                   aria-label="Send"
-                  disabled={locked || uploading || tooMany || !text.trim()}
+                  disabled={locked || uploading || unreviewed || tooMany || !text.trim()}
                   size="icon-sm"
                   type="submit"
                   variant="send"

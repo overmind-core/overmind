@@ -62,6 +62,13 @@ import {
     ChatTerminalToJSON,
     ChatTerminalToJSONTyped,
 } from './ChatTerminal';
+import type { WorkshopDatasetActivity } from './WorkshopDatasetActivity';
+import {
+    WorkshopDatasetActivityFromJSON,
+    WorkshopDatasetActivityFromJSONTyped,
+    WorkshopDatasetActivityToJSON,
+    WorkshopDatasetActivityToJSONTyped,
+} from './WorkshopDatasetActivity';
 
 /**
  *
@@ -143,6 +150,12 @@ export interface WorkshopMessage {
     cells?: Array<WorkshopCellReference>;
     /**
      *
+     * @type {WorkshopDatasetActivity}
+     * @memberof WorkshopMessage
+     */
+    datasetActivity?: WorkshopDatasetActivity;
+    /**
+     *
      * @type {string}
      * @memberof WorkshopMessage
      */
@@ -218,6 +231,7 @@ export function WorkshopMessageFromJSONTyped(json: any, ignoreDiscriminator: boo
         'revision': json['revision'] == null ? undefined : json['revision'],
         'queuePosition': json['queue_position'] == null ? undefined : json['queue_position'],
         'cells': json['cells'] == null ? undefined : ((json['cells'] as Array<any>).map(WorkshopCellReferenceFromJSON)),
+        'datasetActivity': json['dataset_activity'] == null ? undefined : WorkshopDatasetActivityFromJSON(json['dataset_activity']),
         'tool': json['tool'] == null ? undefined : json['tool'],
         'code': json['code'] == null ? undefined : json['code'],
         'error': json['error'] == null ? undefined : json['error'],
@@ -251,6 +265,7 @@ export function WorkshopMessageToJSONTyped(value?: WorkshopMessage | null, ignor
         'revision': value['revision'],
         'queue_position': value['queuePosition'],
         'cells': value['cells'] == null ? undefined : ((value['cells'] as Array<any>).map(WorkshopCellReferenceToJSON)),
+        'dataset_activity': WorkshopDatasetActivityToJSON(value['datasetActivity']),
         'tool': value['tool'],
         'code': value['code'],
         'error': value['error'],

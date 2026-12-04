@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import api from "@/client";
 import { Attachment } from "@/components/datasets/attachment";
+import { UploadReview } from "@/components/datasets/upload-review";
 import { WorkshopPrompt } from "@/components/datasets/workshop-prompt";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -104,7 +105,7 @@ export function WorkshopComposer({
     attachmentCount > 0 &&
     datasets.length <= 100 &&
     datasets.every((dataset) => !!dataset.activeVersion) &&
-    upload.files.every((file) => file.status === "ready");
+    upload.files.every((file) => file.status === "ready" && file.reviewed === true);
   const sendDisabled = !ready || locked;
   const sendHint =
     attachmentCount === 0
@@ -117,9 +118,11 @@ export function WorkshopComposer({
             ? "Wait for the files to finish uploading."
             : upload.files.some((file) => file.status === "error")
               ? "Retry or remove failed attachments."
-              : locked
-                ? "Preparing dataset…"
-                : "Send";
+              : upload.files.some((file) => !file.reviewed)
+                ? "Review the attached files."
+                : locked
+                  ? "Preparing dataset…"
+                  : "Send";
   const addFiles = (files: File[]) => {
     if (locked || !files.length) return;
     if (upload.files.length + files.length > 100) {
@@ -127,7 +130,9 @@ export function WorkshopComposer({
       return;
     }
     setError(null);
-    guard(() => upload.add(files))();
+    guard(() => {
+      upload.add(files);
+    })();
   };
   const submit = async (objective: string) => {
     if (!objective.trim() || !ready || locked || sending.current) return;
@@ -189,6 +194,7 @@ export function WorkshopComposer({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <UploadReview busy={locked} upload={upload} />
       <WorkshopPrompt
         dragging={dragging}
         formProps={{
@@ -343,6 +349,7 @@ export function WorkshopComposer({
                 disabled={locked}
                 entry={entry}
                 key={entry.id}
+                onPreview={() => upload.setPreviewId(entry.id)}
                 onRemove={() => upload.remove(entry.id)}
                 onRetry={() => upload.retry(entry)}
               />

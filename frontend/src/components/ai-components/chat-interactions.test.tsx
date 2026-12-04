@@ -58,17 +58,21 @@ it("uses the selected passage for a follow-up and dismisses Escape before the ch
   expect(screen.queryByRole("toolbar", { hidden: true, name: "Selection actions" })).toBeNull();
 });
 
-it("keeps an interrupted reply and reports a failed continuation without silently retrying", async () => {
+it.each([
+  [new Error("Run unavailable"), "Run unavailable"],
+  [new Error(""), "Could not continue."],
+  ["", "Could not continue."],
+])("keeps an interrupted reply and reports a failed continuation without silently retrying", async (error, message) => {
   vi.stubGlobal("matchMedia", () => ({
     addEventListener() {},
     matches: false,
     removeEventListener() {},
   }));
-  const resume = vi.fn().mockRejectedValue(new Error("Run unavailable"));
+  const resume = vi.fn().mockRejectedValue(error);
   render(<InterruptedReply onContinue={resume} reason="error" text="Retained findings" />);
   expect(resume).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  expect(await screen.findByText("Run unavailable")).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
   expect(
     screen.getByText(
       (_, element) => element?.tagName === "P" && element.textContent === "Retained findings"

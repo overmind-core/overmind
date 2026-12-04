@@ -168,6 +168,8 @@ it("reuses recorded results only when selected and sends the requested restart b
   const choice = screen.getByRole("checkbox", { name: "Reuse recorded development results" });
   expect(choice.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(choice);
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Monitoring" }), { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "Apply permitted corrections" }));
   fireEvent.keyDown(screen.getByRole("combobox", { name: "Rerun from" }), { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: "Select model" }));
   fireEvent.click(screen.getByRole("button", { name: "Review run" }));
@@ -175,6 +177,7 @@ it("reuses recorded results only when selected and sends the requested restart b
   fireEvent.click(await screen.findByRole("button", { name: "Start reviewed run" }));
   await waitFor(() => expect(onStarted).toHaveBeenCalled());
   expect(api.start.mock.calls[0][0].experimentRunInputRequest).toMatchObject({
+    operator: "remediate",
     rerunFrom: ["changed"],
     reuseRun: "measured",
     revision: 4,

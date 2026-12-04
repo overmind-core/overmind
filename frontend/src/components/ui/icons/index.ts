@@ -110,6 +110,7 @@ export const Icon = {
   server: glyph("server"),
   session: glyph("comment"),
   settings: glyph("settings-2"), // the plain settings glyph — the workshop cog is `workshop`
+  sidebar: glyph("sidebar"),
   skull: glyph("skull"),
   sort: glyph("sort-vertical"),
   sortable: glyph("chevrons-vertical"),

@@ -67,7 +67,24 @@ export interface ExperimentRunInputRequest {
      * @memberof ExperimentRunInputRequest
      */
     instructions?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentRunInputRequest
+     */
+    operator?: ExperimentRunInputRequestOperatorEnum | null;
 }
+
+
+/**
+ * @export
+ */
+export const ExperimentRunInputRequestOperatorEnum = {
+    suggest: 'suggest',
+    remediate: 'remediate'
+} as const;
+export type ExperimentRunInputRequestOperatorEnum = typeof ExperimentRunInputRequestOperatorEnum[keyof typeof ExperimentRunInputRequestOperatorEnum];
+
 
 /**
  * Check if a given object implements the ExperimentRunInputRequest interface.
@@ -96,6 +113,7 @@ export function ExperimentRunInputRequestFromJSONTyped(json: any, ignoreDiscrimi
         'requestKey': json['request_key'],
         'budget': json['budget'] == null ? undefined : json['budget'],
         'instructions': json['instructions'] == null ? undefined : json['instructions'],
+        'operator': json['operator'] == null ? undefined : json['operator'],
     };
 }
 
@@ -118,5 +136,6 @@ export function ExperimentRunInputRequestToJSONTyped(value?: ExperimentRunInputR
         'request_key': value['requestKey'],
         'budget': value['budget'],
         'instructions': value['instructions'],
+        'operator': value['operator'],
     };
 }

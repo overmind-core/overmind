@@ -34,7 +34,9 @@ import { Icon } from "@/components/ui/icons";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { useEvalSetsQuery } from "@/hooks/use-evaluations";
 import { useModelCatalogQuery } from "@/hooks/use-finetuning";
+import { BenchmarkModels } from "./benchmark-models";
 import { BenchmarkOverview } from "./benchmark-overview";
 import {
   bindInput,
@@ -43,6 +45,7 @@ import {
   fromEditorBlock,
   inputBindings,
   recipeAt,
+  removeNode,
   replaceRecipe,
   toEditorBlock,
 } from "./canvas-document";
@@ -56,7 +59,6 @@ import {
 } from "./document";
 import { EvaluationExecution } from "./evaluation-execution";
 import { NodeOverview } from "./node-overview";
-import { trainingWork } from "./node-overview-data";
 import { NodeResults, VariantReport } from "./node-results";
 import { objectValue } from "./node-summary";
 import { ParameterInput } from "./parameter-input";
@@ -68,14 +70,16 @@ import {
   stageOf,
   stageRun,
 } from "./stage-graph";
-import { TrainingExecution } from "./training-execution";
 import { VariantSummary, VariantsEditor } from "./variants";
 import { WorkshopCluster } from "./workshop-cluster";
 import {
   combinePreparations,
-  preparationLineage,
+  isWorkshopStep,
+  preparationCells,
+  workshopCanvasDocument,
   workshopLevels,
   workshopReferences,
+  workshopStepCells,
 } from "./workshop-graph";
 
 const stageIcons = {
@@ -198,6 +202,48 @@ function ModelParameters({
   );
 }
 
+function BenchmarkEvalSet({
+  projectId,
+  value,
+  locked,
+  onChange,
+}: {
+  projectId: string;
+  value: string;
+  locked: boolean;
+  onChange: (id: string) => void;
+}) {
+  const sets = useEvalSetsQuery(projectId);
+  return (
+    <InspectorField label="Eval set">
+      <div className="flex items-center gap-2">
+        <SearchableSelect
+          ariaLabel="Benchmark eval set"
+          disabled={locked}
+          emptyMessage={sets.isError ? "Could not load eval sets." : "No eval sets available."}
+          isLoading={sets.isPending}
+          onChange={onChange}
+          options={(sets.data?.results ?? []).map((set) => ({ label: set.name, value: set.id }))}
+          placeholder="Choose an eval set"
+          searchPlaceholder="Search eval sets…"
+          triggerClassName={inspectorControl}
+          value={value}
+        />
+        {value && !locked && (
+          <Button
+            aria-label="Clear benchmark eval set"
+            onClick={() => onChange("")}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Icon.close />
+          </Button>
+        )}
+      </div>
+    </InspectorField>
+  );
+}
+
 function BlockEditor({
   block,
   projectId,
@@ -224,6 +270,7 @@ function BlockEditor({
   const args = objectValue(block.arguments);
   const config = objectValue(block.parameters);
   const inputs = state.inputs(block.id);
+  const suiteConnected = inputs.some((input) => input.port === "suite" && input.values.length > 0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const Glyph = stageIcons[block.kind as keyof typeof stageIcons] ?? Icon.code;
@@ -291,7 +338,11 @@ function BlockEditor({
             </span>
           }
           key={input.port}
-          label={input.port.replaceAll("_", " ")}
+          label={
+            block.tool === "benchmark" && input.port === "suite"
+              ? "Connected eval set"
+              : input.port.replaceAll("_", " ")
+          }
           optional={!(BLOCKS[block.kind].required as readonly string[]).includes(input.port)}
         >
           <div className="space-y-1">
@@ -335,6 +386,31 @@ function BlockEditor({
           locked={locked}
           onChange={(parameters) => update({ parameters })}
         />
+      )}
+      {block.tool === "benchmark" && args.operation === "run" && (
+        <>
+          {!suiteConnected && (
+            <BenchmarkEvalSet
+              locked={locked}
+              onChange={(eval_set) => {
+                const { suite: _, ...settings } = args;
+                update({
+                  arguments: JSON.stringify({ ...settings, eval_set: eval_set || null }, null, 2),
+                });
+              }}
+              projectId={projectId}
+              value={typeof args.eval_set === "string" ? args.eval_set : ""}
+            />
+          )}
+          <BenchmarkModels
+            locked={locked}
+            onChange={(selection) =>
+              update({ arguments: JSON.stringify({ ...args, ...selection }, null, 2) })
+            }
+            projectId={projectId}
+            settings={args}
+          />
+        </>
       )}
       {block.kind === "map" ? (
         <VariantsEditor
@@ -566,8 +642,8 @@ export function ExperimentCanvas({
   focus?: string;
   onFocus: (id?: string) => void;
 }) {
-  const [blocks, setBlocks] = useState(() => document.nodes.map(toEditorBlock));
-  const [edges, setEdges] = useState(document.edges);
+  const [draft, setDraft] = useState(document);
+  const blocks = useMemo(() => draft.nodes.map(toEditorBlock), [draft]);
   const [selected, setSelected] = useState<string | null>(null);
   const [invalidEdit, setInvalidEdit] = useState<{
     path: string;
@@ -583,19 +659,21 @@ export function ExperimentCanvas({
     setSelected(id);
     focusCallback.current(id ?? undefined);
   }, []);
-  const canvasRoot = useRef<HTMLDivElement>(null);
+  const [canvasRoot, setCanvasRoot] = useState<HTMLDivElement | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const [cellWidth, setCellWidth] = useState(904);
   useEffect(() => {
-    const element = canvasRoot.current;
+    const element = canvasRoot;
     if (!element) return;
-    const observer = new ResizeObserver(() => {
-      setCellWidth(workshopCellWidth(element.clientWidth, window.innerWidth < 640));
-    });
+    const measure = () => {
+      if (element.clientWidth > 56)
+        setCellWidth(workshopCellWidth(element.clientWidth, window.innerWidth < 640));
+    };
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
+    measure();
     return () => observer.disconnect();
-  }, []);
-  const [workshops, setWorkshops] = useState<Record<string, boolean>>({});
+  }, [canvasRoot]);
   const [executionOpen, setExecutionOpen] = useState<Record<string, boolean>>({});
   const setExecution = useCallback((id: string, open: boolean) => {
     setExecutionOpen((previous) =>
@@ -603,8 +681,10 @@ export function ExperimentCanvas({
     );
   }, []);
   const flow = useRef<WorkflowCanvasControls | null>(null);
-  const current = useRef({ blocks, edges });
-  current.current = { blocks, edges };
+  const current = useRef(draft);
+  current.current = draft;
+  const invalid = useRef(invalidEdit);
+  invalid.current = invalidEdit;
   const callbacks = useRef({ locked, onChange, onReady });
   callbacks.current = { locked, onChange, onReady };
   const history = useRef<{ past: (typeof current.current)[]; future: (typeof current.current)[] }>({
@@ -616,8 +696,7 @@ export function ExperimentCanvas({
     history.current.past.push(current.current);
     history.current.future = [];
     current.current = next;
-    setBlocks(next.blocks);
-    setEdges(next.edges);
+    setDraft(next);
     callbacks.current.onChange();
   };
   const edit = useRef(saveEdit);
@@ -625,25 +704,27 @@ export function ExperimentCanvas({
   useEffect(() => {
     const replay = (direction: "past" | "future") => {
       if (callbacks.current.locked) return;
+      if (invalid.current) {
+        setInvalidEdit(undefined);
+        return;
+      }
       const next = history.current[direction].pop();
       if (!next) return;
       history.current[direction === "past" ? "future" : "past"].push(current.current);
       current.current = next;
-      setBlocks(next.blocks);
-      setEdges(next.edges);
+      setDraft(next);
       callbacks.current.onChange();
     };
     callbacks.current.onReady({
       add: (block) =>
         edit.current({
           ...current.current,
-          blocks: [...current.current.blocks, toEditorBlock(block)],
+          nodes: [...current.current.nodes, block],
         }),
-      document: () => ({
-        ...document,
-        edges: current.current.edges,
-        nodes: current.current.blocks.map(fromEditorBlock),
-      }),
+      document: () => {
+        if (invalid.current) throw new Error(invalid.current.error);
+        return current.current;
+      },
       fit: () => {
         void flow.current?.fitView({ padding: 0.18 });
       },
@@ -652,7 +733,7 @@ export function ExperimentCanvas({
         void flow.current?.setViewport({ x: 32, y: 32, zoom: 0.9 }, { duration: 300 });
       },
       select: (id) => {
-        const block = current.current.blocks.find((block) => block.id === id);
+        const block = current.current.nodes.find((block) => block.id === id);
         if (!block) return;
         select(id);
       },
@@ -668,25 +749,22 @@ export function ExperimentCanvas({
         void flow.current?.zoomOut();
       },
     });
-  }, [select, document]);
-  // Invalid JSON stays editable, but cannot replace the persisted configuration.
-  const draft = useMemo(
-    () => ({
-      edges,
-      nodes: blocks.map((block) => ({
-        ...block,
-        config: objectValue(block.parameters),
-        operation: block.tool
-          ? { arguments: objectValue(block.arguments), tool: block.tool }
-          : null,
-      })),
-    }),
-    [blocks, edges]
-  );
-  const graph = useMemo(() => stageGraph(draft), [draft]);
+  }, [select]);
+  const displayed = useMemo(() => workshopCanvasDocument(draft, receipts), [draft, receipts]);
+  const graph = useMemo(() => stageGraph(displayed.document), [displayed]);
+  const displayedBlock = (id: string) => {
+    const node = displayed.document.nodes.find((node) => node.id === id);
+    return node ? toEditorBlock(node) : undefined;
+  };
   const members = useMemo(
-    () => Object.fromEntries(graph.steps.map((step) => [step.id, stageMembers(draft, step.id)])),
-    [draft, graph]
+    () =>
+      Object.fromEntries(
+        graph.steps.map((step) => [
+          step.id,
+          stageMembers(draft, displayed.owners.get(step.id) ?? step.id),
+        ])
+      ),
+    [draft, graph, displayed]
   );
   const visibleStage = (id: string) =>
     graph.steps.find((step) => members[step.id]?.some((node) => node.id === id))?.id ?? id;
@@ -715,20 +793,38 @@ export function ExperimentCanvas({
   const focusedId = focusedPath.split("/").at(-1);
   const local = recipeAt(draft, recipePath);
   const nested = local?.nodes.find((node) => node.id === focusedId);
-  const focusedBlock = recipePath.length
-    ? invalidEdit?.path === focusedPath
+  const focusedBlock =
+    invalidEdit?.path === focusedPath
       ? invalidEdit.block
-      : nested && toEditorBlock(nested)
-    : blocks.find((block) => block.id === focusedId);
-  const saveLocal = (next: ExperimentDocument) => {
-    const nextRoot = replaceRecipe(draft, recipePath, next);
-    saveEdit({
-      blocks: blocks.map((block) => {
-        const updated = nextRoot.nodes.find((node) => node.id === block.id);
-        return updated ? { ...block, parameters: JSON.stringify(updated.config, null, 2) } : block;
-      }),
-      edges: nextRoot.edges,
-    });
+      : recipePath.length
+        ? nested && toEditorBlock(nested)
+        : blocks.find((block) => block.id === focusedId);
+  const saveLocal = (next: ExperimentDocument) => saveEdit(replaceRecipe(draft, recipePath, next));
+  const updateBlock = (
+    next: EditorBlock,
+    path: string,
+    localDocument: ExperimentDocument,
+    parents: string[]
+  ) => {
+    try {
+      const updated = fromEditorBlock(next);
+      if (invalid.current?.path === path) {
+        invalid.current = undefined;
+        setInvalidEdit(undefined);
+      }
+      saveEdit(
+        replaceRecipe(draft, parents, {
+          ...localDocument,
+          nodes: localDocument.nodes.map((node) => (node.id === next.id ? updated : node)),
+        })
+      );
+    } catch (error) {
+      setInvalidEdit({
+        block: next,
+        error: error instanceof Error ? error.message : "Invalid configuration",
+        path,
+      });
+    }
   };
   const editor = focusedBlock && local && (
     <CanvasState.Provider
@@ -743,45 +839,11 @@ export function ExperimentCanvas({
       <BlockEditor
         block={focusedBlock}
         locked={locked}
-        onChange={(next) => {
-          if (recipePath.length) {
-            try {
-              const updated = fromEditorBlock(next);
-              saveLocal({
-                ...local,
-                nodes: local.nodes.map((node) => (node.id === focusedBlock.id ? updated : node)),
-              });
-              setInvalidEdit(undefined);
-            } catch (error) {
-              setInvalidEdit({
-                block: next,
-                error: error instanceof Error ? error.message : "Invalid configuration",
-                path: focusedPath,
-              });
-            }
-          } else
-            saveEdit({
-              blocks: blocks.map((item) => (item.id === focusedBlock.id ? next : item)),
-              edges,
-            });
-        }}
+        onChange={(next) => updateBlock(next, focusedPath, local, recipePath)}
         onClose={() => onFocus()}
         onDelete={() => {
-          if (recipePath.length)
-            saveLocal({
-              ...local,
-              edges: local.edges.filter(
-                (edge) => edge.source !== focusedBlock.id && edge.target !== focusedBlock.id
-              ),
-              nodes: local.nodes.filter((node) => node.id !== focusedBlock.id),
-            });
-          else
-            saveEdit({
-              blocks: blocks.filter((node) => node.id !== focusedBlock.id),
-              edges: edges.filter(
-                (edge) => edge.source !== focusedBlock.id && edge.target !== focusedBlock.id
-              ),
-            });
+          saveLocal(removeNode(local, focusedBlock.id));
+          if (invalid.current?.path === focusedPath) setInvalidEdit(undefined);
           onFocus(recipePath.length ? recipePath.join("/") : undefined);
         }}
         onOpenNode={(id) => onFocus(`${focusedPath}/${id}`)}
@@ -791,34 +853,20 @@ export function ExperimentCanvas({
       />
     </CanvasState.Provider>
   );
-  const preparationFor = (id: string) => {
-    const receipt = currentReceipt({ id }, receipts);
-    const cells = new Set(
-      Object.values(receipt?.outputs ?? {}).flatMap((output) =>
-        typeof output.cell === "string" ? [output.cell] : []
-      )
-    );
-    const node = draft.nodes.find((item) => item.id === id);
-    if (typeof node?.config.cell === "string") cells.add(node.config.cell);
-    const args = node?.operation?.arguments?.arguments as Record<string, unknown> | undefined;
-    const pipeline = args?.pipeline;
-    for (const entry of preparation.nodes)
-      if (pipeline && entry.cell.transformation.pipeline === pipeline) cells.add(entry.cell.id);
-    return preparationLineage(preparation, cells);
-  };
-  const renderBody = (step: WorkflowCanvasStep) => {
-    const block = blocks.find((item) => item.id === step.id);
+  const preparationFor = (id: string) =>
+    preparationCells(preparation, workshopStepCells(displayed.document, receipts, id));
+  const renderBody = (step: WorkflowCanvasStep, connections?: React.ReactNode) => {
+    const block = displayedBlock(step.id);
     if (!block) return null;
     if (isBenchmark(block))
       return (
         <BenchmarkOverview
-          document={draft}
+          document={displayed.document}
           nodes={members[step.id] ?? []}
           onEdit={select}
           onSelect={selectAsset}
         />
       );
-    const workshopOpen = workshops[block.id] ?? true;
     const notebook = preparationFor(block.id);
     if (block.kind === "map")
       return (
@@ -828,25 +876,10 @@ export function ExperimentCanvas({
           receipt={currentReceipt(block, receipts)}
         />
       );
-    if (block.kind === "data" || block.kind === "transform")
+    if (isWorkshopStep(block.kind))
       return (
         <div className="nodrag nopan space-y-2" data-stage="data">
-          <div className="flex items-center justify-between gap-2">
-            <Button
-              aria-expanded={workshopOpen}
-              onClick={() =>
-                setWorkshops((previous) => ({ ...previous, [block.id]: !workshopOpen }))
-              }
-              size="xs"
-              variant="outline"
-            >
-              {workshopOpen ? <Icon.collapse /> : <Icon.expand />}
-              {block.title}
-              {notebook.nodes.length > 0 && (
-                <span className="text-muted-foreground">{notebook.nodes.length}</span>
-              )}
-            </Button>
-          </div>
+          {displayed.owners.has(step.id) && <div className="text-sm">{block.title}</div>}
           {queries.some((query) => query.isPending) && (
             <p className="text-xs text-muted-foreground">Loading cells…</p>
           )}
@@ -863,14 +896,17 @@ export function ExperimentCanvas({
             </Alert>
           )}
           <WorkshopCluster
-            cellWidth={workshopOpen ? cellWidth : 304}
-            collapsed={!workshopOpen}
+            cellWidth={cellWidth}
+            connections={connections}
             preparation={notebook}
             referencedCells={references.map((ref) => ref.cell)}
           />
           {!queries.some((query) => query.isPending || query.isError) &&
             notebook.nodes.length === 0 && (
-              <p className="text-xs text-muted-foreground">No cells yet</p>
+              <div className="relative rounded-md border border-border bg-card p-3 text-xs text-muted-foreground">
+                {connections}
+                {displayed.owners.has(step.id) ? "Awaiting partition output" : "No cells yet"}
+              </div>
             )}
         </div>
       );
@@ -881,9 +917,7 @@ export function ExperimentCanvas({
           block={block}
           document={draft}
           locked={locked}
-          onChange={(next) =>
-            saveEdit({ blocks: blocks.map((item) => (item.id === next.id ? next : item)), edges })
-          }
+          onChange={(next) => updateBlock(next, next.id, draft, [])}
           onEdit={() => select(block.id)}
           onInspect={() => onFocus(`result:${block.id}`)}
           onSelect={selectAsset}
@@ -896,46 +930,35 @@ export function ExperimentCanvas({
     <CanvasState.Provider
       value={{
         connect: (id, input, value, previous) => {
-          const next = bindInput(draft, id, input, value, previous);
-          saveEdit({
-            blocks: blocks.map((block) => {
-              const updated = next.nodes.find((node) => node.id === block.id);
-              return updated
-                ? { ...block, parameters: JSON.stringify(updated.config, null, 2) }
-                : block;
-            }),
-            edges: next.edges,
-          });
+          saveEdit(bindInput(draft, id, input, value, previous));
         },
         inputs: (id) => inputBindings(draft, id),
         select,
         selected,
       }}
     >
-      <div className="research-editor experiment-canvas relative min-h-0 flex-1" ref={canvasRoot}>
+      <div
+        className="research-editor experiment-canvas relative min-h-0 flex-1"
+        ref={setCanvasRoot}
+      >
         <div className="h-full">
           <WorkflowCanvas
-            allowCycles
-            autoLayout
-            classNames={{ root: "h-full rounded-none bg-background", toolbar: "hidden" }}
-            followRun={false}
             graph={{
               ...graph,
               steps: graph.steps.map((step) => ({
                 ...step,
-                width: ["data", "transform"].includes(
-                  blocks.find((block) => block.id === step.id)?.kind ?? ""
-                )
-                  ? (workshops[step.id] ?? true)
-                    ? Math.max(
-                        1,
-                        ...workshopLevels(preparationFor(step.id)).map((level) => level.length)
-                      ) *
-                      (cellWidth + 32)
-                    : 340
-                  : members[step.id]?.some(isBenchmark)
-                    ? 620
-                    : 340,
+                width: isWorkshopStep(displayedBlock(step.id)?.kind)
+                  ? Math.max(
+                      1,
+                      ...workshopLevels(preparationFor(step.id)).map((level) => level.length)
+                    ) *
+                      (cellWidth + 32) -
+                    32
+                  : members[step.id]?.some((node) => node.kind === "train")
+                    ? 420
+                    : members[step.id]?.some(isBenchmark)
+                      ? 620
+                      : 340,
               })),
             }}
             initialViewport={
@@ -947,15 +970,13 @@ export function ExperimentCanvas({
             onReady={(instance) => {
               flow.current = instance;
             }}
-            onStepOpen={select}
-            readOnly
+            onStepOpen={(id) => select(displayed.owners.get(id) ?? id)}
             renderBelow={(step) => (
               <div className="nodrag nopan nowheel mt-4 space-y-3">
                 {(members[step.id] ?? []).map((node) => {
                   const receipt = currentReceipt(node, receipts);
                   const comparison = comparisonEvidence(receipt);
                   const variants = scopes.filter((scope) => scope.parent === node.id);
-                  const training = node.kind === "train" ? trainingWork(receipt) : undefined;
                   const evaluations = receipt?.current
                     ? [
                         ...new Set(
@@ -980,14 +1001,6 @@ export function ExperimentCanvas({
                           scopes={variants}
                         />
                       )}
-                      {training && (
-                        <TrainingExecution
-                          job={training.job}
-                          onInspect={() => onFocus(`result:${node.id}`)}
-                          onOpenChange={(open) => setExecution(node.id, open)}
-                          open={executionOpen[node.id] ?? false}
-                        />
-                      )}
                       {evaluations.map((id) => (
                         <EvaluationExecution
                           id={id}
@@ -1005,7 +1018,7 @@ export function ExperimentCanvas({
             )}
             renderBody={renderBody}
             renderIcon={(step) => {
-              const node = draft.nodes.find((node) => node.id === step.id);
+              const node = displayed.document.nodes.find((node) => node.id === step.id);
               // Removed steps remain mounted until the canvas exit animation finishes.
               if (!node) return null;
               const kind = stageOf(node.kind);
@@ -1018,7 +1031,6 @@ export function ExperimentCanvas({
                 .filter((entry) => entry[1])
             )}
             selectedIds={selectedStage ? [visibleStage(selectedStage.id)] : []}
-            wheel="pan"
           />
         </div>
         <Dialog
@@ -1027,52 +1039,56 @@ export function ExperimentCanvas({
           }}
           open={!!focusedBlock}
         >
-          <DialogContent
-            aria-describedby={undefined}
-            className="absolute"
-            container={canvasRoot.current}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              returnFocus.current?.focus({ preventScroll: true });
-            }}
-            onOpenAutoFocus={() => {
-              returnFocus.current =
-                canvasRoot.current?.ownerDocument.activeElement instanceof HTMLElement
-                  ? (canvasRoot.current.ownerDocument.activeElement as HTMLElement)
-                  : null;
-            }}
-            overlayClassName="absolute bg-background/40"
-            showCloseButton={false}
-            size={resultFocus ? "wizard" : focusedBlock?.kind === "map" ? "lg" : "inspector"}
-          >
-            {recipePath.length > 0 && (
-              <Button
-                aria-label="Back to variants"
-                className="ml-3 mt-3"
-                onClick={() => onFocus(recipePath.join("/"))}
-                size="icon-xs"
-                variant="secondary"
-              >
-                <Icon.back />
-              </Button>
-            )}
-            <DialogTitle className="sr-only">{focusedBlock?.title ?? "Step settings"}</DialogTitle>
-            {resultFocus && focusedBlock ? (
-              <NodeResults
-                block={fromEditorBlock(focusedBlock)}
-                key={focusedPath}
-                onClose={() => onFocus()}
-                projectId={projectId}
-                receipts={receipts.filter((receipt) => receipt.node === focusedBlock.id)}
-                scopes={scopes.filter((scope) => scope.parent === focusedBlock.id)}
-              />
-            ) : focusedBlock ? (
-              <>
-                {invalidEdit && <Alert variant="destructive">{invalidEdit.error}</Alert>}
-                {editor}
-              </>
-            ) : null}
-          </DialogContent>
+          {canvasRoot && (
+            <DialogContent
+              aria-describedby={undefined}
+              className="absolute"
+              container={canvasRoot}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                returnFocus.current?.focus({ preventScroll: true });
+              }}
+              onOpenAutoFocus={() => {
+                returnFocus.current =
+                  canvasRoot.ownerDocument.activeElement instanceof HTMLElement
+                    ? (canvasRoot.ownerDocument.activeElement as HTMLElement)
+                    : null;
+              }}
+              overlayClassName="absolute bg-background/40"
+              showCloseButton={false}
+              size={resultFocus ? "wizard" : focusedBlock?.kind === "map" ? "lg" : "inspector"}
+            >
+              {recipePath.length > 0 && (
+                <Button
+                  aria-label="Back to variants"
+                  className="ml-3 mt-3"
+                  onClick={() => onFocus(recipePath.join("/"))}
+                  size="icon-xs"
+                  variant="secondary"
+                >
+                  <Icon.back />
+                </Button>
+              )}
+              <DialogTitle className="sr-only">
+                {focusedBlock?.title ?? "Step settings"}
+              </DialogTitle>
+              {resultFocus && focusedBlock ? (
+                <NodeResults
+                  block={fromEditorBlock(focusedBlock)}
+                  key={focusedPath}
+                  onClose={() => onFocus()}
+                  projectId={projectId}
+                  receipts={receipts.filter((receipt) => receipt.node === focusedBlock.id)}
+                  scopes={scopes.filter((scope) => scope.parent === focusedBlock.id)}
+                />
+              ) : focusedBlock ? (
+                <>
+                  {invalidEdit && <Alert variant="destructive">{invalidEdit.error}</Alert>}
+                  {editor}
+                </>
+              ) : null}
+            </DialogContent>
+          )}
         </Dialog>
       </div>
     </CanvasState.Provider>

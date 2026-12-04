@@ -28,7 +28,7 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
   const { projectId, createProject } = search;
   const [composerKey, setComposerKey] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
-  const query = useProjectDatasetsQuery(projectId);
+  const query = useProjectDatasetsQuery(projectId, active);
   const datasets = datasetWorkspaces(query.data ?? []);
   return (
     <div className="workspace-home relative isolate flex min-h-0 flex-1 flex-col overflow-hidden">

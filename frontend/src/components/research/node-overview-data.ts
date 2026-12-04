@@ -146,41 +146,48 @@ export function modelCandidates(document: ExperimentDocument, id: string) {
             typeof selection.model === "string"
           ? selection.model
           : undefined;
-    if (node.kind === "model" || node.kind === "train")
+    if (node.kind === "model" || node.kind === "train") {
+      const checkpoint = node.config._checkpoint as { job?: string; model?: string } | undefined;
       return [
         {
           id: node.id,
-          model: own ?? parents[0]?.model,
+          job: checkpoint?.job,
+          model: checkpoint?.model ?? own ?? parents[0]?.model,
           title: node.title,
-          ...(node.kind === "train" ? { kind: "trained" } : {}),
+          ...(node.kind === "train" || checkpoint?.job ? { kind: "trained" } : {}),
         },
       ];
+    }
     if (node.operation?.tool === "benchmark") {
       const settings = { ...node.operation.arguments, ...node.config };
       const participants = Array.isArray(settings.participants) ? settings.participants : [];
-      let connected = parents;
+      const checkpoints = parents.filter((parent) => parent.kind === "trained");
+      let connected = checkpoints;
       const selected = participants.flatMap((participant): ModelCandidate[] => {
         if (!participant || typeof participant !== "object" || typeof participant.key !== "string")
           return [];
         const bound =
-          participant.kind === "trained" && !participant.job
-            ? parents.find((parent) => parent.kind === "trained")
-            : parents.find(
-                (parent) =>
-                  parent.kind !== "trained" &&
-                  participant.kind === "foundation" &&
-                  parent.model === participant.model
-              );
+          participant.kind === "trained"
+            ? checkpoints.find((candidate) => !participant.job || candidate.job === participant.job)
+            : undefined;
         if (bound) connected = connected.filter((candidate) => candidate.id !== bound.id);
         return [
           {
             baseline: participant.key === settings.baseline,
             id: `${node.id}:${participant.key}`,
+            job: participant.job ?? bound?.job,
             kind: participant.kind,
-            ...(typeof participant.job === "string" ? { job: participant.job } : {}),
-            model: bound?.model ?? participant.model,
+            model:
+              bound?.model ??
+              (typeof participant.model === "string" ? participant.model : undefined),
             nodeId: bound ? (bound.nodeId ?? bound.id) : node.id,
-            title: participant.name ?? bound?.title ?? participant.model,
+            title:
+              typeof participant.name === "string"
+                ? participant.name
+                : (bound?.title ??
+                  (typeof participant.model === "string"
+                    ? participant.model
+                    : "New OpenRouter model")),
           },
         ];
       });
@@ -190,34 +197,6 @@ export function modelCandidates(document: ExperimentDocument, id: string) {
     return parents;
   };
   return [...new Map(visit(id, new Set()).map((model) => [model.id, model])).values()];
-}
-export function nodeModels(document: ExperimentDocument, id: string): string[] {
-  return [
-    ...new Set(
-      modelCandidates(document, id).flatMap((candidate) =>
-        candidate.model ? [candidate.model] : []
-      )
-    ),
-  ];
-}
-export function evaluationGroups(document: ExperimentDocument) {
-  const groups = new Map<
-    string,
-    { candidates: ReturnType<typeof modelCandidates>; nodes: ExperimentDocument["nodes"] }
-  >();
-  for (const node of document.nodes.filter((node) => node.kind === "evaluate")) {
-    const candidates = modelCandidates(document, node.id);
-    const key = candidates.length
-      ? candidates
-          .map((candidate) => candidate.id)
-          .sort()
-          .join(":")
-      : node.id;
-    const group = groups.get(key) ?? { candidates, nodes: [] };
-    group.nodes.push(node);
-    groups.set(key, group);
-  }
-  return [...groups.entries()].map(([id, group]) => ({ id, ...group }));
 }
 export function evaluationContext(document: ExperimentDocument, id: string) {
   const node = document.nodes.find((node) => node.id === id);

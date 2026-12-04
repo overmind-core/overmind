@@ -1,6 +1,7 @@
 import type { WorkflowGraph, WorkflowStepRun } from "@/components/ai-components/workflow-canvas";
 import { blockPorts } from "./canvas-document";
 import type { BlockKind, ExperimentBlock, ExperimentDocument, NodeReceipt } from "./document";
+import { isWorkshopStep } from "./workshop-graph";
 
 export const STAGES = {
   check_data: { detail: "Row contracts and validation", kind: "condition", title: "Data checks" },
@@ -94,6 +95,7 @@ export function stageRun(
   receipts: NodeReceipt[]
 ): WorkflowStepRun | undefined {
   const latest = nodes.map((node) => currentReceipt(node, receipts));
+  if (nodes.some(isBenchmark) && !latest.some(Boolean)) return { label: "", status: "idle" };
   const running = latest.find(
     (receipt) =>
       receipt &&
@@ -114,12 +116,32 @@ export function stageRun(
 }
 
 export function stageGraph(document: ExperimentDocument): WorkflowGraph {
+  const dataNodes = new Set(
+    document.nodes.filter((node) => isWorkshopStep(node.kind)).map((node) => node.id)
+  );
+  const consumedData = new Set(
+    document.edges
+      .filter((edge) => dataNodes.has(edge.source) && !dataNodes.has(edge.target))
+      .map((edge) => edge.source)
+  );
+  const visibleData = consumedData.size
+    ? consumedData
+    : new Set(
+        document.nodes
+          .filter(
+            (node) =>
+              dataNodes.has(node.id) && !document.edges.some((edge) => edge.source === node.id)
+          )
+          .map((node) => node.id)
+      );
+  const visible = (id: string) => !dataNodes.has(id) || visibleData.has(id);
   const groups = benchmarkGroups(document);
   const owner = new Map(groups.flatMap((group) => group.map((node) => [node.id, group[0].id])));
   const members = new Map(groups.map((group) => [group[0].id, group]));
   const port = (id: string, name: string) =>
     (members.get(owner.get(id) ?? id)?.length ?? 0) > 1 ? `${id}:${name}` : name;
   const edges = document.edges
+    .filter((edge) => visible(edge.source) && visible(edge.target))
     .filter((edge) => !owner.has(edge.source) || owner.get(edge.source) !== owner.get(edge.target))
     .map((edge) => ({
       id: `${edge.source}:${edge.output}->${edge.target}:${edge.input}`,
@@ -142,6 +164,7 @@ export function stageGraph(document: ExperimentDocument): WorkflowGraph {
   return {
     edges: uniqueEdges,
     steps: document.nodes
+      .filter((node) => visible(node.id))
       .filter((node) => !owner.has(node.id) || owner.get(node.id) === node.id)
       .map((node) => ({
         ...STAGES[stageOf(node.kind)],
@@ -152,10 +175,11 @@ export function stageGraph(document: ExperimentDocument): WorkflowGraph {
             : node.kind === "split"
               ? "Partition"
               : STAGES[stageOf(node.kind)].title,
-        group: ["data", "transform", "map"].includes(node.kind),
+        group: isWorkshopStep(node.kind) || node.kind === "map",
         id: node.id,
-        inputs:
-          (members.get(node.id)?.length ?? 0) > 1
+        inputs: isWorkshopStep(node.kind)
+          ? []
+          : (members.get(node.id)?.length ?? 0) > 1
             ? [
                 ...new Map(
                   uniqueEdges
@@ -175,6 +199,7 @@ export function stageGraph(document: ExperimentDocument): WorkflowGraph {
         ),
         portLabels: node.kind === "condition",
         title: isBenchmark(node) ? "Benchmarks" : node.title,
+        unframed: isWorkshopStep(node.kind),
         ...(isBenchmark(node) ? { detail: undefined } : {}),
       })),
   };

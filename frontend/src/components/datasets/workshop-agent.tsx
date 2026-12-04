@@ -27,12 +27,14 @@ export function WorkshopAgent({
   cells = emptyCells,
   selectedCell,
   onSelectCell = noop,
+  fullScreen = false,
 }: {
   datasetId: string;
   projectId: string;
   cells?: Cell[];
   selectedCell?: string | null;
   onSelectCell?: (id: string) => void;
+  fullScreen?: boolean;
 }) {
   const qc = useQueryClient();
   const chat = useRef<WorkspaceChatHandle>(null);
@@ -237,7 +239,7 @@ export function WorkshopAgent({
     },
   });
   const selectCell = (id: string) => {
-    if (window.matchMedia("(max-width: 767px)").matches) chat.current?.close();
+    if (!fullScreen && window.matchMedia("(max-width: 767px)").matches) chat.current?.close();
     onSelectCell(id);
   };
   return (
@@ -275,6 +277,8 @@ export function WorkshopAgent({
         />
       }
       failure={failure}
+      fullScreen={fullScreen}
+      initiallyOpen={fullScreen}
       queue={
         task && (
           <WorkshopQueue
@@ -306,6 +310,12 @@ export function WorkshopAgent({
       sendDisabled={!query.data || start.isPending || stopping}
       sendHint={sendHint}
       sending={start.isPending}
+      showStatus={
+        active &&
+        !conversation.messages.some(
+          (message) => message.id.startsWith(`${task?.id}:`) && message.role !== "user"
+        )
+      }
       status={status}
       stopping={stopping}
       suggestion={suggestion?.suggestion}

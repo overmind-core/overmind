@@ -7,15 +7,18 @@ import { Button } from "@/components/ui/button";
 import { LoadingState } from "@/components/ui/spinner";
 import type { LossCurveData } from "@/hooks/use-finetuning";
 import { useFinetuningJobQuery } from "@/hooks/use-finetuning";
+import { parseFinetuningProgress, progressPhaseLabel } from "@/lib/finetuning-progress";
 import { ExecutionCard } from "./execution-card";
 
 export function TrainingExecution({
   job,
+  embedded = false,
   open,
   onOpenChange,
   onInspect,
 }: {
   job: string;
+  embedded?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onInspect?: () => void;
@@ -35,8 +38,10 @@ export function TrainingExecution({
     curves.data ?? { epochs: [], train_loss: [], valid_loss: [] }
   );
   const latest = points.filter((point) => point.train != null).at(-1);
+  const progress = parseFinetuningProgress(jobQuery.data?.progress);
   return (
     <ExecutionCard
+      embedded={embedded}
       onInspect={onInspect}
       onOpenChange={onOpenChange}
       open={open}
@@ -53,6 +58,12 @@ export function TrainingExecution({
       }
       title="Training run"
     >
+      <p className="mb-3 text-xs text-muted-foreground">
+        {progressPhaseLabel(progress, jobQuery.data?.status)}
+        {progress?.trained_steps != null
+          ? ` · Step ${progress.trained_steps}${progress.total_steps != null ? ` / ${progress.total_steps}` : ""}`
+          : ""}
+      </p>
       {open && (
         <ExecutionTrend
           metrics={[

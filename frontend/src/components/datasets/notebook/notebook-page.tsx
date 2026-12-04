@@ -20,6 +20,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/spinner";
+import { WorkspaceChatPanel } from "@/components/workspace/workspace-chat-panel";
 import {
   activeCellOf,
   type DatasetEvent,
@@ -114,8 +115,9 @@ export function DatasetNotebook({
   );
   const visibleIds = useMemo(() => new Set(cells.map((cell) => cell.id)), [cells]);
   const { motions, complete } = useCellMotion(nodes ? cells : undefined, visibleIds);
-  const busy = isBusy(dataset);
-  const loadingSource = dataset?.state === "landing" && cells.length === 0;
+  const canResumeImport = dataset?.operation?.source_import?.can_resume === true;
+  const busy = isBusy(dataset) && !canResumeImport;
+  const loadingSource = dataset?.state === "landing" && !canResumeImport && cells.length === 0;
   const loadingCell = useMemo(
     () =>
       loadingSource
@@ -165,9 +167,24 @@ export function DatasetNotebook({
     [dataset?.capability, navigate, projectId]
   );
 
+  const chatPanel = (
+    <WorkspaceChatPanel>
+      <WorkshopAgent
+        cells={cells}
+        datasetId={datasetId}
+        fullScreen
+        key={datasetId}
+        onSelectCell={scrollTo}
+        projectId={projectId}
+        selectedCell={selectedId}
+      />
+    </WorkspaceChatPanel>
+  );
+
   if (datasetQuery.isPending) {
     return (
-      <div className="flex h-full items-center justify-center">
+      <div className="relative flex h-full min-h-0 flex-col">
+        {chatPanel}
         <LoadingState fullPage label="Loading dataset" />
       </div>
     );
@@ -175,6 +192,7 @@ export function DatasetNotebook({
   if (!dataset) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+        {chatPanel}
         {datasetQuery.isError ? "Dataset could not be loaded." : "This dataset no longer exists."}
         {datasetQuery.isError && (
           <Button onClick={() => void datasetQuery.refetch()} size="sm" variant="secondary">
@@ -272,16 +290,7 @@ export function DatasetNotebook({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
-      <WorkshopAgent
-        cells={cells}
-        datasetId={datasetId}
-        key={datasetId}
-        onSelectCell={(id) =>
-          scrollTo(id, window.matchMedia("(min-width: 768px)").matches ? 440 : 0)
-        }
-        projectId={projectId}
-        selectedCell={selectedId}
-      />
+      {chatPanel}
       <div className="pointer-events-none absolute right-12 bottom-18 left-3 z-10 max-h-48 max-w-xl overflow-y-auto">
         <div className="pointer-events-auto space-y-2 rounded-sm bg-card">
           {busy && !loadingSource && (
@@ -356,7 +365,7 @@ export function DatasetNotebook({
               brief={dataset.brief ?? ""}
               busy={busy}
               datasetId={datasetId}
-              landing={dataset.state === "landing"}
+              landing={dataset.state === "landing" && !canResumeImport}
               landingStatus={extractionStatus(dataset.sourceSpec)}
             />
           </div>

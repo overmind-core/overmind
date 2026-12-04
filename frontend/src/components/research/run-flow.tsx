@@ -17,7 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { errorMessage } from "@/lib/notify";
-import type { ExperimentPlan } from "@/openapi";
+import type { ExperimentPlan, ExperimentRunInputRequestOperatorEnum } from "@/openapi";
 import type { ExperimentDocument, ExperimentRecord, ExperimentRun } from "./document";
 import { RunReview } from "./run-review";
 
@@ -41,6 +41,7 @@ export function RunFlow({
   const [values, setValues] = useState<Record<string, string>>({});
   const [reuse, setReuse] = useState(false);
   const [rerunFrom, setRerunFrom] = useState("changed");
+  const [operator, setOperator] = useState<ExperimentRunInputRequestOperatorEnum>("suggest");
   const reusable =
     previous?.execution === "flow" &&
     ["completed", "unmet"].includes(previous.state) &&
@@ -77,11 +78,12 @@ export function RunFlow({
   const run = useMutation({
     mutationFn: async () => {
       if (!plan) throw new Error("Review this run before starting");
-      const identity = plan.fingerprint;
+      const identity = JSON.stringify([plan.fingerprint, operator]);
       if (request.current.identity !== identity)
         request.current = { identity, key: crypto.randomUUID() };
       return apiClient.researchExperiments.researchExperimentsRunCreate({
         experimentRunInputRequest: {
+          operator,
           parameters: plan.parameters,
           planFingerprint: plan.fingerprint,
           requestKey: request.current.key,
@@ -130,9 +132,32 @@ export function RunFlow({
           }}
         >
           {plan ? (
-            <RunReview plan={plan} />
+            <>
+              <RunReview plan={plan} />
+              <p className="text-xs">
+                Monitoring:{" "}
+                {operator === "remediate" ? "Apply permitted corrections" : "Suggest corrections"}
+              </p>
+            </>
           ) : (
             <>
+              <label className="grid gap-1.5 text-xs">
+                <span>Monitoring</span>
+                <Select
+                  onValueChange={(value) =>
+                    setOperator(value as ExperimentRunInputRequestOperatorEnum)
+                  }
+                  value={operator}
+                >
+                  <SelectTrigger aria-label="Monitoring" size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="suggest">Suggest corrections</SelectItem>
+                    <SelectItem value="remediate">Apply permitted corrections</SelectItem>
+                  </SelectContent>
+                </Select>
+              </label>
               {reusable && (
                 <div className="space-y-2">
                   <label className="flex items-center gap-2 text-xs">
