@@ -171,10 +171,11 @@ def qualify_participants(project, selected, *, tool_calls=False):
     return result
 
 
-def question(request):
+def question(request, instructions=""):
     decision_request(request)
     kind, options = request["kind"], request["options"]
-    result = {"type": kind, "instructions": request["question"]}
+    text = f"{instructions}\n\n{request['question']}" if instructions else request["question"]
+    result = {"type": kind, "instructions": text}
     if kind == "score":
         if len(options) > 10:
             raise InputValidationError(
@@ -512,7 +513,9 @@ def external_step(plan, role, participant):
                     {
                         "model": model,
                         "state": request["state"],
-                        "questions": {"decision": question(request)},
+                        "questions": {
+                            "decision": question(request, participant.get("instructions", ""))
+                        },
                     },
                 )
             futures[submission] = (record, request)
