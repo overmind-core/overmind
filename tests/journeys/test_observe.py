@@ -61,9 +61,13 @@ def test_observe(
     for truth in sample_agent.truth["capabilities"].values():
         console.sees(truth["name"])
     console.goto(f"/observability?projectId={project}")
-    console.click("Signals")
+    console._browser.call(
+        lambda: console._page.get_by_role("tab", name="Signals", exact=True).click()
+    )
     console.sees("Signal checks")
-    console.click("Traces")
+    console._browser.call(
+        lambda: console._page.get_by_role("tab", name="Traces", exact=True).click()
+    )
     console.sees("handle_ticket")
 
     score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker)

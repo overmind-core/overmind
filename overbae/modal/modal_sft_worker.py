@@ -213,6 +213,14 @@ def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_coun
             sft_vol.commit()
             if proc.returncode != 0:
                 raise RuntimeError(f"train.py exited with code {proc.returncode}")
+        # A custom tokenizer keeps its vocabulary beside tokenizer.json.
+        # Publication rejects a checkpoint that does not contain one.
+        staged_tokenizer = run_dir / "tokenizer"
+        if staged_tokenizer.is_dir():
+            for path in staged_tokenizer.iterdir():
+                dest = candidate_dir / path.name
+                if path.is_file() and not dest.exists():
+                    shutil.copy2(path, dest)
         if native:
             report = json.loads((run_dir / "decision-reload-verification.json").read_text())
             result["artifact_identity"] = seal_artifact(candidate_dir, report)["identity"]

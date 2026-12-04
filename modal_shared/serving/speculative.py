@@ -17,6 +17,8 @@ _MTP: dict[str, tuple[int, int, int]] = {
     "unsloth/Qwen3.5-9B": (3, 1, 4),
     "Qwen/Qwen3.6-27B": (3, 1, 4),
     "unsloth/Qwen3.6-27B": (3, 1, 4),
+    # In-checkpoint MTP. The qwen4 SGLang image launches this as NEXTN, not EAGLE.
+    "Qwen/Qwen4-35B-A3B": (3, 1, 4),
 }
 
 # (draft repo, num_speculative_tokens). DFlash2 uses the same method

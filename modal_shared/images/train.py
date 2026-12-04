@@ -13,6 +13,7 @@ from modal_shared.stacks import (
     TRAIN_DECISION,
     TRAIN_INKLING,
     TRAIN_KEV,
+    TRAIN_QWEN4,
     TRAIN_U2026_7,
     TRAIN_U2026_8_18,
     TRAIN_U2026_8_GPOS,
@@ -265,6 +266,48 @@ def _unsloth_inkling() -> modal.Image:
     )
 
 
+_QWEN4_UNSLOTH = "56397f9d7b06177d035239ebed233a17646e5d42"
+_QWEN4_ZOO = "12361e94e592c794d5b90032cac55babc61deaa5"
+
+
+def _unsloth_qwen4() -> modal.Image:
+    # 2026.11.9 supplies the CUDA deps. Its own pin refuses transformers 5.26,
+    # which is the first release with qwen4_moe. The git overlay is that loader.
+    return (
+        _base_cuda.pip_install(
+            "torch==2.10.0",
+            index_url="https://download.pytorch.org/whl/cu128",
+        )
+        .pip_install(
+            "unsloth[cu128-torch2100]==2026.11.9",
+            "unsloth_zoo==2026.11.9",
+            "datasets>=3.0.0",
+            "huggingface_hub>=0.34.0",
+            "sentencepiece",
+            "protobuf",
+            "tiktoken",
+        )
+        .pip_install("transformers==5.26.0", "xgrammar")
+        .run_commands(
+            f"pip install --no-deps git+https://github.com/unslothai/unsloth.git@{_QWEN4_UNSLOTH}",
+            f"pip install --no-deps git+https://github.com/unslothai/unsloth-zoo.git@{_QWEN4_ZOO}",
+        )
+    )
+
+
+_qwen4 = _finish(
+    _clone_trl(_unsloth_qwen4()).run_commands(
+        _assert_versions("qwen4_56397f9-ok", torch_prefix="2.10", tf_min=(5, 26)),
+        'python -c "from unsloth import FastModel"',
+    ),
+    {
+        **_SFT_ENV,
+        "TRL_SRC": "/opt/trl_src",
+        "UNSLOTH_IMAGE": TRAIN_QWEN4,
+    },
+)
+
+
 _inkling = _finish(
     _clone_trl(_unsloth_inkling()).run_commands(
         _assert_versions("inkling_174067b-ok", torch_prefix="2.10", tf_min=(5, 24)),
@@ -405,4 +448,5 @@ TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_U2026_10_7: _u2026_10_7,
     TRAIN_U2026_11_9: _u2026_11_9,
     TRAIN_INKLING: _inkling,
+    TRAIN_QWEN4: _qwen4,
 }

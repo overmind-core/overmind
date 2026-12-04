@@ -7,8 +7,8 @@
 # ///
 """Send sample agent traces (with events), metrics, and logs to the Rust collector.
 
-    uv run packages/otel/examples/send.py
-    uv run packages/otel/examples/send.py --traces 5 --url http://localhost:4318
+uv run packages/otel/examples/send.py
+uv run packages/otel/examples/send.py --traces 5 --url http://localhost:4318
 """
 
 import argparse
@@ -37,7 +37,10 @@ def send_logs(url: str, service: str, records: list[dict]) -> None:
                 "resource": {
                     "attributes": [
                         {"key": "service.name", "value": {"stringValue": service}},
-                        {"key": "deployment.environment.name", "value": {"stringValue": "development"}},
+                        {
+                            "key": "deployment.environment.name",
+                            "value": {"stringValue": "development"},
+                        },
                     ]
                 },
                 "scopeLogs": [
@@ -82,9 +85,7 @@ def main() -> None:
     meter_provider = MeterProvider(
         resource=resource,
         metric_readers=[
-            PeriodicExportingMetricReader(
-                OTLPMetricExporter(endpoint=f"{args.url}/api/v1/metrics")
-            )
+            PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=f"{args.url}/api/v1/metrics"))
         ],
     )
     metrics.set_meter_provider(meter_provider)
@@ -163,14 +164,22 @@ def main() -> None:
                 if failed:
                     tool.set_status(Status(StatusCode.ERROR, "search backend timeout"))
                     tool.set_attribute("error.type", "TimeoutError")
-                    tool.add_event("exception", {"exception.type": "TimeoutError", "exception.message": "search backend timeout"})
+                    tool.add_event(
+                        "exception",
+                        {
+                            "exception.type": "TimeoutError",
+                            "exception.message": "search backend timeout",
+                        },
+                    )
                     log_records.append(
                         {
                             "timeUnixNano": now_ns,
                             "observedTimeUnixNano": now_ns,
                             "severityNumber": 17,
                             "severityText": "ERROR",
-                            "body": {"stringValue": f"order_lookup failed for order #{1000 + i}: timeout"},
+                            "body": {
+                                "stringValue": f"order_lookup failed for order #{1000 + i}: timeout"
+                            },
                             "traceId": trace_id,
                             "spanId": tool_span_id,
                             "attributes": [
@@ -179,7 +188,9 @@ def main() -> None:
                         }
                     )
                 else:
-                    tool.set_attribute("gen_ai.tool.call.result", json.dumps({"status": "out_for_delivery"}))
+                    tool.set_attribute(
+                        "gen_ai.tool.call.result", json.dumps({"status": "out_for_delivery"})
+                    )
                     log_records.append(
                         {
                             "timeUnixNano": now_ns,
@@ -190,7 +201,10 @@ def main() -> None:
                             "traceId": trace_id,
                             "spanId": root_span_id,
                             "attributes": [
-                                {"key": "gen_ai.conversation.id", "value": {"stringValue": f"conv-{i}"}}
+                                {
+                                    "key": "gen_ai.conversation.id",
+                                    "value": {"stringValue": f"conv-{i}"},
+                                }
                             ],
                         }
                     )

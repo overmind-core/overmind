@@ -444,22 +444,27 @@ def main() -> None:
                 f"{_spec.key}: forcing lora_dropout={_lora_dropout} (was {LORA_DROPOUT})",
                 flush=True,
             )
-        model = _fast_cls.get_peft_model(
-            model,
-            r=LORA_R,
-            lora_alpha=LORA_ALPHA,
-            lora_dropout=_lora_dropout,
-            target_modules=LORA_TARGET_MODULES,
-            bias="none",
-            use_gradient_checkpointing=_gc,
-            random_state=SEED,
-        )
+        _peft_kwargs = {
+            "r": LORA_R,
+            "lora_alpha": LORA_ALPHA,
+            "lora_dropout": _lora_dropout,
+            "target_modules": LORA_TARGET_MODULES,
+            "bias": "none",
+            "use_gradient_checkpointing": _gc,
+            "random_state": SEED,
+        }
+        _peft_kwargs.update(_hooks.peft_kwargs())
+        model = _fast_cls.get_peft_model(model, **_peft_kwargs)
     _hooks.post_load(model, tokenizer, use_lora=USE_LORA)
     _install_qwen3_causal_mask(model)
     if Path("preparation.json").exists():
         emit_stage("verifying_training_tokenizer")
         prepared = json.loads(Path("preparation.json").read_text())
-        prepared_tokenizer = AutoTokenizer.from_pretrained("tokenizer", local_files_only=True)
+        prepared_tokenizer = AutoTokenizer.from_pretrained(
+            "tokenizer",
+            local_files_only=True,
+            trust_remote_code=_spec.trust_remote_code,
+        )
         vocab = prepared_tokenizer.get_vocab()
         loaded_vocab = _inner_tok.get_vocab()
         fingerprint = hashlib.sha256(json.dumps(vocab, sort_keys=True).encode()).hexdigest()

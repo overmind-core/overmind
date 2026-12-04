@@ -22,8 +22,8 @@ import json
 import math
 import sys
 import time
-from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +35,7 @@ PARQUET_LIST_URL = f"https://datasets-server.huggingface.co/parquet?dataset={DAT
 DEFAULT_ENDPOINT = "http://127.0.0.1:4318/v1/traces"
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "overmind-exgentic-traces"
 
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NS_PER_SEC = 1_000_000_000
 NS_PER_MS = 1_000_000
 NS_PER_HOUR = 3600 * NS_PER_SEC
@@ -73,10 +73,7 @@ def parse_iso_ns(raw: str | None) -> int | None:
         dt = datetime.fromisoformat(text)
     except ValueError:
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    else:
-        dt = dt.astimezone(timezone.utc)
+    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     delta = dt - EPOCH
     return (delta.days * 86_400 + delta.seconds) * NS_PER_SEC + delta.microseconds * 1_000
 
@@ -142,10 +139,7 @@ def clip_text(text: str, max_chars: int) -> str:
 def stringify_value(val: Any, max_chars: int = 32_000) -> str | None:
     if val is None:
         return None
-    if isinstance(val, str):
-        s = val
-    else:
-        s = json.dumps(val, ensure_ascii=False)
+    s = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
     if not s.strip():
         return None
     return clip_text(s, max_chars)
@@ -165,7 +159,11 @@ def extract_message_text(msg: dict[str, Any]) -> str:
         ptype = part.get("type")
         if ptype == "text":
             content = part.get("content") or part.get("text")
-            if isinstance(content, str) and content.strip() and content.strip() not in ("(no content)", "(no content"):
+            if (
+                isinstance(content, str)
+                and content.strip()
+                and content.strip() not in ("(no content)", "(no content")
+            ):
                 texts.append(content.strip())
         elif ptype == "tool_call":
             name = part.get("name") or "tool"
@@ -221,7 +219,12 @@ def cap_messages_json(raw: str | None, max_bytes: int) -> str | None:
         assembled.append(
             {
                 "role": "system",
-                "parts": [{"type": "text", "content": f"[{omitted} intermediate messages omitted for size]"}],
+                "parts": [
+                    {
+                        "type": "text",
+                        "content": f"[{omitted} intermediate messages omitted for size]",
+                    }
+                ],
             }
         )
     assembled.extend(tail)
@@ -252,7 +255,7 @@ def anchor_delta_ns(session_id: str, min_start: int, max_end: int, now_ns: int) 
     if thirty_days_ago <= max_end <= now_ns:
         return 0
     # Deterministic spread across [now - 6 days, now - 1 hour].
-    h = int(hashlib.sha256(f"exgentic:anchor:{session_id}".encode("utf-8")).hexdigest()[:8], 16)
+    h = int(hashlib.sha256(f"exgentic:anchor:{session_id}".encode()).hexdigest()[:8], 16)
     frac = h / 0xFFFFFFFF
     span_window = 6 * NS_PER_DAY - NS_PER_HOUR
     target_end = now_ns - NS_PER_HOUR - int(frac * span_window)
@@ -275,7 +278,9 @@ def convert_row_to_resource_spans(
 
     benchmark = (row.get("benchmark") or "unknown").strip()
     harness = (row.get("harness") or "unknown").strip()
-    session_id = (row.get("session_id") or "").strip() or deterministic_hex(json.dumps(row, default=str)[:256], 16)
+    session_id = (row.get("session_id") or "").strip() or deterministic_hex(
+        json.dumps(row, default=str)[:256], 16
+    )
     models = [m for m in (row.get("models") or []) if isinstance(m, str) and m]
     collected_at = row.get("collected_at")
     service_name = f"exgentic/{benchmark}"
@@ -286,7 +291,7 @@ def convert_row_to_resource_spans(
     # Parse timestamps and sort spans chronologically while preserving original order on ties.
     indexed_spans: list[tuple[int, int, int, dict[str, Any]]] = []
     parsed_times: list[tuple[int | None, int | None]] = []
-    for idx, s in enumerate(raw_spans):
+    for s in raw_spans:
         st = parse_iso_ns(s.get("start_time"))
         et = parse_iso_ns(s.get("end_time"))
         parsed_times.append((st, et))
@@ -295,7 +300,7 @@ def convert_row_to_resource_spans(
     base_fallback_ns = min(valid_starts) if valid_starts else (now_ns - 2 * NS_PER_HOUR)
 
     cursor_ns = base_fallback_ns
-    for idx, (s, (st, et)) in enumerate(zip(raw_spans, parsed_times)):
+    for idx, (s, (st, et)) in enumerate(zip(raw_spans, parsed_times, strict=True)):
         start_ns = st if st is not None else cursor_ns
         end_ns = et if et is not None else start_ns
         if end_ns < start_ns:
@@ -405,8 +410,12 @@ def convert_row_to_resource_spans(
             "gen_ai.response.model": resp_model,
             "gen_ai.response.id": raw_attrs.get("gen_ai.response.id"),
             "gen_ai.response.finish_reasons": raw_attrs.get("gen_ai.response.finish_reasons"),
-            "gen_ai.input.messages": cap_messages_json(raw_attrs.get("gen_ai.input.messages"), max_message_bytes),
-            "gen_ai.output.messages": cap_messages_json(raw_attrs.get("gen_ai.output.messages"), max_message_bytes),
+            "gen_ai.input.messages": cap_messages_json(
+                raw_attrs.get("gen_ai.input.messages"), max_message_bytes
+            ),
+            "gen_ai.output.messages": cap_messages_json(
+                raw_attrs.get("gen_ai.output.messages"), max_message_bytes
+            ),
             "gen_ai.conversation.id": session_id,
             "exgentic.benchmark": benchmark,
             "exgentic.harness": harness,
@@ -585,7 +594,9 @@ def post_otlp_batch(
     if not resource_spans:
         return 0
 
-    payload_bytes = json.dumps({"resourceSpans": resource_spans}, ensure_ascii=False).encode("utf-8")
+    payload_bytes = json.dumps({"resourceSpans": resource_spans}, ensure_ascii=False).encode(
+        "utf-8"
+    )
     compressed = gzip.compress(payload_bytes, compresslevel=5)
     headers = {
         "Content-Type": "application/json",
@@ -609,7 +620,9 @@ def post_otlp_batch(
         except (httpx.TransportError, httpx.TimeoutException) as exc:
             last_exc = exc
             if attempt == max_retries:
-                raise RuntimeError(f"OTLP ingest failed after {max_retries} retries: {exc}") from exc
+                raise RuntimeError(
+                    f"OTLP ingest failed after {max_retries} retries: {exc}"
+                ) from exc
             print(
                 f"  [retry {attempt}/{max_retries}] connection error: {exc} (sleeping {backoff:.1f}s)",
                 file=sys.stderr,
@@ -642,7 +655,9 @@ def download_shard(client: httpx.Client, shard: dict[str, Any], cache_dir: Path)
     return target
 
 
-def select_shards_for_limit(files: list[dict[str, Any]], limit: int) -> list[tuple[dict[str, Any], int | None]]:
+def select_shards_for_limit(
+    files: list[dict[str, Any]], limit: int
+) -> list[tuple[dict[str, Any], int | None]]:
     """Return list of (shard_info, max_rows_from_shard).
 
     When limit == 0, returns all shards with no per-shard cap.
@@ -708,7 +723,9 @@ class SpanBatcher:
         self.total_spans_sent = 0
         self.total_batches = 0
 
-    def add(self, key: tuple[str, str], resource: dict[str, Any], spans: list[dict[str, Any]]) -> None:
+    def add(
+        self, key: tuple[str, str], resource: dict[str, Any], spans: list[dict[str, Any]]
+    ) -> None:
         for span in spans:
             span_bytes = len(json.dumps(span, ensure_ascii=False).encode("utf-8"))
             if self.buffered_spans > 0 and (
@@ -734,23 +751,35 @@ class SpanBatcher:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Import Exgentic/agent-llm-traces into Overmind OTLP.")
-    parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT, help=f"OTLP HTTP traces URL (default: {DEFAULT_ENDPOINT})")
+    parser = argparse.ArgumentParser(
+        description="Import Exgentic/agent-llm-traces into Overmind OTLP."
+    )
+    parser.add_argument(
+        "--endpoint",
+        default=DEFAULT_ENDPOINT,
+        help=f"OTLP HTTP traces URL (default: {DEFAULT_ENDPOINT})",
+    )
     parser.add_argument(
         "--limit",
         type=int,
         default=0,
         help="Maximum traces to import (0 = all 1,781 traces; >0 = stratified sample across shards)",
     )
-    parser.add_argument("--batch-size", type=int, default=80, help="Max spans per OTLP HTTP POST (default: 80)")
+    parser.add_argument(
+        "--batch-size", type=int, default=80, help="Max spans per OTLP HTTP POST (default: 80)"
+    )
     parser.add_argument(
         "--max-message-bytes",
         type=int,
         default=262_144,
         help="Max UTF-8 bytes per span gen_ai.*.messages JSON attribute (default: 262144; 0 = unlimited)",
     )
-    parser.add_argument("--benchmark", default="", help="Optional benchmark filter (e.g. swebench, appworld)")
-    parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Local parquet cache directory")
+    parser.add_argument(
+        "--benchmark", default="", help="Optional benchmark filter (e.g. swebench, appworld)"
+    )
+    parser.add_argument(
+        "--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Local parquet cache directory"
+    )
     args = parser.parse_args()
 
     t0 = time.monotonic()
@@ -767,7 +796,9 @@ def main() -> None:
         else:
             plan = select_shards_for_limit(files, args.limit)
 
-        print(f"Selected {len(plan)} shard(s) for import (limit={'all' if args.limit <= 0 else args.limit})")
+        print(
+            f"Selected {len(plan)} shard(s) for import (limit={'all' if args.limit <= 0 else args.limit})"
+        )
 
         batcher = SpanBatcher(otlp_client, args.endpoint, max_spans=max(1, args.batch_size))
         traces_imported = 0
@@ -783,7 +814,10 @@ def main() -> None:
                 break
 
             sz_mb = shard["size"] / (1024 * 1024)
-            print(f"[{shard_pos}/{len(plan)}] Downloading/reading {shard['filename']} ({sz_mb:.2f} MB)...", flush=True)
+            print(
+                f"[{shard_pos}/{len(plan)}] Downloading/reading {shard['filename']} ({sz_mb:.2f} MB)...",
+                flush=True,
+            )
             local_path = download_shard(hf_client, shard, args.cache_dir)
             rows = pq.read_table(local_path).to_pylist()
 
@@ -826,7 +860,9 @@ def main() -> None:
                                 model_counts[kv["value"]["stringValue"]] += 1
                 except Exception as exc:
                     failed_traces += 1
-                    print(f"  [error] trace session={row.get('session_id')}: {exc}", file=sys.stderr)
+                    print(
+                        f"  [error] trace session={row.get('session_id')}: {exc}", file=sys.stderr
+                    )
 
             batcher.flush()
             print(

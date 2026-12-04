@@ -100,7 +100,11 @@ class IngestUser(FastHttpUser):
     def export_traces(self):
         body, trace_ids = export_request(customer_name(random.randrange(CUSTOMERS)))
         with self.client.post(
-            "/api/v1/traces", data=body, headers=PROTO, name="POST /api/v1/traces", catch_response=True
+            "/api/v1/traces",
+            data=body,
+            headers=PROTO,
+            name="POST /api/v1/traces",
+            catch_response=True,
         ) as response:
             if response.status_code == 200:
                 ingested_trace_ids.extend(trace_ids)
@@ -122,7 +126,11 @@ class ReadUser(FastHttpUser):
 
     def rpc(self, method: str, body: dict, name: str):
         with self.client.post(
-            f"/otel.trace.v1.TraceService/{method}", json=body, headers=CONNECT, name=name, catch_response=True
+            f"/otel.trace.v1.TraceService/{method}",
+            json=body,
+            headers=CONNECT,
+            name=name,
+            catch_response=True,
         ) as response:
             if response.status_code == 200:
                 response.success()
@@ -141,11 +149,19 @@ class ReadUser(FastHttpUser):
 
     @task(2)
     def list_traces_by_model(self):
-        self.rpc("ListTraces", {"pageSize": 50, "model": random.choice(MODELS), **self.scope}, "ListTraces ?model")
+        self.rpc(
+            "ListTraces",
+            {"pageSize": 50, "model": random.choice(MODELS), **self.scope},
+            "ListTraces ?model",
+        )
 
     @task(1)
     def list_errors(self):
-        self.rpc("ListTraces", {"pageSize": 50, "allSpans": True, "hasError": True, **self.scope}, "ListTraces ?allSpans&hasError")
+        self.rpc(
+            "ListTraces",
+            {"pageSize": 50, "allSpans": True, "hasError": True, **self.scope},
+            "ListTraces ?allSpans&hasError",
+        )
 
     @task(4)
     def get_trace(self):

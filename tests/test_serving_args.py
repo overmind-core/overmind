@@ -20,6 +20,8 @@ from modal_shared.serving.decision_http import (
     probabilities_for,
     systemone_body,
 )
+from modal_shared.serving.qwen4 import admin_headers, process_env
+from modal_shared.serving.qwen4 import build_args as build_qwen4_args
 
 pytestmark = pytest.mark.covers("model-runtime")
 
@@ -136,6 +138,7 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
     from modal_shared.serving.engine import engine_for, serverless_engine
     from modal_shared.serving.lfm3_lora import SGLANG_TARGETS
     from modal_shared.serving.sglang import build_sglang_args, sglang_tool_parser
+    from modal_shared.serving.speculative import mtp_for
 
     cmd = build_sglang_args(
         model_path="/tmp/folded",
@@ -199,6 +202,26 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
     assert engine_for("meta-llama/Llama-3.1-8B-Instruct") == "vllm"
     assert engine_for("Qwen/Qwen3-0.6B") == "vllm"
     assert engine_for("LiquidAI/LFM3-1.7B") == "sglang_lfm3"
+    assert engine_for("Qwen/Qwen4-35B-A3B") == "sglang_qwen4"
+    assert serverless_engine("Qwen/Qwen4-35B-A3B") == "sglang_qwen4"
+    qwen4 = build_qwen4_args(
+        model_path="/weights/qwen4",
+        served_name="Qwen/Qwen4-35B-A3B",
+        port=8000,
+        mtp=(3, 1, 4),
+        tool_call_parser="qwen4",
+        reasoning_parser="qwen4",
+        max_model_len=16384,
+    )
+    assert "--attention-backend" not in qwen4
+    assert "--mamba-ssm-dtype" not in qwen4
+    qwen4_env = process_env()
+    assert qwen4_env["SGLANG_ADMIN_API_KEY"]
+    assert admin_headers()["Authorization"].endswith(qwen4_env["SGLANG_ADMIN_API_KEY"])
+    assert qwen4[qwen4.index("--speculative-algorithm") + 1] == "NEXTN"
+    assert qwen4[qwen4.index("--qsa-indexer-dtype") + 1] == "fp8_e4m3"
+    assert qwen4[qwen4.index("--context-length") + 1] == "16384"
+    assert mtp_for("Qwen/Qwen4-35B-A3B") == (3, 1, 4)
     assert serverless_engine("Qwen/Qwen3-0.6B") == "sglang"
     assert serverless_engine("unsloth/Llama-3.2-1B-Instruct") == "sglang"
     assert serverless_engine("Qwen/Qwen3-Coder-30B-A3B-Instruct") == "vllm"
@@ -476,3 +499,42 @@ def test_lfm3_hidden_dims_and_unsloth_target_rewrite(tmp_path: Path) -> None:
     config.write_text(json.dumps({"target_modules": "model\\.layers.*"}))
     normalize_sglang_adapter(adapter)
     assert json.loads(config.read_text())["target_modules"] == "all-linear"
+
+
+def test_folded_sglang_checkpoint_keeps_only_named_leaves(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    from modal_shared.serving.merge import write_folded_checkpoint
+    from modal_shared.serving.sglang import normalize_sglang_adapter
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text("{}")
+    save_file(
+        {"model.layers.0.self_attn.o_proj.weight": torch.zeros(4, 4)},
+        base / "model.safetensors",
+    )
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"r": 2, "lora_alpha": 2, "target_modules": ".*"})
+    )
+    save_file(
+        {
+            "base_model.model.model.layers.0.self_attn.o_proj.lora_A.weight": torch.ones(2, 4),
+            "base_model.model.model.layers.0.self_attn.o_proj.lora_B.weight": torch.ones(4, 2),
+            "base_model.model.model.layers.0.mlp.experts.base_layer.lora_A.weight": torch.ones(
+                2, 4
+            ),
+            "base_model.model.model.layers.0.mlp.experts.base_layer.lora_B.weight": torch.ones(
+                4, 2
+            ),
+        },
+        adapter / "adapter_model.safetensors",
+    )
+    normalize_sglang_adapter(adapter, keep_targets="o_proj")
+    folded = tmp_path / "folded"
+    write_folded_checkpoint(base, adapter, folded)
+    weight = load_file(folded / "model.safetensors")["model.layers.0.self_attn.o_proj.weight"]
+    assert torch.equal(weight, torch.full((4, 4), 2.0))

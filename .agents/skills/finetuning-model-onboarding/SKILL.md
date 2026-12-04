@@ -1,6 +1,6 @@
 ---
 name: finetuning-model-onboarding
-description: Rules for adding a new model or model family to the finetuning pipeline, or changing finetuning behavior for an existing one — engine-agnostic customization via family hooks instead of if/else in the shared script, TRL-compatible chat templates ({% generation %} / pretok_trl), H100-before-H200 GPU probing, populating real_max_context_length/validated_context_length in models.json, setting finetuning cost/pricing, and measuring dedicated inference (thinking off, vLLM vs SGLang, MTP/DFlash, GPU tokens/s). Use when onboarding a model to Modal+Unsloth finetuning, adding a ModelFamily, pretok_trl falls back with a training-compatible chat template error, a model fails on its assigned GPU/context length, pricing a new model's training cost, choosing a dedicated serving engine, or retiring a catalog row from finetuning and inference because a successor in a similar size range scores higher.
+description: Rules for adding a new model or model family to the finetuning pipeline, or changing finetuning behavior for an existing one — engine-agnostic customization via family hooks instead of if/else in the shared script, TRL-compatible chat templates ({% generation %} / pretok_trl), H100-before-H200 GPU probing, populating real_max_context_length/validated_context_length in models.json, setting finetuning cost/pricing, and measuring dedicated inference (thinking off, vLLM vs SGLang, MTP/DFlash, GPU tokens/s). Use when onboarding a model to Modal+Unsloth finetuning, adding a ModelFamily, pretok_trl falls back with a training-compatible chat template error, a model fails on its assigned GPU/context length, pricing a new model's training cost, choosing a dedicated serving engine, or retiring a catalog row from finetuning and inference because a successor in a similar size range scores higher. When the ask is to add a model and test fine-tuning plus serverless and dedicated inference, the proof is the running Docker Compose API (and MCP on that API when that is the user path). An experiment patch counts only after it is in platform code and that Docker run uses it.
 ---
 
 # Finetuning model onboarding
@@ -12,7 +12,7 @@ All finetuning runs on Modal with Unsloth (`overbae/services/sft_assets/engine_u
 `engine_unsloth.py` and `overbae/services/finetuning_runner.py`/`finetuning_policy.py` are shared by every model. If a new model needs different behavior:
 
 - Do **not** add `if model_id == "..."` or `if family == "..."` branches to the engine, runner, or policy.
-- Do add/extend a family hooks module under `overbae/services/sft_assets/families/<family>.py`, subclassing `DefaultHooks` (`families/__init__.py`) and overriding only the hook methods you need (`env_overrides`, `load_kwargs`, `post_load`, `device_map`, `sft_config_overrides`, `peft_lora_dropout`, `peft_gradient_checkpointing`, `fast_model_cls`). Export a single `hooks = XxxHooks()`.
+- Do add/extend a family hooks module under `overbae/services/sft_assets/families/<family>.py`, subclassing `DefaultHooks` (`families/__init__.py`) and overriding only the hook methods you need (`env_overrides`, `load_kwargs`, `post_load`, `device_map`, `sft_config_overrides`, `peft_lora_dropout`, `peft_gradient_checkpointing`, `peft_kwargs`, `fast_model_cls`). Export a single `hooks = XxxHooks()`.
 - Register the family in `modal_shared/modelfam/families.py` as a `FamilySpec` (patterns, images, `hooks_module="families.<family>"`), then add it to the ordered `_FAMILIES` tuple in `modal_shared/modelfam/registry.py` — **specific patterns before general ones** (e.g. `qwen38`, `qwen35` and `qwen3_coder` before `qwen_mm` before `qwen`).
 - The engine calls hooks uniformly (`load_hooks(_spec.hooks_module)` then `_hooks.<method>(...)`) — it never knows which family it's running. That's the contract to preserve.
 
@@ -98,9 +98,33 @@ A catalog row that only trains is unfinished. Serving is measured on Modal `--en
 1. **Engine.** First boot the pinned dedicated vLLM image and the pinned SGLang image on L4. If both refuse the architecture, try the vendor image and record which image actually loaded. A new serve stack is a new image key (`modal_shared/stacks.py`), not a pin edit on an existing key. Record the winner on the catalog row as `inference.dedicated_engine` and `inference.serverless_engine`. Omit a key to use the family `serve_image`. `engine_for` and `serverless_engine` read that row, then the family. Do not add the id to a Python set.
 1. **Speculative decoding.** Native MTP only when the checkpoint config has the MTP head (`mtp_for`). DFlash or DFlash2 only when a draft repo exists (`draft_for`). EAGLE with no draft is a refusal. No draft means the server stays on the base.
 1. **GPUs.** After one engine loads, repeat on every dedicated GPU that fits: L4, L40S, A100-80GB, H100, H200. Record tokens/s. A missing cell in `serving_benchmarks.json` stays unmeasured in the Console.
-1. **Order.** Catalog row first. Then a `MAX_STEPS=2` LoRA through Docker Compose (the Training API, not a side Modal app), which also checks pretok Path A. Then serverless completions of the base and of that adapter. Then dedicated speed on that same adapter (`lora_bf16`, and `merged_fp8` only when `fp8_supported` is true), including H100 when the weights fit in 80 GB. A longer training run can overlap the serving sweep. Context-length probes still follow §4 and are what flips `validated_context_length`.
+1. **Order.** Catalog row first. Then a `MAX_STEPS=2` LoRA through Docker Compose (the Training API, not a side Modal app), which also checks pretok Path A. Then serverless completions of the base and of that adapter. Then dedicated speed on that same adapter (`lora_bf16`, and `merged_fp8` only when `fp8_supported` is true), including H100 when the weights fit in 80 GB. A longer training run can overlap the serving sweep. Context-length probes still follow §4 and are what flips `validated_context_length`. A Modal experiment can find the shape. It does not replace this Docker run (§10).
 
-## 9. Retiring a model
+## 9. A pinned image that cannot load the model gets a new image, not a pin edit
+
+`modal_shared/stacks.py` pins are immutable. When the current Unsloth, vLLM, or SGLang pin cannot load the architecture (missing `model_type`, transformers cap, parser, kernel), add a new stack key, a new `Image`, a canary for a train stack, and point only that family at it. Do not change the pip or docker pin on a key other families already use.
+
+Boot the existing pinned vLLM image and the existing pinned SGLang image once, on the smallest GPU that could hold the weights, and record the refusal. The image that actually loads is a new key. Pin a digest or an immutable tag, not a floating tag such as `:qwen4`. A checkpoint whose weight bytes are already larger than a GPU's VRAM is not a probe target on that GPU: record the comparison and start at the first tier that can hold the weights.
+
+## 10. Prove the row through Docker, on Modal dev
+
+`modal run --env overmind-dev` finds a working shape: a weight fetch, a context sweep, an engine or LoRA experiment. Independent jobs may run at the same time. Context sweeps stay on one GPU so a larger length starts only after the shorter one finishes a step. That run is not the test the user asked for.
+
+When the ask is to add a model and test fine-tuning, serverless inference, and dedicated inference, drive all three through the Docker Compose stack that is already running. Do not start a second API. Create the short LoRA with the Training API, then a serverless completion and a dedicated completion of that same adapter, the way an end user calls the API. Both servings must load the LoRA. A completion that only hits the base model does not count. Serverless applies the adapter with `/load_lora_adapter` and `lora_path`. Dedicated folds that adapter at boot. `enable_thinking=false` (or the family's off switch) has to come back in `content`.
+
+MCP is the same Compose API. When the user path is MCP, call the catalog tool on that API and read the job or completion back through `get_job`. A unit test or a script that never hits the running API does not count.
+
+A fix that exists only under `experiments/` is not on the platform. Copy it into the family hook, the worker, the image, or the catalog, redeploy the Modal app the Compose worker calls, and run the Docker path again. The Docker run is what shows a patch never left the experiment.
+
+Write the context that finished a step into `training_type.lora.context_length` and set `validated_context_length` only then. The step counts when `num_tokens` is that length. Setting `max_seq_length` on a short row does not. A 131,072-token step that OOMs leaves the last finished length in place. Write measured tokens/s into `serving_benchmarks.json` for every GPU that actually served. Leave an unmeasured GPU out.
+
+A new SGLang image can 403 `/load_lora_adapter` until the server and the caller share `SGLANG_ADMIN_API_KEY`. Generate that key in the process and send it as a bearer token. Do not put it on the command line. The request still has to set `lora_path` or the server answers from the base.
+
+## 11. Copy the base checkpoint to staging and prod after dev is done
+
+Each Modal environment has its own weights volume. A snapshot on `overmind-dev` is not visible to staging or prod. Dev is where the proof runs, including the base download. Once finetuning, serverless inference, and dedicated inference all work end to end for that row, call `fetch_base_model` on `overmind-register` for the same `hf_model_id` in `overmind-staging` and `overmind-prod`. That function is the only writer, and it also pulls the draft when the row has one. Do this after the proof, not during it. A row that is still `disabled`, or whose adapter completion did not select the LoRA, does not get a staging or prod download.
+
+## 12. Retiring a model
 
 A row leaves finetuning, serverless inference, and dedicated inference together by deleting it from `models.json`. Do not leave it `disabled`. `disabled` is for a row that stays in the catalog but cannot be offered yet, such as a checkpoint whose thinking cannot be turned off.
 
@@ -126,4 +150,7 @@ Current successor removals: every Qwen 2.5 row, Qwen 3 except `Qwen3-0.6B`, `Qwe
 - [ ] Dedicated engine chosen from a pinned-image bake-off (vLLM, SGLang, then a vendor image only if both refuse). `inference.dedicated_engine` and `inference.serverless_engine` match the measured winners
 - [ ] Speculative decoding recorded: native MTP, DFlash, or DFlash2 when a head or draft exists; otherwise left off
 - [ ] `overbae/modal/serving_benchmarks.json` has a row per eligible GPU and serving shape (`lora_bf16`, `merged_fp8`, and `decision` where that contract exists), including H100 when the model fits in 80 GB. Leave a GPU out and the Console shows that speed as unmeasured. Nothing benches from the API process
+- [ ] Existing pinned vLLM and SGLang images were booted when the architecture might already load. A miss is a new stack key and a new image, digest-pinned, not an edit to a live pin
+- [ ] The finishing proof went through the running Docker Compose API, as an end user: a short LoRA, then serverless and dedicated completions of that adapter. Both servings selected the LoRA, and `content` is the answer with thinking off. An `experiments/` script is not that proof. Every fix the experiment needed is in platform code, redeployed, and exercised by that API run. MCP, when it is the user path, is a tool call on that same API
 - [ ] Quick LoRA (`MAX_STEPS=2`) and a longer run went through Docker Compose, then serverless base and LoRA completions, then dedicated tokens/s on that adapter
+- [ ] After that proof, `fetch_base_model` has sealed the base (and its draft, when the row has one) on `overmind-staging` and `overmind-prod` as well as `overmind-dev`

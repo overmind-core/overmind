@@ -26,7 +26,8 @@ def seal_checkpoint(directory: Path) -> dict:
     json.loads((directory / config).read_text())
     json.loads((directory / "tokenizer_config.json").read_text())
     if not any(
-        (directory / name).is_file() for name in ("tokenizer.json", "tokenizer.model", "vocab.json")
+        (directory / name).is_file()
+        for name in ("tokenizer.json", "tokenizer.model", "vocab.json", "tiktoken.model")
     ):
         raise ValueError("Checkpoint has no tokenizer vocabulary")
     prefix = "adapter_model" if adapter else "model"

@@ -2196,6 +2196,16 @@
         }
       }
     },
+    "Qwen/Qwen4-35B-A3B": {
+      "lora_bf16": {
+        "H200": {
+          "ttft_ms_p50": 69.0,
+          "tokens_per_second_p50": 401.5,
+          "measured_at": "2026-12-04T14:32:57Z",
+          "runtime": "sglang-qwen4"
+        }
+      }
+    },
     "Qwen/Qwen3-Coder-30B-A3B-Instruct": {
       "lora_bf16": {
         "B300": {

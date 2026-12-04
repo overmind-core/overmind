@@ -6,9 +6,11 @@ from modal_shared.modelfam.spec import FamilySpec
 from modal_shared.stacks import (
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
+    SERVE_SGLANG_QWEN4,
     TRAIN_DECISION,
     TRAIN_INKLING,
     TRAIN_KEV,
+    TRAIN_QWEN4,
     TRAIN_U2026_8_GPOS,
     TRAIN_U2026_8_TF510,
     TRAIN_U2026_8_TF515,
@@ -316,6 +318,27 @@ QWEN_MM = FamilySpec(
     notes="Qwen-VL natively multimodal. JSON hermes tools.",
     hooks_module="families.qwen_mm",
     string_content_as_parts=True,
+)
+
+# Before the generic "qwen" pattern. qwen4 is not qwen3.5/3.6/3.8.
+QWEN4 = FamilySpec(
+    key="qwen4",
+    patterns=("qwen4",),
+    train_image=TRAIN_QWEN4,
+    serve_image=SERVE_SGLANG_QWEN4,
+    trust_remote_code=True,
+    tool_call_parser="qwen4",
+    reasoning_parser="qwen4",
+    pretok_headers=(r"<\|im_start\|>(\w+)\n",),
+    natively_multimodal=True,
+    multimodal_id_tokens=("qwen4",),
+    hooks_module="families.qwen4",
+    string_content_as_parts=True,
+    sglang_args_module="modal_shared.serving.qwen4",
+    sglang_process_env="modal_shared.serving.qwen4",
+    lora_target_modules="o_proj",
+    train_gpu="H200",
+    notes="Hybrid GDN and sparse attention. Full-attention LoRA only. SGLang qwen4 image.",
 )
 
 QWEN = FamilySpec(

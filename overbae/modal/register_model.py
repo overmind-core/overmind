@@ -794,17 +794,39 @@ def _ensure_draft(base_model: str) -> None:
         raise RuntimeError(f"DFlash draft {repo} is incomplete after download ({dest})")
 
 
+def _download_base_snapshot(repo_id: str, dest: Path, *, ignore_patterns: list[str]) -> None:
+    """Xet writes to a Volume stay near 50 MB/s. Stage on container disk, then copy."""
+    from huggingface_hub import snapshot_download  # noqa: PLC0415
+
+    stage = Path("/tmp/base-snapshot")
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    snapshot_download(
+        repo_id=repo_id,
+        local_dir=str(stage),
+        ignore_patterns=ignore_patterns,
+        token=os.environ.get("HF_TOKEN") or None,
+        max_workers=16,
+    )
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(stage, dest)
+    shutil.rmtree(stage)
+
+
 @app.function(
     image=download_image,
     timeout=4 * 60 * 60,
     scaledown_window=2,
+    ephemeral_disk=524288,
     volumes={WEIGHTS_MOUNT: weights_vol},
     secrets=[inference_secret],
-    cpu=8.0,  # HF_XET_HIGH_PERFORMANCE saturates several cores; default fraction throttles it
+    cpu=16.0,
     max_containers=1,  # global mutex: never let two callers write one base dir
 )
 @modal.concurrent(max_inputs=1)
-@container_meter.metered(lambda base_model, **_: f"base_model:{base_model}", cpu=8.0)
+@container_meter.metered(lambda base_model, **_: f"base_model:{base_model}", cpu=16.0)
 def fetch_base_model(*, base_model: str) -> dict:
     """The single choke point for base downloads: ``max_containers=1`` plus ``max_inputs=1`` make
     it a global mutex, so concurrent callers cannot corrupt a shared
@@ -815,7 +837,7 @@ def fetch_base_model(*, base_model: str) -> dict:
     serialize here; the second sees a complete snapshot. The deploy path calls the same
     Function, so a cold base is still correct.
     """
-    from huggingface_hub import hf_hub_download, snapshot_download  # noqa: PLC0415
+    from huggingface_hub import hf_hub_download  # noqa: PLC0415
 
     weights_vol.reload()
     base_dir = _base_model_dir(base_model)
@@ -825,14 +847,11 @@ def fetch_base_model(*, base_model: str) -> dict:
         print(f"[base] {base_model} already cached at {base_dir}")
     else:
         print(f"[base] Downloading {base_model} → {base_dir}")
-        base_dir.mkdir(parents=True, exist_ok=True)
         kev = BASES.get(base_model)
-        snapshot_download(
-            repo_id=base_model,
-            local_dir=str(base_dir),
+        _download_base_snapshot(
+            base_model,
+            base_dir,
             ignore_patterns=["*.bin", "original/*", *(() if kev else ("*.pt",))],
-            token=os.environ.get("HF_TOKEN") or None,
-            max_workers=16,
         )
         if kev and not (base_dir / "head.pt").is_file():
             raise RuntimeError(f"Kev snapshot {base_model} is missing head.pt")
