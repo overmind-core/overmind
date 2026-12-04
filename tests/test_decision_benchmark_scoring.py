@@ -74,6 +74,26 @@ def test_scoring_preserves_soft_labels_and_reports_hard_label_denominator(tmp_pa
         (-math.log(0.8) - math.log(0.3) - 0.2 * math.log(0.4) - 0.8 * math.log(0.6)) / 3
     )
     assert card["macro_f1"] == pytest.approx(1 / 3)
+    assert card["labels"] == [
+        {
+            "label": "a",
+            "support": 1,
+            "predicted": 2,
+            "correct": 1,
+            "precision": 0.5,
+            "recall": 1.0,
+            "f1": pytest.approx(2 / 3),
+        },
+        {
+            "label": "b",
+            "support": 1,
+            "predicted": 0,
+            "correct": 0,
+            "precision": None,
+            "recall": 0.0,
+            "f1": 0.0,
+        },
+    ]
     assert card["metrics"]["cross_entropy"]["groups"] == 3
 
 

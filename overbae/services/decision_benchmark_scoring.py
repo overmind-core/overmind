@@ -116,14 +116,25 @@ class Accumulator:
         if self.out_of_scope_label is not None:
             result["out_of_scope_detection"] = binary_detection(self.out_of_scope)
         if self.fixed_labels and self.confusion:
-            f1 = []
-            for label in range(len(self.labels)):
+            per_label = []
+            for label, name in enumerate(self.labels):
                 tp = self.confusion[label, label]
                 target_count = sum(n for (a, _), n in self.confusion.items() if a == label)
                 predicted_count = sum(n for (_, b), n in self.confusion.items() if b == label)
                 denominator = target_count + predicted_count
-                f1.append(2 * tp / denominator if denominator else 0)
-            result["macro_f1"] = math.fsum(f1) / len(f1)
+                per_label.append(
+                    {
+                        "label": name,
+                        "support": target_count,
+                        "predicted": predicted_count,
+                        "correct": tp,
+                        "precision": tp / predicted_count if predicted_count else None,
+                        "recall": tp / target_count if target_count else None,
+                        "f1": 2 * tp / denominator if denominator else None,
+                    }
+                )
+            result["labels"] = per_label
+            result["macro_f1"] = math.fsum(row["f1"] or 0 for row in per_label) / len(per_label)
         if self.confidence:
             bins = [[] for _ in range(15)]
             for confidence, mass in self.confidence:
