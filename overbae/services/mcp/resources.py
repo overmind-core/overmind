@@ -1220,12 +1220,8 @@ def _job_resource(project, kind: str, value: str, uri: str) -> dict:
             "kind": kind,
             "id": str(prep.id),
             "status": prep.state,
-            "training_job": str(job_id)
-            if (
-                job_id := prep.training_jobs.order_by("created_at")
-                .values_list("id", flat=True)
-                .first()
-            )
+            "training_job": str(training_job.pk)
+            if (training_job := prep.current_training_job())
             else None,
             "report": prep.report,
             "config": prep.config,

@@ -30,6 +30,11 @@ class TrainingPreparation(models.Model):
     touched_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    def current_training_job(self):
+        # A new request after a cancel adds a job; the cancelled one stays as history.
+        jobs = self.training_jobs.order_by("created_at")
+        return jobs.exclude(status="cancelled").first() or jobs.last()
+
 
 class TrainingExperiment(Leased):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

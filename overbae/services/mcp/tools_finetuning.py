@@ -1033,7 +1033,7 @@ def _prepare_training_sync(payload, context):
         raise MCPError("preparation_invalid", exc.detail) from exc
     if prep.state == "queued":
         inspect_preparation.delay(str(prep.id))
-    training_job = prep.training_jobs.earliest("created_at")
+    training_job = prep.current_training_job()
     identity = getattr(training_job, "decision_job", None)
     return PrepareTrainingOutput(
         training_job=FineTuneJobReference(
