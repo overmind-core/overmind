@@ -310,7 +310,7 @@ def evidence(job, bounds):
     return {
         "run": {
             "base_model": job.base_model,
-            "trained_steps": progress.get("step"),
+            "trained_steps": progress.get("trained_steps"),
             "total_steps": progress.get("total_steps"),
             "learning_rate": _current(job, "learning_rate", None),
             "clip_norm": _current(job, "max_grad_norm", 1.0),
@@ -318,9 +318,9 @@ def evidence(job, bounds):
             "elapsed_seconds": (
                 (timezone.now() - job.started_at).total_seconds() if job.started_at else None
             ),
-            "remaining_checks": (progress.get("monitoring") or {})
+            "next_check_step": (progress.get("monitoring") or {})
             .get("schedule", {})
-            .get("remaining_checks"),
+            .get("next_step"),
         },
         "development_checks": _checks(job),
         "retained_checkpoints": [
@@ -365,6 +365,11 @@ def review_check(check_id):
     job = check.job
     bounds = limits(job)
     if bounds is None or unavailable(job):
+        return None
+    # Checks often arrive together; only the newest one is reviewed.
+    if job.validation_runs.filter(
+        stream="development", state="completed", step__gt=check.step
+    ).exists():
         return None
     if (
         job.training_reviews.filter(reason=TrainingReview.Reason.CHECK).count()

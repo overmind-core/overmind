@@ -202,6 +202,16 @@ def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
 
 
 @pytest.mark.django_db
+def test_only_the_newest_of_checks_that_arrive_together_is_reviewed(job, fake_llm):
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": [check(10, 1.4), check(20, 1.2)]})
+    fake_llm.on("training agent", review_reply())
+    assert training_agent.review_check(job.validation_runs.get(step=10).pk) is None
+    assert training_agent.review_check(job.validation_runs.get(step=20).pk) is not None
+    assert len(fake_llm.requests) == 1
+
+
+@pytest.mark.django_db
 def test_a_proposal_outside_the_limits_is_recorded_and_not_applied(job, fake_llm):
     with patch("overbae.tasks.training_agent.review_check.delay"):
         training_monitoring.ingest(job, {"checks": [check(10, 1.4)]})
