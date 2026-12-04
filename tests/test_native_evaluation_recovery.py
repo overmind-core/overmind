@@ -43,7 +43,9 @@ def evaluation(settings, monkeypatch, request):
             "LOCATION": os.environ.get("TEST_PROVIDER_REDIS_URL", "redis://localhost:6379/15"),
         }
     }
-    project = Project.objects.create(name="Recovery", slug="automatic-recovery")
+    payer = User.objects.create_user(email="recovery-payer@example.test")
+    project = Project.objects.create(name="Recovery", slug="automatic-recovery", owner=payer)
+    ProjectMembership.objects.create(project=project, user=payer)
     cell = frozen_dataset(
         project,
         [

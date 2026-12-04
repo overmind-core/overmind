@@ -552,6 +552,8 @@ def test_failed_execution_repairs_or_resumes_once_after_confirmed_exit(
     job.triggered_by = User.objects.create_user(email="recovery@example.test")
     job.requested_configuration = {"runtime": execution.program.manifest["runtime"]}
     job.save(update_fields=["triggered_by", "requested_configuration"])
+    job.project.owner = job.triggered_by
+    job.project.save(update_fields=["owner"])
     ProjectMembership.objects.create(project=job.project, user=job.triggered_by)
     identity = training_provider.launch(execution, package)
     events = [event(1, "state", {"state": "running"})]
@@ -1373,6 +1375,8 @@ def test_late_publication_ack_preserves_a_confirmed_timeout_and_its_retry(fake_m
 def test_observation_supervision_can_publish_the_previously_admitted_execution(fake_modal):
     execution, artifact = publication_ready(fake_modal)
     owner = User.objects.create_user(email="publication-observer@example.test")
+    execution.job.project.owner = owner
+    execution.job.project.save(update_fields=["owner"])
     ProjectMembership.objects.create(project=execution.job.project, user=owner)
     assignment = research.initialize(
         execution.job.project,

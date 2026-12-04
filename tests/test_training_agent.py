@@ -684,9 +684,9 @@ def test_late_training_authoring_retains_usage_without_reviving_its_research_par
             raise result
     episode.refresh_from_db()
     parent.refresh_from_db()
-    key = f"training-agent:{episode.pk}"
+    key = str(episode.job_id)
     assert episode.usage["response_cost"] == pytest.approx(0.02)
-    assert BillingTelemetry.objects.filter(idempotency_key=key).count() == 1
+    assert BillingTelemetry.objects.filter(cause_kind="finetune_job", cause_id=key).count() == 1
     if boundary == "current":
         assert episode.state == "completed"
         assert campaign.project.trainingprogram_set.filter(pk=episode.result["program"]).exists()
@@ -703,7 +703,7 @@ def test_late_training_authoring_retains_usage_without_reviving_its_research_par
     assert training_agent.run(episode) is None
     episode.refresh_from_db()
     assert episode.result == retained
-    assert BillingTelemetry.objects.filter(idempotency_key=key).count() == 1
+    assert BillingTelemetry.objects.filter(cause_kind="finetune_job", cause_id=key).count() == 1
     assert len([r for r in fake_llm.requests if r.schema_name == "ProgramProposal"]) == 1
     assert not episode.job.executions.exists()
 
@@ -802,7 +802,7 @@ def test_queued_standalone_authoring_rechecks_its_retained_owner(
         assert not fake_llm.requests
         assert not seed.project.trainingprogram_set.exists()
         assert not BillingTelemetry.objects.filter(
-            idempotency_key=f"training-agent:{episode.pk}"
+            cause_kind="finetune_job", cause_id=str(episode.job_id)
         ).exists()
         launched.assert_not_called()
     else:
@@ -851,14 +851,20 @@ def test_late_standalone_authoring_rechecks_its_owner_and_settles_usage_once(
         launched.assert_called_once_with(job_id=str(episode.job_id))
     assert episode.usage["response_cost"] == pytest.approx(0.02)
     assert (
-        BillingTelemetry.objects.filter(idempotency_key=f"training-agent:{episode.pk}").count() == 1
+        BillingTelemetry.objects.filter(
+            cause_kind="finetune_job", cause_id=str(episode.job_id)
+        ).count()
+        == 1
     )
     retained = deepcopy(episode.result)
     assert training_agent.run(episode) is None
     episode.refresh_from_db()
     assert episode.result == retained and len(fake_llm.requests) == 1
     assert (
-        BillingTelemetry.objects.filter(idempotency_key=f"training-agent:{episode.pk}").count() == 1
+        BillingTelemetry.objects.filter(
+            cause_kind="finetune_job", cause_id=str(episode.job_id)
+        ).count()
+        == 1
     )
     assert not episode.job.executions.exists()
 

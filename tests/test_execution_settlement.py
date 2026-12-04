@@ -419,7 +419,7 @@ def test_model_acknowledgement_after_cancellation_settles_same_ledger_once(fake_
             assert experiment_execution.pending_work(owners)
             assert research_effects.pending(owners)
             assert not BillingTelemetry.objects.filter(
-                idempotency_key=f"research-model:{action.pk}"
+                cause_kind="prediction_attempt", cause_id=str(attempt.pk)
             ).exists()
             assert result.rows.get().output is None
         finally:
@@ -449,7 +449,10 @@ def test_model_acknowledgement_after_cancellation_settles_same_ledger_once(fake_
         == 1
     )
     assert (
-        BillingTelemetry.objects.filter(idempotency_key=f"research-model:{action.pk}").count() == 1
+        BillingTelemetry.objects.filter(
+            cause_kind="prediction_attempt", cause_id=str(attempt.pk)
+        ).count()
+        == 1
     )
 
 
@@ -764,7 +767,10 @@ def test_unavailable_decisions_preserve_the_inflight_prediction_ledger(fake_llm,
     assert result.state == "completed" and result.rows.get().output == "one"
     assert action.state == "completed" and action.cost_usd == Decimal("0.01230000")
     assert (
-        BillingTelemetry.objects.filter(idempotency_key=f"research-model:{action.pk}").count() == 1
+        BillingTelemetry.objects.filter(
+            cause_kind="prediction_attempt", cause_id=str(attempt.pk)
+        ).count()
+        == 1
     )
     assert research.model_calls(work) == 1
     predictions.execute(attempt.pk)

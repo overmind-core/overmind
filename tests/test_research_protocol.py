@@ -642,15 +642,19 @@ def test_late_model_failure_cannot_replace_current_research_state(fake_llm, fail
     assert original_action.state == "unknown"
     assert original_action.result["tools_executed"] is False
     assert original_action.result["retryable"] is (failure == "incomplete")
-    key = f"research-model:{original_action.pk}"
+    key = str(original_action.pk)
     if failure == "incomplete":
         assert original_action.usage["response_cost"] == pytest.approx(0.0123)
         assert original_action.cost_usd == Decimal("0.01230000")
-        assert BillingTelemetry.objects.filter(idempotency_key=key).count() == 1
+        assert (
+            BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=key).count() == 1
+        )
     else:
         assert original_action.result["http_status"] == 401
         assert original_action.cost_usd is None
-        assert not BillingTelemetry.objects.filter(idempotency_key=key).exists()
+        assert not BillingTelemetry.objects.filter(
+            cause_kind="research_action", cause_id=key
+        ).exists()
 
     # Re-delivery of the same retained failure cannot settle or charge it twice.
     recorded = deepcopy(
@@ -662,7 +666,11 @@ def test_late_model_failure_cannot_replace_current_research_state(fake_llm, fail
         )
     )
     events = work.events.filter(kind="action", payload__action=str(original_action.pk)).count()
-    billing = list(BillingTelemetry.objects.filter(idempotency_key=key).values("id", "amount"))
+    billing = list(
+        BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=key).values(
+            "id", "amount"
+        )
+    )
     research_agent.accept_model_failure(
         original_action,
         captured["fence"],
@@ -681,7 +689,12 @@ def test_late_model_failure_cannot_replace_current_research_state(fake_llm, fail
         work.events.filter(kind="action", payload__action=str(original_action.pk)).count() == events
     )
     assert (
-        list(BillingTelemetry.objects.filter(idempotency_key=key).values("id", "amount")) == billing
+        list(
+            BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=key).values(
+                "id", "amount"
+            )
+        )
+        == billing
     )
 
 
@@ -721,7 +734,7 @@ def test_current_model_failure_keeps_provider_retry_policy_on_the_last_admitted_
     for action in attempts:
         assert action.result["tools_executed"] is False
         assert BillingTelemetry.objects.filter(
-            idempotency_key=f"research-model:{action.pk}"
+            cause_kind="research_action", cause_id=str(action.pk)
         ).count() == (failure == "incomplete")
 
 
@@ -872,8 +885,11 @@ def test_successful_research_response_retains_usage_without_reviving_a_lost_turn
     original_action = lead.actions.get(request_key="model:held-success")
     assert original_action.usage["response_cost"] == pytest.approx(0.0123)
     assert original_action.cost_usd == Decimal("0.01230000")
-    billing_key = f"research-model:{original_action.pk}"
-    assert BillingTelemetry.objects.filter(idempotency_key=billing_key).count() == 1
+    billing_key = str(original_action.pk)
+    assert (
+        BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=billing_key).count()
+        == 1
+    )
     if boundary == "current":
         assert lead.actions.filter(tool="remember", state="pending").count() == 1
         assert "Original proposal" in json.dumps(lead.messages)
@@ -898,7 +914,10 @@ def test_successful_research_response_retains_usage_without_reviving_a_lost_turn
     assert (
         work.events.filter(kind="action", payload__action=str(original_action.pk)).count() == events
     )
-    assert BillingTelemetry.objects.filter(idempotency_key=billing_key).count() == 1
+    assert (
+        BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=billing_key).count()
+        == 1
+    )
 
 
 @pytest.mark.covers("recovery")
@@ -1518,8 +1537,11 @@ def test_saved_research_child_retains_late_usage_without_accepting_revoked_turn(
     action = lead.actions.get(request_key="model:held-child-response")
     assert action.usage["response_cost"] == pytest.approx(0.0123)
     assert action.cost_usd == Decimal("0.01230000")
-    billing_key = f"research-model:{action.pk}"
-    assert BillingTelemetry.objects.filter(idempotency_key=billing_key).count() == 1
+    billing_key = str(action.pk)
+    assert (
+        BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=billing_key).count()
+        == 1
+    )
     assert len([request for request in fake_llm.requests if request.body.get("tools")]) == 1
     if boundary == "current":
         assert lead.actions.filter(tool="remember", state="pending").count() == 1
@@ -1541,7 +1563,10 @@ def test_saved_research_child_retains_late_usage_without_accepting_revoked_turn(
     action.refresh_from_db()
     assert (action.result, action.usage, action.completed_at) == recorded
     assert child.events.filter(kind="action", payload__action=str(action.pk)).count() == events
-    assert BillingTelemetry.objects.filter(idempotency_key=billing_key).count() == 1
+    assert (
+        BillingTelemetry.objects.filter(cause_kind="research_action", cause_id=billing_key).count()
+        == 1
+    )
 
 
 @pytest.mark.covers("recovery")
@@ -1694,5 +1719,8 @@ def test_parent_lifecycle_and_late_child_response_release_each_other(fake_llm, b
     assert action.usage["response_cost"] == pytest.approx(0.0123)
     assert action.cost_usd == Decimal("0.01230000")
     assert (
-        BillingTelemetry.objects.filter(idempotency_key=f"research-model:{action.pk}").count() == 1
+        BillingTelemetry.objects.filter(
+            cause_kind="research_action", cause_id=str(action.pk)
+        ).count()
+        == 1
     )
