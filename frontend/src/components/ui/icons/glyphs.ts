@@ -253,6 +253,7 @@ export const glyphs = {
   "settings-cog-2": [
     "M6 22H4v-2h2v2Zm4-2h4v-2h4v2h-2v2H8v-2H6v-2h4v2Zm10 2h-2v-2h2v2ZM4 20H2v-2h2v2Zm18 0h-2v-2h2v2ZM6 10H4v4h2v4H4v-2H2V8h2V6h2v4Zm14-2h2v8h-2v2h-2v-4h2v-4h-2V6h2v2Zm-6 8h-4v-2h4v2Zm-4-2H8v-4h2v4Zm6 0h-2v-4h2v4Zm-2-4h-4V8h4v2ZM4 6H2V4h2v2Zm12-2h2v2h-4V4h-4v2H6V4h2V2h8v2Zm6 2h-2V4h2v2ZM6 4H4V2h2v2Zm14 0h-2V2h2v2Z",
   ],
+  sidebar: ["M4 4h16v2h-16zM2 6h2v12h-2zM8 6h2v14h-2zM20 6h2v12h-2zM4 18h4v2h-4zM10 18h10v2h-10z"],
   skull: [
     "M9 22H7v-2h2v2Zm4 0h-2v-2h2v2Zm4 0h-2v-2h2v2ZM7 20H5v-4H3v-2h4v6Zm4 0H9v-4h2v4Zm4 0h-2v-4h2v4Zm6-4h-2v4h-2v-6h4v2ZM3 14H1V4h2v10Zm20 0h-2V4h2v10Zm-13-3H8V7h2v4Zm6 0h-2V7h2v4Zm5-7H3V2h18v2Z",
   ],

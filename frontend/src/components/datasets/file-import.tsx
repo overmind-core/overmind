@@ -84,9 +84,7 @@ export function FileImport({
           <FileTypeIcon className="size-3.5" filename={entry.file.name} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5 pt-1">
-          <p className="truncate text-sm leading-4 font-medium">
-            {entry.file.name}
-          </p>
+          <p className="truncate text-sm leading-4 font-medium">{entry.file.name}</p>
           <p className="truncate text-xs leading-4 text-muted-foreground tabular-nums">
             {[
               entry.rows != null && `${entry.rows.toLocaleString()} rows`,

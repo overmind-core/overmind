@@ -239,7 +239,7 @@ export function WorkspaceTabs({
   };
 
   return (
-    <div className="flex min-w-0 items-end border-b border-border bg-sidebar">
+    <div className="flex min-w-0 items-end">
       <Button
         aria-label="Open sidebar"
         className="mb-1 shrink-0 md:hidden"
@@ -247,7 +247,7 @@ export function WorkspaceTabs({
         size="icon-sm"
         variant="ghost"
       >
-        <Icon.panelLeftOpen />
+        <Icon.sidebar />
       </Button>
       <Reorder.Group
         aria-label="Workspace tabs"

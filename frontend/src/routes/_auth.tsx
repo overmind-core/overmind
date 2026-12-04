@@ -307,7 +307,7 @@ function RootLayout() {
             />
             <div
               className={cn(
-                "grid min-h-0 flex-1 min-w-0 overflow-clip rounded-b-md border border-t-0 border-border transition-[grid-template-columns] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                "grid min-h-0 flex-1 min-w-0 overflow-clip rounded-md border border-border transition-[grid-template-columns] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
                 workshopOpen
                   ? "grid-cols-[minmax(0,1fr)_0px] duration-300 md:grid-cols-[248px_minmax(0,1fr)]"
                   : "grid-cols-[0px_minmax(0,1fr)] duration-200"
