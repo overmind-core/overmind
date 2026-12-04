@@ -14,11 +14,19 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
+import pandas as pd
 import pytest
 from django.db import close_old_connections, connection
 from django.utils import timezone
 
-from overbae.models import Cell, Dataset, DatasetImport, DatasetPipelineRun, Project
+from overbae.models import (
+    Cell,
+    Dataset,
+    DatasetImport,
+    DatasetLandingWork,
+    DatasetPipelineRun,
+    Project,
+)
 from overbae.services.datasets import dispatch, files, imports, workbench
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.tasks import datasets as dataset_tasks
@@ -350,6 +358,47 @@ def test_existing_run_action_resumes_blocked_source_import(imported_source, monk
     run.refresh_from_db()
     assert dataset.state == "landing" and run.state == "queued"
     assert imports.execute(str(run.pk), run.inputs) == {"status": "ok", "rows": 2}
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_resume_recovers_a_dead_worker_only_after_its_lease_lapses(imported_source, expired):
+    dataset, run = create_import(imported_source)
+    old_claim = imports.claim(run.pk)
+    DatasetLandingWork.objects.create(
+        id=run.pk, project=dataset.project, dataset=dataset, inputs=run.inputs, state="failed"
+    )
+    if not expired:
+        assert imports.status(dataset)["can_resume"] is False
+        with pytest.raises(DatasetError, match="No stopped source import"):
+            imports.resume_dataset(dataset)
+        run.refresh_from_db()
+        assert run.state == "running" and run.owner == old_claim.owner
+        return
+    DatasetImport.objects.filter(pk=run.pk).update(
+        lease_until=timezone.now() - timedelta(seconds=1)
+    )
+    assert imports.status(dataset)["can_resume"] is True
+    imports.resume_dataset(dataset)
+    new_claim = imports.claim(run.pk)
+    imports.fail(old_claim, "Late interruption", code="worker_timeout")
+    run.refresh_from_db()
+    assert run.state == "running" and run.owner == new_claim.owner
+    assert files.upload_data_path(imported_source[1]).exists()
+    assert not dataset.cells.exists()
+
+
+def test_a_worker_stopped_mid_import_records_worker_timeout(imported_source, monkeypatch):
+    dataset, run = create_import(imported_source)
+
+    def stop(*args, **kwargs):
+        raise SystemExit
+
+    monkeypatch.setattr(pd.DataFrame, "from_records", stop)
+    with pytest.raises(SystemExit):
+        imports.execute(str(run.pk), run.inputs)
+    run.refresh_from_db()
+    assert (run.state, run.failure_code) == ("blocked", "worker_timeout")
+    assert imports.status(dataset)["can_resume"] is True
 
 
 def test_adopting_an_existing_message_does_not_publish_again(imported_source):

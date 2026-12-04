@@ -17,7 +17,7 @@ from django.db.models import DateTimeField, Exists, ExpressionWrapper, F, Q, Val
 from django.db.models.functions import Least
 from django.utils import timezone
 
-from overbae.models import Dataset, DatasetImport, User
+from overbae.models import Dataset, DatasetImport, DatasetLandingWork, User
 from overbae.services.activity import asset, record, source_ready, update_task
 from overbae.services.datasets import events, files, heartbeat, llm_calls, operations, paths
 from overbae.services.datasets import land as landing
@@ -34,6 +34,7 @@ MAX_ATTEMPTS = 3
 MAX_PUBLICATIONS = 8
 RECONCILE_BATCH = 40
 PUBLISH_LEASE_SECONDS = 30
+WORKER_STOPPED = "The import worker stopped before publication. Its source is retained."
 
 
 @dataclass(frozen=True)
@@ -353,8 +354,6 @@ def resume(run_id):
 
 
 def stopped_draft(dataset):
-    from overbae.models import DatasetLandingWork
-
     if (
         dataset.state != Dataset.State.ERROR
         or dataset.cells.exists()
@@ -369,9 +368,15 @@ def stopped_draft(dataset):
 
 @transaction.atomic
 def resume_dataset(dataset):
-    run = DatasetImport.objects.filter(
-        Q(dataset=dataset) | Q(evaluation=dataset), state=DatasetImport.State.BLOCKED
-    ).first()
+    run = (
+        DatasetImport.objects.select_for_update()
+        .filter(Q(dataset=dataset) | Q(evaluation=dataset))
+        .first()
+    )
+    if run is not None and worker_stopped(run):
+        _block(run, "worker_timeout", WORKER_STOPPED)
+    if run is not None and run.state != DatasetImport.State.BLOCKED:
+        run = None
     if run is None and (work := stopped_draft(dataset)) is not None:
         run = queue_landing_receipt(dataset, work.pk, work.inputs, preserve_error=True)
     if run is None:
@@ -379,6 +384,16 @@ def resume_dataset(dataset):
     resume(run.pk)
     dataset.refresh_from_db()
     return dataset
+
+
+def worker_stopped(run):
+    """The reconciler blocks this run on its next pass; a resume need not wait for it."""
+    return (
+        run.state == DatasetImport.State.RUNNING
+        and run.lease_until is not None
+        and run.lease_until < timezone.now()
+        and DatasetLandingWork.objects.filter(pk=run.pk, state="failed").exists()
+    )
 
 
 def status(dataset):
@@ -393,7 +408,8 @@ def status(dataset):
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "failure_code": run.failure_code,
         "error": run.error,
-        "can_resume": run.state == DatasetImport.State.BLOCKED and run.attempts < MAX_ATTEMPTS,
+        "can_resume": (run.state == DatasetImport.State.BLOCKED or worker_stopped(run))
+        and run.attempts < MAX_ATTEMPTS,
     }
 
 
@@ -499,8 +515,6 @@ def reconcile():
                 and run.lease_until
                 and run.lease_until < now
             ):
-                from overbae.models import DatasetLandingWork
-
                 if DatasetLandingWork.objects.filter(
                     pk=run.pk, state__in=("waiting", "admitted", "running")
                 ).exists():
@@ -510,11 +524,7 @@ def reconcile():
                     run.attempts >= MAX_ATTEMPTS
                     or DatasetLandingWork.objects.filter(pk=run.pk).exists()
                 ):
-                    _block(
-                        run,
-                        "worker_timeout",
-                        "The import worker stopped before publication. Its source is retained.",
-                    )
+                    _block(run, "worker_timeout", WORKER_STOPPED)
                 else:
                     try:
                         _requeue(run)
@@ -809,6 +819,9 @@ def execute(task_id, inputs):
             return {"status": "retry", "error": str(exc)}
         fail(claimed, str(exc), code=getattr(exc, "code", "import_failed"))
         return {"status": "failed", "error": str(exc)}
+    except BaseException:
+        fail(claimed, WORKER_STOPPED, code="worker_timeout")
+        raise
     finally:
         beat.set()
         try:
