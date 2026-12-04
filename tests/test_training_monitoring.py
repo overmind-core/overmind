@@ -106,11 +106,11 @@ def test_adaptive_schedule_records_conflicts_without_changing_the_probe():
         schedule.observe_step(30)
     decision = schedule.completed(step=14, duration=120)
     assert decision["overhead_interval_steps"] == 36
-    assert schedule.next_step == 50
+    assert schedule.next_step == 36
     assert decision["basis"] == "measured_optimizer_time"
     restored = MonitoringSchedule(policy, total_steps=133, state=schedule.state())
     assert restored.state() == schedule.state()
-    assert not restored.due(49) and restored.due(50)
+    assert not restored.due(35) and restored.due(36)
     for bad in (0, -1, math.inf, math.nan):
         with pytest.raises(ValueError):
             restored.observe_step(bad)
@@ -138,8 +138,10 @@ def test_schedule_finishes_normally_without_a_spurious_budget_conflict(mode):
     schedule.observe_step(1)
     decision = schedule.completed(step=2, duration=0)
     assert decision["conflicts"] == []
-    assert decision["next_step"] is None
-    assert decision["stop_reason"] == ("epoch_boundary" if mode == "epoch" else "run_boundary")
+    assert decision["next_step"] == (3 if mode == "adaptive" else None)
+    assert decision["stop_reason"] == (
+        None if mode == "adaptive" else "epoch_boundary" if mode == "epoch" else "run_boundary"
+    )
     assert schedule.final_required(4)
 
 
@@ -174,10 +176,10 @@ def test_adaptive_budget_conflict_distinguishes_overhead_from_normal_end():
     schedule = MonitoringSchedule(policy, total_steps=10)
     schedule.observe_step(1)
     decision = schedule.completed(step=2, duration=2)
-    assert decision["next_step"] is None
-    assert decision["stop_reason"] == "run_boundary"
+    assert decision["next_step"] == 3
+    assert decision["stop_reason"] is None
     assert decision["conflicts"] == [
-        "monitoring_budget_conflict: overhead target prevents another periodic check"
+        "monitoring_budget_conflict: bounded cadence cannot yet meet overhead target"
     ]
     explicit = MonitoringSchedule({**policy, "mode": "steps", "interval_steps": 20}, 10)
     explicit.observe_step(1)
@@ -413,3 +415,14 @@ def test_generation_selection_probes_every_check_and_keeps_the_best_passing_chec
     checks = monitor.summary()["checks"]
     assert all(check["metrics"]["generation"]["expected"] == 4 for check in checks)
     assert monitor.summary()["selected_checkpoint"] == "1:20"
+
+
+def test_short_adaptive_run_keeps_intermediate_evidence_despite_slow_checks():
+    policy = resolve_policy(None, has_development=True, provider="modal")
+    schedule = MonitoringSchedule(policy, total_steps=60)
+    schedule.observe_step(0.2)
+    decision = schedule.completed(step=0, duration=5)
+    assert decision["next_step"] == 10
+    assert decision["adaptation"] == "run_length_cadence"
+    assert decision["conflicts"]
+    assert schedule.final_required(60)

@@ -334,6 +334,11 @@ class MonitoringSchedule:
         elif mode == "steps":
             candidate = interval = self.policy["interval_steps"]
             adaptation = "explicit_interval"
+        if mode == "adaptive":
+            # The overhead fraction is a target; a short run still gets intermediate checks.
+            run_length_interval = max(1, self.total_steps // min(6, self.policy["max_checks"]))
+            if interval > run_length_interval:
+                interval, adaptation = run_length_interval, "run_length_cadence"
         self.interval_steps = interval
         self.next_step, stop_reason = step + interval, None
         conflicts = []
