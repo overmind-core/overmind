@@ -31,7 +31,7 @@ class UploadReservedSerializer(serializers.Serializer):
 
 
 class UploadReadOptionsSerializer(serializers.Serializer):
-    delimiter = serializers.ChoiceField(choices=files.DELIMITERS, required=False)
+    delimiter = serializers.ChoiceField(choices=list(files.DELIMITERS), required=False)
     encoding = serializers.ChoiceField(choices=files.ENCODINGS, required=False)
     header = serializers.BooleanField(
         required=False, help_text="Whether the first row holds the column names."

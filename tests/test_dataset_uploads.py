@@ -219,7 +219,7 @@ def test_reading_options_set_how_a_delimited_file_previews_and_lands(client_proj
     url = f"/api/uploads/{upload_id}/inspect/"
     plain = client.post(url, {"size": len(content), "preview": True}, format="json")
     assert plain.status_code == 400
-    options = {"delimiter": ";", "encoding": "windows-1252", "header": False}
+    options = {"delimiter": "semicolon", "encoding": "windows-1252", "header": False}
     read = client.post(
         url, {"size": len(content), "preview": True, "options": options}, format="json"
     )

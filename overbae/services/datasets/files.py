@@ -52,7 +52,7 @@ UNSUPPORTED = (
 
 # How a delimited file or a workbook is read, as the import review sets it. An option that is
 # absent keeps the default: a sniffed separator, UTF-8, a header row, every sheet.
-DELIMITERS = (",", "\t", ";", "|")
+DELIMITERS = {"comma": ",", "tab": "\t", "semicolon": ";", "pipe": "|"}
 ENCODINGS = ("utf-8-sig", "utf-16", "windows-1252")
 PREVIEW_ROWS = 5
 PREVIEW_COLUMNS = 100
@@ -120,7 +120,7 @@ def read_options(raw: dict | None) -> dict[str, Any]:
     options = dict(raw or {})
     if set(options) - {"delimiter", "encoding", "header", "sheet"}:
         raise FileError("Unsupported file reading option.")
-    if options.get("delimiter", ",") not in DELIMITERS:
+    if options.get("delimiter", "comma") not in DELIMITERS:
         raise FileError("Choose a comma, tab, semicolon or pipe separator.")
     if options.get("encoding", "utf-8-sig") not in ENCODINGS:
         raise FileError("Choose UTF-8, UTF-16 or Windows-1252.")
@@ -137,7 +137,8 @@ def _iter_delimited(
     options = options or {}
     head = fh.read(64 * 1024)
     fh.seek(0)
-    reader = csv.reader(fh, delimiter=options.get("delimiter") or _sniff_delimiter(head, delimiter))
+    chosen = DELIMITERS.get(options.get("delimiter", ""))
+    reader = csv.reader(fh, delimiter=chosen or _sniff_delimiter(head, delimiter))
     try:
         first = next(reader, None)
         if not first:
@@ -371,7 +372,8 @@ def inspect_upload(
             encoding = options.setdefault("encoding", "utf-8-sig")
             with _open_text(path, filename.lower(), encoding) as fh:
                 fallback = "\t" if bare.endswith(".tsv") else ","
-                options.setdefault("delimiter", _sniff_delimiter(fh.read(64 * 1024), fallback))
+                sniffed = _sniff_delimiter(fh.read(64 * 1024), fallback)
+            options.setdefault("delimiter", {v: k for k, v in DELIMITERS.items()}[sniffed])
             options.setdefault("header", True)
         if bare.endswith(".xlsx"):
             sheets = spreadsheets.sheets(path)
