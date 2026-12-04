@@ -13,6 +13,14 @@
  */
 
 import { mapValues } from '../runtime';
+import type { UploadReadOptionsRequest } from './UploadReadOptionsRequest';
+import {
+    UploadReadOptionsRequestFromJSON,
+    UploadReadOptionsRequestFromJSONTyped,
+    UploadReadOptionsRequestToJSON,
+    UploadReadOptionsRequestToJSONTyped,
+} from './UploadReadOptionsRequest';
+
 /**
  *
  * @export
@@ -25,6 +33,18 @@ export interface InspectUploadRequest {
      * @memberof InspectUploadRequest
      */
     size: number;
+    /**
+     * Also return the first rows, their columns and the sheets.
+     * @type {boolean}
+     * @memberof InspectUploadRequest
+     */
+    preview?: boolean;
+    /**
+     *
+     * @type {UploadReadOptionsRequest}
+     * @memberof InspectUploadRequest
+     */
+    options?: UploadReadOptionsRequest;
 }
 
 /**
@@ -46,6 +66,8 @@ export function InspectUploadRequestFromJSONTyped(json: any, ignoreDiscriminator
     return {
 
         'size': json['size'],
+        'preview': json['preview'] == null ? undefined : json['preview'],
+        'options': json['options'] == null ? undefined : UploadReadOptionsRequestFromJSON(json['options']),
     };
 }
 
@@ -61,5 +83,7 @@ export function InspectUploadRequestToJSONTyped(value?: InspectUploadRequest | n
     return {
 
         'size': value['size'],
+        'preview': value['preview'],
+        'options': UploadReadOptionsRequestToJSON(value['options']),
     };
 }

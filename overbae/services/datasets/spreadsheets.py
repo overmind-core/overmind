@@ -9,6 +9,7 @@ a duration.
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -87,7 +88,8 @@ def sheets(path: Path) -> list[str]:
     return found
 
 
-def rows(path: Path, sheet: str) -> Iterator[dict[str, Any]]:
+def rows(path: Path, sheet: str, *, header: bool = True) -> Iterator[dict[str, Any]]:
+    """Without ``header`` the first row is data and the columns are ``column_N``."""
     with _workbook(path) as workbook:
         if sheet not in workbook.sheetnames:
             raise SpreadsheetError(f"The workbook has no sheet {sheet!r}.")
@@ -95,15 +97,22 @@ def rows(path: Path, sheet: str) -> Iterator[dict[str, Any]]:
         first = next(numbered, None)
         if first is None:
             return
-        header = _header(sheet, first[1])
+        if header:
+            names = _header(sheet, first[1])
+        else:
+            values = [cell.value for cell in first[1]]
+            while values and values[-1] is None:
+                values.pop()
+            names = [f"column_{index}" for index in range(1, len(values) + 1)]
+            numbered = itertools.chain([first], numbered)
         for number, cells in numbered:
-            if any(cell.value is not None for cell in cells[len(header) :]):
+            if any(cell.value is not None for cell in cells[len(names) :]):
                 raise SpreadsheetError(
                     f"Sheet {sheet!r} row {number} has a value right of its last header cell."
                 )
-            record: dict[str, Any] = dict.fromkeys(header)
+            record: dict[str, Any] = dict.fromkeys(names)
             kinds = {}
-            for name, cell in zip(header, cells, strict=False):
+            for name, cell in zip(names, cells, strict=False):
                 value = cell.value
                 if isinstance(value, dt.timedelta):
                     kinds[name] = "duration_seconds"

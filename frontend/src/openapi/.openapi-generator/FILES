@@ -171,9 +171,11 @@ models/DedicatedUsageBreakdown.ts
 models/DedicatedUsagePoint.ts
 models/DedicatedWriteRequest.ts
 models/DefinitionSourceEnum.ts
+models/DelimiterEnum.ts
 models/DeployedModel.ts
 models/DeployedModelStatusEnum.ts
 models/DeploymentProgress.ts
+models/EncodingEnum.ts
 models/EvalCriterion.ts
 models/EvalCriterionRequest.ts
 models/EvalJudgeModelEnum.ts
@@ -477,6 +479,8 @@ models/TransferInputRequest.ts
 models/TransferReadiness.ts
 models/TriggerEnum.ts
 models/UploadInspection.ts
+models/UploadReadOptions.ts
+models/UploadReadOptionsRequest.ts
 models/UploadReserved.ts
 models/UploadState.ts
 models/UserMe.ts
