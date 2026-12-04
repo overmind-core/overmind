@@ -101,7 +101,7 @@ def test_start_runs_the_reviewed_plan_and_watch_exits_with_the_runs_outcome(api,
     monkeypatch.setattr(experiment_cmd.time, "sleep", lambda _seconds: None)
     plan = {"entries": [], "executions": 1, "reused": 0, "cost_usd": None, "node_attempts": 1, "fingerprint": "f1"}
     run = {"id": "r1", "number": 1, "state": "running", "reason": "", "steps": []}
-    step = {"action": "s1", "node": "train", "error": "", "state": "running"}
+    step = {"action": "s1", "node": "train", "result": {}, "state": "running"}
     routes[("GET", "/api/research-experiments/e1/")] = [(200, EXPERIMENT)]
     routes[("POST", "/api/research-experiments/e1/plan/")] = [(200, plan)]
     routes[("POST", "/api/research-experiments/e1/run/")] = [
@@ -111,7 +111,11 @@ def test_start_runs_the_reviewed_plan_and_watch_exits_with_the_runs_outcome(api,
         (200, {**run, "record": {"flow": {"nodes": [step]}}}),
         (
             200,
-            {**run, "state": "unmet", "record": {"flow": {"nodes": [{**step, "state": "failed", "error": "No GPU."}]}}},
+            {
+                **run,
+                "state": "unmet",
+                "record": {"flow": {"nodes": [{**step, "state": "failed", "result": {"error": "No GPU."}}]}},
+            },
         ),
     ]
 
@@ -137,6 +141,8 @@ def test_start_runs_the_reviewed_plan_and_watch_exits_with_the_runs_outcome(api,
     assert planned["parameters"] == {"epochs": 2, "name": "a"}
     assert started["budget"] == {"max_seconds": 7200}
     assert started["plan_fingerprint"] == "f1" and started["parameters"] == planned["parameters"]
+    observed = CliRunner().invoke(app, ["experiment", "status", "r1", "--watch", "--api-url", url, "--api-key", "k"])
+    assert observed.exit_code == 1 and "No GPU." in observed.stdout
 
 
 def test_a_message_reaches_the_experiments_conversation_and_redirects_keep_the_key(api):

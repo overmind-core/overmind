@@ -52,10 +52,15 @@ def _plan_text(plan: dict) -> str:
     return "\n".join(lines)
 
 
+def _node_text(node: dict) -> str:
+    error = node.get("result", {}).get("error")
+    return f"{node['node']:<20} {node['state']}{' — ' + error if error else ''}"
+
+
 def _run_text(run: dict) -> str:
     lines = [f"Run {run['id']}: {run['state']}"]
     for node in run.get("record", {}).get("flow", {}).get("nodes", []):
-        lines.append(f"  {node['node']:<20} {node['state']}")
+        lines.append(f"  {_node_text(node)}")
     return "\n".join(lines)
 
 
@@ -248,9 +253,7 @@ def _watch(api: Api, run_id: str, interval: float, as_json: bool) -> None:
             for step in run.get("record", {}).get("flow", {}).get("nodes", []):
                 step = {**step, "id": step["action"]}
                 if not as_json and seen.get(step["id"]) != step["state"]:
-                    typer.echo(
-                        f"{step['node']:<20} {step['state']}{' — ' + step['error'] if step.get('error') else ''}"
-                    )
+                    typer.echo(_node_text(step))
                 seen[step["id"]] = step["state"]
             if run["state"] in ENDED:
                 break
