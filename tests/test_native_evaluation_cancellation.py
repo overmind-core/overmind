@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 @pytest.fixture
 def evaluation():
     user = User.objects.create_user(email="cancel-evaluation@example.com")
-    project = Project.objects.create(name="Cancellation", slug="cancellation")
+    project = Project.objects.create(name="Cancellation", slug="cancellation", owner=user)
     ProjectMembership.objects.create(project=project, user=user)
     dataset = frozen_dataset(
         project,
@@ -62,6 +62,7 @@ def test_cancel_stops_saved_provider_calls_and_retains_completed_evidence(
     assert response.status_code == 202
     assert response.data["state"] == "paused"
     assert response.data["config"]["cancellation"]["requested_at"]
+    assert response.data["config"]["cancellation"]["by"] == str(plan.project.owner_id)
     dispatch.assert_called_once_with(str(plan.pk))
     advance_plan(str(plan.pk))
     plan.refresh_from_db()
@@ -75,6 +76,14 @@ def test_cancel_stops_saved_provider_calls_and_retains_completed_evidence(
     with patch.object(advance_plan, "delay") as dispatch:
         reconcile()
     dispatch.assert_not_called()
+    assert (
+        client.post(reverse("native-evaluation-pause", args=[plan.pk])).data["state"] == "cancelled"
+    )
+    assert (
+        client.post(reverse("native-evaluation-resume-evaluation", args=[plan.pk]), {}).status_code
+        == 400
+    )
+    assert client.delete(reverse("native-evaluation-detail", args=[plan.pk])).status_code == 204
 
 
 def test_cancel_waits_for_a_collector_and_reconciles_without_resubmitting(

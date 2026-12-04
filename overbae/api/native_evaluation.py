@@ -367,7 +367,8 @@ class NativeEvaluationViewSet(
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         return Response(
-            NativeEvaluationSerializer(request_cancel(self.get_object())).data, status=202
+            NativeEvaluationSerializer(request_cancel(self.get_object(), user=request.user)).data,
+            status=202,
         )
 
     @extend_schema(request=None, responses={202: NativeEvaluationSerializer})

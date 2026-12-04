@@ -1589,7 +1589,7 @@ def observed(call):
 
 
 @transaction.atomic
-def request_cancel(plan):
+def request_cancel(plan, *, user=None):
     # The task imports this service; dispatch only after the cancellation intent commits.
     from overbae.tasks.native_evaluation import advance_plan
 
@@ -1597,7 +1597,13 @@ def request_cancel(plan):
     if plan.state in {"completed", "cancelled"} or plan.config.get("cancellation"):
         return plan
     require_available(plan)
-    plan.config = {**plan.config, "cancellation": {"requested_at": timezone.now().isoformat()}}
+    plan.config = {
+        **plan.config,
+        "cancellation": {
+            "requested_at": timezone.now().isoformat(),
+            **({"by": str(user.pk)} if user else {}),
+        },
+    }
     plan.state = "paused"
     plan.save(update_fields=["config", "state", "updated_at"])
     transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)), robust=True)
@@ -1703,8 +1709,10 @@ def cancel(plan, *, actor=None):
 @transaction.atomic
 def pause(plan):
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
+    if plan.state in {"completed", "cancelled"}:
+        return plan
     require_available(plan)
-    if plan.state not in {"draft", "completed"}:
+    if plan.state != "draft":
         plan.state = "paused"
         plan.save()
     return plan
