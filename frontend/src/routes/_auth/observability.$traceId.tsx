@@ -56,7 +56,6 @@ function TraceDetailPage() {
   const traceData = {
     isLoading,
     projectId: selectedProject,
-    receipt: traceQueryData?.receipt,
     spans: spanList,
     traceId: traceId ?? "",
     traceStatus: traceQueryData?.traceStatus,
