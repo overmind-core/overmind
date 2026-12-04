@@ -423,6 +423,12 @@ def mark_cancelled(run_id: str) -> dict:
 @app.function(
     image=light_image,
     timeout=3600,
+    startup_timeout=300,
+    # One Python thread hashes, indexes and copies rows while the volume mount does its I/O;
+    # the monitoring plan holds one identity per row.
+    cpu=(2, 2),
+    memory=(8192, 8192),
+    retries=0,
     volumes={DATA_MOUNT: sft_vol},
 )
 def upload_dataset(
