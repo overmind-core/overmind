@@ -3,6 +3,8 @@ import json
 import socket
 from urllib.parse import urlencode
 
+from agent_runtime.runtime_transport import RuntimeUnavailableError, unavailable
+
 
 class EngineConnection(http.client.HTTPConnection):
     def __init__(self, path, timeout):
@@ -32,9 +34,17 @@ class ContainerRuntime:
             data = response.read()
             if missing_ok and response.status == 404:
                 return None
+            if response.status in {502, 503, 504}:
+                raise RuntimeUnavailableError("Container runtime is temporarily unavailable")
             if response.status >= 400:
                 raise RuntimeError(f"Container runtime returned HTTP {response.status}")
             return json.loads(data) if data else None
+        except (OSError, http.client.IncompleteRead) as error:
+            if unavailable(error):
+                raise RuntimeUnavailableError(
+                    "Container runtime is temporarily unavailable"
+                ) from None
+            raise
         finally:
             connection.close()
 

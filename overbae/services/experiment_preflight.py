@@ -1,5 +1,4 @@
 from itertools import islice
-from types import SimpleNamespace
 
 from django.conf import settings
 from pydantic import ValidationError
@@ -9,6 +8,7 @@ from overbae.core.errors import DatasetError, InputValidationError
 from overbae.modal.model_registry import get_model_config_any_backend
 from overbae.models import Cell
 from overbae.services import (
+    benchmark_evaluations,
     decision_serving,
     experiment_assets,
     experiment_execution,
@@ -45,40 +45,9 @@ def readiness(project, document):
     return {"ready": not problems, "errors": problems}
 
 
-def sealed_sources(project, document):
-    """Data a sealed partition was cut from is read through that partition only. Run
-    admission refuses any other reader, so the stage that names one is told when written."""
-    # The native research dispatcher imports the compiler through its flow tool.
-    from overbae.services.research_tools import source_boundary
-
-    nodes = {node["id"]: node for node in document["nodes"]}
-    readers = [
-        (nodes[edge["source"]], nodes[edge["target"]])
-        for edge in document["edges"]
-        if nodes[edge["source"]]["kind"] == "data"
-        and isinstance(nodes[edge["source"]]["config"].get("cell"), str)
-        and nodes[edge["target"]]["kind"] not in {"split", "qualify"}
-        and not (nodes[edge["target"]]["kind"] == "train" and edge["input"] == "final")
-        # The platform runs a transform spec itself, and a partition of what it writes keeps
-        # every sealed row sealed.
-        and experiment_interfaces.operation_key(nodes[edge["target"]])
-        != ("platform", "prepare_dataset")
-    ]
-    if not readers:
-        return []
-    _, denied, hashes, _ = source_boundary(SimpleNamespace(project=project, specification={}))
-    return [
-        f"{target['id']}: {source['id']} holds the rows a sealed partition was cut from, so "
-        "no stage reads its rows. Prepare it with a transform stage that has a spec, or read "
-        "the partition's train or development output here."
-        for source, target in readers
-        if source["config"]["cell"] in denied or source["config"].get("fingerprint") in hashes
-    ]
-
-
 def issues(project, document):
     nodes = {node["id"]: node for node in document["nodes"]}
-    problems = sealed_sources(project, document)
+    problems = []
     for node in nodes.values():
         if node["kind"] in {"map", "iterate"}:
             child = node.get("config", {}).get("_definition", {})
@@ -340,11 +309,7 @@ def validate_operation(project, node, connected, *, objective=None):
                 transform_compiler.build(spec, cell)
             except DatasetError as exc:
                 raise InputValidationError(exc.detail) from exc
-            sample = (
-                ()
-                if transform_compiler.source_access(cell)
-                else (row.extra for row in islice(rows.iter_rows(cell), 300))
-            )
+            sample = (row.extra for row in islice(rows.iter_rows(cell), 300))
             for found in transform_checks.label_named(spec, sample):
                 # Said before anything runs: the training-data review would refuse the same
                 # rows after the preparation had been published.
@@ -490,7 +455,12 @@ def validate_operation(project, node, connected, *, objective=None):
                 )
     if operation.get("tool") != "benchmark":
         return
-    arguments = operation["arguments"]
+    arguments = dict(operation["arguments"])
+    suite_node = connected.get("suite")
+    suite = (suite_node or {}).get("config", {}).get("asset")
+    if suite and not list(references(suite)):
+        arguments["suite"] = suite
+    use_eval_set = arguments.get("eval_set") or arguments.get("suite") or suite_node
     if source is None:
         raise InputValidationError(f"Connect evaluation data to {node['title']}")
     if source_known and source["kind"] == "data":
@@ -498,13 +468,16 @@ def validate_operation(project, node, connected, *, objective=None):
             pk=source["config"]["cell"], dataset__project=project
         )
         try:
-            native_evaluation.validate_suite(
-                project,
-                cell,
-                purpose=arguments.get("phase", "development"),
-                generation=arguments.get("generation"),
-            )
-        except InputValidationError as exc:
+            if use_eval_set:
+                benchmark_evaluations.check_data(cell)
+            else:
+                native_evaluation.validate_suite(
+                    project,
+                    cell,
+                    purpose=arguments.get("phase", "development"),
+                    generation=arguments.get("generation"),
+                )
+        except (InputValidationError, DatasetError) as exc:
             raise InputValidationError(
                 f"Data input {source['id']} (cell {cell.pk}): {exc.detail}. "
                 "Connect a compatible evaluation cell or transform its rows before this benchmark."
@@ -520,7 +493,7 @@ def validate_operation(project, node, connected, *, objective=None):
     participants = benchmark_participants(participants, bound, connected=model is not None)
     pending = [p for p in participants if p.get("kind") == "trained" and not p.get("job")]
     if participants:
-        Benchmark.model_validate(
+        request = Benchmark.model_validate(
             {
                 **arguments,
                 "participants": participants,
@@ -530,7 +503,9 @@ def validate_operation(project, node, connected, *, objective=None):
             }
         )
         known = [p for p in participants if p not in pending]
-        if known:
+        if request.eval_set or request.suite:
+            benchmark_evaluations.prepare(project, request)
+        elif known and not use_eval_set:
             qualify_participants(project, known, tool_calls=arguments.get("generation") is not None)
         if model_known and model["kind"] == "model":
             experiment_execution.validate_native_bindings(

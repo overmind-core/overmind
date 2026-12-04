@@ -33,7 +33,7 @@ Agent rules live here; subsystem procedures live in `.agents/skills/`. Limit: 16
 - Celery routing must agree across `CELERY_TASK_ROUTES`, `make worker`, docker-compose and `docker/worker-topology.json`. Only prefork pools enforce `time_limit`. `tests/test_celery_topology.py` checks compose and `make worker` against the routes.
 - Workshop executes per-task Modal sandboxes and publishes replay-verified packages; decision transforms use checked specs. Training owns scripts, GPU execution and monitoring. Both read immutable project-context snapshots. Console, native tools and MCP share source editing and bounded previews. Leads delegate preparation to Workshop. Campaigns choose recipes before preparation, have one scientific decision owner, retain hypotheses and measured interventions, and select the best eligible checkpoint (including verified initial state) before sealed qualification. Experiment leads work alone, define a flow in one call and finish with outputs, a definition or an answer. Split roles persist across partitions. Agents may read all published project data, including final splits. Held finishes, unready flows and direct flow-owned calls are answers, not failures; completion rests on platform records alone. Research nodes keep a lead and independent evaluator: exact candidate verification and accepted handoffs gate dependent work; only the lead admits shared mutations. Runtime health guards stay independent. Research has no monetary admission caps; cost accounting, deadlines, call limits and concurrency remain separate. Defaults are not explicit constraints.
 - Work-starting operations take a project-scoped request key: an identical retry returns the same record, and a changed payload conflicts. Their unknown provider acknowledgement is reconciled from its saved call ID, never resubmitted.
-- Home owns Research Experiments; the project map lives at `/agent`. Experiments retain immutable typed workflow revisions. Saved flows execute deterministically through LangGraph; the agent can author, start and repair them, and adaptive research is an explicit node. Each run pins its definition and parameters; edits create a new revision. Native node execution uses retained input/output identities, never a mutable latest result. Durable event wakes advance admitted work; periodic reconciliation recovers missed delivery. The source picker admits existing project data; explicit Import traces nodes use configured project connectors and retain native sync and dataset-import receipts; all published project data remains readable. Explicit result reuse retains receipt provenance for unchanged development measurements; training, serving and final qualification are never cached. Notes and layout edits do not invalidate execution evidence. Home Send starts the agent atomically; Experiment detail reuses Workshop chat and queues follow-ups in the lead inbox.
+- Home owns Research Experiments; the project map lives at `/agent`. Experiments retain immutable typed workflow revisions. Saved flows execute deterministically through LangGraph; the agent can author, start and repair them, and adaptive research is an explicit node. Each run pins its definition and parameters; edits create a new revision. Native node execution uses retained input/output identities, never a mutable latest result. Durable event wakes advance admitted work; periodic reconciliation recovers missed delivery. The source picker admits existing project data; explicit Import traces nodes use configured project connectors and retain native sync and dataset-import receipts; all published project data remains readable. Explicit result reuse retains receipt provenance for unchanged development measurements; training, serving and final qualification are never cached. Notes and layout edits do not invalidate execution evidence. Home Send starts the agent atomically; Experiment detail shows monitoring and lineage; clients retain lead inboxes.
 - Child mandates only narrow permissions; observe permits read/author. Final qualification freezes later experiment triggers. Campaigns reconcile on `io`, decide on prefork `interactive` (backend-architecture skill).
 - Missing usage, progress, scores and telemetry remain unknown; never invent percentages, zeros, ETAs or elapsed time.
 - Code under `overbae/modal/`, `modal_shared/` and `overbae/services/sft_assets/` reaches Modal only after `modal deploy`; training and serving pin immutable releases.
@@ -98,16 +98,20 @@ Name by behavior. Plan-phase labels (P0/P1, "Phase N") stay out of code, comment
 
 One source serves all three tools:
 
-|             | Instructions              | Skills                                         | Hooks                                                                |
-| ----------- | ------------------------- | ---------------------------------------------- | -------------------------------------------------------------------- |
-| Claude Code | this file (v2.1.277+)     | `.claude/skills` → symlink to `.agents/skills` | `.claude/settings.json`                                              |
-| Codex       | this file (cut at 32 KiB) | `.agents/skills`                               | `.codex/hooks.json`                                                  |
-| Cursor      | this file                 | `.agents/skills`                               | imports `.claude/settings.json` (Third-Party Imports, on by default) |
+- Claude Code (v2.1.277+): this file, `.claude/skills` → `.agents/skills`, hooks in `.claude/settings.json`.
+
+- Codex: this file (cut at 32 KiB), `.agents/skills`, hooks in `.codex/hooks.json`.
+
+- Cursor: this file, `.agents/skills`, hooks imported from `.claude/settings.json` (Third-Party Imports, on by default).
 
 - `.agents/hooks/` holds deterministic guards shared by all three. A denial names the fix; follow it rather than retrying.
+
 - Codex runs project hooks only after you approve them with `/hooks`, and asks again after every hook change.
+
 - Claude Code reads this file only when no `CLAUDE.md` or `CLAUDE.local.md` exists. To keep a personal `CLAUDE.local.md`, set `/config` → Project instructions → `claude-md-and-agents-md`.
+
 - Skill frontmatter is `name` and `description` only, so all three tools read it. Keep each `SKILL.md` under 500 lines and move detail into linked files beside it. Personal skills go in `~/.agents/skills/`.
+
 - The `agent-docs-size` pre-commit hook enforces the size limits for this file and the skills.
 
 ## Gotchas

@@ -7,18 +7,6 @@ from overbae.modal.training_type import normalize_training_type, training_contex
 from overbae.services import training_monitoring
 
 
-def decision_models():
-    """The decision models that can be trained now, smallest first."""
-    return [
-        {"model": identity, "name": entry["display"], "parameters_b": entry["total_params_b"]}
-        for identity, entry in sorted(
-            decision_catalog.models().items(),
-            key=lambda item: (item[1]["total_params_b"], item[0]),
-        )
-        if entry["training_available"]
-    ]
-
-
 def discover(request):
     decisions = decision_catalog.models()
     entries = {**get_all_models_by_backend("modal"), **decisions}

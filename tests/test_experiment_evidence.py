@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import timedelta
 
 import pytest
+from conftest import frozen_dataset
 from django.utils import timezone
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
@@ -11,9 +12,12 @@ from test_training_campaigns import campaign_setup, decision, proposal
 from test_training_live_campaign import hypothesis
 
 from overbae.core.errors import InputValidationError
+from overbae.innermind import generation, runs
 from overbae.models import (
     Cell,
     DeployedModel,
+    EvalRun,
+    EvalSet,
     FinetuningJob,
     NativeEvaluationPlan,
     ResearchAction,
@@ -128,6 +132,9 @@ def test_comparison_rejects_a_metric_absent_from_the_upstream_generation_protoco
     with pytest.raises(InputValidationError, match="per-participant ROUGE"):
         experiment_interfaces.validate(document)
     document["nodes"][-1]["config"]["metric"] = "/report/metrics/rougeL/mean"
+    experiment_interfaces.validate(document)
+    document["nodes"][0]["operation"]["arguments"]["eval_set"] = str(uuid.uuid4())
+    document["nodes"][-1]["config"]["metric"] = "/report/metrics/Answer accuracy/mean"
     experiment_interfaces.validate(document)
 
 
@@ -765,15 +772,14 @@ def test_benchmark_participant_constraints_are_available_before_execution(key):
             Benchmark.model_validate(request)
 
 
-@pytest.mark.parametrize("model", [None, "selected", "different"])
-def test_explicit_benchmark_participants_do_not_require_an_optional_model_edge(model):
-    args = {"operation": "run", "participants": [{"kind": "foundation", "model": "selected"}]}
-    inputs = {"model": {"model": model}} if model else {}
-    if model == "different":
-        with pytest.raises(InputValidationError, match="connected model"):
-            experiment_execution.validate_native_bindings(None, "benchmark", args, inputs)
-    else:
-        experiment_execution.validate_native_bindings(None, "benchmark", args, inputs)
+def test_benchmark_rejects_an_untrained_model_edge_but_accepts_explicit_participants():
+    args = {"operation": "run", "participants": [{"kind": "external", "model": "openai/gpt-4o"}]}
+    experiment_execution.validate_native_bindings(None, "benchmark", args, {})
+    model = {"model": "Qwen/Qwen3.5-0.8B"}
+    with pytest.raises(InputValidationError, match="connected trained checkpoint"):
+        experiment_execution.validate_native_bindings(None, "benchmark", args, {"model": model})
+    with pytest.raises(InputValidationError, match="requires a trained checkpoint"):
+        experiment_settings.benchmark_participants(args["participants"], model)
 
 
 def test_benchmark_catalog_lists_openrouter_models_and_every_one_is_admissible(fake_llm):
@@ -803,7 +809,9 @@ def test_benchmark_catalog_lists_openrouter_models_and_every_one_is_admissible(f
     assert not Draft202012Validator(schema).is_valid({"operation": "run"})
     action = research.claim(lead, "native-catalog", "benchmark", {"operation": "catalog"})
     options = research_tools.invoke(action)["models"]
-    assert {"openai/gpt-4o", "openai/gpt-4o-mini"} <= {option["model"] for option in options}
+    assert {option["model"] for option in options} == {
+        item["id"] for item in fake_llm.catalog_payload
+    }
     for option in options:
         assert (
             qualify_participants(
@@ -823,6 +831,103 @@ def test_benchmark_catalog_lists_openrouter_models_and_every_one_is_admissible(f
         lead, "openai-catalog", "benchmark", {"operation": "catalog", "search": "gpt-4o-mini"}
     )
     assert [m["model"] for m in research_tools.invoke(filtered)["models"]] == ["openai/gpt-4o-mini"]
+
+
+def test_benchmark_runs_openrouter_models_on_the_same_pinned_eval_set(fake_llm):
+    from test_research_experiments import setup_experiment, start
+
+    from overbae.tasks.innermind import generate_row
+
+    experiment, user, _ = setup_experiment()
+    dataset = frozen_dataset(experiment.project)
+    selected = EvalSet.objects.create(
+        project=experiment.project,
+        name="Reviewed scoring criteria",
+        criteria=[
+            {
+                "name": "Has an answer",
+                "type": "deterministic",
+                "source": "def evaluate(span):\n    return True",
+            }
+        ],
+    )
+    assignment = start(experiment, user)
+    agent = assignment.agents.get(parent__isnull=True)
+    identities = ["openai/gpt-4o-mini", "anthropic/claude-sonnet-4"]
+    fake_llm.catalog_payload = [
+        {"id": identity, "name": identity, "supported_parameters": []} for identity in identities
+    ]
+    fake_llm.on(lambda call: call.model in identities, "an answer")
+    request = Benchmark(
+        operation="run",
+        cell=dataset.active_cell.pk,
+        eval_set=selected.pk,
+        generation={"kind": "rouge"},
+        baseline="model-0",
+        participants=[
+            {"key": f"model-{index}", "kind": "external", "name": model, "model": model}
+            for index, model in enumerate(identities)
+        ],
+    )
+    action = research.claim(
+        agent, "eval-set-benchmark", "benchmark", request.model_dump(mode="json")
+    )
+
+    result = research_benchmarks.invoke(action, request)
+
+    cohort = EvalRun.objects.filter(project=experiment.project, group=result["id"])
+    assert sorted(run.model_name for run in cohort) == sorted(identities)
+    assert all(run.model_ref.api_key_ref == "OPENROUTER_API_KEY" for run in cohort)
+    assert all(
+        run.cell_id == dataset.active_cell.pk and run.eval_set_id == selected.pk for run in cohort
+    )
+    assert all(
+        run.mode == "generate" and run.matrix == selected.matrix_snapshot() for run in cohort
+    )
+    assert cohort.filter(is_baseline=True).get().model_name == identities[0]
+    assert research_benchmarks.invoke(action, request)["id"] == result["id"]
+    assert cohort.count() == len(identities)
+    assert all(runs.start(run.pk) == "generate" for run in cohort)
+    queued = []
+    generation.dispatch(lambda row, token: queued.append((row, token)), runs.score)
+    assert len(queued) == 2 * len(identities)
+    for row, token in queued:
+        generate_row.apply(kwargs={"row_id": row}, task_id=token, throw=True)
+    scoring = []
+    generation.dispatch(
+        lambda *_: pytest.fail("Unexpected additional prediction"),
+        lambda run, token: scoring.append((run, token)),
+    )
+    assert len(scoring) == len(identities)
+    assert all(runs.score(run, token) for run, token in scoring)
+    research.complete(action, result, cost=0)
+    action.refresh_from_db()
+    observed = experiment_execution.observe(action)
+    assert observed["state"] == "completed", observed
+    reports = observed["outputs"]["scores"]["reports"]
+    assert len(reports) == len(identities)
+    assert all(report["report"]["metrics"]["Has an answer"]["mean"] == 1 for report in reports)
+
+    holdout = frozen_dataset(
+        experiment.project, [{"input": "new question", "expected_output": "answer"}], name="holdout"
+    ).active_cell
+    holdout_set = EvalSet.objects.create(
+        project=experiment.project,
+        name="Holdout checks",
+        criteria=[{**selected.criteria[0], "name": "Answers the holdout question"}],
+    )
+    assignment.specification = {**assignment.specification, "sealed_cells": [str(holdout.pk)]}
+    assignment.save(update_fields=["specification"])
+    final = request.model_copy(
+        update={"cell": holdout.pk, "phase": "final", "eval_set": holdout_set.pk}
+    )
+    final_action = research.claim(
+        agent, "eval-set-holdout", "benchmark", final.model_dump(mode="json")
+    )
+    final_result = research_benchmarks.invoke(final_action, final)
+    assert final_result["cell"] == str(holdout.pk)
+    assert final_result["eval_set"] == str(holdout_set.pk)
+    assert final_result["phase"] == "final"
 
 
 def test_discovered_checkpoint_baseline_keeps_saved_model_identity_and_project():

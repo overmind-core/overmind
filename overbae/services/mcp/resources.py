@@ -8,6 +8,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable
 from urllib.parse import parse_qs, quote, unquote, urlparse
+from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -1480,7 +1481,21 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
             "next_offset": offset + limit if offset + limit < total else None,
         }
     if host == "slack" and not segments:
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        notification = {}
+        if "run" in params:
+            try:
+                if len(params["run"]) != 1:
+                    raise ValueError
+                run_id = UUID(params["run"][0])
+            except ValueError:
+                raise MCPError("invalid_input", "Supply one experiment run UUID.") from None
+            notification = {
+                "run": str(run_id),
+                "notification": slack.run_notification(project, run_id),
+            }
         return {
+            **notification,
             **slack.connection_status(project),
             "setup_url": f"{settings.FRONTEND_URL.rstrip('/')}/integrations?projectId={project.pk}",
             "setup_action": "Connect Slack in the Console and approve the destination channel.",
@@ -1721,7 +1736,7 @@ def resource_list() -> list[types.Resource]:
             name="slack",
             title="Slack notification connection",
             uri="overmind://slack",
-            description="Project Slack connection, channel and delivery health. Account connections add ?project_id=ID. OAuth consent is completed by the user in the Console.",
+            description="Project Slack connection, channel and delivery health. Optional run=UUID reads that experiment run notification. Account connections add project_id. OAuth consent and notification opt-in are controlled in the Console.",
             mimeType=JSON_MIME,
         ),
         types.Resource(

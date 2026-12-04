@@ -14,7 +14,16 @@ from overbae.services import context_graph
 class Predicate(Contract):
     path: str = Field(
         min_length=1,
-        description="JSON Pointer in the connected score binding. A qualification's sealed accuracy: /report/comparisons/selected/raw/candidate/macro_across_benchmarks/accuracy/mean, and its unchanged base under .../raw/baseline/.... A training check: /report/eval_loss.",
+        description="JSON Pointer in the connected score binding. A qualification's sealed accuracy: "
+        "/report/comparisons/selected/raw/candidate/macro_across_benchmarks/accuracy/mean. "
+        "Per-class metrics: .../raw/candidate/benchmarks/<benchmark>/labels/<option index>/precision "
+        "or recall; label identifies that option. These use scored hard targets only: also require "
+        ".../benchmarks/<benchmark>/coverage = 1. Undefined denominators are null. Calibration: "
+        ".../benchmarks/<benchmark>/expected_top1_ece (range 0 to 1) or metrics/brier/mean "
+        "(unnormalized squared-error sum, range 0 to 2). The unchanged base "
+        "is under .../raw/baseline/.... The benchmark key comes from each row's benchmark field, "
+        "then source field, then the exact dataset name; a final split does not imply key 'final'. "
+        "Escape ~ as ~0 and / as ~1 in JSON Pointer keys. A training check: /report/eval_loss.",
     )
     operator: Literal["gt", "gte", "lt", "lte", "eq", "ne"]
     value: Any
@@ -55,7 +64,14 @@ class ServingCheck(Contract):
     messages: list[dict] = Field(default_factory=list, max_length=20)
     decisions: list[dict] = Field(default_factory=list, max_length=16)
     max_tokens: int = Field(default=256, ge=1, le=4096)
-    response_schema: dict = Field(min_length=1)
+    response_schema: dict = Field(
+        min_length=1,
+        description="JSON Schema for the retained inference result. Decision responses have "
+        "predictions: [{kind, options, probabilities, model_identity}] and top-level model_identity; "
+        "probabilities is not a top-level field. The runtime already verifies exact checkpoint, "
+        "request count/order/options, finite probabilities in [0,1] and sum 1. Chat responses "
+        "have content, usage, finish_reason, latency_ms and truncated.",
+    )
 
 
 class Publication(Contract):
@@ -116,44 +132,35 @@ class Iteration(Subflow):
 CONTROL_SETTINGS = {"subflow": Subflow, "map": Mapping, "iterate": Iteration}
 
 
-def model_participant(model):
-    return {
-        "key": "candidate",
-        "name": str(model.get("name") or model.get("model") or model.get("job"))[:255],
-        "kind": "trained" if model.get("job") else "foundation",
-        "job" if model.get("job") else "model": model.get("job") or model["model"],
-        **({"instructions": model["instructions"]} if model.get("instructions") else {}),
-    }
-
-
 def benchmark_participants(selected, model=None, *, connected=False):
     participants = [dict(item) for item in selected]
+    job = model.get("job") if model else None
+    if model and not job:
+        raise InputValidationError(
+            "A benchmark model input requires a trained checkpoint. Select OpenRouter models "
+            "as explicit participants."
+        )
     pending = [p for p in participants if p.get("kind") == "trained" and not p.get("job")]
-    if len(pending) > 1 or pending and not (connected or model):
+    if len(pending) > 1 or pending and not (connected or job):
         raise InputValidationError(
             "A benchmark may bind one unnamed training job from its connected model output"
         )
-    candidate = (
-        model_participant(model)
-        if model
-        else {"key": "candidate", "name": "Connected model", "kind": "trained"}
-    )
-    if not model:
-        if connected and not pending:
-            participants.append(candidate)
-    elif pending:
-        if candidate["kind"] != "trained":
-            raise InputValidationError("A trained participant requires a checkpoint model input")
-        pending[0]["job"] = candidate["job"]
-    elif not any(
-        p.get("kind") == candidate["kind"]
-        and (
-            str(p.get("job")) == str(candidate["job"])
-            if candidate["kind"] == "trained"
-            else p.get("model") == candidate["model"]
+    if pending and job:
+        pending[0]["job"] = job
+    elif (
+        (connected or job)
+        and not pending
+        and not any(
+            p.get("kind") == "trained" and str(p.get("job")) == str(job) for p in participants
         )
-        for p in participants
     ):
+        candidate = {"key": "candidate", "name": "Connected checkpoint", "kind": "trained"}
+        if job:
+            candidate.update(
+                job=job, name=str(model.get("name") or model.get("model") or job)[:255]
+            )
+            if model.get("instructions"):
+                candidate["instructions"] = model["instructions"]
         participants.append(candidate)
     keys = [p["key"] for p in participants]
     if len(set(keys)) != len(keys):

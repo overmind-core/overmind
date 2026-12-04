@@ -99,7 +99,7 @@ def save_lease(agent, saved, **updates):
 
 
 def existing(agent):
-    require_sources(agent)
+    agent.refresh_from_db()
     saved = agent.workspace
     if not saved.get("sandbox") or saved.get("stopped_at"):
         return None
@@ -416,44 +416,11 @@ def staged_sources(agent):
     return cells
 
 
-def require_sources(agent):
-    # Source reads and artifact staging are dispatched through this workspace service.
-    from overbae.services.research_tools import source_boundary
-
-    agent.refresh_from_db()
-    if not agent.workspace:
-        return
-    _, denied, _, _ = source_boundary(agent.assignment)
-    if not denied or not staged_sources(agent) & (denied | {"unresolved_evidence"}):
-        return
-    if not stop(agent):
-        raise InputValidationError(
-            "A workspace containing newly sealed data is awaiting confirmed exit"
-        )
-    with transaction.atomic():
-        current = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
-        if current.workspace.get("sandbox") != agent.workspace.get("sandbox"):
-            raise InputValidationError(
-                "The workspace changed while its source permissions were checked"
-            )
-        current.workspace = {
-            **current.workspace,
-            "snapshot": None,
-            "source_cells": [],
-            "discarded_sources_at": timezone.now().isoformat(),
-        }
-        current.save(update_fields=["workspace"])
-    raise InputValidationError(
-        "The workspace contained newly sealed source data and has been stopped. "
-        "Its snapshot is unavailable; the next operation starts a fresh workspace."
-    )
-
-
 def stage(agent, path, data, *, sandbox=None, source_cell=None, source_cells=()):
     if len(data) > MAX_INPUT:
         raise InputValidationError("Research input exceeds the transfer limit")
     if agent is not None:
-        require_sources(agent)
+        agent.refresh_from_db()
         require_authority(agent, "read")
     sandbox = sandbox if sandbox is not None else attach(agent, initialize=False)
     if agent is not None:
@@ -468,7 +435,7 @@ def stage(agent, path, data, *, sandbox=None, source_cell=None, source_cells=())
             }
             current.save(update_fields=["workspace"])
             research_notes.extend_workspace_inputs(current, sources)
-        require_sources(agent)
+        agent.refresh_from_db()
     # The root-owned transfer creates immutable inputs outside the kernel's writable directory.
     destination = f"{ROOT}/inputs/{path}"
     if not path or path.startswith("/") or ".." in Path(path).parts:
@@ -479,7 +446,7 @@ def stage(agent, path, data, *, sandbox=None, source_cell=None, source_cells=())
         require_authority(agent, "read", sandbox=sandbox)
     sandbox.filesystem.write_bytes(data, temporary)
     if agent is not None:
-        require_sources(agent)
+        agent.refresh_from_db()
         require_authority(agent, "read", sandbox=sandbox)
     code = "import hashlib,json,pathlib,sys; p=pathlib.Path(sys.argv[1]); t=pathlib.Path(sys.argv[2]); d=t.read_bytes(); assert hashlib.sha256(d).hexdigest()==sys.argv[3]; p.parent.mkdir(parents=True,exist_ok=True); assert not p.exists() or p.read_bytes()==d, 'Input identity conflict'; t.replace(p); p.chmod(0o444); print(json.dumps({'path':str(p),'sha256':sys.argv[3],'bytes':len(d)}))"
     process = sandbox.exec("python", "-c", code, destination, temporary, digest, timeout=60)
@@ -487,7 +454,7 @@ def stage(agent, path, data, *, sandbox=None, source_cell=None, source_cells=())
     if process.wait() != 0:
         raise InputValidationError("Research input transfer failed")
     if agent is not None:
-        require_sources(agent)
+        agent.refresh_from_db()
         require_authority(agent, "read", sandbox=sandbox)
     return json.loads(output)
 
@@ -530,7 +497,7 @@ def validate_write_progress(action, request):
 
 
 def checked_rpc(agent, sandbox, payload, *, operation="request"):
-    require_sources(agent)
+    agent.refresh_from_db()
     require_identity(agent, sandbox)
     passive = operation == "request" and payload.get("operation") in {
         "status",
@@ -568,7 +535,7 @@ def checked_rpc(agent, sandbox, payload, *, operation="request"):
                 raise InputValidationError("The workspace request differs from its retained action")
             execution_mandates.require_action(action, family)
     result = rpc(sandbox, payload, operation=operation)
-    require_sources(agent)
+    agent.refresh_from_db()
     if not passive:
         require_authority(agent, family, sandbox=sandbox)
     return result
@@ -576,7 +543,7 @@ def checked_rpc(agent, sandbox, payload, *, operation="request"):
 
 def execute(action, request, *, sandbox=None):
     validate_write_progress(action, request)
-    require_sources(action.agent)
+    action.agent.refresh_from_db()
     if request.operation in {"write", *WORKSPACE_RUNS}:
         # Retain authored inputs before provider preparation can fail or lose acknowledgement.
         from overbae.services.research_tools import source_boundary
@@ -620,7 +587,7 @@ def execute(action, request, *, sandbox=None):
                 action, "workspace_inputs", source_cells, workspace=current.workspace
             )
             research_notes.extend_workspace_inputs(current, source_cells)
-        require_sources(action.agent)
+        action.agent.refresh_from_db()
     source_cells = staged_sources(action.agent)
 
     def with_sources(result):

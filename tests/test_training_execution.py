@@ -394,3 +394,29 @@ def test_training_controls_are_scoped_and_expose_requests_separately_from_acknow
         ]
         == response.data["id"]
     )
+
+
+@pytest.mark.parametrize("with_generation", [False, True])
+def test_verification_window_counts_checks_not_each_metric_stream(with_generation):
+    execution = running()
+    execution.configuration.update(max_steps=600, monitoring={"mode": "adaptive", "max_checks": 8})
+    execution.save(update_fields=["configuration"])
+    observations = []
+    for step in [50, 100, 150, 200]:
+        streams = ["eval_loss", "generation/accuracy"] if with_generation else ["eval_loss"]
+        for metric in streams:
+            observations.append(
+                event(
+                    len(observations) + 2,
+                    "validation",
+                    {
+                        "sample_fingerprint": ("a" if metric == "eval_loss" else "b") * 64,
+                        "configuration_revision": 0,
+                        "metrics": {metric: 0.8},
+                        "coverage": {"expected": 10, "evaluated": 10, "complete": True},
+                    },
+                    step=step,
+                )
+            )
+    training_execution.observe(execution, generation=1, events=observations)
+    assert training_execution.verification_window(execution, 200) == 3

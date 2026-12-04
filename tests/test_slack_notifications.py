@@ -10,6 +10,7 @@ from asgiref.sync import async_to_sync
 from django.db import connection
 from django.utils import timezone
 from rest_framework.test import APIClient
+from test_research_experiments import setup_experiment, start
 
 from overbae.core.errors import InputValidationError
 from overbae.models import Activity, APIToken, Project, ProjectMembership, User
@@ -189,3 +190,84 @@ def test_mcp_reads_connection_without_credentials(setup, scripted):
     result = async_to_sync(read)()
     assert result["connected"] and result["channel_name"] == "#updates"
     assert "secret" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
+def test_run_notification_is_opt_in_project_scoped_and_delivered_once(state, scripted):
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    connection = SlackConnection.objects.create(
+        project=experiment.project,
+        workspace_id="T123",
+        workspace_name="Workspace",
+        channel_id="C123",
+        channel_name="#updates",
+        webhook_url="https://hooks.slack.com/services/T123/B123/secret",
+    )
+    client = APIClient()
+    client.force_authenticate(user)
+    url = f"/api/slack-integrations/{experiment.project_id}/runs/{run.pk}/"
+    assert client.get(url).json()["enabled"] is False
+    response = client.patch(url, {"enabled": True}, format="json")
+    assert response.status_code == 200 and response.json()["enabled"]
+    slack.queue_notifications()
+    assert not SlackDelivery.objects.filter(connection=connection).exists()
+    type(run).objects.filter(pk=run.pk).update(state=state, completed_at=timezone.now())
+    slack.queue_notifications()
+    slack.queue_notifications()
+    delivery = SlackDelivery.objects.get(connection=connection)
+    assert str(experiment.pk) in delivery.text and str(run.pk) in delivery.text
+    assert run.specification.get("objective", "PRIVATE_SENTINEL") not in delivery.text
+    provider = scripted("https://hooks.slack.com").reply(text="ok")
+    slack.deliver_pending()
+    slack.queue_notifications()
+    slack.deliver_pending()
+    delivery.refresh_from_db()
+    assert delivery.status == "sent" and len(provider.calls) == 1
+
+
+def test_turning_off_run_notification_cancels_queued_delivery_and_rejects_other_project(scripted):
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    connection = SlackConnection.objects.create(
+        project=experiment.project,
+        workspace_id="T123",
+        workspace_name="Workspace",
+        channel_id="C123",
+        channel_name="#updates",
+        webhook_url="https://hooks.slack.com/services/T123/B123/secret",
+    )
+    other = Project.objects.create(name="Other", slug="other-notification")
+    with pytest.raises(InputValidationError):
+        slack.run_notification(other, run.pk, enabled=True)
+    slack.run_notification(experiment.project, run.pk, enabled=True)
+    type(run).objects.filter(pk=run.pk).update(state="completed", completed_at=timezone.now())
+    slack.queue_notifications()
+    slack.run_notification(experiment.project, run.pk, enabled=False)
+    slack.deliver_pending()
+    assert SlackDelivery.objects.get(connection=connection).status == "cancelled"
+
+
+@pytest.mark.covers("mcp-surface")
+def test_mcp_reads_run_notification_without_changing_subscription():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    context = MCPContext(
+        user=user,
+        token=APIToken(scope={"scope": "project", "permission": ["read"]}),
+        project=experiment.project,
+    )
+
+    async def read():
+        with bind_context(context):
+            contents = list(await read_resource(f"overmind://slack?run={run.pk}"))
+        return json.loads(contents[0].content)
+
+    result = async_to_sync(read)()
+    assert result["run"] == str(run.pk)
+    assert result["notification"] == {
+        "enabled": False,
+        "available": False,
+        "channel_name": "",
+        "delivery_status": "",
+    }

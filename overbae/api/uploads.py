@@ -30,11 +30,28 @@ class UploadReservedSerializer(serializers.Serializer):
     max_bytes = serializers.IntegerField()
 
 
+class UploadReadOptionsSerializer(serializers.Serializer):
+    delimiter = serializers.CharField(max_length=1, trim_whitespace=False, required=False)
+    encoding = serializers.ChoiceField(
+        choices=["utf-8-sig", "utf-16", "windows-1252"], required=False
+    )
+    header = serializers.BooleanField(required=False)
+    sheet = serializers.CharField(max_length=255, required=False)
+
+
 class InspectUploadSerializer(serializers.Serializer):
+    preview = serializers.BooleanField(default=False)
+    read_options = UploadReadOptionsSerializer(required=False)
     size = serializers.IntegerField(min_value=0, max_value=files.MAX_UPLOAD_BYTES)
 
 
 class UploadInspectionSerializer(serializers.Serializer):
+    columns = serializers.ListField(child=serializers.CharField(), required=False)
+    preview = serializers.ListField(
+        child=serializers.DictField(child=serializers.CharField()), required=False
+    )
+    sheets = serializers.ListField(child=serializers.CharField(), required=False)
+    read_options = UploadReadOptionsSerializer(required=False)
     filename = serializers.CharField()
     bytes = serializers.IntegerField()
     rows = serializers.IntegerField(allow_null=True)
@@ -76,7 +93,7 @@ class UploadViewSet(viewsets.ViewSet):
         payload = InspectUploadSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         try:
-            result = files.inspect_upload(upload_id, size=payload.validated_data["size"])
+            result = files.inspect_upload(upload_id, **payload.validated_data)
         except files.FileError as exc:
             raise ValidationError({"detail": exc.detail}) from exc
         return Response(UploadInspectionSerializer(result).data)

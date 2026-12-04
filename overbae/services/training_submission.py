@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import FinetuningJob, ProjectMembership, TrainingTrial
-from overbae.services import operational_progress, training_release, training_sources
+from overbae.services import operational_progress, training_release
 
 
 class SubmissionUnresolvedError(ValueError):
@@ -42,13 +42,8 @@ def require_authority(job, *, family="train", continuation=False):
         ).exists()
     ):
         raise InputValidationError("Training execution authority was revoked")
-    if trial is None and family != "read":
-        if job.cell_id is None:
-            raise InputValidationError("Training requires a pinned training cell")
-        training_sources.require_readable_inputs(
-            job.project,
-            [job.cell_id, job.validation_cell_id if job.validation_enabled else None],
-        )
+    if trial is None and family != "read" and job.cell_id is None:
+        raise InputValidationError("Training requires a pinned training cell")
 
 
 @transaction.atomic

@@ -12,7 +12,7 @@ from overbae.services import (
     training_submission,
     training_transfer,
 )
-from overbae.tasks.utils.task_lock import with_task_lock
+from overbae.tasks.utils.task_lock import acquire_task_lock, with_task_lock
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,12 @@ def reconcile_job(job, *, active_task_ids=None, inventory_known=None):
     stale = (timezone.now() - job.updated_at).total_seconds() >= 120
     restaged = False
     if job.status in {"preparing", "submission_unknown"} and inventory_known and stale:
-        restaged = training_submission.restage(job)
+        # Worker inventory can miss a newly dispatched task or retain its previous ID.
+        # The submission driver renews this lease throughout local and provider staging.
+        with acquire_task_lock(f"training_submission:{job.pk}", timeout=30, renew=True) as acquired:
+            if not acquired:
+                return "driving"
+            restaged = training_submission.restage(job)
     if job.status == "submission_unknown":
         training_submission.recover(job)
         job.refresh_from_db()

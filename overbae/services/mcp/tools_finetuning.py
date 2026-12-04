@@ -100,7 +100,7 @@ from overbae.services.recommendation import estimate_for_hyperparams, find_catal
 from overbae.services.training_cancellation import cancel as cancel_training
 from overbae.services.training_contract import contract, selection_record
 from overbae.services.training_policies import profile_options
-from overbae.services.training_preparation import begin_preparation, retry_preparation
+from overbae.services.training_preparation import begin_preparation
 from overbae.tasks.training_preparation import inspect_preparation
 
 _SENSITIVE_KEYS = frozenset(
@@ -1019,6 +1019,7 @@ def _prepare_training_sync(payload, context):
             payload.base_model,
             payload.context_length,
             user=context.user,
+            retry_failed=payload.retry_failed,
             validation_cell=(
                 mcp_cell(validation, payload.validation_cell) or validation.active_cell
             )
@@ -1026,13 +1027,13 @@ def _prepare_training_sync(payload, context):
             else None,
             training_type=payload.training_type,
         )
-        if payload.retry_failed and prep.state == "failed":
-            prep = retry_preparation(prep)
     except (InputValidationError, DatasetError) as exc:
         raise MCPError("preparation_invalid", exc.detail) from exc
     if prep.state == "queued":
         inspect_preparation.delay(str(prep.id))
-    training_job = prep.training_jobs.earliest("created_at")
+    training_job = prep.training_jobs.filter(
+        status__in=[FinetuningJob.Status.PREPROCESSING, FinetuningJob.Status.AWAITING_LAUNCH]
+    ).order_by("created_at").first() or prep.training_jobs.earliest("created_at")
     identity = getattr(training_job, "decision_job", None)
     return PrepareTrainingOutput(
         training_job=FineTuneJobReference(

@@ -3,6 +3,7 @@ import math
 import pytest
 
 from overbae.core.errors import InputValidationError
+from overbae.core.model_registry import decision_model
 from overbae.models import Project
 from overbae.services import decision_providers
 from overbae.services.evaluation_contract import require_selectable
@@ -38,6 +39,9 @@ def test_benchmark_catalogue_is_openrouter_models_that_report_probabilities(open
     assert offered["openai/gpt-4o"] == "external"
     assert "openai/gpt-5" not in offered
     assert "Qwen/Qwen3.5-0.8B" not in offered
+    assert decision_model().slug not in offered
+    with pytest.raises(InputValidationError, match="OpenRouter models"):
+        require_selectable([{"kind": "external", "model": decision_model().slug}])
     with pytest.raises(InputValidationError, match="training catalogue"):
         require_selectable(
             [{"key": "base", "name": "Base", "kind": "foundation", "model": "Qwen/Qwen3.5-0.8B"}]

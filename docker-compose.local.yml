@@ -137,13 +137,14 @@ services:
   sandbox:
     <<: *backend
     entrypoint: [/usr/local/bin/worker-entrypoint.sh]
-    command: python -m sandbox
+    # Landlock grants do not survive spawned imports from Docker Desktop shared mounts.
+    command: sh -c 'rm -rf /code/sandbox && cp -R /source/sandbox /code/sandbox && exec python -m sandbox'
     init: true
     env_file: [.env.sandbox.local]
     volumes:
       - ./overbae:/code/overbae:ro
       - ./modal_shared:/code/modal_shared:ro
-      - ./sandbox:/code/sandbox:ro
+      - ./sandbox:/source/sandbox:ro
       - ./workshop_runtime:/code/workshop_runtime:ro
       - ./training_runtime:/code/training_runtime:ro
       - ./agent_runtime:/code/agent_runtime:ro

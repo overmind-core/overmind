@@ -17,6 +17,7 @@ from django.db.models import Q
 from overbae.core import async_loop
 from overbae.innermind import admission, generation, runs, signals, span_processor, trajectory
 from overbae.models import EvalRunRow, Span
+from overbae.services import research_wakes
 from overbae.services.datasets import heartbeat
 
 logger = logging.getLogger(__name__)
@@ -162,6 +163,8 @@ def run_eval_run(*, eval_run_id: str) -> dict:
         wake_generation_dispatcher()
     elif outcome == "score":
         hand_to_scoring(eval_run_id)
+    if outcome not in {"generate", "score"}:
+        research_wakes.benchmark_eval_run(eval_run_id)
     return {"outcome": outcome or "skipped"}
 
 
@@ -266,6 +269,7 @@ def score_eval_run(self, *, eval_run_id: str) -> dict:
     except SoftTimeLimitExceeded:
         runs.fail(eval_run_id, "scoring timed out", scoring_token=self.request.id)
         scored = False
+    research_wakes.benchmark_eval_run(eval_run_id)
     return {"scored": scored}
 
 

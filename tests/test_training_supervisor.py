@@ -5,8 +5,9 @@ from django.utils import timezone
 from test_training_execution import event, running
 
 from overbae.core.errors import InputValidationError
-from overbae.models import User
+from overbae.models import TrainingCheckpoint, User
 from overbae.services import training_execution, training_supervisor
+from overbae.services.context_graph import fingerprint
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -23,6 +24,50 @@ def validation(sequence, loss, *, sample="a" * 64, revision=0):
         },
         step=sequence * 10,
     )
+
+
+@pytest.mark.parametrize("generation_last", [False, True])
+@pytest.mark.parametrize(
+    "values,expected",
+    [([0.9, 0.85, 0.6, 0.4], True), ([0.9, 0.89, 0.91, 0.88], False)],
+)
+def test_selected_generation_regression_is_independent_of_loss_delivery_order(
+    generation_last, values, expected
+):
+    execution = running()
+    execution.job.triggered_by = User.objects.create_user(email="generation@example.test")
+    execution.job.save(update_fields=["triggered_by"])
+    execution.configuration.update(
+        max_steps=600,
+        monitoring={"mode": "steps", "interval_steps": 50, "selection": "generation"},
+    )
+    execution.save(update_fields=["configuration"])
+    events = []
+    for index, value in enumerate(values):
+        measurements = [("eval_loss", "a", 1.0), ("generation/accuracy", "b", value)]
+        for metric, sample, measurement in measurements if generation_last else measurements[::-1]:
+            events.append(
+                event(
+                    len(events) + 2,
+                    "validation",
+                    {
+                        "sample_fingerprint": sample * 64,
+                        "configuration_revision": 0,
+                        "metrics": {metric: measurement},
+                        "coverage": {"expected": 100, "evaluated": 100, "complete": True},
+                    },
+                    step=(index + 1) * 50,
+                )
+            )
+    execution = training_execution.observe(execution, generation=1, events=events)
+    episode = training_supervisor.inspect(execution)
+    assert (episode is not None) is expected
+    if expected:
+        assert any(
+            finding.get("metric") == "generation/accuracy"
+            and finding.get("direction") == "maximize"
+            for finding in training_supervisor.findings(execution)
+        )
 
 
 def test_monitor_requires_comparable_development_measurements_and_deduplicates_its_review():
@@ -89,7 +134,7 @@ def test_pending_intervention_is_verified_only_with_measurements_at_its_applied_
     assert control.verification["after"] == pytest.approx(1.1)
 
 
-def test_completed_optimizer_does_not_schedule_a_review_during_artifact_finalization():
+def test_completed_optimizer_preserves_diagnosis_without_late_live_controls():
     execution = running()
     execution.configuration["max_steps"] = 40
     execution.save(update_fields=["configuration"])
@@ -98,6 +143,31 @@ def test_completed_optimizer_does_not_schedule_a_review_during_artifact_finaliza
     )
     assert training_supervisor.inspect(execution) is None
     assert not execution.job.agent_runs.exists()
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(
+                5,
+                "state",
+                {
+                    "state": "succeeded",
+                    "artifact": {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}},
+                    "identity": fingerprint(
+                        {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}}
+                    ),
+                },
+                step=40,
+            )
+        ],
+    )
+    execution.job.status = "succeeded"
+    execution.job.save(update_fields=["status"])
+    episode = training_supervisor.inspect(execution)
+    assert episode.reason == "assessment"
+    assert episode.input["evidence"]["execution"]["optimizer_finished"] is True
+    assert training_supervisor.inspect(execution).pk == episode.pk
+    assert not execution.controls.exists()
 
 
 def test_interleaved_generation_and_loss_events_verify_the_requested_metric():
@@ -320,8 +390,7 @@ def test_review_allowance_matches_agent_and_shared_execution_limits(origins, rem
     if remaining:
         assert episode.input["evidence"]["trajectory"]["remaining_interventions"] == remaining
     else:
-        assert episode is None
-        assert not execution.job.agent_runs.exists()
+        assert episode.input["evidence"]["trajectory"]["remaining_interventions"] == 0
         with pytest.raises(InputValidationError):
             training_execution.request_control(
                 execution,
@@ -332,3 +401,137 @@ def test_review_allowance_matches_agent_and_shared_execution_limits(origins, rem
                 origin="agent",
                 reason="Cannot exceed either allowance",
             )
+
+
+def test_final_population_does_not_hide_periodic_regression():
+    execution = running()
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            validation(2, 1.0),
+            validation(3, 0.8),
+            validation(4, 1.2),
+            validation(5, 1.3),
+            validation(6, 0.9, sample="b" * 64),
+            event(
+                7,
+                "state",
+                {
+                    "state": "succeeded",
+                    "artifact": {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}},
+                    "identity": fingerprint(
+                        {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}}
+                    ),
+                },
+            ),
+        ],
+    )
+    execution.job.status = "succeeded"
+    execution.job.save(update_fields=["status"])
+    episode = training_supervisor.inspect(execution)
+    assert episode.reason == "assessment"
+    assert episode.input["evidence"]["findings"][0]["code"] == "persistent_development_regression"
+    assert len(episode.input["evidence"]["trajectory"]["checks"]) == 5
+
+
+def test_exhausted_assessment_allowance_retains_blocked_outcome():
+    execution = running()
+    execution.limits["max_reviews"] = 0
+    execution.save(update_fields=["limits"])
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(2, "state", {"state": "failed"}),
+        ],
+    )
+    assert training_supervisor.inspect(execution) is None
+    execution.refresh_from_db()
+    assert execution.monitoring["final_assessment"]["state"] == "blocked"
+    assert execution.monitoring["final_assessment"]["reason"] == "review_allowance_exhausted"
+    assert execution.monitoring["final_assessment"]["selected_artifact"] is None
+    assert not execution.trainingagentrun_set.exists()
+    assert execution.monitoring["evidence_state"] == "unmeasured"
+
+
+def test_successful_execution_reserves_final_assessment_until_publication():
+    execution = running()
+    execution.job.triggered_by = User.objects.create_user(email="final-assessment@example.test")
+    execution.job.status = "running"
+    execution.job.save(update_fields=["triggered_by", "status"])
+    execution.limits["max_reviews"] = 1
+    execution.save(update_fields=["limits"])
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(
+                2,
+                "state",
+                {
+                    "state": "succeeded",
+                    "artifact": {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}},
+                    "identity": fingerprint(
+                        {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}}
+                    ),
+                },
+            )
+        ],
+    )
+    assert training_supervisor.inspect(execution) is None
+    assert not execution.trainingagentrun_set.exists()
+    checkpoint = TrainingCheckpoint.objects.create(
+        job=execution.job,
+        key="1:10",
+        attempt=1,
+        step=10,
+        state="available",
+        identity="b" * 64,
+        verification={"reload_verified": True},
+    )
+    execution.job.status = "succeeded"
+    execution.job.result = {"checkpoint_selection": checkpoint.key}
+    execution.job.save(update_fields=["status", "result"])
+    episode = training_supervisor.inspect(execution)
+    assert episode is not None and episode.reason == "assessment"
+    execution.job.status = "deploying"
+    execution.job.save(update_fields=["status"])
+    training_supervisor.inspect(execution)
+    execution.refresh_from_db()
+    assert execution.trainingagentrun_set.count() == 1
+    assert (
+        execution.monitoring["final_assessment"]["selected_artifact"]["identity"]
+        == checkpoint.identity
+    )
+    assert execution.monitoring["final_assessment"]["state"] != "blocked"
+
+
+def test_adaptive_intervention_requires_periodic_checks_before_final_population():
+    execution = running()
+    execution.configuration.update(max_steps=60, monitoring={"mode": "adaptive", "max_checks": 20})
+    execution.save(update_fields=["configuration"])
+    assert training_execution.verification_window(execution, 20) == 3
+    assert training_execution.verification_window(execution, 40) == 1
+    assert training_execution.verification_window(execution, 59) == 0
+
+
+def test_checkpoint_assessments_preserve_regression_in_batched_progress():
+    execution = running()
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            validation(sequence, loss)
+            for sequence, loss in enumerate([1.0, 0.8, 1.2, 1.3, 0.7, 0.6], start=2)
+        ],
+    )
+    assert training_supervisor.inspect(execution) is None
+    execution.refresh_from_db()
+    checks = execution.monitoring["checkpoints"]
+    assert [check["sequence"] for check in checks] == [2, 3, 4, 5, 6, 7]
+    assert checks[3]["findings"][0]["code"] == "persistent_development_regression"
+    assert checks[-1]["findings"] == []
+    training_supervisor.inspect(execution)
+    execution.refresh_from_db()
+    assert execution.monitoring["checkpoints"] == checks

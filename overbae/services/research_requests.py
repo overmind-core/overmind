@@ -146,6 +146,16 @@ TEAM_TOOLS = {"delegate", "manage_agent", "review_handoff", "message_agent", "in
 # Experiment operations that save the flow.
 AUTHORING = ("stage", "define", "remove")
 
+CANVAS_EXECUTION = "Use Run on the canvas to review and start the saved flow."
+RUN_INVITATION = (
+    "Would you like to run this flow? "
+    f"{CANVAS_EXECUTION} The background agent will monitor the run."
+)
+
+
+def construction_only(assignment):
+    return flow_bound(assignment) and boundary_of(assignment) is not None
+
 
 # Operation families a flow stage states. The workspace and a dataset import have no stage kind,
 # and a Workshop delegation publishes the dataset a flow then names as its source.
@@ -153,8 +163,25 @@ STAGED = {"prepare", "train", "evaluate", "qualify", "serve"}
 UNSTAGED = {"experiment", "workspace", "import_dataset", "workshop"}
 
 
+def workshop_owned(tool, arguments):
+    return tool == "retain_pipeline" or (
+        tool == "platform"
+        and arguments.get("name")
+        in {
+            "save_dataset_pipeline",
+            "validate_dataset_pipeline",
+            "run_dataset_pipeline",
+            "prepare_dataset",
+            "create_data_partition",
+        }
+        and not arguments.get("describe")
+    )
+
+
 def permits(agent, tool, arguments):
-    return not (flow_bound(agent.assignment) and (agent.parent_id or tool in TEAM_TOOLS))
+    if not flow_bound(agent.assignment):
+        return True
+    return not (agent.parent_id or tool in TEAM_TOOLS or workshop_owned(tool, arguments))
 
 
 def owed_to_a_stage(action):

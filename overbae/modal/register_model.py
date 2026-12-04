@@ -793,10 +793,13 @@ def _ensure_draft(base_model: str) -> None:
 @app.function(
     image=download_image,
     timeout=4 * 60 * 60,
+    startup_timeout=300,
+    retries=0,
     scaledown_window=2,
     volumes={WEIGHTS_MOUNT: weights_vol},
     secrets=[inference_secret],
-    cpu=8.0,  # HF_XET_HIGH_PERFORMANCE saturates several cores; default fraction throttles it
+    cpu=(8, 8),
+    memory=(32768, 32768),
     max_containers=1,  # global mutex: never let two callers write one base dir
 )
 @modal.concurrent(max_inputs=1)

@@ -382,7 +382,15 @@ def poll(execution):
                     "exit_confirmed_at": timezone.now().isoformat(),
                 }
                 execution.save(update_fields=["submission"])
+        execution.controls.filter(state="requested").update(
+            state="superseded",
+            receipt={"not_applied": "provider_exit", "execution_state": execution.state},
+        )
         training_supervisor.verify_controls(execution)
+        # The monitor task imports this provider through the agent submission service.
+        from overbae.tasks.training_agent import inspect_execution
+
+        inspect_execution.delay(str(execution.pk))
         return execution
     if execution.state in TERMINAL:
         sandbox.terminate(wait=True)

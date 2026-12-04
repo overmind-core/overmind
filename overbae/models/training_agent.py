@@ -40,6 +40,7 @@ class TrainingExecution(models.Model):
     configuration = models.JSONField()
     revision = models.PositiveIntegerField(default=0)
     observed_sequence = models.PositiveBigIntegerField(default=0)
+    monitoring = models.JSONField(default=dict)
     provider_id = models.CharField(max_length=255, blank=True)
     submission = models.JSONField(default=dict)
     cost_usd = models.DecimalField(max_digits=16, decimal_places=8, null=True)

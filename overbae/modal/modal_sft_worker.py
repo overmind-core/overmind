@@ -452,6 +452,11 @@ def mark_cancelled(run_id: str) -> dict:
 @app.function(
     image=light_image,
     timeout=3600,
+    startup_timeout=300,
+    cpu=(2, 2),
+    memory=(8192, 8192),
+    retries=0,
+    scaledown_window=2,
     volumes={DATA_MOUNT: sft_vol},
 )
 def upload_dataset(

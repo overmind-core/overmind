@@ -41,7 +41,7 @@ def drive(bursts, *, wake=None):
                 return burst
 
             @activity.defn(name="research_fence")
-            async def fence(agent: str, error: str) -> dict:
+            async def fence(agent: str, error: str, epoch: int | None) -> dict:
                 fenced.append(error)
                 return END
 

@@ -7,10 +7,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import read_table
+from openpyxl import Workbook
 from rest_framework.test import APIClient
 
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import files, paths, preparation
+from overbae.services.datasets import files, land, paths, preparation
 
 pytestmark = pytest.mark.covers("data-logic")
 
@@ -258,3 +259,47 @@ def test_invalid_multi_file_sources_are_rejected_before_creation(client_project)
         )
         assert response.status_code == 400, response.data
     assert not Dataset.objects.filter(project=project).exists()
+
+
+def test_import_preview_settings_are_used_when_original_bytes_land(client_project):
+    client, project = client_project
+    content = "André;12\nZoë;14\n".encode("windows-1252")
+    upload_id = _upload("people.csv", content)
+    options = {"delimiter": ";", "encoding": "windows-1252", "header": False}
+    response = client.post(
+        f"/api/uploads/{upload_id}/inspect/",
+        {"size": len(content), "preview": True, "read_options": options},
+        format="json",
+    )
+    assert response.status_code == 200, response.data
+    assert response.data["preview"] == [
+        {"column_1": "André", "column_2": "12"},
+        {"column_1": "Zoë", "column_2": "14"},
+    ]
+    landed = land.read_uploads([upload_id], project_id=project.id)
+    assert [row["column_1"] for row in landed.rows] == ["André", "Zoë"]
+    assert landed.spec["sources"][0]["extraction"]["read_options"] == options
+    assert files.upload_data_path(upload_id).read_bytes() == content
+
+
+def test_excel_preview_sheet_selection_keeps_the_first_data_row(tmp_path):
+    workbook = Workbook()
+    workbook.active.title = "First"
+    workbook.active.append(["unused"])
+    workbook.active.append(["ignored"])
+    sheet = workbook.create_sheet("Selected")
+    sheet.append(["alpha", 1])
+    sheet.append(["beta", 2])
+    path = tmp_path / "sheets.xlsx"
+    workbook.save(path)
+    content = path.read_bytes()
+    upload_id = _upload(path.name, content)
+    result = files.inspect_upload(
+        upload_id,
+        size=len(content),
+        preview=True,
+        read_options={"sheet": "Selected", "header": False},
+    )
+    assert result["sheets"] == ["First", "Selected"]
+    assert result["preview"][0] == {"column_1": "alpha", "column_2": "1"}
+    assert [row["column_1"] for row in land.read_uploads([upload_id]).rows] == ["alpha", "beta"]

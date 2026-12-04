@@ -119,8 +119,9 @@ def test_the_same_spec_is_one_package_and_one_run_and_a_changed_spec_conflicts()
     again = run(dataset, user, SPEC)
     assert again.pk == first.pk
     assert DatasetPipelinePackage.objects.filter(project=dataset.project).count() == 1
-    with pytest.raises(DatasetError):
+    with pytest.raises(DatasetError) as conflict:
         run(dataset, user, changed(filter='"Pclass" = 1'))
+    assert conflict.value.code == "conflict"
 
 
 @pytest.mark.parametrize(

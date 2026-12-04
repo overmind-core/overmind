@@ -28,6 +28,10 @@ outputs. Other projects' research spans still carry metadata. Outside local comp
 
 `python manage.py research_agent_worker` runs each research agent's turns as activities of its Temporal workflow on the `overmind-research` task queue; it reloads when `overbae/` or `agent_runtime/` changes. Research runs do not advance without it.
 
+The shared development Temporal server suggests continuing a workflow after 1,000 history events. The Research workflow already honors that signal; keeping histories short prevents replay from exceeding its task timeout on Docker Desktop. Recreate only the `overmind-oss` Temporal service after changing this server setting; its persisted database retains existing workflows.
+
+The local sandbox copies this checkout's mounted `sandbox/` source into container storage before starting. Landlock cannot grant spawned OCR workers reads from Docker Desktop's shared source mount. Recreate the sandbox service after changing `sandbox/`; its network, UID and filesystem isolation remain enforced.
+
 The OpenHands executor uses `docker/research/Dockerfile`. Build each revision under a
 distinct retained tag and configure `RESEARCH_SDK_IMAGE` with its immutable image digest.
 Keep every image referenced by a retained conversation: replacing a moving tag can remove
@@ -35,6 +39,12 @@ the previous image index even while stopped containers still refer to it. Do not
 those images or replace a conversation's pinned release to recover a missing image.
 Restore the original release instead. Changing the configured image applies to new
 conversations; existing conversations require their original image.
+
+For a source-only executor repair, `python manage.py upgrade_research_runtime --agent ID --conversation ID --release OLD_DIGEST --replacement NEW_DIGEST --epoch N --reason TEXT` upgrades an explicitly blocked, idle lead. It verifies
+the stopped writer and identical image layers outside the runtime source and license copies,
+retains the conversation, journal, contract and volumes, and records the upgrade.
+Resume through the experiment's normal control afterward. It does not admit an
+SDK dependency change or recover a missing image by substituting another release.
 
 Each Celery queue has a dedicated consumer. Scientific planner calls run on the prefork `interactive` worker; campaign reconciliation runs on the separate `io` worker so a blocked model call cannot delay cancellation or provider recovery. `make worker` starts this local compose worker fleet. Queue coverage is checked against the configured task routes.
 
@@ -120,3 +130,19 @@ An unknown provider acknowledgement is reconciled from its saved identity and
 must never be resubmitted. These data migrations are irreversible; restore a
 verified backup or apply a forward repair instead of attempting a schema downgrade
 after new authority or trigger records have been written.
+
+The local driver reconciles standalone training through preparation, execution,
+artifact publication, background assessment and deployment notification. Set
+`RESEARCH_LOCAL_PROJECT_IDS` and `RESEARCH_LOCAL_TRAINING_CREATED_SINCE` to discover
+new jobs in an explicit project/time scope. The training cutoff is independent of
+`RESEARCH_LOCAL_CREATED_SINCE`; omitting it does not admit historical standalone jobs.
+`RESEARCH_LOCAL_TRAINING_JOB_IDS` additionally selects exact older jobs, restricted
+to the project scope when configured. Recreate `research-driver` after changing its
+environment. Research operators for eligible experiments are reconciled separately
+from authoring chat. Remove completed qualification IDs when their assessments and
+deployment outcomes have settled. Never enable unrestricted beat to repair a missed
+local lifecycle transition.
+
+The same assignment scope redelivers queued partition work and partitions whose
+worker lease expired. It keeps the original action and partition identities and
+leaves active leases untouched.

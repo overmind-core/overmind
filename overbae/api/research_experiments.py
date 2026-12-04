@@ -30,14 +30,37 @@ from overbae.models import (
 from overbae.services import (
     experiment_conversation,
     experiment_engine,
+    experiment_operator,
     experiment_plans,
     experiment_source,
+    integration_triggers,
     research,
     research_experiments,
     research_triggers,
 )
 from overbae.services.research_contract import ResearchBudget
 from overbae.tasks.research import advance_flow
+
+
+class ExperimentActivityQuerySerializer(serializers.Serializer):
+    before = serializers.IntegerField(min_value=1, required=False)
+
+
+class ExperimentMonitorAgentSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    assignment = serializers.UUIDField()
+    role = serializers.CharField()
+    state = serializers.CharField()
+    active = serializers.BooleanField()
+    activity = serializers.DictField()
+    tool = serializers.CharField(allow_blank=True)
+    updated_at = serializers.DateTimeField()
+
+
+class ExperimentActivitySerializer(serializers.Serializer):
+    agents = ExperimentMonitorAgentSerializer(many=True)
+    entries = serializers.ListField(child=serializers.DictField())
+    next_before = serializers.IntegerField(allow_null=True)
 
 
 class ExperimentCreateSerializer(serializers.Serializer):
@@ -152,6 +175,9 @@ class ExperimentRunInputSerializer(ExperimentPlanInputSerializer):
     request_key = serializers.CharField(max_length=48)
     budget = serializers.JSONField(default=run_budget)
     instructions = serializers.CharField(max_length=8000, default="", allow_blank=True)
+    operator = serializers.ChoiceField(
+        choices=experiment_operator.AUTONOMY, default="suggest", allow_null=True
+    )
 
     def validate_budget(self, value):
         try:
@@ -222,7 +248,40 @@ class TriggerRevisionField(serializers.JSONField):
     pass
 
 
+class IntegrationConditionSerializer(serializers.Serializer):
+    field = serializers.CharField(max_length=64)
+    operator = serializers.CharField(max_length=32)
+    value = serializers.JSONField()
+
+
+class IntegrationRuleSerializer(serializers.Serializer):
+    partner = serializers.ChoiceField(choices=["openrouter"])
+    event = serializers.ChoiceField(choices=["model_added"])
+    conditions = IntegrationConditionSerializer(many=True, required=False)
+    include_existing = serializers.BooleanField(default=False)
+
+
+class IntegrationEventSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    label = serializers.CharField()
+    fields = serializers.DictField()
+
+
+class IntegrationPartnerSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    label = serializers.CharField()
+    connected = serializers.BooleanField()
+    events = IntegrationEventSerializer(many=True)
+
+
+class IntegrationPreviewSerializer(serializers.Serializer):
+    total = serializers.IntegerField()
+    matched = serializers.IntegerField()
+    models = serializers.ListField(child=serializers.DictField())
+
+
 class TriggerConfigurationSerializer(serializers.Serializer):
+    integration = IntegrationRuleSerializer(required=False, allow_null=True)
     mandate = ExecutionMandateSerializer()
     budget = serializers.DictField(required=False)
     revision = TriggerRevisionField(required=False)
@@ -462,6 +521,19 @@ class ResearchExperimentViewSet(
         experiment.save(update_fields=["name", "updated_at"])
         return Response(ExperimentListSerializer(experiment).data)
 
+    @extend_schema(
+        parameters=[ExperimentActivityQuerySerializer], responses=ExperimentActivitySerializer
+    )
+    @action(detail=True, methods=["get"])
+    def activity(self, request, pk=None):
+        query = ExperimentActivityQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        return Response(
+            ExperimentActivitySerializer(
+                experiment_operator.activity(self.get_object(), **query.validated_data)
+            ).data
+        )
+
     @extend_schema(responses={204: None})
     def destroy(self, request, pk=None):
         research_experiments.delete(self.get_object())
@@ -642,6 +714,31 @@ class ResearchExperimentViewSet(
             return self.get_queryset().get(pk=experiment.pk)
 
         return self.changed(send)
+
+    @extend_schema(responses=IntegrationPartnerSerializer(many=True))
+    @action(detail=True, methods=["get"], url_path="integration-events", pagination_class=None)
+    def integration_events(self, request, pk=None):
+        self.get_object()
+        return Response(
+            IntegrationPartnerSerializer(integration_triggers.catalogue(), many=True).data
+        )
+
+    @extend_schema(request=IntegrationRuleSerializer, responses=IntegrationPreviewSerializer)
+    @action(detail=True, methods=["post"], url_path="integration-preview")
+    def integration_preview(self, request, pk=None):
+        self.get_object()
+        body = IntegrationRuleSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            rule = integration_triggers.IntegrationRule.model_validate(body.validated_data)
+            result = integration_triggers.preview(rule)
+        except ContractError as exc:
+            raise ValidationError({"detail": "Choose valid integration event conditions"}) from exc
+        except RuntimeError as exc:
+            raise ValidationError(
+                {"detail": "OpenRouter catalogue unavailable. Try again."}
+            ) from exc
+        return Response(IntegrationPreviewSerializer(result).data)
 
     @extend_schema(methods=["get"], responses=ExperimentTriggerSerializer(many=True))
     @extend_schema(

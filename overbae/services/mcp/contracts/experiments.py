@@ -21,6 +21,8 @@ class InspectExperiment(MCPModel):
     evidence_fire: UUID | None = None
     evidence_cursor: int = Field(default=0, ge=0)
     decisions: bool = False
+    operator: bool = False
+    after: int = Field(default=0, ge=0)
     cursor: UUID | None = None
     page_size: int = Field(default=100, ge=1, le=100)
     parameters: dict = Field(default_factory=dict)
@@ -64,6 +66,7 @@ class StartExperimentRun(MCPModel):
     reuse_run: UUID | None = None
     rerun_from: list[str] = Field(default_factory=list, max_length=100)
     request_key: str = Field(min_length=1, max_length=48)
+    operator: Literal["suggest", "remediate"] | None = None
 
 
 class RetainedTriggerCreate(MCPModel):
@@ -101,7 +104,7 @@ class TriggerReceipt(MCPModel):
     id: UUID
     experiment: UUID
     version: int
-    kind: Literal["schedule", "failing_traces", "dataset", "api"]
+    kind: Literal["schedule", "failing_traces", "dataset", "api", "integration"]
     target: Literal["investigate", "wake", "run"]
     instruction: str
     every_hours: int | None

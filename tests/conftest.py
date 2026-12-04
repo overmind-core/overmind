@@ -241,6 +241,8 @@ def _offline_compute_prices(monkeypatch):
             "rates": {
                 "gpu_hour_cost_h100": 3.95,
                 "gpu_hour_cost_h200": 4.54,
+                "gpu_hour_cost_l4": 0.74,
+                "gpu_hour_cost_l40s": 1.99,
                 "cpu_hour_cost": 0.0473,
                 "mem_gib_hour_cost": 0.008,
                 "cpu_hour_cost_sandbox": 0.1419,
@@ -394,7 +396,7 @@ def sandbox_server():
         # Its own memory ledger: parallel test servers must not share /tmp/sandbox.
         "TMPDIR": str(deep),
     }
-    image = os.environ.get("SANDBOX_TEST_IMAGE", "overmind-dev")
+    image = os.environ.get("SANDBOX_TEST_IMAGE", "overmind-local:latest")
     container = None
     proxy = None
     load_label = (

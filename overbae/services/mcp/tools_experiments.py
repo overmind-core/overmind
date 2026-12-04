@@ -6,6 +6,7 @@ from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import ResearchAction, ResearchExperiment
 from overbae.services import (
     experiment_engine,
+    experiment_operator,
     experiment_plans,
     experiment_source,
     research_experiments,
@@ -65,6 +66,12 @@ def invoke(name, payload, context):
                     limit=payload.page_size,
                     evidence_fire=payload.evidence_fire,
                     evidence_cursor=payload.evidence_cursor,
+                )
+            )
+        if name == "inspect_experiment" and payload.operator:
+            return ExperimentReceipt(
+                experiment=experiment_operator.journal(
+                    experiment, after=payload.after, limit=payload.page_size
                 )
             )
         if name == "inspect_experiment" and payload.decisions:
@@ -163,7 +170,7 @@ def register_experiment_tools(catalog):
             "configure_experiment_trigger",
             ConfigureExperimentTrigger,
             AutomationReceipt,
-            "Create, update or disable a durable experiment trigger with frozen authority. Reuse mutation keys; update requires expected_version. Returns the retained synchronous configuration receipt.",
+            "Create, update or disable a durable experiment trigger with frozen authority. Reuse mutation keys; update requires expected_version. Returns the retained synchronous configuration receipt. Integration triggers use kind=integration, target=run, every_hours, and configuration.integration={partner:openrouter,event:model_added,conditions:[{field,operator,value}],include_existing:false}. Bind a string flow parameter through event_parameters={parameter:model}. OpenRouter supports provider/is, id/is or starts_with, family/starts_with (model slug after provider/), context_length/at_least, prompt_price or completion_price/at_most (USD per million tokens), supported_parameters/includes. The initial catalogue is a baseline unless include_existing is explicit; duplicate model IDs never refire.",
             False,
         ),
         (
@@ -177,7 +184,7 @@ def register_experiment_tools(catalog):
             "inspect_experiment",
             InspectExperiment,
             ExperimentReceipt,
-            "Inspect a saved experiment, a node source inventory, or plan=true for exact work/reuse before admission. Read source with file, offset and limit; follow next_offset without truncation.",
+            "Inspect a saved experiment, a node source inventory, or plan=true for exact work/reuse before admission. Read source with file, offset and limit; follow next_offset without truncation. operator=true pages the operator's journal with after.",
             True,
         ),
         (
@@ -198,7 +205,7 @@ def register_experiment_tools(catalog):
             "start_experiment_run",
             StartExperimentRun,
             ExperimentReceipt,
-            "Start the exact run plan returned by inspect_experiment(plan=true). Stale plans conflict; repeat the same request key after unknown acknowledgement. Does not imply completion.",
+            "Start the exact run plan returned by inspect_experiment(plan=true). Stale plans conflict; repeat the same request key after unknown acknowledgement. Does not imply completion. operator attaches a background agent that journals findings (suggest) and may also retry or correct the run (remediate).",
             False,
         ),
     ):

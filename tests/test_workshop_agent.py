@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from agent_runtime.session import ensure, file_request, request
 from overbae.core.errors import InputValidationError
 from overbae.models import Dataset, DatasetPipelineRun, User, WorkshopChatEvent
 from overbae.services import research, research_tools, research_workshop
-from overbae.services.datasets import land, pipeline_runner, workbench
+from overbae.services.datasets import land, pipeline_runner, preparation, store, workbench
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.workshop_agent import agent, conversation, lifecycle, model_stream, sandbox
 from overbae.services.workshop_agent.contracts import SendMessage, StartTask
@@ -136,6 +137,90 @@ def test_a_spec_is_prepared_partitioned_and_published_in_two_model_requests():
     assert returned["checks"]["failed"] == [] and returned["rows"] == 40
 
 
+@pytest.mark.parametrize("reference_source", [False, True])
+def test_benchmark_publication_preserves_the_training_dataset(local_sandbox, reference_source):
+    _, directory = local_sandbox
+    grant = mcp_context(["read", "write"])
+    dataset = Dataset.objects.create(
+        project=grant.project, name="Training", intent="train", train_format="sft"
+    )
+    records = [
+        {
+            "input": {"messages": [{"role": "user", "content": "Question"}]},
+            "expected_output": "Answer",
+            "messages": [
+                {"role": "user", "content": "Question"},
+                {"role": "assistant", "content": "Answer"},
+            ],
+        }
+    ]
+    land.land_rows(dataset, records, user=grant.user)
+    dataset.refresh_from_db()
+    source = dataset.active_cell
+    selected = source
+    if reference_source:
+        reference = Dataset.objects.create(project=grant.project, name="Held-out source")
+        land.land_rows(
+            reference,
+            [{"input": "Held-out question", "expected_output": "Held-out answer"}],
+            user=grant.user,
+        )
+        reference.refresh_from_db()
+        selected = reference.active_cell
+    task = lifecycle.start(
+        grant,
+        StartTask(dataset=dataset.pk, objective="Prepare evaluation data", request_key="eval"),
+    )
+    with zipfile.ZipFile(directory / "work" / "benchmark.zip", "w") as bundle:
+        bundle.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "version": 1,
+                    "runtime": "platform",
+                    "steps": [
+                        {"name": "Benchmark", "entrypoint": "copy.py", "consumer": "model_eval"}
+                    ],
+                }
+            ),
+        )
+        bundle.writestr(
+            "copy.py", "import shutil, sys\nshutil.copyfile(sys.argv[1], sys.argv[2])\n"
+        )
+    result, requests = drive(
+        task,
+        response(
+            "publish_package",
+            {
+                "name": "Benchmark",
+                "path": "benchmark.zip",
+                "mode": "publish",
+                **({"source_cell": str(selected.pk)} if reference_source else {}),
+            },
+        ),
+        finish("complete", "Published evaluation data."),
+    )
+    assert result["state"] == "completed", requests[1]["input"][-1]
+    publication = research_workshop.describe(task)["published"]
+    output = Dataset.objects.get(pk=publication["prepared"]["dataset"]["id"])
+    dataset.refresh_from_db()
+    assert output.pk != dataset.pk and output.intent == "eval"
+    assert publication["prepared"]["rows"] == 1
+    assert dataset.intent == "train" and dataset.active_cell.pk == source.pk
+    assert (
+        DatasetPipelineRun.objects.get(output_id=publication["prepared"]["cell"]).source_id
+        == selected.pk
+    )
+    graph = preparation.with_task_cells(preparation.describe(dataset), dataset)
+    assert {str(source.pk), publication["prepared"]["cell"]} <= {
+        str(node["cell"].pk) for node in graph["nodes"]
+    }
+    assert any(
+        edge["source"] == str(selected.pk) and edge["target"] == publication["prepared"]["cell"]
+        for edge in graph["edges"]
+    )
+
+
 def test_creator_revocation_after_claim_prevents_workshop_publication():
     grant, task = passengers()
     action, _ = lifecycle.claim(task.pk, 0, "prepare", {"name": "Survival", "spec": SPEC})
@@ -148,6 +233,46 @@ def test_creator_revocation_after_claim_prevents_workshop_publication():
     assert not DatasetPipelineRun.objects.filter(dataset=task.dataset).exists()
     task.dataset.refresh_from_db()
     assert task.dataset.active_cell.pk == source.pk
+
+
+def test_project_source_read_pins_full_bytes_for_later_workshop_calls(local_sandbox):
+    _, directory = local_sandbox
+    grant, task = passengers("Compare the supplied sources")
+    reference = Dataset.objects.create(project=grant.project, name="Reference")
+    land.land_rows(reference, [{"value": number} for number in range(75)], user=grant.user)
+    reference.refresh_from_db()
+    cell = reference.active_cell
+    action, _ = lifecycle.claim(task.pk, 0, "read_rows", {"cell": str(cell.pk)})
+    task = lifecycle.get(task.pk)
+    turn = agent.Turn(task, task.dataset.active_cell, {"turn": 0, "publications": []}, action)
+    result = turn.read_rows(str(cell.pk), limit=1)
+    assert len(result["rows"]) == 1 and result["next_offset"] == 1
+    cell.refresh_from_db()
+    assert cell.used_at is not None
+    turn.read_rows(str(cell.pk), offset=1)
+    task.refresh_from_db()
+    assert len(task.context_sources) == 1
+    restored = agent.Turn(task, task.dataset.active_cell, {"turn": 1}, action)
+    restored.workspace()
+    staged = directory / result["path"].removeprefix("/workspace/")
+    assert [row["value"] for row in store.head(staged, 75)] == list(range(75))
+    assert str(cell.pk) in conversation.source_cells(task)
+    task.desired_state = "cancelled"
+    task.save(update_fields=["desired_state"])
+    with pytest.raises(DatasetError, match="not running"):
+        restored.read_rows(str(cell.pk))
+
+
+@pytest.mark.covers("tenancy")
+def test_project_source_read_rejects_foreign_and_unpublished_cells():
+    _, task = passengers()
+    _, foreign_task = passengers()
+    unreadable = task.dataset.cells.create(position=10, state="error")
+    for cell in (foreign_task.dataset.active_cell, unreadable):
+        with pytest.raises((DatasetError, InputValidationError)):
+            lifecycle.retain_source(task, cell.pk)
+    task.refresh_from_db()
+    assert task.context_sources == []
 
 
 def test_a_spec_the_source_does_not_fit_is_returned_to_the_model_and_publishes_nothing():
@@ -200,6 +325,46 @@ def test_code_runs_in_the_task_sandbox_which_ends_with_the_task(local_sandbox):
 
 
 @pytest.mark.covers("recovery")
+def test_an_unrecoverable_model_request_is_not_rebuilt_or_sent_again():
+    _, task = passengers()
+    action, _ = lifecycle.claim(task.pk, 1, "reason", {"turn": 0, "payload_sha256": "lost"})
+    with (
+        ResponsesAPI() as api,
+        model_stream.ModelStream(url=api.url, api_key="test", waits=(0,)) as model,
+    ):
+        result = agent.reason(task, {"turn": 0, "items": []}, model)
+    assert result == {"unknown": True}
+    assert not api.requests
+    action.refresh_from_db()
+    assert action.state == "unknown"
+    assert action.result["error"] == "request_not_retained"
+
+
+@pytest.mark.covers("recovery")
+def test_an_unfinished_model_request_keeps_its_admitted_inputs_across_reload():
+    _, task = passengers()
+    body = {
+        "model": model_stream.configured_model(),
+        "instructions": "Use the admitted contract.",
+        "input": [{"role": "user", "content": "What is the target?"}],
+        "tools": [],
+        "parallel_tool_calls": False,
+    }
+    lifecycle.claim(task.pk, 1, "reason", {"turn": 0, "request": body})
+    with (
+        ResponsesAPI(finish("answered", "Survival.")) as api,
+        model_stream.ModelStream(url=api.url, api_key="test", waits=(0,)) as model,
+    ):
+        state = {"turn": 0, "items": [{"role": "user", "content": "Changed transcript"}]}
+        result = agent.reason(task, state, model)
+        assert agent.reason(task, state, model) == result
+    assert len(api.requests) == 1
+    assert api.requests[0]["input"] == body["input"]
+    assert api.requests[0]["instructions"] == body["instructions"]
+    assert api.requests[0]["tools"] == []
+
+
+@pytest.mark.covers("recovery")
 def test_a_restarted_worker_continues_the_transcript_without_asking_or_publishing_again():
     _, task = passengers()
     transcript = agent.transcript_path(task)
@@ -214,6 +379,7 @@ def test_a_restarted_worker_continues_the_transcript_without_asking_or_publishin
     # The worker died before it saved what the first turn did.
     saved = json.loads(transcript.read_text())
     saved.update(turn=0, items=saved["items"][:1], publications=[], events=[])
+    saved["items"][0]["content"] += "\n"
     transcript.write_text(json.dumps(saved))
     lifecycle.control(task.project, task.pk, "resume")
     result, requests = drive(task, finish("complete", "Done."))
@@ -662,12 +828,23 @@ def test_what_a_delegated_task_publishes_is_its_assignments_own_work():
     assert pipelines.count() == 1 and partitions.count() == 1
     partition = partitions.get()
     members = {member.role: member.cell for member in partition.members.select_related("cell")}
-    for cell in (partition.source_cell, members["final"]):
-        with pytest.raises(InputValidationError, match="Sealed qualification"):
-            research_tools.source_cell(assignment, cell.pk)
-    for role in ("train", "development"):
+    for role in ("train", "development", "final"):
         assert research_tools.source_cell(assignment, members[role].pk).pk == members[role].pk
     # Reported once, in the Workshop's record, not again as the lead's own runs.
     evidence = research_tools.work_evidence(assignment)
     assert evidence["pipelines"] == [] and evidence["partitions"] == []
     assert evidence["workshop"][0]["published"]["partition"]["counts"]
+    followup = research.claim(
+        lead,
+        "benchmark-view",
+        "workshop",
+        {
+            "operation": "prepare",
+            "source_cell": str(members["development"].pk),
+            "objective": "Prepare a benchmark view of this development partition",
+        },
+    )
+    result = research_tools.invoke(followup)
+    continued = research_workshop.owned(assignment).get(pk=result["task"])
+    assert continued.dataset_id == task.dataset_id
+    assert research_workshop.pinned_source(continued) == str(members["development"].pk)

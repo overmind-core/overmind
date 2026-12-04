@@ -839,13 +839,38 @@ def resume(assignment, *, request_key, instructions, max_model_calls=None, renew
     owner = assignment.agents.select_for_update().get(parent__isnull=True)
     if owner.actions.filter(state="running", tool__in=TOOLS).exists():
         raise InputValidationError("Settle in-flight actions before resuming the investigation")
+    event(
+        assignment,
+        "executor_recovery",
+        {
+            "epoch": owner.execution_epoch,
+            "launch": owner.checkpoint_manifest.get("launch"),
+            "consecutive_failures": owner.checkpoint_manifest.get("consecutive_failures", 0),
+        },
+        owner,
+    )
+    owner.execution_epoch += 1
+    owner.checkpoint_manifest = {
+        **owner.checkpoint_manifest,
+        "consecutive_failures": 0,
+        "retired_launch": (owner.checkpoint_manifest.get("launch") or {}).get("name"),
+    }
     research_team.discard_pending_tools(owner)
     research_notes.write(owner, "\nContinuation request: " + instructions, append=True)
     owner.state = "ready"
     owner.completed_at = None
     owner.lease = None
     owner.lease_expires_at = None
-    owner.save(update_fields=["state", "completed_at", "lease", "lease_expires_at"])
+    owner.save(
+        update_fields=[
+            "state",
+            "completed_at",
+            "lease",
+            "lease_expires_at",
+            "execution_epoch",
+            "checkpoint_manifest",
+        ]
+    )
     assignment.state = "running"
     assignment.completed_at = None
     assignment.result = {

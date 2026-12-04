@@ -374,7 +374,7 @@ def observation_sources(assignment, *, actions=(), messages=(), projected):
                 and isinstance(child, str)
                 and child
             ):
-                cells.add(child)
+                cells.update(source_identifiers([child]))
             elif key in {"receipt", "full_receipt", "action", "artifact", "handoff"}:
                 cells.update(reference(child))
             elif key in {"artifacts", "input_artifacts"} and isinstance(child, list):
@@ -427,6 +427,7 @@ def observation_sources(assignment, *, actions=(), messages=(), projected):
     for action in actions[:OBSERVATION_LIMIT]:
         cells.update(action_cells(action))
     cells.update(walk(messages, transcript=True))
+    cells = source_identifiers(cells)
     cells.difference_update(hidden - UNRESOLVED)
     identifiers = set()
     for cell in cells - UNRESOLVED:
@@ -448,7 +449,10 @@ def source_identifiers(values):
     cells = set()
     for item in values:
         identifier = item.get("cell") if isinstance(item, dict) else item
-        cells.update({identifier} if isinstance(identifier, str) else UNRESOLVED)
+        try:
+            cells.add(str(UUID(identifier)))
+        except (ValueError, TypeError, AttributeError):
+            cells.update(UNRESOLVED)
     return cells
 
 
@@ -456,7 +460,7 @@ def saved_sources(payload):
     cells = payload.get("source_cells")
     if not isinstance(cells, list) or any(not isinstance(cell, str) for cell in cells):
         return UNRESOLVED
-    return set(cells)
+    return source_identifiers(cells)
 
 
 def provenance(agent):

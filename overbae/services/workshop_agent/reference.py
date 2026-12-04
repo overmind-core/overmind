@@ -17,7 +17,12 @@ CHECKS = (
     "Compare what the package wrote with the source, by source_row, in code that does not "
     "call the package's own helpers: labels, option order, null and blank values, and every "
     "row the package left out with the reason. Keep rows that describe one entity, document "
-    "or conversation in one partition. A script that ran is not evidence that its rows are right."
+    "or conversation in one partition. Native partitions land as new datasets and assign "
+    "their own source_row identities. Before partitioning, retain original_source_row, the "
+    "original source cell and its fingerprint as ordinary provenance fields when original "
+    "row identity is required; exclude them from model input. Compare partition rows by "
+    "that retained identity, not the new local source_row. A script that ran is not evidence "
+    "that its rows are right."
 )
 PRESENTATION = (
     "Write a JSON document in the working directory and call present with its path. The "
@@ -85,7 +90,12 @@ def contract(topic):
             "one JSON row per line that keeps the source_row of the row it came from. Declare "
             f"consumer={topic} on the last step. Write the package as a ZIP with zipfile in the "
             "working directory, preview it with publish_package(mode=preview), read the sample "
-            "it returns, then publish."
+            "it returns, then publish. To transform another published project cell, pass its "
+            "exact ID as publish_package(source_cell=...) for both preview and publication. "
+            "Do not add source selectors to the package manifest. The final consumer sets "
+            "the entire destination dataset's intent: intermediate chat-shaped cells in an "
+            "evaluation publication are not training inputs. Publish training and evaluation "
+            "consumers separately in this Workshop and verify the exact downstream inputs."
         ),
         "checks": CHECKS,
         **({"examples": examples()} if topic.startswith("decision") else {}),

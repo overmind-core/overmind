@@ -6,6 +6,7 @@ from overbae.services import (
     agent_mcp,
     context_graph,
     context_query,
+    experiment_operator,
     experiment_stages,
     research_requests,
     research_services,
@@ -49,9 +50,12 @@ def definitions(agent):
     """Tool schemas for one agent. They depend only on its role: the provider caches tools
     first, so a per-turn change would discard the whole cached transcript."""
     bound = research_requests.flow_bound(agent.assignment)
+    operating = experiment_operator.is_operator(agent.assignment)
     definitions = []
     for name, tool in TOOLS.items():
-        if bound and name in research_requests.TEAM_TOOLS:
+        if bound and not research_requests.permits(agent, name, {}):
+            continue
+        if name == "supervise" and not operating:
             continue
         if not research_team.permits(agent, name):
             continue
@@ -66,6 +70,7 @@ def definitions(agent):
                 operation
                 for operation in allowed
                 if research_team.permits(agent, "platform", {"name": operation})
+                and research_requests.permits(agent, "platform", {"name": operation})
             }
             schema = research_services.tool_schema(allowed, execute=execute)
         if name == "finish" and not agent.parent_id:

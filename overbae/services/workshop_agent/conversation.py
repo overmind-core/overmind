@@ -349,7 +349,13 @@ def send(grant, payload):
                 dataset=payload.dataset,
                 objective=text,
                 request_key=f"chat:{lifecycle.digest(payload.request_key)}",
-                context_datasets=[source["dataset"] for source in latest.context_sources]
+                context_datasets=sorted(
+                    {
+                        source["dataset"]
+                        for source in latest.context_sources
+                        if source["dataset"] != str(payload.dataset)
+                    }
+                )
                 if latest
                 else [],
             ),

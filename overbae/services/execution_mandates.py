@@ -520,6 +520,8 @@ def operation_family(tool, arguments):
         return "prepare"
     if tool == "experiment":
         return "prepare" if operation == "preview" else "author"
+    if tool == "supervise":
+        return "author" if operation == "retry" else "read"
     if tool == "platform":
         from overbae.services import research_services  # Services import Research contracts.
 

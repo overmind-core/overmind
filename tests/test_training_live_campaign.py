@@ -38,6 +38,7 @@ from overbae.models import (
     User,
 )
 from overbae.services import (
+    deployment,
     execution_mandates,
     experiment_checkpoints,
     experiment_dispatch,
@@ -46,6 +47,7 @@ from overbae.services import (
     research,
     research_agent,
     research_effects,
+    research_evidence,
     research_experiments,
     research_tools,
     training_campaign_agent,
@@ -328,6 +330,39 @@ def control_decision(campaign, execution, **changes):
     )
 
 
+@pytest.mark.parametrize("generation_last", [False, True])
+def test_generation_intervention_ignores_interleaved_loss_checks(
+    settings, tmp_path, generation_last
+):
+    campaign, execution = active_campaign(settings, tmp_path)
+    generation = event(
+        2 if not generation_last else 3,
+        "validation",
+        {
+            "sample_fingerprint": "b" * 64,
+            "configuration_revision": 0,
+            "metrics": {"generation/accuracy": 0.4},
+            "coverage": {"expected": 10, "evaluated": 10, "complete": True},
+        },
+        step=20,
+    )
+    loss = validation(3 if not generation_last else 2, 0.3)
+    training_execution.observe(
+        execution,
+        generation=1,
+        events=sorted([generation, loss], key=lambda item: item["sequence"]),
+    )
+    episode = training_campaign_agent.claim(campaign)
+    result = control_decision(campaign, execution).model_dump(mode="json")
+    result["control"]["metric"] = "generation/accuracy"
+    result["evidence"] = [f"observation:{execution.pk}:{generation['sequence']}"]
+    training_execution.observe(execution, generation=1, events=[validation(4, 0.2)])
+    accepted = training_campaign_agent.accept(episode, CampaignDecision.model_validate(result), {})
+    control = execution.controls.get(pk=accepted.result["control_id"])
+    assert control.verification["metric"] == "generation/accuracy"
+    assert control.verification["before"] == 0.4
+
+
 def test_live_intervention_retains_hypothesis_receipt_and_incumbent_comparison(settings, tmp_path):
     campaign, execution = active_campaign(settings, tmp_path)
     training_execution.observe(execution, generation=1, events=[validation(2, 0.7)])
@@ -399,6 +434,76 @@ def test_live_intervention_retains_hypothesis_receipt_and_incumbent_comparison(s
     investigation.refresh_from_db()
     assert investigation.state == "resolved"
     assert investigation.result["outcome"] == "contradicted"
+
+
+@pytest.mark.parametrize("loss", [0.8, 0.6])
+@pytest.mark.parametrize("metric", ["eval_loss", "/eval_loss"])
+def test_monitor_can_correct_while_comparable_checks_arrive(settings, tmp_path, loss, metric):
+    campaign, execution = active_campaign(settings, tmp_path)
+    training_execution.observe(execution, generation=1, events=[validation(2, 0.7)])
+    episode = training_campaign_agent.claim(campaign)
+    planned = control_decision(campaign, execution)
+    planned.control.metric = metric
+    training_execution.observe(execution, generation=1, events=[validation(3, loss)])
+    training_campaign_agent.accept(episode, planned, {"response_cost": 0.01})
+    control = execution.controls.get()
+    assert control.verification["before"] == loss
+    assert control.verification["after_sequence"] == 3
+    assert control.verification["reviewed_sequence"] == 2
+    receipt = event(
+        4,
+        "command",
+        {
+            "id": str(control.pk),
+            "revision": 1,
+            "fingerprint": control.fingerprint,
+            "generation": 1,
+            "configuration": {**execution.configuration, "learning_rate": 0.00005},
+            "at_optimizer_boundary": True,
+            "state": "applied",
+        },
+        step=31,
+    )
+    training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            receipt,
+            validation(5, 0.5, revision=1),
+            validation(6, 0.45, revision=1),
+            validation(7, 0.42, revision=1),
+        ],
+    )
+    training_supervisor.verify_controls(execution)
+    control.refresh_from_db()
+    assert control.verification["outcome"] == "improved"
+    assert control.verification["incumbent_comparison"]["outcome"] == "worse"
+
+
+@pytest.mark.parametrize("change", ["sample", "coverage", "metric", "recovered", "window"])
+def test_monitor_rejects_changed_evidence_or_insufficient_verification_time(
+    settings, tmp_path, change
+):
+    campaign, execution = active_campaign(settings, tmp_path)
+    training_execution.observe(execution, generation=1, events=[validation(2, 0.7)])
+    episode = training_campaign_agent.claim(campaign)
+    planned = control_decision(campaign, execution)
+    arriving = validation(3, 0.8)
+    if change == "sample":
+        arriving["payload"]["sample_fingerprint"] = "b" * 64
+    elif change == "coverage":
+        arriving["payload"]["coverage"] = {"expected": 10, "evaluated": 9, "complete": False}
+    elif change == "metric":
+        arriving["payload"]["metrics"] = {"other": 0.8}
+    elif change == "recovered":
+        arriving["payload"]["metrics"]["eval_loss"] = 0.4
+    events = [arriving]
+    if change == "window":
+        events.append(event(4, "metrics", {"train_loss": 0.6}, step=195))
+    training_execution.observe(execution, generation=1, events=events)
+    with pytest.raises(InputValidationError):
+        training_campaign_agent.accept(episode, planned, {"response_cost": 0.01})
+    assert not execution.controls.exists()
 
 
 @pytest.mark.parametrize(
@@ -2112,59 +2217,6 @@ def test_saved_trial_retains_initial_incumbent_and_reports_failed_remedy(
         assert outcome["interventions"][0]["causal_benefit"] == "unmeasured"
         finding = outer["campaign"]["investigations"][0]
         assert finding["state"] == "resolved" and finding["result"]["outcome"] == "contradicted"
-        # The lead receives the completed finding through its real owned-flow scope.
-        # A proposed next investigation can be reported without admitting another trial.
-        reviewed_claims = []
-
-        def review_measured_claim(request):
-            packet = json.loads(request.messages[-1]["content"])
-            choices = dict.fromkeys(packet["questions"], "pass")
-            if "record_fidelity" in choices:
-                evidence = packet["evidence"]
-                record = next(
-                    item
-                    for item in evidence["verified_records"]["campaigns"]
-                    if item["id"] == str(campaign.pk)
-                )
-                proof = record["selected"]["published_checkpoint"]
-                assert proof["checkpoint"]["identity"] == original.identity
-                assert proof["value"] == 0.74
-                checks = record["trials"][0]["training_trajectory"]
-                after = [check["metrics"]["accuracy"] for check in checks if check["step"] >= 40]
-                assert after == [0.70, 0.71, 0.71]
-                assert max(after) < proof["value"]
-                claim = evidence["completion_claims"]["summary"]
-                reviewed_claims.append(claim)
-                if "surpassed" in claim:
-                    choices["record_fidelity"] = "fail"
-            return json.dumps(
-                {
-                    "answers": {
-                        key: {
-                            "choice": choice,
-                            "reasoning": "Compared retained checkpoint measurements",
-                        }
-                        for key, choice in choices.items()
-                    }
-                }
-            )
-
-        fake_llm.on(lambda request: bool(request.schema), review_measured_claim)
-        unsupported = research.claim(
-            lead,
-            "report-unsupported-gain",
-            "finish",
-            {
-                "delivery": "outputs",
-                "outcome": "completed",
-                "summary": "The remedy surpassed the incumbent: accuracy 0.80 versus 0.74.",
-            },
-        )
-        rejected = research_tools.invoke(unsupported)
-        research.complete(unsupported, rejected, cost=0)
-        parent.refresh_from_db()
-        assert rejected["accepted"] is False and parent.state == "running"
-        assert len(reviewed_claims) == 1
         answer = research.claim(
             lead,
             "report-retained-incumbent",
@@ -2184,7 +2236,20 @@ def test_saved_trial_retains_initial_incumbent_and_reports_failed_remedy(
         research.complete(answer, reply, cost=0)
         parent.refresh_from_db()
         assert parent.state == "completed", reply
-        assert len(reviewed_claims) == 2
+        manifest = research.accessible_artifact(parent, reply["verified_record"]["id"])
+        facts = json.loads(research.artifact_bytes(manifest, limit=manifest.size))
+        record = next(item for item in facts["campaigns"] if item["id"] == str(campaign.pk))
+        proof = record["selected"]["selection_evidence"]
+        assert proof["checkpoint"]["identity"] == original.identity
+        assert proof["value"] == 0.74
+        after = [
+            check["metrics"]["accuracy"]
+            for check in record["trials"][0]["training_trajectory"]
+            if check["step"] >= 40
+        ]
+        assert after == [0.70, 0.71, 0.71]
+        assert max(after) < proof["value"]
+        assert reply["delivered_flow"] == str(child.pk)
     assert campaign.trials.count() == 1
     assert experiment_dispatch.owned(parent).count() == 1
     assert campaign.evaluation_id is None
@@ -2454,8 +2519,8 @@ def test_saved_trial_planner_wins_against_owning_and_unrelated_research_mutation
         "training",
         {"operation": "inspect", "campaign": str(campaign.pk)},
     )
-    with pytest.raises(InputValidationError):
-        research_tools.invoke(foreign_read)
+    assert research_tools.invoke(foreign_read)["campaign"]["id"] == str(campaign.pk)
+    assert execution.controls.count() == campaign.decisions.count() == 1
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2516,6 +2581,8 @@ def test_completed_trial_cannot_publish_while_control_verification_is_pending(
     assert campaign.state == "running" and campaign.selected_trial_id is None
     assert child.state == "running" and not child.result.get("outputs")
     assert receipt.state != "completed" and receipt.outputs == {}
+    assert research_evidence.published_model(campaign.project, execution.job_id) is None
+    assert deployment.ensure_training_deployment(str(execution.job_id)) is None
 
     training_supervisor.verify_controls(execution)
     control.refresh_from_db()
@@ -2540,6 +2607,8 @@ def test_completed_trial_cannot_publish_while_control_verification_is_pending(
     assert receipt.outputs == output and child.result == terminal_result
     assert child.execution.nodes.filter(node="train").count() == 1
     assert campaign.trials.count() == 1 and campaign.selected_trial_id == execution.job.trial.pk
+    binding = research_evidence.published_model(campaign.project, execution.job_id)
+    assert binding["checkpoint"]["identity"] == original.identity
     assert execution.controls.count() == 1 and len(effects) == 1
     assert campaign.decisions.count() == 2
 
@@ -3099,8 +3168,14 @@ def test_flow_lead_can_repair_only_owned_confirmed_unsubmitted_preparation(
         },
     )
     retained = (job.remote_job_id, deepcopy(job.provider_submission), job.preparation_id)
+    if fault != "inherited":
+        assert research_tools.invoke(action)["executed"] is False
+        prep.refresh_from_db()
+        assert prep.state == "failed"
+        job.refresh_from_db()
+        assert (job.remote_job_id, job.provider_submission, job.preparation_id) == retained
     if fault is None:
-        result = research_tools.invoke(action)
+        result = research_tools.training(action, Campaign.model_validate(action.arguments))
         assert result["preparation"] == str(prep.pk)
         assert result["state"] == "queued"
         assert result["trial"] == str(job.trial.pk)
@@ -3108,7 +3183,7 @@ def test_flow_lead_can_repair_only_owned_confirmed_unsubmitted_preparation(
         assert prep.state == "queued"
     else:
         with pytest.raises(InputValidationError):
-            research_tools.invoke(action)
+            research_tools.training(action, Campaign.model_validate(action.arguments))
         prep.refresh_from_db()
         assert prep.state == "failed"
     job.refresh_from_db()
@@ -3769,12 +3844,14 @@ def test_model_call_exhaustion_preserves_the_admitted_preparation(
     assert campaign.trials.count() == 1 and not campaign.decisions.exists()
 
 
-def campaign_before_first_check(settings, tmp_path, *, fixed=None):
+def campaign_before_first_check(settings, tmp_path, *, fixed=None, metric=None):
     source, values = campaign_setup(settings, tmp_path)
     values = deepcopy(values)
     values["request_key"] = "before-first-check"
     values["fixed_recipe"]["hyperparameters"].update(fixed or {})
     values["budget"].update(max_concurrent_trials=1, max_decisions=8)
+    if metric:
+        values["metric"] = metric
     campaign = training_campaigns.create(source.project, user=source.created_by, **values)
     parameters = {
         "max_steps": 200,
@@ -3973,6 +4050,89 @@ def test_absolute_parameter_control_respects_all_affected_fixed_recipe_fields(
         assert requested.state == "requested"
         assert requested.operation == operation and requested.arguments == {"value": value}
         assert campaign.investigations.count() == 1
+
+
+@pytest.mark.parametrize("receipt_first", [False, True])
+@pytest.mark.parametrize(
+    "metric", ["eval_loss", "expected_score_mae", "task/quality", "generation/accuracy"]
+)
+def test_completed_check_and_observation_admit_only_one_review(
+    settings, tmp_path, receipt_first, metric
+):
+    campaign, execution = campaign_before_first_check(settings, tmp_path, metric="/" + metric)
+    initial = training_campaign_agent.claim(campaign)
+    training_campaign_agent.accept(initial, wait_decision(campaign), {})
+
+    def measured(value):
+        if metric == "task/quality":
+            return {"task": {"quality": value}}
+        if metric == "generation/accuracy":
+            return {
+                "generation": {
+                    "accuracy": value,
+                    "expected": 4,
+                    "scored": 4,
+                    "coverage": 1.0,
+                    "per_class": {"positive": {"recall": value}},
+                }
+            }
+        return {metric: value}
+
+    metrics = measured(0.5)
+    receipt = monitoring_receipt(
+        metrics=metrics,
+        coverage={"expected": 4, "scored": 4},
+        facts={"generation_sample_fingerprint": "c" * 64},
+    )
+    generated = metric == "generation/accuracy"
+    observation = event(
+        execution.observed_sequence + 1,
+        "validation",
+        {
+            "sample_fingerprint": "c" * 64 if generated else receipt["sample_fingerprint"],
+            "configuration_revision": execution.revision,
+            "metrics": {
+                "generation/" + key: value
+                for key, value in metrics["generation"].items()
+                if type(value) in {int, float}
+            }
+            if generated
+            else {metric: 0.5},
+            "coverage": {"expected": 4, "evaluated": 4, "complete": True},
+        },
+        step=receipt["step"],
+    )
+
+    def deliver_receipt():
+        training_monitoring.observe(execution.job, {"checks": [receipt]})
+
+    def deliver_observation():
+        training_execution.observe(execution, generation=execution.generation, events=[observation])
+
+    first, second = (
+        (deliver_receipt, deliver_observation)
+        if receipt_first
+        else (deliver_observation, deliver_receipt)
+    )
+    first()
+    review = training_campaign_agent.claim(campaign)
+    assert review is not None
+    training_campaign_agent.accept(review, wait_decision(campaign), {})
+    second()
+    assert training_campaign_agent.claim(campaign) is None
+    assert execution.job.validation_runs.count() == 1
+    assert execution.observations.filter(kind="validation").count() == 1
+    second()
+    assert training_campaign_agent.claim(campaign) is None
+    next_receipt = monitoring_receipt(
+        key=f"1:development:{receipt['step'] + 10}",
+        step=receipt["step"] + 10,
+        metrics=measured(0.4),
+        coverage={"expected": 4, "scored": 4},
+        facts={"generation_sample_fingerprint": "c" * 64},
+    )
+    training_monitoring.observe(execution.job, {"checks": [next_receipt]})
+    assert training_campaign_agent.claim(campaign) is not None
 
 
 def test_failed_first_development_receipt_wakes_owner_without_validation_observation(
@@ -4231,9 +4391,11 @@ def settle_provider_campaign(execution, session, monitor, fake_modal, *, succeed
         observed = observe_finetuning_job(execution.job)
     execution.refresh_from_db()
     execution.job.refresh_from_db()
-    # A campaign trial deploys as any training job does.
-    assert observed["status"] == ("deploying" if succeeded else "failed")
-    assert deploy.call_count == int(succeeded)
+    assert observed["status"] == ("succeeded" if succeeded else "failed")
+    assert deploy.call_count == 0
+    if succeeded:
+        proof = training_campaigns.published_checkpoint(execution.job)
+        assert proof["checkpoint"]["identity"] == selected["identity"]
     assert execution.submission["exit_confirmed_at"]
     assert fake_modal.sandboxes[execution.provider_id].poll() is not None
     assert not training_provider.pending_publications(

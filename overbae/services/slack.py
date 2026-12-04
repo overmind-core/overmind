@@ -10,8 +10,13 @@ from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Activity, ProjectMembership
-from overbae.models.slack import SlackAuthorization, SlackConnection, SlackDelivery
+from overbae.models import Activity, ProjectMembership, ResearchAssignment
+from overbae.models.slack import (
+    SlackAuthorization,
+    SlackConnection,
+    SlackDelivery,
+    SlackRunSubscription,
+)
 
 
 def configured():
@@ -170,7 +175,74 @@ def queue_test(project, request_key):
     return delivery
 
 
+def run_notification(project, run_id, *, enabled=None):
+    with transaction.atomic():
+        run = (
+            ResearchAssignment.objects.select_for_update()
+            .filter(pk=run_id, project=project, experiment_revision__isnull=False)
+            .first()
+        )
+        if run is None:
+            raise InputValidationError("Select an experiment run in this project.")
+        connection = SlackConnection.objects.filter(project=project).first()
+        subscription = SlackRunSubscription.objects.filter(run=run).first()
+        available = bool(connection and connection.enabled)
+        if enabled is not None:
+            if enabled and not available:
+                raise InputValidationError("Connect and enable Slack in Integrations first.")
+            if enabled and not subscription and run.state in {"completed", "failed", "cancelled"}:
+                raise InputValidationError("This run has already finished.")
+            if connection:
+                subscription, _ = SlackRunSubscription.objects.update_or_create(
+                    run=run, defaults={"connection": connection, "enabled": enabled}
+                )
+            if not enabled and subscription:
+                SlackDelivery.objects.filter(subscription=subscription, status="pending").update(
+                    status="cancelled", updated_at=timezone.now()
+                )
+        delivery = (
+            SlackDelivery.objects.filter(subscription=subscription).first()
+            if subscription
+            else None
+        )
+        return {
+            "enabled": bool(subscription and subscription.enabled and available),
+            "available": available,
+            "channel_name": connection.channel_name if connection else "",
+            "delivery_status": delivery.status if delivery else "",
+        }
+
+
+def queue_run_notifications():
+    existing = SlackDelivery.objects.filter(subscription_id=OuterRef("pk"))
+    subscriptions = (
+        SlackRunSubscription.objects.filter(
+            enabled=True,
+            connection__enabled=True,
+            run__state__in=["completed", "failed", "cancelled"],
+        )
+        .annotate(delivered=Exists(existing))
+        .filter(delivered=False)
+        .select_related("connection", "run__experiment_revision")
+        .order_by("created_at")[:100]
+    )
+    for subscription in subscriptions.iterator():
+        run = subscription.run
+        if subscription.connection.project_id != run.project_id:
+            continue
+        url = f"{settings.FRONTEND_URL.rstrip('/')}/experiments/{run.experiment_revision.experiment_id}?projectId={run.project_id}&run={run.pk}"
+        SlackDelivery.objects.get_or_create(
+            connection=subscription.connection,
+            event_key=f"experiment-run:{run.pk}",
+            defaults={
+                "subscription": subscription,
+                "text": f"Overmind experiment {run.state}.\n{url}",
+            },
+        )
+
+
 def queue_notifications():
+    queue_run_notifications()
     for connection in SlackConnection.objects.filter(enabled=True).iterator():
         statuses = []
         if connection.notify_completed:
@@ -233,6 +305,17 @@ def deliver(identity):
             .first()
         )
         if not delivery:
+            return
+        if (
+            delivery.subscription_id
+            and not SlackRunSubscription.objects.filter(
+                pk=delivery.subscription_id,
+                enabled=True,
+                run__project_id=delivery.connection.project_id,
+            ).exists()
+        ):
+            delivery.status = "cancelled"
+            delivery.save(update_fields=["status", "updated_at"])
             return
         delivery.status = "sending"
         delivery.attempts += 1

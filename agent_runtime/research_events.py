@@ -13,7 +13,7 @@ class SDKProjection(Contract):
     parent_id: UUID | None
     timestamp: datetime
     kind: Literal["system", "message", "action", "observation", "context", "error", "tool_error"]
-    text: str = Field(default="", max_length=100000)
+    text: str = ""
     tool: str | None = Field(default=None, max_length=100)
     tool_call_id: str | None = Field(default=None, max_length=256)
     classification: dict | None = None

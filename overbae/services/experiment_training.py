@@ -39,11 +39,12 @@ def advance(action, node):
             up_to=True,
             seed_action=action,
         )
-        if trial.job.status not in training_campaigns.TERMINAL_JOBS:
+        campaign.refresh_from_db()
+        selected = training_campaigns.model_handoff(trial.job)
+        if selected["state"] == "waiting":
             transaction.on_commit(lambda: advance_campaign.delay(str(campaign.pk)), robust=True)
-            return {"state": trial.job.status, "outputs": {}}
-        selected = training_campaigns.published_checkpoint(trial.job)
-        if not selected["eligible"]:
+            return {"state": "running", "outputs": {}, "reason": selected["reason"]}
+        if selected["state"] != "ready":
             return {
                 "state": "cancelled" if trial.job.status == "cancelled" else "failed",
                 "outputs": {},

@@ -31,7 +31,12 @@ def completion_outputs(task, outputs):
         .exclude(fingerprint="")
         .values_list("pk", "dataset_id")
     )
-    primary = {str(pk) for pk, dataset_id in cells.items() if dataset_id == task.dataset_id}
+    primary = {
+        str(pk)
+        for pk in preparation_workflow.output_cells(
+            task.dataset, task.preparation_id, selected
+        ).values_list("pk", flat=True)
+    }
     related = {
         str(value)
         for value in DataPartitionMember.objects.filter(
@@ -112,6 +117,42 @@ def source(task, cell, *, platform_reads=False, continuation=False):
         from overbae.services import research_tools  # Research delegates through this lifecycle.
 
         research_tools.source_cell(task.parent_assignment, cell.pk, platform_reads=platform_reads)
+    return cell
+
+
+@transaction.atomic
+def retain_source(task, identifier):
+    Project.objects.select_for_update().get(pk=task.project_id)
+    current = WorkshopTask.objects.select_for_update().get(pk=task.pk)
+    cell = (
+        Cell.objects.select_related("dataset")
+        .filter(pk=identifier, dataset__project_id=current.project_id)
+        .first()
+    )
+    if cell is None:
+        raise DatasetError("Source not found in this project.", code="permission_denied")
+    source(current, cell)
+    use.freeze(cell)
+    retained = next(
+        (item for item in current.context_sources if item["cell"] == str(cell.pk)), None
+    )
+    if retained is not None:
+        if retained["fingerprint"] != cell.fingerprint:
+            raise DatasetError("The selected source fingerprint changed.")
+    else:
+        current.context_sources.append(
+            {
+                "dataset": str(cell.dataset_id),
+                "name": cell.dataset.name,
+                "cell": str(cell.pk),
+                "fingerprint": cell.fingerprint,
+                "rows": cell.rows,
+                "columns": cell.columns,
+                "source_spec": cell.dataset.source_spec,
+            }
+        )
+        current.save(update_fields=["context_sources"])
+    task.context_sources = current.context_sources
     return cell
 
 

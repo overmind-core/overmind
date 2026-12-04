@@ -135,9 +135,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                 if request.query_params.get("cell")
                 else dataset.active_cell
             )
-            process = preparation.with_task_sources(
-                preparation.describe(dataset, cell=cell), dataset
-            )
+            process = preparation.with_task_cells(preparation.describe(dataset, cell=cell), dataset)
         except lifecycle.DatasetError as exc:
             return _error(exc)
         return Response(DatasetPreparationSerializer(process).data)

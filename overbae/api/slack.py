@@ -46,6 +46,13 @@ class SlackDeliverySerializer(serializers.Serializer):
     status = serializers.CharField()
 
 
+class SlackRunNotificationSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField()
+    available = serializers.BooleanField(read_only=True)
+    channel_name = serializers.CharField(read_only=True, allow_blank=True)
+    delivery_status = serializers.CharField(read_only=True, allow_blank=True)
+
+
 class SlackIntegrationViewSet(viewsets.GenericViewSet):
     serializer_class = SlackStatusSerializer
 
@@ -56,6 +63,17 @@ class SlackIntegrationViewSet(viewsets.GenericViewSet):
 
     def retrieve(self, request, pk=None):
         return Response(SlackStatusSerializer(slack.connection_status(self.get_object())).data)
+
+    @extend_schema(request=SlackRunNotificationSerializer, responses=SlackRunNotificationSerializer)
+    @action(detail=True, methods=["get", "patch"], url_path=r"runs/(?P<run>[0-9a-f-]{36})")
+    def run_notification(self, request, pk=None, run=None):
+        enabled = None
+        if request.method == "PATCH":
+            body = SlackRunNotificationSerializer(data=request.data)
+            body.is_valid(raise_exception=True)
+            enabled = body.validated_data["enabled"]
+        result = slack.run_notification(self.get_object(), run, enabled=enabled)
+        return Response(SlackRunNotificationSerializer(result).data)
 
     @extend_schema(request=SlackPreferencesSerializer, responses=SlackStatusSerializer)
     def partial_update(self, request, pk=None):

@@ -20,7 +20,6 @@ from overbae.services import (
     training_agent,
     training_campaign_agent,
     training_campaigns,
-    training_sources,
 )
 from overbae.services.training_campaign_contract import CampaignDecision, TrainingInspection
 
@@ -60,7 +59,6 @@ def seal_during_model_authorization(
                 request for request in fake_llm.requests if request.schema_name == schema_name
             ]
             seal_preparation_source(private, f"seal-before-model-admission-{schema_name}")
-            training_sources.require_readable_inputs(private.project, inputs)
             sealed.set()
         finally:
             release.set()

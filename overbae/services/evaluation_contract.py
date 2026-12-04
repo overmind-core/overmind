@@ -5,6 +5,7 @@ from pydantic import Field, field_validator
 
 from agent_runtime.contracts import Contract
 from overbae.core.errors import InputValidationError
+from overbae.core.model_registry import decision_models
 
 MAX_EVALUATION_PARTICIPANTS = 8
 
@@ -52,7 +53,13 @@ class InferenceSettings(Contract):
 def require_selectable(participants):
     """A comparison a person or agent assembles draws on OpenRouter and this project's training
     runs. The training catalogue is not a source; a job's own base is measured by qualification."""
-    if any(participant.get("kind") == "foundation" for participant in participants):
+    native_slugs = {model.slug for model in decision_models()}
+    if any(
+        participant.get("kind") == "foundation"
+        or participant.get("kind") == "external"
+        and participant.get("model") in native_slugs
+        for participant in participants
+    ):
         raise InputValidationError(
             "A benchmark compares OpenRouter models (kind=external) and trained jobs "
             "(kind=trained); training catalogue models are not participants"

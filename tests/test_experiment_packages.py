@@ -404,7 +404,7 @@ def test_cell_preview_runs_only_dependency_closure_without_publication():
     assert experiment_source.previews(experiment, node="missing") == []
 
 
-def test_preview_keeps_sealed_sources_unavailable():
+def test_preview_admits_published_partition_sources_without_publication():
 
     experiment, user, _ = package_flow()
     original = Cell.objects.get(
@@ -418,17 +418,18 @@ def test_preview_keeps_sealed_sources_unavailable():
         request_key="reserved",
     )
     partition_plans.build(plan.pk)
-    with pytest.raises(InputValidationError, match="Sealed qualification"):
-        experiment_source.preview(
-            experiment,
-            user,
-            revision=3,
-            node="normalize",
-            step="step_1",
-            request_key="sealed",
-            parameters={"factor": 1},
-        )
-    assert not DatasetPipelineRun.objects.exists()
+    preview = experiment_source.preview(
+        experiment,
+        user,
+        revision=3,
+        node="normalize",
+        step="step_1",
+        request_key="partitioned-preview",
+        parameters={"factor": 1},
+    )
+    run = DatasetPipelineRun.objects.get(pk=preview["id"])
+    assert run.source_id == original.pk and run.source_fingerprint == original.fingerprint
+    assert run.mode == "preview" and run.output_id is None
 
 
 def test_source_endpoints_preserve_whitespace_and_project_scope():

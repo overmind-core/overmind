@@ -1,4 +1,7 @@
+import json
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from uuid import uuid4
 
 import pytest
@@ -6,9 +9,11 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
 from test_research_questions import question_run
+from test_research_team import assignment
 from test_training_campaigns import campaign_setup, proposal
 
-from agent_runtime.research_disposition import execution_exit_code
+from agent_runtime.research_disposition import TRANSPORT_UNAVAILABLE, execution_exit_code
+from agent_runtime.runtime_transport import RuntimeClient, RuntimeUnavailableError
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAction, ResearchEvent
 from overbae.services import (
@@ -16,6 +21,7 @@ from overbae.services import (
     research,
     research_agent,
     research_experiments,
+    research_orchestration,
     research_questions,
     research_runtime,
     research_sdk,
@@ -23,6 +29,33 @@ from overbae.services import (
 )
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
+
+
+@pytest.fixture
+def runtime_api():
+    replies, calls = [], []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            status, body, *advertised = replies.pop(0)
+            self.send_response(status)
+            self.send_header("Content-Length", str(advertised[0] if advertised else len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", replies, calls
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 @pytest.mark.parametrize(
@@ -49,7 +82,73 @@ def test_sdk_process_disposition_distinguishes_failure_from_execution_slice(
 
 
 def test_sdk_transport_failure_cannot_be_overwritten_by_an_accepted_wait():
-    assert execution_exit_code("paused", stop_reason="wait", transport_failed=True) != 0
+    assert (
+        execution_exit_code("paused", stop_reason="wait", transport_failed=True)
+        == TRANSPORT_UNAVAILABLE
+    )
+
+
+@pytest.mark.parametrize("operation", ["bootstrap", "events", "tools", "messages", "heartbeat"])
+@pytest.mark.parametrize("status", [400, 401, 500, 502, 503, 504])
+def test_runtime_transport_preserves_request_identity_and_classifies_availability(
+    runtime_api, operation, status
+):
+    endpoint, replies, calls = runtime_api
+    replies.append((status, b"{}"))
+    client = RuntimeClient(endpoint, "fixture-token")
+    body = {"action_id": "retained-action"}
+    transient = status in {502, 503, 504}
+    with pytest.raises(RuntimeUnavailableError if transient else RuntimeError):
+        client.post(operation, body)
+    assert client.transport_failed is transient
+    assert calls == [body]
+
+
+def test_runtime_malformed_response_is_not_a_transport_retry(runtime_api):
+    endpoint, replies, _ = runtime_api
+    replies.append((200, b"invalid JSON"))
+    client = RuntimeClient(endpoint, "fixture-token")
+    with pytest.raises(ValueError):
+        client.post("bootstrap")
+    assert client.transport_failed is False
+
+
+def test_runtime_truncated_response_preserves_unknown_action_without_reposting(runtime_api):
+    endpoint, replies, calls = runtime_api
+    replies.append((200, b'{"accepted":', 100))
+    client = RuntimeClient(endpoint, "fixture-token")
+    with pytest.raises(RuntimeUnavailableError):
+        client.post("tools", {"action_id": "retained-action"})
+    assert client.transport_failed is True
+    assert calls == [{"action_id": "retained-action"}]
+
+
+def test_explicit_resume_fences_the_failed_turn_and_opens_one_recovery_attempt():
+    work, lead = assignment()
+    lead.checkpoint_manifest = {
+        "launch": {"name": "retained-failed-launch"},
+        "consecutive_failures": 2,
+        "runtime_contract": {"digest": "retained"},
+    }
+    lead.save(update_fields=["checkpoint_manifest"])
+    research_sdk.failed(lead, "Executor failed")
+    stale = research_sdk.load(lead.pk)
+    research.resume(work, request_key="recover-executor", instructions="The API is available")
+    lead.refresh_from_db()
+    assert lead.checkpoint_manifest["consecutive_failures"] == 0
+    assert lead.checkpoint_manifest["retired_launch"] == "retained-failed-launch"
+    assert lead.checkpoint_manifest["runtime_contract"] == {"digest": "retained"}
+    assert research_sdk.failed(stale, "Late failure")["state"] == "wait"
+    assert (
+        research_orchestration.fence(lead.pk, "Late failure", stale.execution_epoch)["state"]
+        == "wait"
+    )
+    research.resume(work, request_key="recover-executor", instructions="The API is available")
+    assert work.events.filter(kind="resumed").count() == 1
+    with pytest.raises(InputValidationError):
+        research.resume(work, request_key="recover-executor", instructions="Different request")
+    work.refresh_from_db()
+    assert work.state == "running"
 
 
 def test_bootstrap_retains_contract_and_rejects_corrupted_session_binding():
@@ -246,6 +345,32 @@ def test_native_dispatch_requires_exact_retained_action_and_replays_its_receipt(
     assert first.data["status"] == "completed"
     assert dispatch(client, event).data == first.data
     assert ResearchAction.objects.filter(request_key__startswith="sdk:").count() == 1
+
+
+def test_large_retained_context_replays_losslessly_before_the_next_action():
+    client, agent, _, _, dataset = session()
+    text = "Current platform context.\n" + "retained evidence\n" * 7000
+    event = publish(client, agent, kind="message", role="user", text=text)
+    saved = ResearchEvent.objects.get(agent=agent, sdk_event_id=event["id"])
+    assert saved.payload["text"] == text
+    replay = {"sequence": saved.sdk_sequence, "event": event}
+    assert client.post("/api/internal/research/events/", replay, format="json").status_code == 200
+    replay["event"] = {**event, "text": text + "changed tail"}
+    assert client.post("/api/internal/research/events/", replay, format="json").status_code == 400
+    agent.refresh_from_db()
+    assert agent.projected_event_sequence == 1
+    action = publish(
+        client,
+        agent,
+        kind="action",
+        tool="explore_context",
+        arguments={"operation": "read", "reference": f"cell:{dataset.active_cell.pk}"},
+    )
+    first = dispatch(client, action)
+    assert first.status_code == 200, first.data
+    assert first.data["status"] == "completed"
+    assert dispatch(client, action).data == first.data
+    assert agent.actions.filter(request_key=f"sdk:{action['id']}").count() == 1
 
 
 @pytest.mark.parametrize("lost_state", ["running", "unknown"])

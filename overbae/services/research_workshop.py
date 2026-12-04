@@ -6,7 +6,7 @@ from django.db import transaction
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, ResearchAssignment
 from overbae.services import research_effects, research_team
-from overbae.services.datasets import preparation_workflow, use
+from overbae.services.datasets import preparation, preparation_workflow, use
 from overbae.services.workshop_agent import lifecycle, sandbox
 from overbae.services.workshop_agent.contracts import StartTask
 
@@ -357,10 +357,7 @@ def invoke(action, request):
             raise InputValidationError("The retained Workshop source differs from this request")
         return describe(existing)
     research_team.admit_mutation(action.agent)
-    try:
-        source = research_tools.source_cell(assignment, request.source_cell)
-    except research_tools.SealedSourceError as sealed:
-        return unstarted(sealed.detail) | research_tools.sealed_view(assignment, sealed.cell)
+    source = research_tools.source_cell(assignment, request.source_cell)
     use.freeze(source)
     context = {
         "objective": assignment.specification.get("objective"),
@@ -372,12 +369,21 @@ def invoke(action, request):
         "downstream_context": request.downstream_context,
     }
     objective = request.objective + "\n\nDownstream request context:\n" + json.dumps(context)
+    lineage = preparation.describe(source.dataset, cell=source, include_siblings=False)
+    workspace = (
+        owned(assignment)
+        .filter(dataset_id__in={node["dataset"] for node in lineage["nodes"]})
+        .order_by("created_at", "pk")
+        .values_list("dataset_id", flat=True)
+        .first()
+        or source.dataset_id
+    )
     payload = StartTask(
-        dataset=source.dataset_id,
+        dataset=workspace,
         objective=objective,
         request_key=f"research:{action.pk}",
     )
-    supersede(assignment, source.dataset_id)
+    supersede(assignment, workspace)
     try:
         task = lifecycle.start(
             lifecycle.NativeGrant(

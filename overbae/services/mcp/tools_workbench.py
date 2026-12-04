@@ -191,7 +191,7 @@ def register_workbench_tools(catalog):
             "prepare_dataset",
             PrepareInput,
             False,
-            "Decision-training rows from a transform spec, no package: target + option per stored value; inputs/group_keys as scalar SQL over quoted source columns; other columns excluded with a reason. Misfit refused before running. Labels checked against source. Held-out ancestors allow only identical previously verified preparation; row-derived checks and errors stay private. Otherwise checks are in result.steps[-1].preparation. Poll job; retry same request_key.",
+            "Prepare decision-training rows from a checked spec; no package required. Target options match stored values; inputs/group_keys use scalar SQL over quoted columns; exclude other columns with reasons. Reject misfit before execution; check labels against source. Read result.steps[-1].preparation; poll job and retry the same request_key.",
         ),
         (
             "validate_dataset_pipeline",

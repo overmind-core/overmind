@@ -165,9 +165,9 @@ def invoke(action, request):
             )
         job = campaign.selected_trial.job
         current = DeployedModel.objects.filter(finetuning_job=job).first()
-        if current is None or serving_lease.policy(current) is None:
-            # Training deploys its checkpoint when it finishes; the experiment uses that
-            # deployment, starting it only when it is missing or has failed.
+        bounded = bool({"execution_seconds", "ttl_seconds"} & action.arguments.keys())
+        lease = serving_lease.policy(current) if current else None
+        if not bounded and not lease:
             with transaction.atomic():
                 research_team.admit_mutation(agent)
                 if current is None:
@@ -177,28 +177,43 @@ def invoke(action, request):
             if current is None:
                 raise InputValidationError("The selected checkpoint is unavailable for deployment")
             return describe(assignment)
-        if current.serving_runtime.get("lease", {}).get("assignment") != str(assignment.pk):
-            if not observed(assignment).filter(pk=current.pk).exists():
+        with transaction.atomic():
+            research_team.admit_mutation(agent)
+            current = DeployedModel.objects.select_for_update().filter(finetuning_job=job).first()
+            lease = serving_lease.policy(current) if current else None
+            if bounded and current and not lease and current.status not in ("failed", "deleted"):
                 raise InputValidationError(
-                    "This checkpoint already has a deployment with separate authority"
+                    "This checkpoint already has a persistent deployment. It cannot accept "
+                    "serving time limits; reuse it without limits or select another checkpoint."
                 )
-            # A later run of the same investigation takes over the deployment and its
-            # lease: a flow run again publishes what an earlier run already deployed.
-            with transaction.atomic():
-                research_team.admit_mutation(agent)
-                current = DeployedModel.objects.select_for_update().get(pk=current.pk)
+            if (
+                current
+                and lease
+                and serving(current)
+                and any(
+                    field in action.arguments
+                    and lease.get(field, float("inf")) > getattr(request, field)
+                    for field in ("execution_seconds", "ttl_seconds")
+                )
+            ):
+                raise InputValidationError(
+                    "The open serving allocation exceeds the requested time limits. "
+                    "Stop it and wait for settlement before admitting a new allocation."
+                )
+            if current and lease and lease.get("assignment") != str(assignment.pk):
                 if not observed(assignment).filter(pk=current.pk).exists():
-                    raise InputValidationError("The deployment authority changed")
+                    raise InputValidationError(
+                        "This checkpoint already has a deployment with separate authority"
+                    )
                 current.serving_runtime["lease"]["assignment"] = str(assignment.pk)
                 current.save(update_fields=["serving_runtime"])
-        if serving(current):
-            # Serving or still starting: this is the deployment that was asked for.
-            return describe(assignment)
-        if model_pending(current):
-            raise InputValidationError(
-                "This checkpoint's earlier deployment is still stopping. Deploy it again "
-                "once that has stopped."
-            )
+            if current and serving(current):
+                return describe(assignment)
+            if current and model_pending(current):
+                raise InputValidationError(
+                    "This checkpoint's earlier deployment is still stopping. Deploy it again "
+                    "once that has stopped."
+                )
         cost = quote(job)
         base = (
             None
@@ -231,18 +246,31 @@ def invoke(action, request):
                 "staged_base": base,
                 **cost,
             }
-            research.event(
-                assignment,
-                "serving_retried",
-                {
-                    "deployment": str(current.pk),
-                    "generation": str(current.deployment_generation),
-                    "previous_runtime": current.serving_runtime,
-                    "allocation": str(allocation.pk),
-                },
-                agent,
-            )
-            model = deployment.retry_deployment(current.pk, lease=lease)
+            if current is None:
+                model = deployment.ensure_training_deployment(str(job.pk), lease=lease)
+                if model is None:
+                    raise InputValidationError(
+                        "The selected checkpoint is unavailable for deployment"
+                    )
+                if (serving_lease.policy(model) or {}).get("allocation") != str(allocation.pk):
+                    raise InputValidationError(
+                        "The checkpoint acquired another deployment before this allocation was admitted"
+                    )
+            else:
+                research.event(
+                    assignment,
+                    "serving_retried",
+                    {
+                        "deployment": str(current.pk),
+                        "generation": str(current.deployment_generation),
+                        "previous_runtime": current.serving_runtime,
+                        "allocation": str(allocation.pk),
+                    },
+                    agent,
+                )
+                model = deployment.retry_deployment(
+                    current.pk, lease=lease, expected_generation=current.deployment_generation
+                )
             research.complete(allocation, {"deployment": str(model.pk)})
         return describe(assignment)
     model = observed(assignment).filter(pk=request.deployment).first()

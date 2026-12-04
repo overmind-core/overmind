@@ -37,6 +37,7 @@ from overbae.services import (
     training_execution,
     training_supervisor,
 )
+from overbae.services.context_graph import fingerprint
 from overbae.services.datasets import partition_plans
 from overbae.tasks.training_agent import run_episode
 
@@ -987,3 +988,180 @@ def test_training_authority_and_supervision_take_the_job_before_execution(
     assert not execution.controls.exists()
     assert setup.job.executions.count() == 1
     assert len(fake_llm.requests) == 1
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_terminal_assessment_retains_diagnosis_without_restarting(fake_llm, stopped):
+    execution = running()
+    owner(execution.job)
+    execution.job.status = "succeeded"
+    execution.job.save(update_fields=["status"])
+    if stopped:
+        training_execution.request_control(
+            execution,
+            request_key="user-stop",
+            expected_revision=0,
+            operation="stop",
+            origin="user",
+            arguments={},
+            reason="User cancelled",
+        )
+        execution.job.status = "cancelled"
+        execution.job.save(update_fields=["status"])
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(
+                2,
+                "state",
+                {
+                    "state": "stopped" if stopped else "succeeded",
+                    "artifact": {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}},
+                    "identity": fingerprint(
+                        {"files": {"weights": {"bytes": 1, "sha256": "a" * 64}}}
+                    ),
+                },
+            ),
+        ],
+    )
+    episode = training_supervisor.inspect(execution)
+    fake_llm.on(
+        lambda request: request.schema_name == "OutcomeAssessment",
+        json.dumps(
+            {
+                "outcome": "cancelled" if stopped else "inconclusive",
+                "rationale": "No comparable quality measurements retained",
+                "evidence": ["execution"],
+                "uncertainty": "Quality unmeasured",
+                "remediation": "none",
+                "parameters": {},
+                "checkpoint": None,
+                "expected_effect": "",
+                "verification": "",
+            }
+        ),
+    )
+    result = training_agent.run(episode)
+    assert result.state == "completed"
+    assert result.result["executed"] is False
+    assert result.result["selected_artifact"] is None
+    assert result.result["outcome"] == ("cancelled" if stopped else "inconclusive")
+    assert not execution.controls.filter(origin="agent").exists()
+    training_supervisor.inspect(execution)
+    execution.refresh_from_db()
+    assert execution.monitoring["final_assessment"]["state"] == "completed"
+
+
+def test_generation_selection_can_finish_with_a_retained_model(fake_llm):
+    execution = running()
+    owner(execution.job)
+    execution.program.manifest["controls"].append("finish")
+    execution.program.save(update_fields=["manifest"])
+    execution.configuration["monitoring"] = {"selection": "generation"}
+    execution.save(update_fields=["configuration"])
+    training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            event(
+                2,
+                "validation",
+                {
+                    "sample_fingerprint": "a" * 64,
+                    "configuration_revision": 0,
+                    "metrics": {"generation/accuracy": 0.8},
+                    "coverage": {"complete": True, "expected": 10, "evaluated": 10},
+                },
+                step=10,
+            )
+        ],
+    )
+    fake_llm.on(
+        lambda request: request.schema_name == "ReviewDecision",
+        json.dumps(
+            {
+                "action": "finish",
+                "checkpoint": None,
+                "value": None,
+                "rationale": "Retain the selected measured checkpoint before further deterioration",
+                "evidence": ["event:2"],
+                "expected_effect": "Retain the selected model",
+                "verification_metric": "generation/accuracy",
+            }
+        ),
+    )
+    episode = training_agent.enqueue(
+        execution.job,
+        execution=execution,
+        reason="review",
+        request_key="finish-generation",
+        evidence={"event:2": {"generation/accuracy": 0.8}},
+    )
+    result = training_agent.run(episode)
+    assert result.state == "completed", result.error
+    assert execution.controls.get().operation == "finish"
+
+
+@pytest.mark.parametrize(
+    "later", ["recovered", "regressing", "changed_population", "returned_population"]
+)
+def test_review_rechecks_its_development_evidence_before_intervening(later):
+    execution = running()
+    owner(execution.job)
+    execution.configuration.update(max_steps=1000, monitoring={"max_checks": 20})
+    execution.save(update_fields=["configuration"])
+
+    def check(sequence, value, sample="a" * 64):
+        return event(
+            sequence,
+            "validation",
+            {
+                "sample_fingerprint": sample,
+                "configuration_revision": 0,
+                "metrics": {"eval_loss": value},
+                "coverage": {"complete": True, "expected": 10, "evaluated": 10},
+            },
+            step=(sequence - 1) * 50,
+        )
+
+    execution = training_execution.observe(
+        execution,
+        generation=1,
+        events=[check(2, 0.5, "b" * 64)]
+        + [check(i + 3, value) for i, value in enumerate([1.0, 0.8, 1.2, 1.3])],
+    )
+    episode = training_agent.claim(training_supervisor.inspect(execution))
+    training_execution.observe(
+        execution,
+        generation=1,
+        events=[
+            check(
+                7,
+                0.7 if later == "recovered" else 1.4,
+                "b" * 64
+                if later == "returned_population"
+                else "c" * 64
+                if later == "changed_population"
+                else "a" * 64,
+            )
+        ],
+    )
+    decision = training_agent.ReviewDecision(
+        action="set_learning_rate",
+        value=0.00005,
+        rationale="Two comparable checks deteriorated",
+        evidence=["event:6"],
+        expected_effect="Reduce development loss",
+        verification_metric="eval_loss",
+    )
+    if later == "regressing":
+        training_agent.accept(episode, decision, {})
+        verification = execution.controls.get().verification
+        assert verification["reviewed_sequence"] == 6
+        assert verification["after_sequence"] == 7
+        assert verification["before"] == 1.4
+    else:
+        with pytest.raises(InputValidationError, match="review it before intervening"):
+            training_agent.accept(episode, decision, {})
+        assert not execution.controls.exists()

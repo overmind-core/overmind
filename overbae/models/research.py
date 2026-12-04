@@ -142,6 +142,7 @@ class ExperimentNodeExecution(models.Model):
     inputs = models.JSONField(default=dict)
     outputs = models.JSONField(default=dict)
     error = models.TextField(blank=True)
+    report = models.JSONField(default=dict)
     action = models.OneToOneField("ResearchAction", on_delete=models.PROTECT, null=True)
     reused_from = models.ForeignKey("self", on_delete=models.PROTECT, null=True)
     started_at = models.DateTimeField(null=True)
@@ -289,6 +290,7 @@ class ResearchExperimentTrigger(models.Model):
         FAILING_TRACES = "failing_traces"
         DATASET = "dataset"
         API = "api"
+        INTEGRATION = "integration"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     experiment = models.ForeignKey(

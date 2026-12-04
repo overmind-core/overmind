@@ -1,6 +1,3 @@
-import json
-from types import SimpleNamespace
-
 from overbae.core.errors import InputValidationError
 from overbae.models import Cell, DataPartitionPlan
 from overbae.services.datasets import partition_assignment, partition_plans
@@ -12,89 +9,9 @@ ACCESS_PINS = ("_cached_partition", "_metadata_only")
 
 
 def pin(project, document):
-    # The native research dispatcher imports the compiler through its flow tool.
-    from overbae.services.research_tools import source_boundary
-
-    # A file uploaded again holds the same rows under another cell: matched by its bytes.
-    sealed, denied, hashes, sealed_hashes = source_boundary(
-        SimpleNamespace(project=project, specification={})
-    )
-    nodes = {node["id"]: node for node in document["nodes"]}
-    for node in nodes.values():
+    for node in document["nodes"]:
         for name in ACCESS_PINS:
             node["config"].pop(name, None)
-    for source in nodes.values():
-        if (
-            source["kind"] != "data"
-            or not isinstance(source["config"].get("cell"), str)
-            or (
-                source["config"]["cell"] not in denied
-                and source["config"].get("fingerprint") not in hashes
-            )
-        ):
-            continue
-        cell_id = source["config"]["cell"]
-        edges = [edge for edge in document["edges"] if edge["source"] == source["id"]]
-        if (
-            cell_id in sealed
-            or source["config"].get("fingerprint") in sealed_hashes
-            or any(
-                output["node"] == source["id"] for output in document.get("outputs", {}).values()
-            )
-        ):
-            raise InputValidationError(
-                f"{source['id']} holds rows held out for final evaluation, so no stage or "
-                "output can read it. Remove it, or read the train and development partitions "
-                "made from it."
-            )
-        # Nothing reads a source no stage is connected to: a flow that trains on the partitions
-        # already made from it may leave it where the request attached it.
-        for edge in edges:
-            target = nodes[edge["target"]]
-            operation = target.get("operation") or {}
-            arguments = operation.get("arguments", {})
-            if (operation.get("tool"), arguments.get("name")) == ("platform", "prepare_dataset"):
-                # The compiler independently requires an identical verified preparation;
-                # partitions of its output preserve inherited final rows.
-                continue
-            if (
-                target["kind"] != "split"
-                or operation.get("tool") != "platform"
-                or arguments.get("name") != "create_data_partition"
-            ):
-                raise InputValidationError(
-                    "A sealed source can only reuse its exact retained partition"
-                )
-            recipe = partition_assignment.validate_recipe(
-                arguments.get("arguments", {}).get("recipe")
-            )
-            cell = Cell.objects.select_related("dataset").get(
-                pk=cell_id, dataset__project=project, fingerprint=source["config"]["fingerprint"]
-            )
-            plan = partition_plans.verified_plan(cell, recipe)
-            if plan is None:
-                made = (
-                    DataPartitionPlan.objects.filter(
-                        project=project, source_cell_id=cell_id, state="completed"
-                    )
-                    .order_by("created_at")
-                    .first()
-                )
-                kept = (
-                    f" Its partition has fractions {json.dumps(made.recipe['fractions'])}: give the "
-                    "split "
-                    "that recipe, or connect train and development to that partition's "
-                    "datasets and remove the split."
-                    if made
-                    else " Connect train and development to the partitions made from it and "
-                    "remove the split."
-                )
-                raise InputValidationError(
-                    f"{source['id']} was already partitioned, and its final rows stay final: it "
-                    f"cannot be split another way.{kept}"
-                )
-            target["config"]["_cached_partition"] = str(plan.pk)
-        source["config"]["_metadata_only"] = True
     return document
 
 

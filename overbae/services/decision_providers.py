@@ -66,22 +66,13 @@ def openrouter_models():
 def catalog(project):
     options = [
         {
-            "id": model.slug,
-            "name": model.name,
-            "kind": "external",
-            "qualification": "catalog_eligible",
-        }
-        for model in decision_models()
-    ]
-    options.extend(
-        {
             "id": model["id"],
             "name": model["name"],
             "kind": "external",
             "qualification": "catalog_eligible",
         }
         for model in openrouter_models()
-    )
+    ]
     for job in FinetuningJob.objects.filter(project=project, status="succeeded").order_by(
         "-created_at", "-pk"
     ):

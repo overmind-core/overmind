@@ -173,10 +173,11 @@ NATIVE = {
         "consumes": {
             "data": ["dataset.cell"],
             "model": ["model.checkpoint"],
+            "suite": ["benchmark.suite"],
         },
         "requires": ["data"],
         "produces": {"scores": ["evaluation.scores"]},
-        "score_selector": "/report/metrics/{metric}/mean (one report per participant and benchmark; ROUGE metrics: rouge1, rouge2, rougeL)",
+        "score_selector": "/report/metrics/{metric}/mean (one report per participant and benchmark; metrics come from the selected eval set or native benchmark)",
     },
     ("serving", "deploy"): {
         "consumes": {"model": ["model.checkpoint"], "scores": ["evaluation.scores"]},
@@ -466,7 +467,17 @@ def validate(document, *, executable=False):
             for source in document["nodes"]:
                 if source["id"] not in sources or operation_key(source) != ("benchmark", "run"):
                     continue
-                generation = source["operation"]["arguments"].get("generation") or {}
+                arguments = source["operation"]["arguments"]
+                if (
+                    arguments.get("eval_set")
+                    or arguments.get("suite")
+                    or any(
+                        edge["target"] == source["id"] and edge["input"] == "suite"
+                        for edge in document["edges"]
+                    )
+                ):
+                    continue
+                generation = arguments.get("generation") or {}
                 if generation.get("kind") == "rouge" and metric not in {
                     f"{prefix}{name}{suffix}"
                     for name in ("rouge1", "rouge2", "rougeL")
@@ -495,8 +506,9 @@ def validate(document, *, executable=False):
         validate_final_measurements(document)
 
 
-def validate_availability(document):
+def unconditional_outputs(document):
     nodes = {node["id"]: node for node in document["nodes"]}
+    ports = {(key, port) for key, node in nodes.items() for port in resolved(node).outputs}
     conditions, predicates = {}, {}
     for key, node in sorted(nodes.items()):
         if node["kind"] != "condition":
@@ -513,7 +525,7 @@ def validate_availability(document):
         )
         conditions[key] = predicates.setdefault(signature, len(predicates))
     if not conditions:
-        return
+        return ports
     # Reduced decision diagrams keep branch proofs bounded without enumerating
     # every combination of condition outcomes.
     decisions, unique = {}, {}
@@ -554,14 +566,20 @@ def validate_availability(document):
             variable, combine(disjunction, a[0], b[0]), combine(disjunction, a[1], b[1])
         )
 
+    visiting = set()
+
     @cache
     def runnable(key):
+        if key in visiting:
+            raise InputValidationError("Flow connections must be acyclic")
+        visiting.add(key)
         node = nodes[key]
         edges = [edge for edge in document["edges"] if edge["target"] == key]
         disjunction = node["kind"] == "join"
         result = 0 if disjunction and edges else 1
         for edge in edges:
             result = combine(disjunction, result, available(edge["source"], edge["output"]))
+        visiting.remove(key)
         return result
 
     @cache
@@ -578,8 +596,13 @@ def validate_availability(document):
                 f"{key}: required inputs belong to mutually exclusive conditional branches. "
                 "Join alternative inputs before this operation."
             )
+    return {port for port in ports if available(*port) == 1}
+
+
+def validate_availability(document):
+    available = unconditional_outputs(document)
     for name, reference in document.get("outputs", {}).items():
-        if available(reference["node"], reference["port"]) != 1:
+        if (reference["node"], reference["port"]) not in available:
             raise InputValidationError(
                 f"Flow output {name} is unavailable on a conditional branch. "
                 "Join every branch before exposing a required output."

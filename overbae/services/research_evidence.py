@@ -123,8 +123,8 @@ def published_model(project, job):
     job = FinetuningJob.objects.filter(project=project, pk=job).first()
     if job is None:
         return None
-    proof = training_campaigns.published_checkpoint(job)
-    if not proof["eligible"]:
+    proof = training_campaigns.model_handoff(job)
+    if proof["state"] != "ready":
         return None
     campaign = (
         TrainingTrial.objects.filter(job=job, campaign__project=project)
@@ -1045,9 +1045,7 @@ def matches_context_search(node, query):
 def action_result(assignment, action, *, boundary=None):
     # The tool dispatcher and model history both consume this projection.
     from overbae.services.research_tools import (
-        SealedSourceError,
         readable_input,
-        sealed_view,
         source_boundary,
         source_cell,
         sources_permitted,
@@ -1070,8 +1068,6 @@ def action_result(assignment, action, *, boundary=None):
                 return readable_input(cell, details=False) | {
                     "read": {"tool": "inspect_source", "cell": str(cell.pk)}
                 }
-        except SealedSourceError as sealed:
-            return sealed_view(assignment, sealed.cell)
         except InputValidationError:
             pass
     if action.tool in {"asset", "experiment"}:

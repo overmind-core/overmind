@@ -4,6 +4,7 @@ from django.db import transaction
 from django.db.models import F
 
 from overbae.models import (
+    EvalRun,
     ResearchAction,
     ResearchAgent,
     ResearchAssignment,
@@ -83,6 +84,16 @@ def evaluation(plan):
     identifiers.add(plan.config.get("research", {}).get("assignment"))
     for identifier in identifiers - {None}:
         request(identifier)
+
+
+def benchmark_eval_run(run_id):
+    owner = (
+        EvalRun.objects.filter(pk=run_id, status__in=EvalRun.TERMINAL)
+        .values_list("params__benchmark_assignment", flat=True)
+        .first()
+    )
+    if owner:
+        request(owner)
 
 
 def notify(assignment):

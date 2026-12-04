@@ -20,11 +20,14 @@ from overbae.models import (
     NativeEvaluationPlan,
     ResearchAssignment,
     ResearchExperiment,
+    TrainingAgentRun,
     TrainingCampaign,
+    TrainingExecution,
     TrainingPreparation,
 )
 from overbae.services import (
     native_evaluation,
+    research,
     research_agent,
     research_effects,
     research_qualification,
@@ -32,15 +35,18 @@ from overbae.services import (
     research_triggers,
     research_wakes,
     training_campaigns,
+    training_provider,
 )
-from overbae.services.datasets import workbench
+from overbae.services.datasets import heartbeat, workbench
 from overbae.services.deployment import due_deployments
+from overbae.tasks.data_partitions import build_plan
 from overbae.tasks.datasets import check_pipeline_runtime
 from overbae.tasks.finetuning import run_finetuning, settle_training_publication
 from overbae.tasks.finetuning_reconciler import reconcile_job
-from overbae.tasks.model_deployment import advance_model_deployment
+from overbae.tasks.model_deployment import advance_model_deployment, register_finetuned_model
 from overbae.tasks.native_evaluation import advance_plan
 from overbae.tasks.research import advance, advance_flow, qualify
+from overbae.tasks.training_agent import inspect_execution, run_episode
 from overbae.tasks.training_campaigns import advance as advance_campaign
 from overbae.tasks.training_preparation import inspect_preparation
 
@@ -101,6 +107,52 @@ def reconcile_training_job(job_id, *, active_task_ids=None):
     return reconcile_job(FinetuningJob.objects.get(pk=job_id), active_task_ids=active_task_ids)
 
 
+def reconcile_selected_training(
+    identifiers, enqueue, observe, *, project_ids=(), created_since=None
+):
+    scope = Q(pk__in=identifiers)
+    if project_ids and created_since:
+        scope |= Q(project_id__in=project_ids, created_at__gte=created_since)
+    jobs = FinetuningJob.objects.filter(scope).select_related("preparation")
+    if project_ids:
+        jobs = jobs.filter(project_id__in=project_ids)
+    for execution in TrainingExecution.objects.filter(job__in=jobs).filter(
+        Q(monitoring__final_assessment__isnull=True)
+        | ~Q(
+            monitoring__final_assessment__state__in=[
+                "completed",
+                "owned_by_campaign",
+                "blocked",
+                "failed",
+                "cancelled",
+            ]
+        )
+    ):
+        enqueue(inspect_execution, str(execution.pk))
+    for episode in TrainingAgentRun.objects.filter(job__in=jobs, state="queued"):
+        enqueue(run_episode, str(episode.pk))
+    for job in jobs.filter(status="deploying", deployed_model__isnull=True):
+        enqueue(register_finetuned_model, job_id=str(job.pk))
+    for identifier in (
+        due_deployments()
+        .filter(
+            finetuning_job__in=jobs.filter(
+                status__in=["deploying", "succeeded", "failed", "cancelled"]
+            )
+        )
+        .values_list("pk", flat=True)
+    ):
+        enqueue(advance_model_deployment, deployment_id=str(identifier))
+    for execution_id in training_provider.pending_publications(
+        TrainingExecution.objects.filter(job__in=jobs)
+    ).values_list("pk", flat=True):
+        enqueue(settle_training_publication, str(execution_id))
+    for job in jobs.filter(status__in=["queued", "preparing", "running", "submission_unknown"]):
+        if job.preparation_id and job.preparation.state in {"queued", "starting", "running"}:
+            enqueue(inspect_preparation, str(job.preparation_id))
+        observe(job)
+
+
 def reconcile_publications(campaigns, enqueue):
     for execution_id in training_campaigns.pending_publications(campaigns).values_list(
         "pk", flat=True
@@ -159,6 +211,12 @@ def reconcile_assignment(assignment, enqueue):
     assignment.refresh_from_db()
     if assignment.state == "running":
         reconcile_agents(assignment, enqueue)
+    if research.continues_admitted_work(assignment):
+        _, partitions = research_tools.owned_work(assignment)
+        for identifier in partitions.filter(
+            Q(state="queued") | (Q(state="running") & heartbeat.lapsed())
+        ).values_list("pk", flat=True):
+            enqueue(build_plan, str(identifier))
     for receipt in research_qualification.pending_actions([assignment.pk]).select_related(
         "agent__assignment"
     ):
@@ -195,6 +253,22 @@ class Command(BaseCommand):
             finally:
                 close_old_connections()
 
+        def schedule_observation(job):
+            observation = observations.get(str(job.pk))
+            if observation is None or observation.done():
+                if observation is not None:
+                    if observation.exception():
+                        logging.error(
+                            "Training reconciliation failed for %s: %s",
+                            job.pk,
+                            observation.exception(),
+                        )
+                    elif observation.result() == "dispatch":
+                        enqueue(run_finetuning, job_id=str(job.pk))
+                observations[str(job.pk)] = observers.submit(
+                    observe_job, str(job.pk), active_task_ids
+                )
+
         def delivery_key(message):
             args, kwargs, _ = json.loads(base64.b64decode(message["body"]))
             return json.dumps([message["headers"]["task"], args, kwargs], sort_keys=True)
@@ -217,11 +291,16 @@ class Command(BaseCommand):
                     pending.add(delivery_key(message))
             return pending
 
-        # Only new Experiment-owned work is driven. No copied schedule or unrelated job is eligible.
+        # Retained schedules and jobs outside the explicit local scope stay dormant.
         runtime_checked_at = triggers_checked_at = 0.0
         selected = [
             value
             for value in os.environ.get("RESEARCH_LOCAL_EXPERIMENT_IDS", "").split(",")
+            if value
+        ]
+        selected_training = [
+            value
+            for value in os.environ.get("RESEARCH_LOCAL_TRAINING_JOB_IDS", "").split(",")
             if value
         ]
         while True:
@@ -257,8 +336,29 @@ class Command(BaseCommand):
                         ]
                     )
                     | Q(experiment_revision__experiment_id__in=selected)
+                    | Q(
+                        specification__task__operator=True,
+                        specification__task__experiment__in=[
+                            str(identifier)
+                            for identifier in ResearchExperiment.objects.filter(
+                                Q(created_at__gte=os.environ["RESEARCH_LOCAL_CREATED_SINCE"])
+                                | Q(pk__in=selected)
+                            ).values_list("pk", flat=True)
+                        ],
+                    )
                 )
                 deliveries.pending = queued_deliveries()
+                reconcile_selected_training(
+                    selected_training,
+                    enqueue,
+                    schedule_observation,
+                    project_ids=[
+                        value
+                        for value in os.environ.get("RESEARCH_LOCAL_PROJECT_IDS", "").split(",")
+                        if value
+                    ],
+                    created_since=os.environ.get("RESEARCH_LOCAL_TRAINING_CREATED_SINCE"),
+                )
                 research_wakes.deliver(assignments=eligible)
                 for identifier in ExperimentExecution.objects.filter(
                     assignment__in=eligible, assignment__state="running"
@@ -303,20 +403,7 @@ class Command(BaseCommand):
                                     "running",
                                 }:
                                     enqueue(inspect_preparation, str(job.preparation_id))
-                                observation = observations.get(str(job.pk))
-                                if observation is None or observation.done():
-                                    if observation is not None:
-                                        if observation.exception():
-                                            logging.error(
-                                                "Training reconciliation failed for %s: %s",
-                                                job.pk,
-                                                observation.exception(),
-                                            )
-                                        elif observation.result() == "dispatch":
-                                            enqueue(run_finetuning, job_id=str(job.pk))
-                                    observations[str(job.pk)] = observers.submit(
-                                        observe_job, str(job.pk), active_task_ids
-                                    )
+                                schedule_observation(job)
                         for identifier in (
                             due_deployments()
                             .filter(serving_runtime__lease__assignment=str(run.pk))

@@ -134,7 +134,7 @@ class Explore(Contract):
 
 
 class Source(Contract):
-    cell: UUID
+    cell: UUID = Field(description="Exact published cell UUID, not a dataset UUID.")
     offset: int = Field(default=0, ge=0)
     limit: int = Field(
         default=20,
@@ -375,6 +375,12 @@ class Benchmark(Contract):
     phase: Literal["development", "final"] = "development"
     cell: UUID | None = None
     name: str = Field(default="Model comparison", max_length=255)
+    eval_set: UUID | None = Field(
+        default=None, description="Saved project eval set for every model."
+    )
+    suite: UUID | None = Field(
+        default=None, description="Immutable benchmark suite asset bound by the flow."
+    )
     participants: list[PromptParticipant] = Field(
         default_factory=list, max_length=MAX_EVALUATION_PARTICIPANTS
     )
@@ -389,6 +395,8 @@ class Benchmark(Contract):
 
     @model_validator(mode="after")
     def baseline_participant(self):
+        if self.eval_set and self.suite:
+            raise ValueError("Choose one eval set or connect one benchmark suite")
         if (
             self.operation == "run"
             and self.participants
@@ -396,7 +404,7 @@ class Benchmark(Contract):
         ):
             raise ValueError("Choose one of the participants as the baseline")
         try:
-            require_selectable([{"kind": participant.kind} for participant in self.participants])
+            require_selectable([participant.model_dump() for participant in self.participants])
         except InputValidationError as exc:
             raise ValueError(exc.detail) from None
         return self
@@ -404,13 +412,20 @@ class Benchmark(Contract):
 
 class Serving(Contract):
     execution_seconds: int = Field(
-        default=600, ge=30, le=600, description="Maximum execution time for a deployment request."
+        default=600,
+        ge=30,
+        le=600,
+        description="Set either time limit explicitly for bounded Research serving. "
+        "This limits each deployment request's execution. Omit both for persistent publication.",
     )
     ttl_seconds: int = Field(
         default=3600,
         ge=180,
         le=3600,
-        description="How long the deployment serves once it is ready, bounded by the flow deadline. Starting it is not counted.",
+        description="Explicitly requests bounded Research serving: seconds after ready, "
+        "bounded by the flow deadline. Starting is not counted. Omit both time limits "
+        "for persistent publication. Bounded serving enforces one container and zero provider "
+        "retries; these are runtime guarantees, not configurable fields.",
     )
     max_requests: int = Field(
         default=1,
@@ -550,6 +565,36 @@ class Wait(Contract):
     seconds: int = Field(default=30, ge=5, le=600)
 
 
+class Supervise(Contract):
+    operation: Literal["inspect", "note", "retry"]
+    run: UUID | None = Field(
+        default=None,
+        description="A supervised flow run. inspect without one returns every recent run.",
+    )
+    node: str | None = Field(
+        default=None,
+        max_length=600,
+        description="A stage of the run. With inspect, returns its definition, bound inputs, "
+        "outputs and the full result of its operation.",
+    )
+    kind: Literal["observation", "mistake", "suggestion"] | None = None
+    severity: Literal["info", "warning", "error"] = "info"
+    summary: str = Field(default="", max_length=4000)
+    proposal: str = Field(
+        default="",
+        max_length=8000,
+        description="For a suggestion: the exact stage, setting and value to change.",
+    )
+
+    @model_validator(mode="after")
+    def addressed(self):
+        if self.operation == "note" and not (self.kind and self.summary.strip()):
+            raise ValueError("A note names its kind and says what was found")
+        if self.operation == "retry" and self.run is None:
+            raise ValueError("Name the run to retry")
+        return self
+
+
 class Stage(Contract):
     id: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
     kind: StageKind | None = None
@@ -647,11 +692,11 @@ class Experiment(Contract):
     flow: list[Stage] = Field(
         default_factory=list,
         max_length=30,
-        description="For define: the stages to add or update, in order, each written as a stage call is: id, kind, inputs, settings. A later stage names an earlier one in its inputs. Saved together as one revision.",
+        description="For define: the stages to add or update, in order, each written as a stage call is: id, kind, inputs, settings. A later stage names an earlier one in its inputs. Saved together as one revision. Terminal outputs are inferred only when available on every branch. Conditional deployment and shutdown receipts remain in their node results; they are not required flow outputs on a rejected branch.",
     )
     run: bool = Field(
         default=False,
-        description="For define: execute the flow once it is saved and ready. Leave false when the request is to design, draft or change the flow without running it.",
+        description="For define: request execution after saving. Experiment chat saves the draft for the user to run from the canvas.",
     )
     id: str | None = Field(
         default=None,
@@ -854,8 +899,8 @@ TOOLS = {
     ),
     "benchmark": ToolDefinition(
         request=Benchmark,
-        description="Benchmark participants are OpenRouter models and models trained in this project; the training catalogue is not a source. Use catalog first: it returns OpenRouter models that report token probabilities (filter with search, page with offset) and this project's trained checkpoints. Run a bounded decision comparison without fitting a model. Supply an exact eval-format cell, a baseline participant key and participants as key/name/kind=external/model for an OpenRouter model id from catalog, or key/name/kind=trained/job for a verified project job. When a requested model is not in catalog, ask the user before substituting another. Participant keys use lowercase letters, digits and hyphens. Trained decision participants may carry frozen instructions; labels stay separate. Use phase=development to iterate. phase=final requires a sealed final cell from this experiment (a partition's final member or a campaign's final dataset, whichever run made it) and locks further training. Chat generation (generation kind=tool_calls|rouge,max_new_tokens) accepts pinned chat checkpoints only. Inspect returns retained results, errors and measured costs. Stop cancels only this assignment's evaluation.",
-        returns="Supported evaluation participants for catalog; an evaluation identity and state for run; native metrics and failures for inspect. This does not execute a named benchmark suite. To execute one, publish that exact suite and use score.native on each retained participant. Admission is not completion.",
+        description="Compare models on the same pinned dataset and scoring criteria. For chat, select eval_set or connect a published suite, and pass that selection to catalog to list OpenRouter models (search and offset are optional). Choose participants as key/name/kind=external/model for an exact OpenRouter ID, or key/name/kind=trained/job for a verified project job with a ready chat deployment. Supply one participant key as the baseline. Without an eval set, the saved native decision and generation protocols apply. Use phase=development for iteration. phase=final requires a sealed input and trusted development measurements for the same candidates, and locks further training. Stop cancels this assignment's benchmark.",
+        returns="Catalogue entries, a benchmark's identity and state, or retained per-model results and failures. Admission is separate from completion.",
         operations={
             "catalog": Operation(required=(), effect="read"),
             "run": Operation(required=("cell",), effect="submission"),
@@ -865,7 +910,7 @@ TOOLS = {
     ),
     "experiment": ToolDefinition(
         request=Experiment,
-        description="Build and run this experiment's flow. define writes several stages in one call, in order, and saves them as one revision; with run=true it then executes the flow. stage adds or updates one stage: name its kind, say where its inputs come from and give its settings. The platform wires stages in, declares the flow's outputs and reports what still keeps the flow from running. remove deletes stages. run executes the saved flow: the executor binds each stage's inputs from its connections, registers outputs and resumes you as results arrive. inspect returns the flow with its readiness and runs. plan resolves exact inputs, work, reuse and costs without execution; pass its plan_fingerprint to run to reject stale admission. source reads retained preparation or training files; save_source creates a revision using expected_version; preview runs the selected preparation step and dependencies without publication. Read an unfamiliar kind's settings first with explore_context(operation=contracts, kind=<kind>).",
+        description="Edit or execute this experiment's flow. To edit an existing node, inspect the flow and call stage with its existing id and only the requested fields. Settings objects merge, lists replace, and omitted inputs stay connected. Read readiness issues separately from whether the edit was saved. To add a node, stage takes its kind, inputs and settings. define saves several stages together, in order, as one revision. Use run or define with run=true only for a request to execute. remove deletes named stages. inspect returns the flow with its readiness and runs. plan resolves exact inputs, work, reuse and costs without execution; pass its plan_fingerprint to run to reject stale admission. source reads retained preparation or training files; save_source creates a revision using expected_version; preview runs the selected preparation step and dependencies without publication. Read an unfamiliar kind's settings with explore_context(operation=contracts, kind=<kind>).",
         returns="For define, stage and remove: the saved revision, the flow's stages, and ready or the issues that keep it from running; define with run=true adds the flow run it started. For run: the flow run's identity and state, or started=false with the issues when the flow is not ready. For inspect: stages, declared outputs, readiness and runs.",
         operations={
             "inspect": Operation(effect="read"),
@@ -1066,6 +1111,16 @@ TOOLS = {
         request=ImportDataset,
         description="Land one Parquet, JSONL or CSV file from the workspace as a new project dataset, so platform tools, training and evaluation can use it. Landing is asynchronous: call again with the same path and name to read its state. Use a new name to import a changed file.",
         returns="The dataset identity and landing state. Once state is landed, cell is the readable source cell for inspect_source and platform tools.",
+    ),
+    "supervise": ToolDefinition(
+        request=Supervise,
+        description="An experiment operator's view of the flow runs it supervises and its journal. inspect returns the recent supervised runs with every stage's state, error and failure report; with run it adds that run's events in order; with run and node it returns that stage's definition, bound inputs, outputs and the full result of its operation. note records an observation, a mistake or a suggested amendment in the experiment's journal; it changes nothing. retry runs the failed and cancelled stages of an unmet run again, unchanged, and is refused under suggest.",
+        returns="For inspect: the run or stage record. For note: the recorded entry. For retry: the run's identity and state.",
+        operations={
+            "inspect": Operation(effect="read"),
+            "note": Operation(required=("kind", "summary")),
+            "retry": Operation(required=("run",), effect="submission"),
+        },
     ),
     "wait": ToolDefinition(
         request=Wait,

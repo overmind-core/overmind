@@ -70,6 +70,7 @@ class TrainingExecutionSerializer(serializers.ModelSerializer):
             "configuration",
             "revision",
             "observed_sequence",
+            "monitoring",
             "cost_usd",
             "started_at",
             "completed_at",

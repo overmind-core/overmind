@@ -25,7 +25,9 @@ from overbae.services import (
     experiment_checkpoints,
     experiment_execution,
     experiment_interfaces,
+    experiment_operator,
     experiment_partitions,
+    experiment_reports,
     experiment_research,
     experiment_reuse,
     experiment_scopes,
@@ -69,6 +71,7 @@ def start(
     plan_fingerprint=None,
     execution_mandate=None,
     admission=None,
+    operator=None,
 ):
     # Both the native domain dispatcher and the document service call the executor.
     from overbae.services import experiment_plans, research_tools
@@ -210,6 +213,7 @@ def start(
             "scientific_admission": scientific_admission,
             **({"reviewed_request": reviewed_request} if reviewed_request else {}),
             "platform_sources": platform_sources,
+            **({"supervision": {"autonomy": operator}} if operator else {}),
             **(
                 {"reuse_run": str(reuse_run), "rerun_from": sorted(set(rerun_from or []))}
                 if reuse_run
@@ -252,6 +256,8 @@ def start(
     research.event(
         assignment, "flow_started", {"revision": revision, "fingerprint": execution.fingerprint}
     )
+    if operator:
+        experiment_operator.attach(assignment)
     return assignment
 
 
@@ -278,6 +284,7 @@ def retry(assignment, *, request_key):
     assignment = execution.assignment
     if assignment.events.filter(kind="flow_retry", payload__request_key=request_key).exists():
         return assignment
+    research_science.require_adaptive(assignment)
     if assignment.state != "unmet":
         raise InputValidationError("Retry a settled incomplete flow")
     if execution.lease or not research.authorized(assignment):
@@ -398,9 +405,25 @@ def retain(node, *, state, outputs=None, error=""):
         node.outputs = outputs
     if state in FINISHED:
         node.completed_at = timezone.now()
-    node.save(update_fields=["state", "outputs", "error", "completed_at"])
+        node.report = experiment_reports.build(node, state, error)
+    node.save(update_fields=["state", "outputs", "error", "report", "completed_at"])
     if state in FINISHED:
         research_telemetry.node_retained(node)
+        assignment = node.execution.assignment
+        research.event(
+            assignment,
+            "flow_node",
+            {
+                "node": node.node,
+                "scope": str(node.scope_id),
+                "state": state,
+                "attempt": node.attempt,
+                "receipt": str(node.pk),
+                **({"failure": node.report["failure"]["code"]} if "failure" in node.report else {}),
+            },
+        )
+        if state == "failed":
+            experiment_operator.notify(assignment)
 
 
 def workspace_busy(execution):
@@ -526,6 +549,7 @@ def inspect_scope(scope):
                     receipt,
                     state="cancelled" if stopped else "failed",
                     error=observed.get("error")
+                    or experiment_reports.workspace_error(receipt.action)
                     or (recorded.get("error") if isinstance(recorded, dict) else None)
                     or ("Stopped before it finished" if stopped else "The native operation failed"),
                 )
@@ -751,16 +775,19 @@ def execute(state):
             receipt.action = principal.actions.filter(request_key=f"flow:{receipt.pk}").first()
             receipt.save(update_fields=["action"])
             retain(receipt, state="failed", error=str(exc))
-        research.event(
-            execution.assignment,
-            "flow_node",
-            {
-                "node": receipt.node,
-                "scope": str(receipt.scope_id),
-                "state": receipt.state,
-                "attempt": receipt.attempt,
-            },
-        )
+        # A stage that finished here was announced when its result was retained.
+        if receipt.state not in FINISHED:
+            research.event(
+                execution.assignment,
+                "flow_node",
+                {
+                    "node": receipt.node,
+                    "scope": str(receipt.scope_id),
+                    "state": receipt.state,
+                    "attempt": receipt.attempt,
+                    "receipt": str(receipt.pk),
+                },
+            )
     return {}
 
 
@@ -795,6 +822,7 @@ def finish(state):
     }
     assignment.save(update_fields=["state", "completed_at", "result"])
     research.event(assignment, "flow_finished", assignment.result)
+    experiment_operator.notify(assignment)
     return {"disposition": "end"}
 
 

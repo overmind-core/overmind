@@ -234,7 +234,7 @@ def refresh_neighborhood(project, request):
     context_graph.refresh(project, kinds=list(selected), object_ids=selected)
 
 
-def execute(project, request, *, denied=(), sealed=(), assignment=None):
+def execute(project, request, *, assignment=None):
     if request.operation == "contracts":
         return contracts(request)
     if request.operation == "catalog":
@@ -317,8 +317,6 @@ def execute(project, request, *, denied=(), sealed=(), assignment=None):
                     "definition": {"eval_set": str(suite.pk)},
                 },
             }
-        if node.kind == "cell" and node.object_id in denied:
-            payload["facts"] = {"access": "sealed" if node.object_id in sealed else "metadata_only"}
         identity_fingerprint = node.fingerprint
         if node.kind == "evaluation_set":
             identity_fingerprint = context_graph.fingerprint(payload["facts"])

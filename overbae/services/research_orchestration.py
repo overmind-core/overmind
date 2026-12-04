@@ -8,8 +8,10 @@ from django.utils import timezone
 from temporalio import activity
 from temporalio.client import Client
 from temporalio.common import WorkflowIDConflictPolicy
+from temporalio.exceptions import ApplicationError
 
 from agent_runtime.research_workflow import TASK_QUEUE, ResearchAgentWorkflow, workflow_id
+from agent_runtime.runtime_transport import RuntimeUnavailableError
 from overbae.models import ResearchAgent, ResearchAssignment
 from overbae.services import (
     research,
@@ -28,7 +30,19 @@ def load(identifier):
 
 
 def advance(identifier):
-    return research_sdk.advance(identifier)
+    agent = load(identifier)
+    if agent.assignment.deadline <= timezone.now() and agent.assignment.state == "running":
+        research.stop(agent.assignment)
+    try:
+        return research_sdk.advance(identifier)
+    except RuntimeUnavailableError:
+        return {"state": "wait", "seconds": RECHECK_SECONDS}
+    except ApplicationError:
+        raise
+    except Exception as error:
+        raise ApplicationError(
+            "Research advance failed", agent.execution_epoch, type=type(error).__name__
+        ) from error
 
 
 def disposition(identifier):
@@ -64,10 +78,13 @@ def seconds(delta):
 
 
 @transaction.atomic
-def fence(identifier, error):
+def fence(identifier, error, epoch):
     """Stop a run whose loop keeps failing, where its user can see that it stopped."""
     agent = ResearchAgent.objects.get(pk=identifier)
     assignment = ResearchAssignment.objects.select_for_update().get(pk=agent.assignment_id)
+    agent.refresh_from_db()
+    if agent.execution_epoch != epoch:
+        return {"state": "wait", "seconds": RECHECK_SECONDS}
     if assignment.state == "running":
         assignment.state = "blocked"
         assignment.result = {
@@ -104,8 +121,8 @@ async def advance_activity(agent: str) -> dict:
 
 
 @activity.defn(name="research_fence")
-async def fence_activity(agent: str, error: str) -> dict:
-    return await asyncio.to_thread(in_thread, fence, agent, error)
+async def fence_activity(agent: str, error: str, epoch: int | None) -> dict:
+    return await asyncio.to_thread(in_thread, fence, agent, error, epoch)
 
 
 async def connect():

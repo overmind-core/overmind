@@ -27,7 +27,6 @@ from overbae.services.datasets import (
     preparation,
     rows,
     store,
-    transform_compiler,
     use,
 )
 from overbae.services.datasets.examples import native_decision, prepare_native_record
@@ -52,8 +51,6 @@ def request_plan(project, *, name, request_key, source_cell, recipe):
                 "This request key already identifies a different partition plan"
             )
         return existing
-    if request_key.startswith(("research:", "workshop:")):
-        require_recipe(source_cell, recipe)
     rows.verify(source_cell)
     if not source_cell.ran or not source_cell.rows:
         raise InputValidationError("Partitioning requires a nonempty readable version")
@@ -109,18 +106,6 @@ def verified_plan(cell, recipe, *, exclude_partition=None):
             continue
         return candidate
     return None
-
-
-def require_recipe(cell, recipe, *, exclude_partition=None):
-    access = transform_compiler.source_access(cell, exclude_partition=exclude_partition)
-    if not access:
-        return
-    if access != "sealed" and verified_plan(cell, recipe, exclude_partition=exclude_partition):
-        return
-    raise InputValidationError(
-        "Held-out sources require an identical previously verified partition. "
-        "Develop new partition recipes on readable training or development data."
-    )
 
 
 # Marks a row that an earlier partition of the same data holds out for final evaluation.
@@ -220,8 +205,6 @@ def require_owner(plan):
 
     if plan.source_cell.fingerprint != plan.source_fingerprint:
         raise InputValidationError("The retained partition source changed")
-    # Retained members must not revoke this plan's original source authority.
-    require_recipe(plan.source_cell, plan.recipe, exclude_partition=plan.pk)
     try:
         owner = uuid.UUID(plan.request_key.split(":")[1])
     except (ValueError, IndexError) as exc:
@@ -442,25 +425,16 @@ def cancel(plan):
     return current
 
 
-def record_error(plan):
-    if plan.error and transform_compiler.source_access(plan.source_cell):
-        return "Partition construction did not complete. Details of held-out source rows are unavailable."
-    return plan.error
-
-
 def describe(plan):
-    report = plan.report
-    if transform_compiler.source_access(plan.source_cell):
-        report = {key: value for key, value in report.items() if key != "strata"}
     return {
         "id": str(plan.pk),
         "project": str(plan.project_id),
         "name": plan.name,
         "source_cell": str(plan.source_cell_id),
         "recipe": plan.recipe,
-        "report": report,
+        "report": plan.report,
         "state": plan.state,
-        "error": record_error(plan),
+        "error": plan.error,
         "members": [
             {"role": member.role, "cell": use.describe(member.cell)}
             for member in plan.members.select_related("cell__dataset")

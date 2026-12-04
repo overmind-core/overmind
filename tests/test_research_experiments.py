@@ -5,22 +5,28 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from conftest import frozen_dataset
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from factories import make_project, make_user
 from pydantic import ValidationError as ContractError
 from rest_framework.test import APIClient
 
+from modal_shared.serving.artifacts import digest_json
 from overbae.core.errors import InputValidationError
+from overbae.modal.model_registry import get_hf_base
 from overbae.models import (
     DataPartitionPlan,
     Dataset,
+    DatasetPipeline,
     DeployedModel,
+    EvalSet,
     FinetuningJob,
     InferenceRequest,
     NativeEvaluationPlan,
     ResearchAction,
     ResearchAssignment,
+    ResearchEvent,
     TrainingCampaign,
     TrainingTrial,
 )
@@ -376,6 +382,79 @@ def test_stage_wires_a_flow_from_its_kind_inputs_and_settings():
     with pytest.raises(InputValidationError, match="split has no input source"):
         invoke(run, "stage", id="split", inputs={"source": "data_0"})
     assert experiment.revisions.count() == reseeded["revision"]
+
+
+def test_adding_benchmark_models_only_saves_the_target_stage(fake_llm):
+    experiment, user, _ = setup_experiment()
+    data = frozen_dataset(
+        experiment.project,
+        [
+            {"input": "Question one", "expected_output": "First answer"},
+            {"input": "Question two", "expected_output": "Second answer"},
+        ],
+        contract="train",
+    )
+    eval_set = EvalSet.objects.create(
+        project=experiment.project,
+        name="Answer checks",
+        criteria=[
+            {
+                "name": "Has an answer",
+                "type": "deterministic",
+                "source": "def evaluate(span):\n    return bool(span.output)",
+            }
+        ],
+    )
+    model_ids = ["google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4"]
+    fake_llm.catalog_payload = [{"id": model, "name": model} for model in model_ids]
+    participants = [
+        {"key": model.split("/")[0], "kind": "external", "name": model, "model": model}
+        for model in model_ids
+    ]
+    run = start(experiment, user)
+    invoke(run, "stage", id="eval_data", kind="data", settings={"cell": str(data.active_cell.pk)})
+    split = invoke(
+        run,
+        "stage",
+        id="eval_split",
+        kind="split",
+        inputs={"data": "eval_data.data"},
+        settings={"name": "Evaluation split", "fractions": {"train": 0.5, "development": 0.5}},
+    )
+    settings = next(stage["settings"] for stage in split["stages"] if stage["id"] == "eval_split")
+    partition = partition_plans.request_plan(
+        experiment.project,
+        name=settings["name"],
+        request_key="evaluation-partition",
+        source_cell=data.active_cell,
+        recipe=settings["recipe"],
+    )
+    partition_plans.build(partition.pk)
+    partition.refresh_from_db()
+    assert partition.state == "completed", partition.error
+    created = invoke(
+        run,
+        "stage",
+        id="comparison",
+        kind="evaluate",
+        inputs={"data": "eval_split.development"},
+        settings={
+            "eval_set": str(eval_set.pk),
+            "participants": participants[:1],
+            "baseline": participants[0]["key"],
+        },
+    )
+    assert created["ready"], created["issues"]
+    original = deepcopy(experiment.revisions.get(number=created["revision"]).document)
+    edited = invoke(run, "stage", id="comparison", settings={"participants": participants})
+    comparison = next(node for node in original["nodes"] if node["id"] == "comparison")
+    comparison["operation"]["arguments"]["participants"] = participants
+    assert edited["stage"] == "comparison"
+    assert edited["revision"] == created["revision"] + 1
+    assert experiment.revisions.get(number=edited["revision"]).document == original
+    assert not ResearchAssignment.objects.filter(
+        experiment_revision__experiment=experiment, execution__isnull=False
+    ).exists()
 
 
 def test_a_train_stage_reserves_the_sealed_data_its_model_is_qualified_on():
@@ -985,6 +1064,25 @@ def test_a_data_node_bound_by_its_cell_alone_records_the_cells_fingerprint():
         experiment, expected_version=1, document=document, request_key="by-cell"
     )
     assert saved.document["nodes"][0]["config"]["fingerprint"] == dataset.active_cell.fingerprint
+
+
+def test_nested_cell_identity_is_rejected_before_input_admission_and_can_be_corrected():
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    identity = {
+        "cell": str(dataset.active_cell.pk),
+        "dataset": str(dataset.pk),
+        "fingerprint": dataset.active_cell.fingerprint,
+    }
+    with pytest.raises(InputValidationError):
+        invoke(run, "stage", id="published", kind="data", settings={"cell": identity})
+    assert experiment.revisions.count() == 1
+    invoke(run, "stage", id="published", kind="data", settings={"cell": identity["cell"]})
+    saved = research_experiments.current_revision(run)
+    assert (
+        next(node for node in saved.document["nodes"] if node["id"] == "published")["config"]
+        == identity
+    )
 
 
 def test_semantic_changes_invalidate_downstream_but_layout_does_not():
@@ -1734,6 +1832,95 @@ def test_deploy_stage_uses_the_checkpoints_standard_deployment(status):
     else:
         assert model.status in deployment.ACTIVE_STATUSES
         assert observed["state"] == model.status
+
+
+@pytest.mark.parametrize("status", [None, "failed", "deleted"])
+@pytest.mark.parametrize(
+    "limits", [{"execution_seconds": 600, "ttl_seconds": 3600}, {"ttl_seconds": 180}]
+)
+def test_explicit_serving_limits_own_the_first_deployment_and_retries(fake_modal, status, limits):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    campaign, trials = selected_campaign(run, user, dataset)
+    campaign.state = "completed"
+    campaign.save(update_fields=["state"])
+    job = trials[1].job
+    job.provider = "modal"
+    job.base_model = "LiquidAI/LFM2.5-230M"
+    job.remote_job_id = "training:bounded"
+    job.save(update_fields=["provider", "base_model", "remote_job_id"])
+    base = get_hf_base(job.base_model)
+    manifest = {"repo": base}
+    manifest["identity"] = digest_json(manifest)
+    fake_modal.files[f".base_models/{base.replace('/', '--')}/.base-manifest.json"] = json.dumps(
+        manifest
+    ).encode()
+    if status:
+        DeployedModel.objects.create(
+            project=run.project, finetuning_job=job, model_id="trained-model", status=status
+        )
+    lead = run.agents.get(parent__isnull=True)
+    action = research.claim(
+        lead,
+        "bounded-deploy",
+        "serving",
+        {"operation": "deploy", "campaign": str(campaign.pk), **limits},
+    )
+    request = Serving.model_validate(action.arguments)
+    result = research_serving.invoke(action, request)
+    model = DeployedModel.objects.get(finetuning_job=job)
+    lease = model.serving_runtime.get("lease")
+    assert lease is not None
+    assert lease["assignment"] == str(run.pk)
+    assert lease["execution_seconds"] == request.execution_seconds
+    assert lease["ttl_seconds"] == request.ttl_seconds
+    generation = model.deployment_generation
+    assert research_serving.invoke(action, request) == result
+    model.refresh_from_db()
+    assert model.deployment_generation == generation
+    assert model.serving_runtime["lease"]["allocation"] == lease["allocation"]
+    assert research_serving.deployments(run).get().pk == model.pk
+
+
+@pytest.mark.parametrize("status", ["ready", "queued"])
+@pytest.mark.parametrize("leased", [False, True])
+def test_explicit_serving_limits_do_not_reuse_a_deployment_exceeding_them(status, leased):
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    campaign, trials = selected_campaign(run, user, dataset)
+    campaign.state = "completed"
+    campaign.save(update_fields=["state"])
+    model = DeployedModel.objects.create(
+        project=run.project,
+        finetuning_job=trials[1].job,
+        model_id="persistent-model",
+        status=status,
+        serving_runtime={
+            "lease": {
+                "assignment": str(run.pk),
+                "allocation": str(uuid.uuid4()),
+                "ttl_seconds": 3600,
+                "deadline": (timezone.now() + timedelta(hours=1)).isoformat(),
+            }
+        }
+        if leased
+        else {},
+    )
+    generation = model.deployment_generation
+    runtime = deepcopy(model.serving_runtime)
+    action = research.claim(
+        run.agents.get(parent__isnull=True),
+        "bounded-deploy",
+        "serving",
+        {"operation": "deploy", "campaign": str(campaign.pk), "ttl_seconds": 180},
+    )
+    with pytest.raises(InputValidationError):
+        research_serving.invoke(action, Serving.model_validate(action.arguments))
+    model.refresh_from_db()
+    assert model.deployment_generation == generation
+    assert model.status == status
+    assert model.serving_runtime == runtime
+    assert not ResearchAction.objects.filter(agent=action.agent, tool="serving_allocation").exists()
 
 
 def test_completion_facts_carry_a_deployment_state_and_the_lease_it_served_under():
@@ -3231,6 +3418,67 @@ def test_contract_answers_remain_readable_after_the_authoring_source_is_sealed(a
     projected = research_evidence.action_result(run, inspection)
     assert projected["access"] == "readable"
     assert projected["rows"]
+
+
+def test_reading_workbench_schema_does_not_hide_saved_training_configuration():
+    experiment, user, dataset = setup_experiment()
+    run = start(experiment, user)
+    lead = run.agents.get(parent__isnull=True)
+    DatasetPipeline.objects.create(
+        project=experiment.project,
+        authoring_dataset_id=dataset.pk,
+        name="Typed source lineage",
+        request_key="typed-source-lineage",
+        fingerprint="schema",
+        steps=[{"output_schema": {"source_cell": "string"}}],
+    )
+    contract = research.claim(
+        lead,
+        "workbench-schema",
+        "platform",
+        {"name": "inspect_dataset_workbench", "arguments": {"dataset": str(dataset.pk)}},
+    )
+    research.complete(contract, research_tools.invoke(contract), cost=0)
+    settings = {
+        "model": "LiquidAI/LFM2.5-230M",
+        "task": "Return the intent label",
+        "max_seconds": 1800,
+        "budget": {"max_seconds": 1800, "max_trials": 1},
+        "hyperparameters": {"learning_rate": 0.0002, "max_steps": 900},
+    }
+    action = research.claim(
+        lead,
+        "configure-training",
+        "experiment",
+        {"operation": "stage", "id": "train", "kind": "train", "settings": settings},
+    )
+    result = research_tools.invoke(action)
+    research.complete(action, result, cost=0)
+    inspect = research.claim(lead, "read-training", "experiment", {"operation": "inspect"})
+    for response in (result, research_tools.invoke(inspect)):
+        stage = next(item for item in response["stages"] if item["id"] == "train")
+        assert stage["settings"]["task"] == settings["task"]
+        assert stage["settings"]["budget"]["max_seconds"] == 1800
+        assert stage["settings"]["hyperparameters"] == settings["hyperparameters"]
+    assert not run.campaigns.exists()
+
+    receipt = ResearchEvent.objects.get(
+        assignment=run, kind="authoring_sources", payload__action=str(action.pk)
+    )
+    receipt.payload["source_cells"] = [str(dataset.active_cell.pk), "string"]
+    receipt.save(update_fields=["payload"])
+    recovered = research_evidence.action_result(run, action)
+    stage = next(item for item in recovered["stages"] if item["id"] == "train")
+    assert stage["settings"]["task"] == settings["task"]
+
+    foreign = Dataset.objects.create(project=make_project(), name="Unrelated", intent="train")
+    land.land_rows(foreign, [case(0)])
+    foreign.refresh_from_db()
+    receipt.payload["source_cells"] = [str(foreign.active_cell.pk), "string"]
+    receipt.save(update_fields=["payload"])
+    hidden = research_evidence.action_result(run, action)
+    stage = next(item for item in hidden["stages"] if item["id"] == "train")
+    assert "task" not in stage["settings"]
 
 
 def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope():

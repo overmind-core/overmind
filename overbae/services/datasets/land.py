@@ -261,6 +261,7 @@ def _read_one(
     filename: str,
     on_progress: Callable[[dict], None] | None = None,
     json_rows_field: str | None = None,
+    read_options=None,
     project_id=None,
     ocr_languages=None,
 ) -> Landing:
@@ -289,12 +290,16 @@ def _read_one(
                     output.write(json.dumps(row) + "\n")
             rows = files.FileRows(cached, filename="extracted.jsonl")
         else:
-            rows = files.FileRows(path, filename=filename, json_rows_field=json_rows_field)
+            rows = files.FileRows(
+                path, filename=filename, json_rows_field=json_rows_field, read_options=read_options
+            )
             extraction = (
                 {"json_rows_field": json_rows_field, "selection": "explicit"}
                 if json_rows_field
                 else {}
             )
+            if read_options:
+                extraction["read_options"] = read_options
     except (files.FileError, documents.DocumentError) as exc:
         progress({"stage": "failed"})
         raise LandError(str(exc), code=getattr(exc, "code", "import_failed")) from exc
@@ -362,6 +367,7 @@ def _read_each(upload_ids, *, on_progress, project_id, ocr_languages) -> list[La
                 project_id=project_id,
                 ocr_languages=ocr_languages,
                 json_rows_field=(files.inspection(upload_id) or {}).get("json_rows_field"),
+                read_options=(files.inspection(upload_id) or {}).get("read_options"),
             )
         )
     if on_progress:

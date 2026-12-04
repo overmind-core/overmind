@@ -50,7 +50,6 @@ from overbae.services import (
     provider_calls,
     training_provider,
     training_release,
-    training_sources,
 )
 from overbae.services.context_graph import canonical, fingerprint
 from overbae.services.datasets import heartbeat
@@ -376,10 +375,22 @@ def retain_consumer(prep, job_id):
 
 
 @transaction.atomic
-def begin_preparation(cell, model, context_length, *, user, **kwargs):
+def begin_preparation(cell, model, context_length, *, user, retry_failed=False, **kwargs):
     Project.objects.select_for_update().get(pk=cell.dataset.project_id)
     prep = request_preparation(cell, model, context_length, **kwargs)
-    if not prep.training_jobs.exists():
+    retrying = retry_failed and prep.state == "failed"
+    if retrying:
+        retry_preparation(prep)
+    if not prep.training_jobs.exists() or (
+        retrying
+        and not prep.training_jobs.exclude(
+            status__in=[
+                FinetuningJob.Status.FAILED,
+                FinetuningJob.Status.CANCELLED,
+                FinetuningJob.Status.SUCCEEDED,
+            ]
+        ).exists()
+    ):
         FinetuningJob.objects.create(
             project_id=prep.cell.dataset.project_id,
             dataset=prep.cell.dataset,
@@ -558,6 +569,18 @@ def observe_progress(prep):
 
 def live_progress_for_job(job):
     progress = dict(job.progress) if isinstance(job.progress, dict) else {}
+    if job.status == "deploying":
+        deployment = getattr(job, "deployed_model", None)
+        progress["stage"] = (
+            "deployment_queued"
+            if deployment is None or deployment.status == "queued"
+            else "deploying"
+        )
+        progress["stage_label"] = (
+            "Queued for deployment"
+            if progress["stage"] == "deployment_queued"
+            else "Deploying model"
+        )
     if progress.get("total_steps") is None:
         execution = job.executions.order_by("-generation").first()
         total = reported_total_steps(execution) if execution else None
@@ -597,10 +620,6 @@ def admitted_consumers(prep):
 
     project = Project.objects.filter(pk=prep.cell.dataset.project_id, is_active=True).first()
     if project is None:
-        return False, []
-    try:
-        training_sources.require_readable_inputs(project, [prep.cell_id, prep.validation_cell_id])
-    except InputValidationError:
         return False, []
     jobs = list(prep.training_jobs.select_related("trial__campaign__research_assignment"))
     admitted = []

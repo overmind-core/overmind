@@ -341,7 +341,7 @@ def test_a_duplicate_delivery_during_a_burst_starts_no_second_model_call(fake_ll
 @pytest.mark.covers("recovery")
 def test_a_loop_that_keeps_failing_stops_the_run_where_its_user_can_see_it():
     work, lead = assignment()
-    research_orchestration.fence(lead.pk, "RuntimeError")
+    research_orchestration.fence(lead.pk, "RuntimeError", lead.execution_epoch)
     work.refresh_from_db()
     assert work.state == "blocked"
     assert work.result["reason"] == "orchestration_failed"

@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import PurePosixPath
 
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -30,13 +30,47 @@ def key(value):
 
 def verification_window(execution, step):
     total = execution.configuration.get("max_steps")
-    interval = execution.configuration.get("monitoring", {}).get("interval_steps")
+    policy = execution.configuration.get("monitoring", {})
+    interval = policy.get("interval_steps")
+    if type(total) is int and total > 0 and policy.get("mode", "adaptive") == "adaptive":
+        maximum = policy.get("max_checks", 20)
+        interval = max(1, total // min(6, maximum))
+        remaining_checks = max(
+            0,
+            maximum
+            - execution.observations.filter(kind="validation")
+            .order_by()
+            .values("step")
+            .distinct()
+            .count(),
+        )
+        return min(3, remaining_checks, max(0, (total - step - 1) // interval))
     if type(total) is int and total > 0 and type(interval) is int and interval > 0:
         return min(3, max(0, (total - step) // interval))
     return 3
 
 
-def intervention_verification(execution, *, revision, metric, expected_effect):
+def verification_observations(execution):
+    latest = {}
+    for observation in execution.observations.filter(kind="validation").order_by("-sequence"):
+        for metric in observation.payload.get("metrics", {}):
+            if metric in training_control.DEVELOPMENT_METRICS:
+                latest.setdefault(metric, observation)
+    return {
+        metric: observation
+        for metric, observation in latest.items()
+        if observation.payload.get("coverage", {}).get("complete") is True
+        and observation.payload.get("configuration_revision") == execution.revision
+        and observation.payload.get("sample_fingerprint")
+        and type(observation.payload["metrics"][metric]) in {int, float}
+        and math.isfinite(observation.payload["metrics"][metric])
+    }
+
+
+def intervention_verification(
+    execution, *, revision, metric, expected_effect, reviewed_sequence=None
+):
+    metric = metric.removeprefix("/") if isinstance(metric, str) else metric
     direction = training_control.DEVELOPMENT_METRICS.get(metric)
     baseline = (
         execution.observations.filter(kind="validation", payload__metrics__has_key=metric)
@@ -54,7 +88,10 @@ def intervention_verification(execution, *, revision, metric, expected_effect):
     value = baseline.payload.get("metrics", {}).get(metric)
     if type(value) not in {float, int} or not math.isfinite(value):
         raise InputValidationError("The intervention verification metric has not been measured")
-    checks_required = verification_window(execution, baseline.step)
+    latest_step = execution.observations.filter(kind="metrics").order_by("-sequence").first()
+    checks_required = verification_window(
+        execution, max(baseline.step, latest_step.step if latest_step else baseline.step)
+    )
     if checks_required < 2 or not expected_effect.strip():
         raise InputValidationError(
             "An intervention needs an expected effect and two remaining development checks"
@@ -69,6 +106,52 @@ def intervention_verification(execution, *, revision, metric, expected_effect):
     ]
     choose = min if direction == "minimize" else max
     incumbent = choose(history, key=lambda item: item.payload["metrics"][metric])
+    if reviewed_sequence is not None:
+        reviewed = (
+            execution.observations.filter(
+                kind="validation", sequence__lte=reviewed_sequence, payload__metrics__has_key=metric
+            )
+            .order_by("-sequence")
+            .first()
+        )
+        if (
+            not reviewed
+            or reviewed.payload.get("sample_fingerprint") != baseline.payload["sample_fingerprint"]
+            or reviewed.payload.get("coverage") != baseline.payload["coverage"]
+            or reviewed.payload.get("configuration_revision") != revision
+        ):
+            raise InputValidationError("Development evidence changed; review it before intervening")
+        reviewed_incumbent = choose(
+            (item for item in history if item.sequence <= reviewed_sequence),
+            key=lambda item: item.payload["metrics"][metric],
+        )
+        for check in execution.observations.filter(
+            kind="validation",
+            sequence__gt=reviewed_sequence,
+        ).filter(
+            models.Q(payload__metrics__has_key=metric)
+            | models.Q(payload__sample_fingerprint=reviewed.payload["sample_fingerprint"])
+        ):
+            observed_value = check.payload.get("metrics", {}).get(metric)
+            if (
+                check.payload.get("sample_fingerprint") != reviewed.payload["sample_fingerprint"]
+                or check.payload.get("coverage") != reviewed.payload["coverage"]
+                or check.payload.get("configuration_revision") != revision
+                or type(observed_value) not in {float, int}
+                or not math.isfinite(observed_value)
+            ):
+                raise InputValidationError(
+                    "Development evidence changed; review it before intervening"
+                )
+            previous = reviewed_incumbent.payload["metrics"][metric]
+            if (
+                observed_value <= previous
+                if direction == "minimize"
+                else observed_value >= previous
+            ):
+                raise InputValidationError(
+                    "Development recovered to its incumbent; review it before intervening"
+                )
     return {
         "state": "pending",
         "metric": metric,
@@ -77,6 +160,7 @@ def intervention_verification(execution, *, revision, metric, expected_effect):
         "sample_fingerprint": baseline.payload["sample_fingerprint"],
         "coverage": baseline.payload["coverage"],
         "after_sequence": baseline.sequence,
+        **({"reviewed_sequence": reviewed_sequence} if reviewed_sequence is not None else {}),
         "checks_required": checks_required,
         "expected_effect": expected_effect,
         "incumbent": {
@@ -257,6 +341,7 @@ def begin(
             )
     previous = job.executions.order_by("-generation").first()
     return TrainingExecution.objects.create(
+        monitoring={"state": "observing"},
         job=job,
         program=program,
         context=context,
@@ -710,4 +795,8 @@ def observe(execution, *, generation, events):
         execution.refresh_from_db()
     if changed or health != health_state(execution):
         research_wakes.training(execution.job_id)
+        # The task imports the supervisor, whose controls depend on this module.
+        from overbae.tasks.training_agent import inspect_execution
+
+        transaction.on_commit(lambda: inspect_execution.delay(str(execution.pk)))
     return execution

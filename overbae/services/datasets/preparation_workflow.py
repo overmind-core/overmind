@@ -2,6 +2,7 @@ import logging
 from datetime import timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from overbae.models import (
@@ -12,6 +13,7 @@ from overbae.models import (
     DatasetPreparation,
     DatasetTransfer,
     Project,
+    WorkshopTask,
 )
 from overbae.services import activity
 from overbae.services.datasets.lifecycle import DatasetError
@@ -78,6 +80,23 @@ def start(dataset, context, request_key):
     return preparation
 
 
+def output_cells(dataset, preparation_id, outputs):
+    owned = Q(dataset=dataset)
+    for task_id in WorkshopTask.objects.filter(
+        preparation_id=preparation_id, dataset=dataset
+    ).values_list("pk", flat=True):
+        owned |= Q(
+            pk__in=DatasetPipelineRun.objects.filter(
+                request_key__startswith=f"workshop:{task_id}:",
+                state="completed",
+                dataset__project_id=dataset.project_id,
+            ).values("output_id")
+        )
+    return Cell.objects.filter(
+        owned, pk__in=outputs, dataset__project_id=dataset.project_id, state="ok"
+    ).exclude(fingerprint="")
+
+
 @transaction.atomic
 def update(dataset, preparation_id, state, outputs):
     dataset = Dataset.objects.select_for_update().get(pk=dataset.pk)
@@ -100,10 +119,7 @@ def update(dataset, preparation_id, state, outputs):
         if (
             not outputs
             or len(outputs) != len(set(outputs))
-            or Cell.objects.filter(pk__in=outputs, dataset=dataset, state="ok")
-            .exclude(fingerprint="")
-            .count()
-            != len(outputs)
+            or output_cells(dataset, preparation_id, outputs).count() != len(outputs)
         ):
             raise DatasetError(
                 "Completion requires published output cells from this dataset.",

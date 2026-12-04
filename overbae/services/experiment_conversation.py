@@ -5,7 +5,7 @@ from uuid import UUID
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
-from django.db.models import Count, F, Max, Q, TextField
+from django.db.models import Count, F, Max, Prefetch, Q, TextField
 from django.db.models.functions import MD5, Cast, JSONObject, Left
 
 from overbae.core.errors import InputValidationError
@@ -18,11 +18,14 @@ from overbae.models import (
     ResearchExperiment,
     ResearchExperimentMessage,
     TrainingTrial,
+    WorkshopChatEvent,
     WorkshopTask,
 )
 from overbae.services import (
     context_graph,
     execution_mandates,
+    experiment_preflight,
+    experiment_stages,
     research,
     research_experiments,
     research_questions,
@@ -31,7 +34,6 @@ from overbae.services import (
     research_workshop,
 )
 from overbae.services.research_contract import WORKSPACE_RUNS
-from overbae.services.research_tools import source_boundary
 
 # How a tool call the platform would not run is recorded: its arguments did not fit the
 # tool, or the request named something that is not so.
@@ -152,9 +154,6 @@ def admit_canvas_sources(run, experiment):
     )
     if len(cells) != len(added):
         raise InputValidationError("An attached dataset version is unavailable")
-    sealed, denied, hashes, sealed_hashes = source_boundary(run)
-    if any(str(cell.pk) in sealed or cell.fingerprint in sealed_hashes for cell in cells):
-        raise InputValidationError("Final holdout rows cannot be attached to this run")
     grant = execution_mandates.admission(roots=added)
     mandate = execution_mandates.normalize(
         {**run.execution_mandate, "sources": [*run.execution_mandate["sources"], *grant["sources"]]}
@@ -166,11 +165,6 @@ def admit_canvas_sources(run, experiment):
     run.save(
         update_fields=["specification", "fingerprint", "execution_mandate", "mandate_fingerprint"]
     )
-    for cell in cells:
-        if str(cell.pk) in denied or cell.fingerprint in hashes:
-            research.event(
-                run, "input_reserved", {"cell": str(cell.pk), "dataset": cell.dataset.name}
-            )
 
 
 @transaction.atomic
@@ -372,6 +366,18 @@ def revision(experiment):
                 )
             ),
             runs.aggregate(n=Count("events"))["n"],
+            list(
+                WorkshopTask.objects.filter(
+                    project=experiment.project,
+                    request_key__in=[
+                        f"research:{key}"
+                        for key in actions.filter(tool="workshop").values_list("pk", flat=True)
+                    ],
+                )
+                .order_by("pk")
+                .annotate(latest_event=Max("chat_events__pk"))
+                .values_list("pk", "state", "updated_at", "latest_event")
+            ),
         ]
     )
     return record, chat
@@ -416,6 +422,7 @@ def conversation(experiment):
         .order_by("created_at")
     )
     flows = {str(run.pk): run for run in runs if hasattr(run, "execution")}
+    lead = next((run for run in reversed(runs) if str(run.pk) not in flows), None)
     parents = {
         f"flow-research:{node}": str(run)
         for node, run in ExperimentNodeExecution.objects.filter(
@@ -496,6 +503,14 @@ def conversation(experiment):
                     agent__assignment__in=runs, tool="workshop", arguments__operation="prepare"
                 ).values_list("pk", flat=True)
             ],
+        )
+        .select_related("dataset")
+        .prefetch_related(
+            Prefetch(
+                "chat_events",
+                queryset=WorkshopChatEvent.objects.filter(message__role="activity").order_by("pk"),
+                to_attr="handoff_events",
+            )
         )
     }
     if not experiment.messages.exists():
@@ -602,8 +617,6 @@ def conversation(experiment):
         before = [kind for at, kind in turns.get(action.chat_assignment, ()) if at <= ended]
         return bool(before) and before[-1] == "stop_requested"
 
-    # A run with a withheld source shows no call's arguments: they may quote it.
-    withheld = {run.pk for run in runs if source_boundary(run)[1]}
     # The newest accepted completion of each run, which that run's outcome line restates.
     concluded = {}
     last_answer = {}
@@ -768,7 +781,7 @@ def conversation(experiment):
             # The delegation is open while the Workshop works; its line says what it is doing.
             working = task.state not in research_workshop.SETTLED and task.result.get("activity")
             title = f"Data Workshop · {task.result['activity']}" if working else "Data Workshop"
-        detail = "" if action.chat_assignment in withheld else call_detail(action.chat_input)
+        detail = call_detail(action.chat_input)
         terminal = None
         execution = executions.get(str(action.pk))
         if tool == "terminal" and execution:
@@ -801,6 +814,28 @@ def conversation(experiment):
                     "error": action.chat_error if state in {"failed", "refused"} else None,
                     "detail": detail,
                     **({"terminal": terminal} if terminal else {}),
+                    **(
+                        {
+                            "dataset_activity": {
+                                "task": str(task.pk),
+                                "dataset": str(task.dataset_id),
+                                "name": task.dataset.name,
+                                "state": task.state,
+                                "actions": list(
+                                    {
+                                        event.message["id"]: {
+                                            key: event.message[key]
+                                            for key in ("id", "text", "status")
+                                        }
+                                        for event in task.handoff_events
+                                        if event.message.get("tool") != "finish"
+                                    }.values()
+                                ),
+                            }
+                        }
+                        if task is not None
+                        else {}
+                    ),
                 },
             )
         )
@@ -971,4 +1006,32 @@ def conversation(experiment):
     for _, _, row in rows:
         if output := deliveries.get(row["id"]):
             row["text"] += output
+    if (
+        lead
+        and lead.state == "completed"
+        and lead.completed_at
+        and not any(run.execution.revision.number == experiment.version for run in flows.values())
+    ):
+        draft = experiment.revisions.filter(
+            number=experiment.version, agent__assignment_id=lead.pk
+        ).first()
+        if (
+            draft
+            and any(
+                node["kind"] not in experiment_stages.SOURCES for node in draft.document["nodes"]
+            )
+            and experiment_preflight.readiness(experiment.project, draft.document)["ready"]
+        ):
+            rows.append(
+                (
+                    lead.completed_at,
+                    4,
+                    {
+                        "id": f"{lead.pk}:{draft.pk}:run-invitation",
+                        "role": "assistant",
+                        "status": "completed",
+                        "text": f"Revision {draft.number} is ready. {research_requests.RUN_INVITATION}",
+                    },
+                )
+            )
     return [row for _, _, row in sorted(rows, key=lambda item: (item[0], item[1]))]

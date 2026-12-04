@@ -13,6 +13,7 @@ import logging
 import time
 import zipfile
 from contextlib import suppress
+from uuid import uuid5
 
 import httpx
 import modal
@@ -26,7 +27,7 @@ from temporalio import activity
 from agent_runtime.observations import compact, observation
 from agent_runtime.tool_contract import nested_schema
 from overbae.core.errors import DatasetError, InputValidationError
-from overbae.models import Cell, DatasetPipelineRun, Project, WorkshopAction, WorkshopTask
+from overbae.models import Cell, Dataset, DatasetPipelineRun, Project, WorkshopAction, WorkshopTask
 from overbae.services import research_telemetry, research_wakes
 from overbae.services.datasets import (
     column_profile,
@@ -61,6 +62,7 @@ target: the column to predict, a question, and one option for every stored value
 Give partition when the data is to train or evaluate a model; {} takes the defaults. It is cut by the spec's group keys and stratified by label into train, development and final by itself. The result lists what the platform checked: every label against the source, and any input that gives the label away. That is the verification: do not read the published rows back. Correct the spec and prepare again when a check fails or is flagged. To change a preparation already published, amend its spec and prepare again: it runs on the same source.
 
 Use python for what the profile does not show and for preparation a spec cannot state: text to extract, files to join, conversation data. Each input's path is in the first message and the kernel keeps its variables and files between calls. Put related checks in one call. To publish such a preparation, read contract for its consumer once, write a package ZIP in the working directory and call publish_package: the platform runs it clean in its own sandbox, first as a preview you inspect and then to publish.
+The writable working directory is /workspace/work. Create packages with relative paths such as package.zip and pass that same relative path to publish_package. Inputs under /workspace/inputs are read-only; /workspace itself is not writable. Do not put publishable files under /tmp or change the kernel working directory.
 
 When the request names no target and the profile offers more than one plausible one, finish with outcome=blocked and ask which. Never fabricate targets or silently drop difficult rows.
 
@@ -147,11 +149,19 @@ def tools():
         function(
             "publish_package",
             "Run a package ZIP from the working directory in the platform's sandbox. "
-            "mode=preview runs it on the first rows and publishes nothing.",
+            "mode=preview runs it on the first rows and publishes nothing. A consumer "
+            "with a different intent publishes into a separate dataset, preserving the source. "
+            "Select source_cell to transform another published project cell without changing "
+            "this Workshop's lineage.",
             {
                 "name": {"type": "string", "maxLength": 200},
                 "path": {"type": "string", "description": "The ZIP, in the working directory."},
                 "mode": {"type": "string", "enum": ["preview", "publish"]},
+                "source_cell": {
+                    "type": "string",
+                    "description": "Exact published input cell; defaults to this task's source. "
+                    "Pass it here, not in manifest.json.",
+                },
                 "partition": partition(
                     "Cut the published version into train, development and final.",
                     group_by={
@@ -171,7 +181,8 @@ def tools():
         ),
         function(
             "read_rows",
-            "Read stored rows of an input or of a version this task published.",
+            "Read a published cell in this project. Pins the version and returns its full "
+            "Parquet path, available in the sandbox on the next python call.",
             {
                 "cell": {"type": "string"},
                 "offset": {"type": "integer", "minimum": 0},
@@ -354,6 +365,16 @@ def reason(task, state, model, delegation=None):
     """One model request of the transcript so far, answered once: a restarted worker reads
     the retained response instead of asking again."""
     turn = state["turn"]
+    retained = task.actions.filter(sequence=1 + turn * 2, name="reason").first()
+    if retained is not None:
+        if retained.state == "completed":
+            return retained.receipt["response"]
+        if retained.state == "unknown":
+            return {"unknown": True}
+        if "request" not in retained.arguments:
+            action, _ = lifecycle.claim(task.pk, retained.sequence, "reason", retained.arguments)
+            lifecycle.record_action(action.pk, "unknown", {"error": "request_not_retained"})
+            return {"unknown": True}
     body = {
         "model": model_stream.configured_model(),
         "instructions": INSTRUCTIONS,
@@ -362,9 +383,9 @@ def reason(task, state, model, delegation=None):
         "parallel_tool_calls": False,
         "include": ["reasoning.encrypted_content"],
     }
-    action, _ = lifecycle.claim(
-        task.pk, 1 + turn * 2, "reason", {"turn": turn, "payload_sha256": lifecycle.digest(body)}
-    )
+    if retained is not None:
+        body = retained.arguments["request"]
+    action, _ = lifecycle.claim(task.pk, 1 + turn * 2, "reason", {"turn": turn, "request": body})
     if action.state == "completed":
         return action.receipt["response"]
     if action.state == "unknown":
@@ -455,6 +476,8 @@ def published(task, run, name, key, partition):
     """The receipt of a completed publication, with its partition when one was asked for."""
     result = {
         "cell": str(run.output_id),
+        "dataset": str(run.dataset_id),
+        "intent": run.dataset.intent,
         "fingerprint": run.output.fingerprint,
         "rows": run.output.rows,
         "pipeline": str(run.pipeline_id),
@@ -501,7 +524,11 @@ class Turn:
             paths.cell_path(self.source.dataset_id, self.source.pk),
         )
         for item in self.task.context_sources:
-            lifecycle.source(self.task, Cell.objects.select_related("dataset").get(pk=item["cell"]))
+            record = lifecycle.source(
+                self.task, Cell.objects.select_related("dataset").get(pk=item["cell"])
+            )
+            if record.fingerprint != item["fingerprint"]:
+                raise DatasetError("The selected source fingerprint changed.")
             sandbox.stage(
                 self.task,
                 attached,
@@ -567,12 +594,14 @@ class Turn:
     def contract(self, topic, **_):
         return reference.contract(topic)
 
-    def publish_package(self, name, path, mode, partition=None, **_):
+    def publish_package(self, name, path, mode, partition=None, source_cell=None, **_):
         lifecycle.mutation(self.task)
+        source = lifecycle.retain_source(self.task, source_cell) if source_cell else self.source
+        lifecycle.source(self.task, source)
         data = sandbox.read(self.workspace(), path)
         # The package is pinned to the runtime that runs it, whatever its author wrote.
-        with zipfile.ZipFile(io.BytesIO(data)) as source:
-            files = {entry.filename: source.read(entry) for entry in source.infolist()}
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            files = {entry.filename: archive.read(entry) for entry in archive.infolist()}
         manifest = json.loads(files["manifest.json"])
         manifest["runtime"] = pipeline_packages.runtime_id()
         files["manifest.json"] = json.dumps(manifest).encode()
@@ -586,21 +615,36 @@ class Turn:
         bundle = pipeline_packages.save(
             self.task.project, self.task.created_by, stream, author=self.action
         )
+        destination = self.task.dataset
+        consumer = bundle.manifest["steps"][-1].get("consumer")
+        purpose = workbench.CONSUMER_INTENTS.get(consumer)
+        if purpose and destination.intent not in {Dataset.Intent.PENDING, purpose[0]}:
+            # A used source keeps its intent; the new consumer owns a separate version family.
+            destination, _ = Dataset.objects.get_or_create(
+                pk=uuid5(self.task.pk, f"consumer:{consumer}"),
+                defaults={
+                    "project": self.task.project,
+                    "name": name,
+                    "intent": purpose[0],
+                    "train_format": purpose[1],
+                    "state": Dataset.State.IDLE,
+                },
+            )
         pipeline = workbench.save_pipeline(
             self.task.project,
             self.task.created_by,
             name=name,
             request_key=key,
             package=bundle.pk,
-            dataset=self.task.dataset,
+            dataset=destination,
         )
         run = awaited(
             self.task,
             workbench.submit(
-                self.task.dataset,
+                destination,
                 self.task.created_by,
-                source_cell=self.source.pk,
-                source_fingerprint=self.source.fingerprint,
+                source_cell=source.pk,
+                source_fingerprint=source.fingerprint,
                 request_key=key,
                 pipeline=pipeline.pk,
                 mode=mode,
@@ -630,20 +674,12 @@ class Turn:
         )
 
     def read_rows(self, cell, offset=0, limit=20, **_):
-        allowed = {str(self.source.pk)} | {
-            output for item in self.state["publications"] for output in item["outputs"]
-        }
-        allowed |= {item["cell"] for item in self.task.context_sources}
-        allowed |= {item["id"] for item in conversation.chat_cells(self.task)}
-        if cell not in allowed:
-            raise ValueError("Read an input of this task or a version it published.")
-        record = Cell.objects.select_related("dataset").get(
-            pk=cell, dataset__project_id=self.task.project_id
-        )
-        lifecycle.source(self.task, record)
+        record = lifecycle.retain_source(self.task, cell)
         path = paths.cell_path(record.dataset_id, record.pk)
         return {
             "cell": cell,
+            "fingerprint": record.fingerprint,
+            "path": f"/workspace/inputs/context/{record.pk}.parquet",
             "rows": store.read_rows(path, list(range(offset, min(record.rows, offset + limit)))),
             "next_offset": offset + limit if offset + limit < record.rows else None,
         }

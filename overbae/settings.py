@@ -468,6 +468,7 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
     "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
     "overbae.tasks.assistant.remove_workspace": {"queue": "assistant"},
+    "overbae.tasks.training_agent.inspect_execution": {"queue": "io"},
     "overbae.tasks.training_agent.run_episode": {"queue": "interactive"},
     "overbae.tasks.training_campaigns.advance": {"queue": "io"},
     "overbae.tasks.training_campaigns.decide": {"queue": "interactive"},

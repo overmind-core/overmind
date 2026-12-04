@@ -100,7 +100,7 @@ from .research import (
     ResearchTriggerScanPage,
     ResearchWake,
 )
-from .slack import SlackAuthorization, SlackConnection, SlackDelivery
+from .slack import SlackAuthorization, SlackConnection, SlackDelivery, SlackRunSubscription
 from .traces import Conversation, Span
 from .training_agent import (
     TrainingAgentRun,
@@ -125,6 +125,7 @@ __all__ = [
     "SlackAuthorization",
     "SlackConnection",
     "SlackDelivery",
+    "SlackRunSubscription",
     "DatasetPreparation",
     "AssistantEvent",
     "AssistantInput",

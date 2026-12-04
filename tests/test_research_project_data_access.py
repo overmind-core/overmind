@@ -208,6 +208,38 @@ def test_unattached_project_data_is_readable_but_another_project_is_not():
         inspect(run, foreign.active_cell)
 
 
+@pytest.mark.parametrize("availability", ["published", "pending", "foreign"])
+def test_dataset_identity_mistakes_direct_reads_to_exact_project_cells(availability):
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    project = run.project
+    if availability == "foreign":
+        _, _, foreign = setup_experiment()
+        project = foreign.project
+    dataset = Dataset.objects.create(project=project, name="hermes-function-calling.json")
+    if availability != "pending":
+        land.land_rows(dataset, [case(200), case(201)])
+        dataset.refresh_from_db()
+    action = research.claim(
+        run.agents.get(parent__isnull=True),
+        "dataset-id-mistake",
+        "inspect_source",
+        {"cell": str(dataset.pk)},
+    )
+    with pytest.raises(InputValidationError) as failure:
+        research_tools.invoke(action)
+    message = str(failure.value)
+    if availability == "published":
+        assert f"inspect_source(cell='{dataset.active_cell.pk}')" in message
+        assert inspect(run, dataset.active_cell)["rows"][0]["input"] == "case 200"
+    elif availability == "pending":
+        assert "dataset has no published cell" in message
+    else:
+        assert "unavailable in this project" in message
+        assert str(dataset.active_cell.pk) not in message
+        assert dataset.name not in message
+
+
 def test_final_result_payload_is_not_redacted_by_evaluation_role():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)

@@ -4,6 +4,8 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from modal_shared.training_control import DEVELOPMENT_METRICS
+from overbae.core.errors import InputValidationError
 from overbae.models import FinetuningJob, TrainingAgentRun, TrainingControl, TrainingExecution
 from overbae.services import research_wakes, training_agent, training_execution
 from overbae.services.context_graph import fingerprint
@@ -29,35 +31,56 @@ def comparable(checks, metric):
 
 
 def development_checks(execution):
-    return list(
-        reversed(execution.observations.filter(kind="validation").order_by("-sequence")[:24])
+    return list(execution.observations.filter(kind="validation").order_by("sequence"))
+
+
+def findings(execution, checks=None):
+    groups = {}
+    for check in development_checks(execution) if checks is None else checks:
+        identity = fingerprint(
+            {
+                "sample": check.payload.get("sample_fingerprint"),
+                "coverage": check.payload.get("coverage"),
+            }
+        )
+        groups.setdefault(identity, []).append(check)
+    return [finding for checks in groups.values() for finding in window_findings(execution, checks)]
+
+
+def window_findings(execution, observations):
+    metrics = {"cross_entropy", "eval_loss"}
+    if execution.configuration.get("monitoring", {}).get("selection") == "generation":
+        metrics.update({"generation/pass_rate", "generation/accuracy"})
+    metrics.update(
+        execution.controls.filter(verification__outcome="degraded").values_list(
+            "verification__metric", flat=True
+        )
     )
-
-
-def findings(execution):
-    checks = [
-        check
-        for check in development_checks(execution)
-        if any(name in check.payload.get("metrics", {}) for name in ("cross_entropy", "eval_loss"))
+    return [
+        finding
+        for metric in sorted(metrics)
+        for finding in metric_findings(execution, observations, metric)
     ]
+
+
+def metric_findings(execution, observations, metric):
+    checks = [check for check in observations if metric in check.payload.get("metrics", {})]
     findings = []
-    metric = (
-        "cross_entropy"
-        if checks and "cross_entropy" in checks[-1].payload.get("metrics", {})
-        else "eval_loss"
-    )
+    direction = DEVELOPMENT_METRICS[metric]
+    sign = 1 if direction == "minimize" else -1
+    floor = 0.05 if metric.startswith("generation/") else 1e-8
     if len(checks) >= 4 and comparable(checks[-4:], metric):
         latest = checks[-1]
         history = [c for c in checks if comparable([c, latest], metric)]
-        best = min(history[:-2], key=lambda c: c.payload["metrics"][metric])
+        best = min(history[:-2], key=lambda c: sign * c.payload["metrics"][metric])
         before = best.payload["metrics"][metric]
-        threshold = max(abs(before) * 0.05, 1e-8)
-        if all(c.payload["metrics"][metric] - before > threshold for c in checks[-2:]):
+        threshold = max(abs(before) * 0.05, floor)
+        if all(sign * (c.payload["metrics"][metric] - before) > threshold for c in checks[-2:]):
             findings.append(
                 {
                     "code": "persistent_development_regression",
                     "metric": metric,
-                    "direction": "minimize",
+                    "direction": direction,
                     "evidence": [f"event:{c.sequence}" for c in [best, *checks[-2:]]],
                     "interpretation": "Two comparable checks deteriorated beyond the noise allowance; cause is unproven",
                 }
@@ -85,19 +108,28 @@ def findings(execution):
         if transition and baseline:
             before = baseline.payload["metrics"][metric]
             if all(
-                c.payload["metrics"][metric] > before + max(abs(before) * 0.05, 1e-8)
+                sign * (c.payload["metrics"][metric] - before) > max(abs(before) * 0.05, floor)
                 for c in checks[-2:]
             ):
                 findings.append(
                     {
                         "code": "configuration_transition_regression",
                         "metric": metric,
+                        "direction": direction,
                         "control": str(transition.pk),
                         "evidence": [f"event:{c.sequence}" for c in [baseline, *checks[-2:]]],
                         "interpretation": "Same-sample regression after an acknowledged configuration change; causal diagnosis requires evidence",
                     }
                 )
-    for control in execution.controls.filter(verification__outcome="degraded"):
+    for control in execution.controls.filter(
+        verification__outcome="degraded", verification__metric=metric
+    ):
+        if not checks or any(
+            int(reference.split(":", 1)[1]) > checks[-1].sequence
+            for reference in control.verification.get("evidence", [])
+            if reference.startswith("event:")
+        ):
+            continue
         findings.append(
             {
                 "code": "intervention_degraded_development_metric",
@@ -244,6 +276,43 @@ def inspect(execution):
         .get(pk=execution.pk)
     )
     verify_controls(execution)
+    checks = development_checks(execution)
+    current = findings(execution, checks)
+    assessments = execution.monitoring.get("checkpoints", [])
+    cursor = assessments[-1]["sequence"] if assessments else 0
+    for index, check in enumerate(checks):
+        if check.sequence > cursor:
+            assessments.append(
+                {
+                    "sequence": check.sequence,
+                    "step": check.step,
+                    "observed_at": check.observed_at.isoformat(),
+                    "coverage_complete": check.payload.get("coverage", {}).get("complete") is True,
+                    "findings": findings(execution, checks[: index + 1]),
+                }
+            )
+    campaign = getattr(execution.job, "trial", None)
+    execution.monitoring = {
+        **execution.monitoring,
+        "owner": {"kind": "campaign", "id": str(campaign.campaign_id)}
+        if campaign
+        else {"kind": "training", "id": str(execution.job_id)},
+        "observed_sequence": execution.observed_sequence,
+        "last_checkpoint_sequence": checks[-1].sequence if checks else None,
+        "checkpoints": assessments,
+        "findings": current,
+        "evidence_state": "available" if checks else "unmeasured",
+    }
+    execution.save(update_fields=["monitoring"])
+    if execution.state in {"succeeded", "failed", "stopped"}:
+        if campaign:
+            execution.monitoring["final_assessment"] = {
+                "state": "owned_by_campaign",
+                "campaign": str(campaign.campaign_id),
+            }
+            execution.save(update_fields=["monitoring"])
+            return None
+        return final_assessment(execution, checks, current)
     if execution.state != "running":
         return None
     now = timezone.now()
@@ -326,11 +395,14 @@ def inspect(execution):
             - execution.controls.exclude(operation="stop").exclude(state="rejected").count(),
         ),
     )
-    if not remaining_interventions:
-        return None
     current = findings(execution)
     checks = development_checks(execution)
-    if not current or execution.controls.filter(state="requested").exists():
+    review_limit = max(0, execution.limits["max_reviews"] - 1)
+    if TrainingAgentRun.objects.filter(execution=execution).count() >= review_limit:
+        execution.monitoring["review_limitation"] = "routine_review_allowance_exhausted"
+        execution.save(update_fields=["monitoring"])
+        return None
+    if not current:
         return None
     if TrainingAgentRun.objects.filter(
         execution=execution, state__in=["queued", "running"]
@@ -349,11 +421,20 @@ def inspect(execution):
             return None
     if execution.controls.filter(operation="finish", state="applied").exists():
         return None
-    if execution.controls.filter(state="applied", verification__state="pending").exists():
-        return None
-    review_limit = min(3, execution.limits["max_reviews"])
-    if TrainingAgentRun.objects.filter(execution=execution).count() >= review_limit:
-        return None
+    evidence = evidence_packet(execution, current, checks, remaining_interventions, now)
+    return training_agent.enqueue(
+        execution.job,
+        execution=execution,
+        reason="review",
+        request_key=f"review:{execution.generation}:{fingerprint(current)}",
+        evidence=evidence,
+    )
+
+
+def evidence_packet(execution, current, checks, remaining_interventions, now):
+    from overbae.services import training_campaigns  # Campaign decisions import this supervisor.
+
+    cursor = checks[-1].sequence if checks else execution.observed_sequence
     identities = {reference for finding in current for reference in finding["evidence"]}
     evidence = {
         f"event:{item.sequence}": {"kind": item.kind, "step": item.step, **item.payload}
@@ -399,10 +480,112 @@ def inspect(execution):
         if execution.started_at
         else None,
     }
-    return training_agent.enqueue(
-        execution.job,
-        execution=execution,
-        reason="review",
-        request_key=f"review:{execution.generation}:{fingerprint(current)}",
-        evidence=evidence,
+    evidence["trajectory"]["controls_pending"] = execution.controls.filter(
+        state="requested"
+    ).exists()
+    evidence["trajectory"]["verification_pending"] = execution.controls.filter(
+        state="applied", verification__state="pending"
+    ).exists()
+    evidence["execution"] = {
+        "id": str(execution.pk),
+        "generation": execution.generation,
+        "state": execution.state,
+        "observed_sequence": execution.observed_sequence,
+        "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
+        "optimizer_finished": training_execution.optimizer_finished(execution),
+        "provider_exit": execution.submission.get("exit_code"),
+        "user_stopped": execution.job.status == "cancelled"
+        or execution.controls.filter(operation="stop", origin="user").exists(),
+    }
+    evidence["checkpoint_assessments"] = execution.monitoring.get("checkpoints", [])
+    artifact = training_campaigns.published_checkpoint(execution.job)
+    evidence["selected_artifact"] = artifact["checkpoint"] if artifact["eligible"] else None
+    evidence["controls"] = list(
+        execution.controls.order_by("created_at").values(
+            "operation",
+            "origin",
+            "state",
+            "arguments",
+            "expected_revision",
+            "receipt",
+            "verification",
+        )
     )
+    evidence["terminal_events"] = [
+        {"sequence": item.sequence, "kind": item.kind, **item.payload}
+        for item in execution.observations.filter(kind__in=["state", "health"]).order_by(
+            "-sequence"
+        )[:12]
+    ]
+    return evidence
+
+
+def final_assessment(execution, checks, current):
+    from overbae.services import training_campaigns  # Campaign monitoring imports this supervisor.
+
+    if (
+        execution.state == "succeeded"
+        and execution.job.status not in training_campaigns.TERMINAL_JOBS
+    ):
+        execution.monitoring["final_assessment"] = {"state": "waiting_for_publication"}
+        execution.save(update_fields=["monitoring"])
+        return None
+    if execution.controls.filter(state="applied", verification__state="pending").exists():
+        execution.monitoring["final_assessment"] = {"state": "waiting_for_verification"}
+        execution.save(update_fields=["monitoring"])
+        return None
+    execution.trainingagentrun_set.filter(reason="review", state="queued").update(
+        state="cancelled",
+        completed_at=timezone.now(),
+        error="Execution finished before live review; final assessment owns the outcome",
+    )
+    if execution.trainingagentrun_set.filter(state="running").exists():
+        execution.monitoring["final_assessment"] = {"state": "waiting_for_review"}
+        execution.save(update_fields=["monitoring"])
+        return None
+    episodes = TrainingAgentRun.objects.filter(execution=execution, reason="assessment")
+    artifact = training_campaigns.published_checkpoint(execution.job)
+    identity = fingerprint(
+        [
+            execution.state,
+            "trained"
+            if execution.job.status in training_campaigns.TRAINED
+            else execution.job.status,
+            artifact,
+            [(check.step, check.payload) for check in checks],
+            list(execution.controls.order_by("created_at").values("id", "state", "verification")),
+        ]
+    )
+    request_key = f"assessment:{execution.generation}:{identity}"
+    episode = episodes.filter(request_key=request_key).first()
+    if episode is None:
+        try:
+            episode = training_agent.enqueue(
+                execution.job,
+                execution=execution,
+                reason="assessment",
+                request_key=request_key,
+                evidence=evidence_packet(execution, current, checks, 0, timezone.now()),
+            )
+        except InputValidationError as exc:
+            exhausted = execution.trainingagentrun_set.count() >= execution.limits["max_reviews"]
+            execution.monitoring["final_assessment"] = {
+                "state": "blocked",
+                "error": str(exc),
+                "reason": "review_allowance_exhausted" if exhausted else "assessment_not_admitted",
+                "outcome": "inconclusive",
+                "executed": False,
+                "selected_artifact": artifact["checkpoint"] if artifact["eligible"] else None,
+            }
+            execution.save(update_fields=["monitoring"])
+            return None
+    execution.monitoring["final_assessment"] = {
+        "id": str(episode.pk),
+        "state": episode.state,
+        "error": episode.error,
+        "result": episode.result,
+        "observed_sequence": execution.observed_sequence,
+        "selected_artifact": artifact["checkpoint"] if artifact["eligible"] else None,
+    }
+    execution.save(update_fields=["monitoring"])
+    return episode if episode.state == "queued" else None

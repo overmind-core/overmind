@@ -20,6 +20,7 @@ from overbae.models import (
     TrainingCampaign,
 )
 from overbae.services import (
+    benchmark_evaluations,
     context_graph,
     execution_mandates,
     experiment_artifacts,
@@ -36,7 +37,6 @@ from overbae.services import (
     serving_lease,
     training_campaigns,
 )
-from overbae.services.datasets import partition_plans, workbench
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.experiment_catalog import resolved
 from overbae.services.experiment_interfaces import bound_arguments
@@ -317,9 +317,18 @@ def reconcile(action):
             result = {"run": {"id": str(record.pk)}}
     elif action.tool == "benchmark":
         replayable_admission = action.arguments.get("operation") == "run"
-        record = research_benchmarks.plans(action.agent.assignment).filter(request_key=key).first()
-        if record:
-            result = research_benchmarks.describe(record)
+        if action.arguments.get("eval_set") or action.arguments.get("suite"):
+            cohort = list(
+                benchmark_evaluations.records(action.agent.assignment).filter(group=action.pk)
+            )
+            if cohort:
+                result = benchmark_evaluations.describe(cohort)
+        else:
+            record = (
+                research_benchmarks.plans(action.agent.assignment).filter(request_key=key).first()
+            )
+            if record:
+                result = research_benchmarks.describe(record)
     elif action.tool == "training" and action.arguments.get("operation") == "create":
         replayable_admission = True
         record = TrainingCampaign.objects.filter(
@@ -485,7 +494,7 @@ def observe(action):
                 return {
                     "state": run.state,
                     "outputs": outputs,
-                    "error": workbench.record_error(run),
+                    "error": run.error,
                 }
         if name == "create_data_partition":
             plan = (
@@ -512,9 +521,11 @@ def observe(action):
                 return {
                     "state": plan.state,
                     "outputs": outputs,
-                    "error": partition_plans.record_error(plan),
+                    "error": plan.error,
                 }
     if action.tool == "benchmark":
+        if action.arguments.get("eval_set") or action.arguments.get("suite"):
+            return benchmark_evaluations.observe(assignment, action.pk)
         plan = (
             research_benchmarks.plans(assignment)
             .filter(pk=result.get("id"), request_key=f"research:{action.pk}")
@@ -924,6 +935,11 @@ def arguments(node, inputs):
         if not cell or args.get("cell") not in {None, cell}:
             raise InputValidationError("Benchmark data must match the connected dataset")
         args["cell"] = cell
+        suite = inputs.get("suite", {}).get("asset")
+        if suite:
+            if args.get("suite") not in {None, suite}:
+                raise InputValidationError("The benchmark suite must match its connected eval set")
+            args["suite"] = suite
         model = inputs.get("model", {})
         if model:
             if not args.get("participants"):
@@ -1040,20 +1056,18 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
         raise InputValidationError(
             "The connected checkpoint must be the campaign's selected candidate"
         )
-    if tool == "benchmark" and model:
-        model = inputs.get("model", {})
-        selected = args.get("participants", [])
-        if model.get("job"):
-            matches = any(
-                str(p.get("job")) == model["job"] and p.get("kind") == "trained" for p in selected
+    if (
+        tool == "benchmark"
+        and model
+        and (
+            not model.get("job")
+            or not any(
+                str(p.get("job")) == str(model["job"]) and p.get("kind") == "trained"
+                for p in args.get("participants", [])
             )
-        else:
-            matches = any(
-                p.get("model") == model.get("model") and p.get("kind") == "foundation"
-                for p in selected
-            )
-        if not matches:
-            raise InputValidationError("The benchmark must include the connected model")
+        )
+    ):
+        raise InputValidationError("The benchmark must include the connected trained checkpoint")
     if tool == "training" and args.get("operation") == "qualify" and inputs.get("data"):
         campaign = (
             research_evidence.experiment_campaigns(assignment)

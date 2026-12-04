@@ -18,6 +18,7 @@ from overbae.models import (
     NativeEvaluationPlan,
     ResearchAssignment,
     WorkshopAction,
+    WorkshopChatEvent,
 )
 from overbae.services import (
     experiment_checkpoints,
@@ -352,6 +353,19 @@ def test_a_request_that_runs_a_flow_is_settled_by_its_lead_alone():
     # No teammate exists to delegate to, message or review; follow-ups still arrive by inbox.
     assert not offered & research_requests.TEAM_TOOLS
     assert {"experiment", "workshop", "inbox", "finish"} <= offered
+    assert "retain_pipeline" not in offered
+    assert not research_requests.permits(lead, "retain_pipeline", {})
+    for operation in [
+        "save_dataset_pipeline",
+        "validate_dataset_pipeline",
+        "run_dataset_pipeline",
+        "prepare_dataset",
+        "create_data_partition",
+    ]:
+        assert not research_requests.permits(lead, "platform", {"name": operation})
+    assert research_requests.permits(
+        lead, "platform", {"name": "save_dataset_pipeline", "describe": True}
+    )
     for tool in sorted(research_requests.TEAM_TOOLS):
         assert not research_requests.permits(lead, tool, {})
     assert "independent evaluator" not in research_agent.system(lead)
@@ -914,6 +928,33 @@ def test_a_workshop_delegation_completes_from_its_publication(fake_llm):
     task.save(update_fields=["state", "result"])
     assert research_agent.evidence_identity(research_agent.evidence(lead)) == waiting
     assert not research_agent.prepare(lead)
+    before_activity = experiment_conversation.revision(experiment)
+    for status in ("running", "completed"):
+        WorkshopChatEvent.objects.create(
+            task=task,
+            key=f"profile:{status}",
+            message={
+                "id": "profile",
+                "role": "activity",
+                "tool": "python",
+                "text": "Checking partition overlap",
+                "status": status,
+                "code": "private code",
+            },
+        )
+    assert experiment_conversation.revision(experiment) != before_activity
+    activity = next(
+        message
+        for message in experiment_conversation.conversation(experiment)
+        if message.get("dataset_activity", {}).get("task") == str(task.pk)
+    )
+    assert activity["dataset_activity"] == {
+        "task": str(task.pk),
+        "dataset": str(task.dataset_id),
+        "name": task.dataset.name,
+        "state": "running",
+        "actions": [{"id": "profile", "text": "Checking partition overlap", "status": "completed"}],
+    }
 
     prepared, plan = publish(run, dataset)
     assert research_agent.prepare(lead)

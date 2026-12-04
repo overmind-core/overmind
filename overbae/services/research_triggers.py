@@ -36,6 +36,7 @@ from overbae.services import (
     execution_mandates,
     experiment_engine,
     experiment_plans,
+    integration_triggers,
     research,
     research_effects,
     research_experiments,
@@ -235,6 +236,26 @@ def validate_settings(experiment, settings):
         and not experiment.revisions.filter(number=config["revision"]).exists()
     ):
         raise TriggerError("stale_plan", "The pinned experiment revision is unavailable")
+    if settings.kind == "integration":
+        document = experiment.revisions.get(number=config["revision"]).document
+        for name in config["event_parameters"]:
+            parameter = document.get("parameters", {}).get(name)
+            if not parameter or parameter.get("type") != "string":
+                raise TriggerError(
+                    "validation_error", "The event model requires a string flow parameter"
+                )
+        missing = [
+            name
+            for name, parameter in document.get("parameters", {}).items()
+            if parameter.get("required", True)
+            and parameter.get("default") is None
+            and name not in config["event_parameters"]
+            and name not in config["parameters"]
+        ]
+        if missing:
+            raise TriggerError(
+                "validation_error", "Bind every required flow parameter before enabling the trigger"
+            )
     return value
 
 
@@ -294,6 +315,15 @@ def configure(experiment, user, *, operation, payload, trigger_id=None):
         if request.settings is None:
             raise TriggerError("validation_error", "Supply complete trigger settings")
         values = validate_settings(experiment, request.settings)
+        source_state = {}
+        if values["kind"] == "integration":
+            previous = trigger.source_state if trigger and trigger.kind == "integration" else None
+            if values["enabled"]:
+                source_state = integration_triggers.initial_state(
+                    request.settings.configuration.integration, previous
+                )
+            elif previous:
+                source_state = previous
         if (
             values["enabled"]
             and experiment.triggers.filter(enabled=True)
@@ -315,7 +345,7 @@ def configure(experiment, user, *, operation, payload, trigger_id=None):
             setattr(trigger, key, value)
         if trigger.max_sends is not None and trigger.sends >= trigger.max_sends:
             trigger.enabled = False
-        trigger.source_state = {"effective_from": now.isoformat()}
+        trigger.source_state = {**source_state, "effective_from": now.isoformat()}
         trigger.next_at = now + (
             timedelta(hours=trigger.every_hours) if trigger.kind == "schedule" else timedelta()
         )
@@ -718,6 +748,10 @@ def match_source(identifier, *, limit=PAGE):
                 event=event,
             )
             count += 1
+    elif trigger.kind == "integration":
+        if trigger.next_at > now:
+            return 0
+        return integration_triggers.scan(trigger, limit=limit, now=now)
     elif trigger.next_at <= now:
         if trigger.kind == "schedule":
             interval = timedelta(hours=trigger.every_hours)

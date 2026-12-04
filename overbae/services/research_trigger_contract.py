@@ -6,6 +6,7 @@ from pydantic import Field, model_validator
 
 from agent_runtime.contracts import Contract
 from overbae.services.execution_mandates import ExecutionMandate
+from overbae.services.integration_triggers import IntegrationRule
 from overbae.services.research_contract import ResearchBudget
 
 
@@ -48,12 +49,13 @@ class TriggerConfiguration(Contract):
     assignment: UUID | None = None
     parameters: dict = Field(default_factory=dict)
     event_parameters: dict[str, str] = Field(default_factory=dict, max_length=100)
+    integration: IntegrationRule | None = None
     dataset: UUID | None = None
     event_name: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class TriggerSettings(Contract):
-    kind: Literal["schedule", "failing_traces", "dataset", "api"]
+    kind: Literal["schedule", "failing_traces", "dataset", "api", "integration"]
     target: Literal["investigate", "wake", "run"]
     instruction: str = Field(min_length=1, max_length=8000)
     every_hours: int | None = Field(default=None, ge=1, le=8760)
@@ -66,8 +68,19 @@ class TriggerSettings(Contract):
     @model_validator(mode="after")
     def bindings(self):
         configuration = self.configuration
-        if (self.kind in {"schedule", "failing_traces"}) != (self.every_hours is not None):
-            raise ValueError("Only schedules and failing traces require an interval")
+        if (self.kind == "integration") != (configuration.integration is not None):
+            raise ValueError("Integration sources require an integration rule")
+        if self.kind == "integration":
+            if self.target != "run":
+                raise ValueError("Integration events execute saved flows")
+            if not configuration.event_parameters or set(
+                configuration.event_parameters.values()
+            ) != {"model"}:
+                raise ValueError("Bind the discovered model to a flow parameter")
+        if (self.kind in {"schedule", "failing_traces", "integration"}) != (
+            self.every_hours is not None
+        ):
+            raise ValueError("Polling triggers require an interval")
         if (self.kind == "failing_traces") != bool(self.capability and self.threshold):
             raise ValueError("Failing traces require both capability and threshold")
         if self.kind != "failing_traces" and (self.capability or self.threshold):

@@ -301,6 +301,31 @@ def test_other_upload_errors_still_fail_the_preparation(cell, monkeypatch):
         preparation.retry_preparation(prep)
 
 
+def test_retrying_preparation_with_only_a_failed_launched_job_retains_new_authority(cell):
+    user = User.objects.create_user(email="retry-launched-preparation@example.test")
+    ProjectMembership.objects.create(project=cell.dataset.project, user=user)
+    args = (cell, "Qwen/Qwen3.5-9B", 4096)
+    prep = preparation.begin_preparation(*args, user=user)
+    failed_job = prep.training_jobs.get()
+    failed_job.requested_configuration = {"runtime": prep.config["runtime"]}
+    failed_job.status = FinetuningJob.Status.FAILED
+    failed_job.save(update_fields=["requested_configuration", "status"])
+    prep.state = "failed"
+    prep.report = {"retryable": True}
+    prep.save(update_fields=["state", "report"])
+
+    retried = preparation.begin_preparation(*args, user=user, retry_failed=True)
+    assert retried.pk == prep.pk and retried.state == "queued"
+    setup = retried.training_jobs.get(status=FinetuningJob.Status.PREPROCESSING)
+    assert preparation.admitted_consumers(retried) == (True, [str(setup.pk)])
+    assert (
+        preparation.begin_preparation(*args, user=user, retry_failed=True).training_jobs.count()
+        == 2
+    )
+    failed_job.refresh_from_db()
+    assert failed_job.status == FinetuningJob.Status.FAILED
+
+
 def test_layer_limit_on_a_running_call_keeps_the_remote_id(cell, fake_modal):
     prep = preparation.request_preparation(cell, "Qwen/Qwen3.5-9B", 4096)
     call = fake_modal.adopt("fc-live", unreachable=RuntimeError("too many layers in volume"))

@@ -529,55 +529,37 @@ def sealed_source_run():
     return experiment, user, plan, run
 
 
-def test_agent_can_plan_from_sealed_source_metadata_without_reading_held_out_rows():
+def test_partitioned_project_sources_remain_readable_and_admit_a_new_flow():
     experiment, user, plan, run = sealed_source_run()
-    training = plan.members.get(role="train").cell
-    final = plan.members.get(role="final").cell
-    assert research_tools.source_cell(run, training.pk).pk == training.pk
-    for cell in [plan.source_cell, final]:
-        with pytest.raises(InputValidationError, match="Sealed"):
-            research_tools.source_cell(run, cell.pk)
+    for cell in [
+        plan.source_cell,
+        *(member.cell for member in plan.members.select_related("cell")),
+    ]:
+        assert research_tools.source_cell(run, cell.pk) == cell
     context = research_tools.visible_context(
         run, Explore(operation="read", reference=f"cell:{plan.source_cell_id}")
     )
-    assert json.loads(context["content"]) == {"access": "metadata_only"}
+    assert json.loads(context["content"]) != {"access": "metadata_only"}
     partition = research_tools.visible_context(run, Explore(operation="partitions"))[
         "input_partitions"
     ][0]
     assert partition["source"]["cell"] == str(plan.source_cell_id)
     assert partition["recipe"] == plan.recipe
-    assert next(m for m in partition["members"] if m["role"] == "train")["access"] == "readable"
-    assert next(m for m in partition["members"] if m["role"] == "final")["access"] == "sealed"
-    unrelated = Dataset.objects.create(project=experiment.project, name="Unrelated", intent="train")
-    land.land_rows(unrelated, [{"input": "different", "expected_output": "no"}])
-    unrelated.refresh_from_db()
-    with pytest.raises(InputValidationError):
-        research_tools.source_cell(run, unrelated.active_cell.pk)
-    sealed_experiment = research_experiments.create(
+    assert all(member["access"] == "readable" for member in partition["members"])
+    final = plan.members.get(role="final").cell
+    inspection = research_experiments.create(
         experiment.project,
         user,
-        name="Sealed input",
+        name="Final data inspection",
         objective="Inspect source",
         cells=[final.pk],
         request_key="final-input",
     )
-    with pytest.raises(InputValidationError, match="Sealed qualification"):
-        research_experiments.start(
-            sealed_experiment, user, revision=1, request_key="no-read", budget={}
-        )
-
-
-def test_starting_on_a_source_reserved_for_final_evaluation_tells_the_user_once():
-    experiment, user, plan, run = sealed_source_run()
-    assert run.events.get(kind="input_reserved").payload["cell"] == str(plan.source_cell_id)
-    research_experiments.start(experiment, user, revision=3, request_key="research", budget={})
-    notices = [
-        message["text"]
-        for message in experiment_conversation.conversation(experiment)
-        if "reserved for final evaluation" in message["text"]
-    ]
-    assert len(notices) == 1
-    assert notices[0].startswith(plan.source_cell.dataset.name)
+    arguments = {"revision": 1, "request_key": "read", "budget": {}}
+    admitted = research_experiments.start(inspection, user, **arguments)
+    assert research_experiments.start(inspection, user, **arguments).pk == admitted.pk
+    assert research_tools.source_cell(admitted, final.pk) == final
+    assert not admitted.events.filter(kind="input_reserved").exists()
 
 
 def test_a_reserved_root_stays_admitted_when_the_agent_binds_it_by_cell_alone():

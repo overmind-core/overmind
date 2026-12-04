@@ -5,6 +5,7 @@ from overbae.models import DatasetPipelineRun, ExperimentExecution, ResearchActi
 from overbae.services import (
     context_graph,
     experiment_engine,
+    experiment_operator,
     research,
     research_benchmarks,
     research_evidence,
@@ -12,7 +13,6 @@ from overbae.services import (
     research_team,
     training_campaigns,
 )
-from overbae.services.datasets import transform_compiler
 from overbae.services.research_contract import Artifact
 
 
@@ -33,8 +33,6 @@ def data_checks(run):
     for preparation in DatasetPipelineRun.objects.filter(
         dataset__project_id=run.project_id, request_key__in=stages
     ).select_related("source__dataset__project"):
-        if transform_compiler.source_access(preparation.source):
-            continue
         steps = preparation.result.get("steps") or []
         checks = steps[-1].get("preparation") if steps else None
         if checks and (checks["flagged"] or checks["failed"]):
@@ -121,6 +119,10 @@ def launch(action, request, revision):
             rerun_from=request.rerun_from if reuse else [],
             plan_fingerprint=request.plan_fingerprint,
             admission=request.admission.model_dump(mode="json") if request.admission else None,
+            # A run an operator starts stays under the autonomy it was given.
+            operator=experiment_operator.autonomy(agent.assignment)
+            if experiment_operator.is_operator(agent.assignment)
+            else "suggest",
         )
 
     # Unless another run is named, results come from this assignment's latest settled run:

@@ -5,12 +5,14 @@ import json
 import multiprocessing
 import os
 import uuid
+from datetime import timedelta
 from threading import Event, Lock
 
 import pytest
 import redis
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.utils import timezone
 from factories import make_project, make_user
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowExecutionStatus
@@ -25,6 +27,8 @@ from overbae.celery import app
 from overbae.management.commands.local_research_driver import reconcile_agents
 from overbae.models import (
     DataPartitionPlan,
+    Dataset,
+    FinetuningJob,
     ResearchAction,
     ResearchAgent,
     ResearchAssignment,
@@ -45,6 +49,7 @@ from overbae.services import (
 from overbae.services.training_campaign_contract import CampaignDecision, TrainingDiagnostic
 from overbae.tasks import research as research_tasks
 from overbae.tasks import training_campaigns as campaign_tasks
+from overbae.tasks.finetuning_reconciler import reconcile_job
 from overbae.tasks.utils.task_lock import acquire_task_lock, with_task_lock
 from tests.fakes.llm import tool_call
 from tests.fakes.network_proxy import serve
@@ -237,6 +242,32 @@ def test_a_task_lock_expires_on_its_timeout_and_releases_after_the_task(settings
 
     assert 0 < held_ttl() <= 7
     assert client.ttl(key) == -2
+
+
+def test_training_recovery_preserves_a_live_staging_owner_missing_from_inventory(settings):
+    settings.CELERY_BROKER_URL = os.environ["TEST_REDIS_URL"]
+    project = make_project()
+    dataset = Dataset.objects.create(project=project, name="Staging recovery")
+    intent = {"state": "submitting", "attempt": "retained-staging-attempt"}
+    job = FinetuningJob.objects.create(
+        project=project,
+        dataset=dataset,
+        base_model="fixture",
+        provider="modal",
+        status="preparing",
+        provider_submission=intent,
+    )
+    FinetuningJob.objects.filter(pk=job.pk).update(updated_at=timezone.now() - timedelta(minutes=3))
+    with acquire_task_lock(f"training_submission:{job.pk}", timeout=30, renew=True) as held:
+        assert held
+        assert reconcile_job(job, active_task_ids=set()) == "driving"
+        job.refresh_from_db()
+        assert job.status == "preparing"
+        assert job.provider_submission == intent
+    assert reconcile_job(job, active_task_ids=set()) == "dispatch"
+    job.refresh_from_db()
+    assert job.status == "queued"
+    assert not job.provider_submission
 
 
 def _hold_and_die(name: str) -> None:

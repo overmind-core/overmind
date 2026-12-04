@@ -34,6 +34,7 @@ class SlackDelivery(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     connection = models.ForeignKey(SlackConnection, on_delete=models.CASCADE)
     activity = models.ForeignKey("overbae.Activity", null=True, on_delete=models.CASCADE)
+    subscription = models.ForeignKey("SlackRunSubscription", null=True, on_delete=models.CASCADE)
     event_key = models.CharField(max_length=255)
     text = models.TextField()
     status = models.CharField(max_length=24, default="pending")
@@ -47,3 +48,10 @@ class SlackDelivery(models.Model):
                 fields=["connection", "event_key"], name="slack_delivery_unique"
             )
         ]
+
+
+class SlackRunSubscription(models.Model):
+    run = models.OneToOneField("overbae.ResearchAssignment", on_delete=models.CASCADE)
+    connection = models.ForeignKey(SlackConnection, on_delete=models.CASCADE)
+    enabled = models.BooleanField(default=True)
+    created_at = models.DateTimeField(default=timezone.now)

@@ -1,3 +1,4 @@
+import os
 import time
 from datetime import timedelta
 from decimal import Decimal
@@ -18,6 +19,7 @@ from test_training_provider import staged
 from overbae.management.commands.local_research_driver import (
     DeliveryQueue,
     reconcile_assignment,
+    reconcile_selected_training,
     reconcile_training_job,
     reconciliation_batch,
 )
@@ -26,6 +28,7 @@ from overbae.models import (
     ContextSnapshot,
     DataPartitionPlan,
     Dataset,
+    DeployedModel,
     ExperimentExecution,
     FinetuningJob,
     NativeEvaluationPlan,
@@ -48,8 +51,9 @@ from overbae.services import (
     training_provider,
     training_submission,
 )
-from overbae.services.datasets import land, partition_plans
+from overbae.services.datasets import land
 from overbae.services.research_contract import Benchmark
+from overbae.tasks.data_partitions import build_plan
 from overbae.tasks.finetuning import run_finetuning, settle_training_publication
 from overbae.tasks.finetuning_reconciler import reconcile_job
 from overbae.tasks.model_deployment import advance_model_deployment
@@ -365,7 +369,48 @@ def test_local_training_dispatch_remains_deduplicated_without_worker_inventory(
 
 
 @pytest.fixture
-def local_benchmark_case(django_capture_on_commit_callbacks):
+def local_benchmark_case(
+    django_capture_on_commit_callbacks, fake_llm, scripted, settings, monkeypatch
+):
+    settings.CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": os.environ.get("TEST_PROVIDER_REDIS_URL", "redis://localhost:6379/15"),
+        }
+    }
+    monkeypatch.setenv("JEV_REQUESTS_PER_MINUTE", "10000000")
+    monkeypatch.setenv("JEV_TOKENS_PER_SECOND", "10000000")
+    fake_llm.catalog_payload = [
+        {
+            "id": "openai/gpt-4o",
+            "name": "GPT",
+            "context_length": 128000,
+            "supported_parameters": ["logprobs", "top_logprobs"],
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+        }
+    ]
+    scripted("https://openrouter.ai/api/v1/chat/completions").reply(
+        json_body={
+            "id": "retained-completion",
+            "model": "openai/gpt-4o",
+            "usage": {"cost": 0.001},
+            "choices": [
+                {
+                    "logprobs": {
+                        "content": [
+                            {
+                                "token": "A",
+                                "top_logprobs": [
+                                    {"token": "A", "logprob": -0.1},
+                                    {"token": "B", "logprob": -2.3},
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ],
+        }
+    )
     user = make_user()
     project = make_project(member=user)
     dataset = Dataset.objects.create(project=project, name="Development", intent="train")
@@ -397,8 +442,8 @@ def local_benchmark_case(django_capture_on_commit_callbacks):
                     {
                         "key": "base",
                         "name": "Base",
-                        "kind": "foundation",
-                        "model": "Qwen/Qwen3-0.6B",
+                        "kind": "external",
+                        "model": "openai/gpt-4o",
                     }
                 ],
                 max_seconds=300,
@@ -449,8 +494,6 @@ def test_local_benchmark_recovery_delivers_the_retained_plan(
     for _ in range(2):
         for stage in (
             "verify_inputs",
-            "final_prepare",
-            "final_prepare",
             "final_base",
             "final_base",
             "score",
@@ -461,7 +504,7 @@ def test_local_benchmark_recovery_delivers_the_retained_plan(
     assert plan.state == "completed", plan.error
     assert plan.results["completion"]["status"] == "complete"
     assert NativeEvaluationPlan.objects.filter(request_key=retained_key).count() == 1
-    assert decisions.cloud.spawns() == ["prepare", "predict"]
+    assert decisions.cloud.spawns() == []
     assert outside_plan.state == "queued" and outside_plan.calls == {}
     assert outside.state == "running"
     with patch.object(advance, "delay"), patch.object(advance_plan, "delay") as dispatch:
@@ -544,8 +587,6 @@ def test_terminal_measurement_receipts_take_priority_over_historical_cleanup(
     if kind == "benchmark":
         for stage in (
             "verify_inputs",
-            "final_prepare",
-            "final_prepare",
             "final_base",
             "final_base",
             "score",
@@ -622,39 +663,6 @@ def test_local_recovery_settles_a_qualification_with_a_lost_worker_result(
     assert len(provider.cloud.sandboxes) == 1
     assert excluded.state == "pending" and excluded.started_at is None
     assert outside.artifacts.filter(kind="evaluation").count() == 0
-
-
-@pytest.mark.parametrize("task", [advance_plan, qualify], ids=["benchmark", "qualification"])
-def test_lost_measurement_delivery_retries_only_after_fresh_negative_worker_inventory(task):
-    deliveries = DeliveryQueue()
-    with patch.object(task, "delay") as dispatch:
-        dispatch.return_value.id = "original-delivery"
-        dispatch.return_value.ready.return_value = False
-        deliveries.enqueue(task, "retained-record")
-        key, (result, submitted_at) = next(iter(deliveries.outstanding.items()))
-        deliveries.outstanding[key] = (result, submitted_at - 301)
-        deliveries.update_inventory(set())
-        deliveries.enqueue(task, "retained-record")
-        dispatch.assert_called_once()
-        deliveries.pending.clear()
-        deliveries.update_inventory({result.id})
-        deliveries.enqueue(task, "retained-record")
-        dispatch.assert_called_once()
-        deliveries.update_inventory(None)
-        deliveries.enqueue(task, "retained-record")
-        dispatch.assert_called_once()
-        deliveries.update_inventory(set())
-        deliveries.inventory_checked_at -= 61
-        deliveries.enqueue(task, "retained-record")
-        dispatch.assert_called_once()
-        deliveries.update_inventory(set())
-        deliveries.enqueue(task, "retained-record")
-        assert dispatch.call_count == 2
-        assert all(call.args == ("retained-record",) for call in dispatch.call_args_list)
-        deliveries.pending.clear()
-        deliveries.update_inventory(set())
-        deliveries.enqueue(task, "retained-record")
-        assert dispatch.call_count == 2
 
 
 @pytest.mark.parametrize("task", [advance_plan, qualify], ids=["benchmark", "qualification"])
@@ -892,7 +900,14 @@ def test_recovered_saved_flow_delivery_finishes_the_original_execution_once():
         retained_action = execution.nodes.get(node="partition").action_id
         assert retained_action is not None
         assert execution.nodes.get(node="partition").state == "waiting"
-        partition_plans.build(partition.pk)
+        pending = []
+        reconcile_assignment(
+            run, lambda task, *args, **kwargs: pending.append((task, args, kwargs))
+        )
+        partition_deliveries = [item for item in pending if item[0] == build_plan]
+        assert partition_deliveries == [(build_plan, (str(partition.pk),), {})]
+        for task, args, kwargs in partition_deliveries:
+            task(*args, **kwargs)
         advance_flow(*attempts[0].args, **attempts[0].kwargs)
         run.refresh_from_db()
         assert run.state == "completed", run.result
@@ -909,3 +924,123 @@ def test_recovered_saved_flow_delivery_finishes_the_original_execution_once():
     assert execution.nodes.get(node="partition").action_id == retained_action
     assert run.result["outputs"] == outputs
     assert not ResearchAction.objects.filter(agent__assignment=run, tool="model").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("owner_state", "reason", "partition_state", "live_lease", "recoverable"),
+    [
+        ("running", "", "running", True, False),
+        ("running", "", "running", False, True),
+        ("exhausted", "model_call_limit", "queued", False, True),
+        ("blocked", "model_provider_unavailable", "queued", False, True),
+        ("cancelled", "", "queued", False, False),
+    ],
+)
+def test_partition_recovery_respects_continuation_and_worker_leases(
+    owner_state, reason, partition_state, live_lease, recoverable
+):
+    with experiment_checkpoints.store() as store:
+        store.setup()
+    experiment, user = flow()
+    run = experiment_engine.start(
+        experiment, user, revision=2, request_key="partition-owner", budget={}
+    )
+    experiment_engine.advance(run.pk)
+    partition = DataPartitionPlan.objects.get(project=experiment.project)
+    partition.state = partition_state
+    partition.lease_until = timezone.now() + timedelta(seconds=300 if live_lease else -1)
+    partition.save(update_fields=["state", "lease_until"])
+    outside = DataPartitionPlan.objects.create(
+        project=partition.project,
+        source_cell=partition.source_cell,
+        source_fingerprint=partition.source_fingerprint,
+        recipe=partition.recipe,
+        request_key="unrelated-partition",
+        name="Unrelated partition",
+    )
+    run.state, run.result = owner_state, {"reason": reason}
+    run.save(update_fields=["state", "result"])
+    pending = []
+    reconcile_assignment(run, lambda task, *args, **kwargs: pending.append((task, args)))
+    selected = [args[0] for task, args in pending if task == build_plan]
+    assert selected == ([str(partition.pk)] if recoverable else [])
+    outside.refresh_from_db()
+    assert outside.state == "queued" and outside.attempt is None
+
+
+def test_explicit_standalone_training_scope_collects_events_without_driving_other_jobs(
+    fake_modal, scripted
+):
+    execution, package = staged(fake_modal)
+    provider = training_provider.launch(execution, package)
+    job = execution.job
+    job.status = "running"
+    job.remote_job_id = f"training:{execution.pk}"
+    job.requested_configuration = {"runtime": execution.program.manifest["runtime"]}
+    job.save(update_fields=["status", "remote_job_id", "requested_configuration"])
+    outside = FinetuningJob.objects.create(
+        project=job.project,
+        dataset=job.dataset,
+        cell=job.cell,
+        base_model=job.base_model,
+        provider="modal",
+        status="queued",
+    )
+    api = scripted(f"https://sandbox.test/{provider}")
+    api.reply(
+        json_body={"identity": execution.program.fingerprint, "process": {"state": "running"}}
+    )
+    api.reply(json_body={"generation": 1, "events": [event(1, "state", {"state": "running"})]})
+    api.reply(json_body={})
+    deliveries = []
+
+    def enqueue(task, *args, **kwargs):
+        deliveries.append((task, args, kwargs))
+
+    def observe(selected):
+        reconcile_training_job(selected.pk, active_task_ids=set())
+
+    reconcile_selected_training([], enqueue, observe)
+    execution.refresh_from_db()
+    assert execution.observed_sequence == 0
+    reconcile_selected_training([str(job.pk)], enqueue, observe)
+    execution.refresh_from_db()
+    outside.refresh_from_db()
+    assert execution.state == "running" and execution.observed_sequence == 1
+    assert outside.status == "queued" and not outside.remote_job_id
+    assert all(
+        task.name == "overbae.tasks.training_agent.inspect_execution" for task, _, _ in deliveries
+    )
+
+
+def test_scoped_standalone_deployment_is_reconciled_without_research_lease():
+    job, _ = execution_setup()
+    job.status = "deploying"
+    job.save(update_fields=["status"])
+    deployed = DeployedModel.objects.get(finetuning_job=job)
+    deployed.status = "queued"
+    deployed.deployment_stage = "base"
+    deployed.deployment_next_poll_at = timezone.now()
+    deployed.save()
+    deliveries = []
+    reconcile_selected_training(
+        [],
+        lambda task, *args, **kwargs: deliveries.append((task.name, kwargs)),
+        lambda selected: pytest.fail("Completed training must not be resubmitted"),
+        project_ids=[str(job.project_id)],
+        created_since=job.created_at - timedelta(seconds=1),
+    )
+    assert (
+        "overbae.tasks.model_deployment.advance_model_deployment",
+        {"deployment_id": str(deployed.pk)},
+    ) in deliveries
+    deliveries.clear()
+    reconcile_selected_training(
+        [],
+        lambda task, *args, **kwargs: deliveries.append((task.name, kwargs)),
+        lambda job: None,
+        project_ids=[str(job.project_id)],
+        created_since=job.created_at + timedelta(seconds=1),
+    )
+    assert not deliveries

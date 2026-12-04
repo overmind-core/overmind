@@ -19,7 +19,14 @@ from django.db import close_old_connections, connection
 from django.utils import timezone
 from factories import make_user
 
-from overbae.models import Cell, Dataset, DatasetImport, DatasetPipelineRun, Project
+from overbae.models import (
+    Cell,
+    Dataset,
+    DatasetImport,
+    DatasetLandingWork,
+    DatasetPipelineRun,
+    Project,
+)
 from overbae.services.assistant import threads
 from overbae.services.datasets import dispatch, files, imports, workbench
 from overbae.services.datasets.lifecycle import DatasetError
@@ -359,6 +366,33 @@ def test_existing_run_action_resumes_blocked_source_import(imported_source, monk
     run.refresh_from_db()
     assert dataset.state == "landing" and run.state == "queued"
     assert imports.execute(str(run.pk), run.inputs) == {"status": "ok", "rows": 2}
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_explicit_resume_recovers_only_expired_failed_landing_attempts(imported_source, expired):
+    dataset, run = create_import(imported_source)
+    old_claim = imports.claim(run.pk)
+    DatasetLandingWork.objects.create(
+        id=run.pk, project=dataset.project, dataset=dataset, inputs=run.inputs, state="failed"
+    )
+    if not expired:
+        assert imports.status(dataset)["can_resume"] is False
+        with pytest.raises(DatasetError, match="No stopped source import"):
+            imports.resume_dataset(dataset)
+        run.refresh_from_db()
+        assert run.state == "running" and run.owner == old_claim.owner
+        return
+    DatasetImport.objects.filter(pk=run.pk).update(
+        lease_until=timezone.now() - timedelta(seconds=1)
+    )
+    assert imports.status(dataset)["can_resume"] is True
+    imports.resume_dataset(dataset)
+    new_claim = imports.claim(run.pk)
+    imports.fail(old_claim, "Late interruption", code="worker_timeout")
+    run.refresh_from_db()
+    assert run.state == "running" and run.owner == new_claim.owner
+    assert files.upload_data_path(imported_source[1]).exists()
+    assert not dataset.cells.exists()
 
 
 def test_adopting_an_existing_message_does_not_publish_again(imported_source):

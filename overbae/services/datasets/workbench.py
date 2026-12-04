@@ -43,7 +43,6 @@ from overbae.services.datasets import (
     rows,
     store,
     transform_checks,
-    transform_compiler,
 )
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.pipeline_execution import Parents
@@ -437,9 +436,6 @@ def authorize_execution(run):
             else execution_mandates.require_continuation(owner, "prepare")
         )
         execution_mandates.require_cell(mandate, run.source, assignment=owner)
-    transform_compiler.require_execution(
-        run, research_owned=bool(owners) or run.request_key.startswith("workshop:")
-    )
 
 
 def execute(run_id, *, script_executor=None):
@@ -1258,15 +1254,8 @@ def pipeline_record(pipeline):
     }
 
 
-def record_error(run):
-    if run.error and transform_compiler.source_access(run.source):
-        return "Preparation did not complete. Details of held-out source rows are unavailable."
-    return run.error
-
-
 def run_record(run):
     terminal = run.state in {"completed", "failed", "cancelled"}
-    access = transform_compiler.source_access(run.source)
     return {
         "id": str(run.pk),
         "pipeline": str(run.pipeline_id) if run.pipeline_id else None,
@@ -1286,16 +1275,14 @@ def run_record(run):
         "mode": run.mode,
         "parameters": run.specification.get("parameters", {}),
         "binding": str(run.binding_id) if run.binding_id else None,
-        "operation": None
-        if access
-        else operational_progress.latest(run.dataset.project_id, "dataset_pipeline", run.pk),
+        "operation": operational_progress.latest(
+            run.dataset.project_id, "dataset_pipeline", run.pk
+        ),
         "runner": runner_status() if run.pipeline_id and run.pipeline.package_id else None,
         "output_cell": str(run.output_id) if run.output_id else None,
         "state": run.state,
-        "error": record_error(run),
-        "result": {"source_access": access, "stage": run.result.get("stage")}
-        if access
-        else run.result,
+        "error": run.error,
+        "result": run.result,
         "created_at": run.created_at.isoformat(),
         "updated_at": run.updated_at.isoformat(),
         "completed_at": run.updated_at.isoformat() if terminal else None,

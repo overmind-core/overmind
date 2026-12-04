@@ -27,6 +27,8 @@ from overbae.models import (
     FinetuningJob,
     FinetuningJobEval,
     OperationalEvent,
+    TrainingCampaign,
+    TrainingExecution,
 )
 from overbae.services import operational_progress, provider_progress, serving_lease
 from overbae.services.decision_serving import current_runtime
@@ -180,7 +182,10 @@ def _reset(deployed: DeployedModel) -> None:
 
 
 def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | None:
+    from overbae.services import training_campaigns  # Campaign serializers import deployment.
+
     with transaction.atomic():
+        TrainingCampaign.objects.select_for_update().filter(trials__job_id=job_id).first()
         job = (
             FinetuningJob.objects.select_for_update(of=("self",))
             .select_related("project", "triggered_by", "eval_cell", "capability")
@@ -189,7 +194,22 @@ def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | No
         )
         if not job or job.status not in ("succeeded", "deploying") or not job.remote_job_id:
             return None
-        deployed = DeployedModel.objects.filter(finetuning_job=job).first()
+        list(TrainingExecution.objects.select_for_update().filter(job=job).order_by("generation"))
+        handoff = training_campaigns.model_handoff(job)
+        deployed = DeployedModel.objects.select_for_update().filter(finetuning_job=job).first()
+        if handoff["state"] != "ready":
+            if (
+                handoff["state"] == "unavailable"
+                and job.status == "deploying"
+                and (deployed is None or deployed.status == "failed")
+            ):
+                job.status = "succeeded" if handoff["eligible"] else "failed"
+                job.completed_at = timezone.now()
+                job.result = {**job.result, "model_handoff": handoff}
+                job.error_message = f"Model handoff unavailable: {handoff['reason']}"
+                job.save(update_fields=["status", "completed_at", "result", "error_message"])
+                operational_progress.training(job)
+            return None
         if deployed:
             if job.status == "deploying" and deployed.status in ("ready", "failed"):
                 DeployedModel.objects.filter(pk=deployed.pk).update(
@@ -313,18 +333,31 @@ def retry_baseline_deployments(job: FinetuningJob) -> None:
             _reset(row)
 
 
-def retry_deployment(deployment_id, *, lease=None) -> DeployedModel:
+def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> DeployedModel:
+    from overbae.services import training_campaigns  # Campaign serializers import deployment.
+
     with transaction.atomic():
         job_id = DeployedModel.objects.values_list("finetuning_job_id", flat=True).get(
             pk=deployment_id
         )
         if job_id:
+            TrainingCampaign.objects.select_for_update().filter(trials__job_id=job_id).first()
             FinetuningJob.objects.select_for_update().get(pk=job_id)
+            list(
+                TrainingExecution.objects.select_for_update()
+                .filter(job_id=job_id)
+                .order_by("generation")
+            )
         deployed = (
             DeployedModel.objects.select_for_update(of=("self",))
             .select_related("finetuning_job")
             .get(pk=deployment_id)
         )
+        if (
+            expected_generation is not None
+            and deployed.deployment_generation != expected_generation
+        ):
+            raise InputValidationError("The deployment generation changed before retry admission")
         renewing = deployed.status == "ready" and lease and serving_lease.closed(deployed)
         if deployed.status not in ("failed", "deleted") and not renewing:
             raise InputValidationError("Only failed or deleted deployments can be retried.")
@@ -337,6 +370,9 @@ def retry_deployment(deployment_id, *, lease=None) -> DeployedModel:
             raise InputValidationError(
                 "Training job has no usable checkpoint — retry the training job first."
             )
+        handoff = training_campaigns.model_handoff(job)
+        if handoff["state"] != "ready":
+            raise InputValidationError(f"Training model is not ready: {handoff['reason']}")
         if serving_lease.policy(deployed):
             previous = serving_lease.policy(deployed)
             if (
@@ -347,6 +383,7 @@ def retry_deployment(deployment_id, *, lease=None) -> DeployedModel:
                 raise InputValidationError(
                     "A bounded research deployment needs a new admitted allocation to retry"
                 )
+        if lease:
             # A decision deployment is served by the release named in its runtime; the retry
             # starts from the current one, as a first deployment does.
             runtime = current_runtime() if deployed.inference_contract == "decision" else {}

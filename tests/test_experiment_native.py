@@ -27,7 +27,6 @@ from overbae.models import (
     DatasetImport,
     DatasetPipelineRun,
     DecisionPerformanceRun,
-    ExperimentExecution,
     ProjectMembership,
     ResearchAction,
     ResearchArtifact,
@@ -474,65 +473,6 @@ def test_imported_source_reaches_adaptive_child_and_narrowed_workshop_without_re
     with pytest.raises(DatasetError):
         lifecycle.source(task, cell)
     assert not DatasetPipelineRun.objects.filter(dataset=cell.dataset).exists()
-
-
-@pytest.mark.parametrize(
-    "corruption", ["landing_action", "trace_manifest", "output_pin", "scope", "unrelated_owner"]
-)
-def test_connector_grant_requires_the_exact_owned_native_import_receipts(fake_llm, corruption):
-    run, child, cell, sync, _ = imported_investigation(fake_llm)
-    landing = DatasetImport.objects.get(dataset=cell.dataset)
-    receipt = run.execution.nodes.get(node="trace_dataset")
-    reader = child
-    if corruption == "landing_action":
-        landing.inputs["research_action"] = str(uuid4())
-        landing.save(update_fields=["inputs"])
-    elif corruption == "trace_manifest":
-        sync.result["trace_ids"].append("unadmitted-trace")
-        sync.save(update_fields=["result"])
-    elif corruption == "output_pin":
-        receipt.outputs["data"]["fingerprint"] = "f" * 64
-        receipt.save(update_fields=["outputs"])
-    else:
-        other = research.create(
-            run.project,
-            user=run.created_by,
-            request_key="unrelated-import-owner",
-            objective="Inspect source",
-            task={"deliverable": "Report"},
-            budget={},
-            execution_mandate=run.execution_mandate,
-        )
-        if corruption == "unrelated_owner":
-            reader = other
-        else:
-            foreign_execution = ExperimentExecution.objects.create(
-                assignment=other,
-                revision=run.execution.revision,
-                document=run.execution.document,
-                fingerprint=run.execution.fingerprint,
-            )
-            receipt.scope.execution = foreign_execution
-            receipt.scope.save(update_fields=["execution"])
-    with pytest.raises(InputValidationError):
-        research_tools.source_cell(reader, cell.pk)
-
-
-def test_connector_grant_does_not_admit_arbitrary_same_project_cells_or_drop_parent_ceiling(
-    fake_llm,
-):
-    run, child, cell, _, _ = imported_investigation(fake_llm)
-    unrelated = Dataset.objects.create(project=run.project, name="Unadmitted", intent="explore")
-    land.land_rows(unrelated, [{"private": "outside admitted import"}])
-    unrelated.refresh_from_db()
-    with pytest.raises(InputValidationError):
-        research_tools.source_cell(child, unrelated.active_cell.pk)
-    narrow = deepcopy(child.execution_mandate)
-    for source in narrow["sources"]:
-        if source["kind"] == "connector":
-            source["descendants"] = False
-    with pytest.raises(InputValidationError):
-        execution_mandates.require_cell(narrow, cell, assignment=child)
 
 
 @pytest.mark.parametrize("boundary", ["explicit", "parent"])

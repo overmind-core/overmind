@@ -576,7 +576,9 @@ def summary(job):
         .first()
     )
     generation = (check.metrics.get("generation") or {}) if check else {}
+    execution = job.executions.order_by("-generation").first()
     return {
+        "agent": execution.monitoring if execution else None,
         "policy": (job.hyperparameters or {}).get("monitoring"),
         "check_count": job.validation_runs.count(),
         "latest_decision_check": {

@@ -433,6 +433,10 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
             **native_artifact,
             checkpoint_selection=snap.raw.get("checkpoint_selection"),
         )
+    checkpoint_ready = bool(snap.raw.get("native_artifact")) and hasattr(job, "trial")
+    next_status = (
+        FinetuningJob.Status.SUCCEEDED if checkpoint_ready else FinetuningJob.Status.DEPLOYING
+    )
     claimed = FinetuningJob.objects.filter(
         pk=job.pk,
         status__in=(
@@ -441,7 +445,8 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
             FinetuningJob.Status.QUEUED,
         ),
     ).update(
-        status=FinetuningJob.Status.DEPLOYING,
+        status=next_status,
+        completed_at=timezone.now() if checkpoint_ready else None,
         model_weights_location=snap.weights_url,
         output_model_name=snap.output_model_name,
         progress=progress,
@@ -455,10 +460,12 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
     _record_event(
         job,
         "status_change",
-        message="Fine-tuning completed — deploying model",
-        data={"status": FinetuningJob.Status.DEPLOYING},
+        message="Training checkpoint ready" if checkpoint_ready else "Queued for deployment",
+        data={"status": next_status},
     )
     _charge_modal_finetuning(job)
+    if checkpoint_ready:
+        return {"status": "succeeded", "job_id": remote}
     try:
         from overbae.services.finetuning_eval import tick_job_evals
 

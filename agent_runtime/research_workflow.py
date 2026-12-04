@@ -42,9 +42,13 @@ class ResearchAgentWorkflow:
                 )
             except ActivityError as error:
                 cause = error.cause
-                return await workflow.execute_activity(
+                result = await workflow.execute_activity(
                     "research_fence",
-                    args=[agent, getattr(cause, "type", None) or type(cause).__name__],
+                    args=[
+                        agent,
+                        getattr(cause, "type", None) or type(cause).__name__,
+                        next(iter(getattr(cause, "details", ())), None),
+                    ],
                     start_to_close_timeout=timedelta(seconds=60),
                 )
             if result["state"] == "end":

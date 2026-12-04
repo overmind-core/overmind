@@ -855,12 +855,7 @@ def require_program(job, program):
         .first()
     )
     parent = trial.campaign.research_assignment if trial else None
-    if parent is not None:
-        permitted = research_tools.sources_permitted(parent, sources)
-    else:
-        _, denied, _, _ = research_tools.project_source_boundary(job.project)
-        permitted = not denied or not bool(sources & (denied | UNRESOLVED))
-    if not permitted:
+    if parent is not None and not research_tools.sources_permitted(parent, sources):
         raise training_sources.InputAccessChangedError()
 
 

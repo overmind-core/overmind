@@ -9,7 +9,6 @@ import io
 import json
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 from django.db.models import F
 
@@ -38,21 +37,6 @@ def select(spec, read):
     ]
     where = f" WHERE ({spec.filter})" if spec.filter else ""
     return f"SELECT {', '.join(columns)} FROM source{where} ORDER BY {quote(store.SOURCE_ROW)}"
-
-
-def source_access(cell, *, exclude_partition=None):
-    # Research source boundaries follow the dataset provenance produced by this compiler.
-    from overbae.services.research_tools import source_boundary
-
-    sealed, denied, hashes, sealed_hashes = source_boundary(
-        SimpleNamespace(project=cell.dataset.project, specification={}),
-        exclude_partition=exclude_partition,
-    )
-    if str(cell.pk) in sealed or cell.fingerprint in sealed_hashes:
-        return "sealed"
-    if str(cell.pk) in denied or cell.fingerprint in hashes:
-        return "platform_only"
-    return None
 
 
 def restricted_error():
@@ -196,34 +180,4 @@ def publication_sources(run, sources):
 
 
 def build(spec, cell):
-    access = source_access(cell)
-    if access == "sealed":
-        raise restricted_error()
-    package, read = compile_package(spec, cell, profile=None if access else column_profile.of(cell))
-    if access:
-        require_verified(cell, package)
-    return package, read
-
-
-def require_execution(run, *, research_owned):
-    access = source_access(run.source)
-    if not access:
-        return
-    files = (
-        pipeline_packages.files(run.pipeline.package)
-        if run.pipeline_id and run.pipeline.package_id
-        else {}
-    )
-    compiled = files.get(ENTRYPOINT) == PROGRAM
-    if not research_owned and not compiled:
-        return
-    if access == "sealed" or not compiled or not publication_invocation(run):
-        raise restricted_error()
-    try:
-        spec = transform_spec.TransformSpec.model_validate(json.loads(files["plan.json"])["spec"])
-        package, _ = compile_package(spec, run.source)
-    except (KeyError, TypeError, ValueError, DatasetError):
-        raise restricted_error() from None
-    if hashlib.sha256(package).hexdigest() != run.pipeline.package.sha256:
-        raise restricted_error()
-    require_verified(run.source, package)
+    return compile_package(spec, cell, profile=column_profile.of(cell))

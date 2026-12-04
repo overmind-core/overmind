@@ -1,9 +1,65 @@
+import math
+
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import TrainingControl, TrainingExecution, TrainingInvestigation
 from overbae.services import training_execution, training_provider
 from overbae.services.context_graph import fingerprint
+
+
+def scientific_checks(job, execution):
+    identities = set()
+
+    def retain(attempt, step, sample, metrics, coverage, prefix=""):
+        for metric, value in metrics.items():
+            metric = prefix + metric
+            if isinstance(value, dict):
+                retain(attempt, step, sample, value, coverage, metric + "/")
+            if type(value) in {int, float} and math.isfinite(value):
+                identities.add(fingerprint([attempt, step, sample, metric, value, coverage]))
+
+    if execution:
+        for check in execution.observations.filter(kind="validation"):
+            retain(
+                execution.generation,
+                check.step,
+                check.payload.get("sample_fingerprint"),
+                check.payload.get("metrics", {}),
+                check.payload.get("coverage", {}),
+            )
+    for check in job.validation_runs.filter(stream="development", state="completed"):
+        expected, scored = check.coverage.get("expected", 0), check.coverage.get("scored", 0)
+        retain(
+            check.attempt,
+            check.step,
+            check.sample_fingerprint,
+            {key: value for key, value in check.metrics.items() if key != "generation"},
+            {
+                "expected": expected,
+                "evaluated": scored,
+                "complete": expected > 0 and scored == expected,
+            },
+        )
+        generation = check.metrics.get("generation")
+        if generation:
+            expected, scored = generation["expected"], generation["scored"]
+            retain(
+                check.attempt,
+                check.step,
+                check.facts.get("generation_sample_fingerprint"),
+                {
+                    "generation/" + key: value
+                    for key, value in generation.items()
+                    if type(value) in {int, float} and math.isfinite(value)
+                },
+                {
+                    "expected": expected,
+                    "evaluated": scored,
+                    "complete": expected > 0 and scored == expected,
+                },
+            )
+    return sorted(identities)
 
 
 def observation_state(campaign):
@@ -22,7 +78,15 @@ def observation_state(campaign):
         observed = None
         if execution:
             observations = execution.observations.exclude(
-                kind__in=["metrics", "usage", "heartbeat", "checkpoint", "qualification", "health"]
+                kind__in=[
+                    "metrics",
+                    "usage",
+                    "heartbeat",
+                    "checkpoint",
+                    "qualification",
+                    "health",
+                    "validation",
+                ]
             )
             if finalizing:
                 observations = observations.exclude(kind="validation").exclude(
@@ -52,6 +116,7 @@ def observation_state(campaign):
                 if execution
                 else [],
                 "latest_observation_sequence": observed,
+                "scientific_checks": [] if finalizing else scientific_checks(trial.job, execution),
                 "development_receipts": list(
                     trial.job.validation_runs.filter(
                         stream="development", state__in=["completed", "failed", "interrupted"]
@@ -69,7 +134,22 @@ def observation_state(campaign):
         .values("id", "revision", "state", "result__diagnostic__outcome")
     )
     return {
-        "fingerprint": fingerprint([state, diagnostics]),
+        "fingerprint": fingerprint(
+            [
+                [
+                    {
+                        **item,
+                        "development_receipts": [
+                            check
+                            for check in item["development_receipts"]
+                            if check["state"] != "completed"
+                        ],
+                    }
+                    for item in state
+                ],
+                diagnostics,
+            ]
+        ),
         "trials": state,
         "diagnostics": diagnostics,
         "identities": {"trials": state, "diagnostics": diagnostics},
@@ -136,13 +216,16 @@ def apply_control(campaign, episode, decision, investigation):
     if request.checkpoint is not None and request.operation != "rollback":
         raise InputValidationError("Only rollback can select a checkpoint")
     if request.operation in {"set_learning_rate", "set_clip_norm", "rollback"}:
-        captured_checks = captured["development_trajectory"]
-        latest = execution.observations.filter(kind="validation").order_by("-sequence").first()
-        if not captured_checks or latest.sequence != captured_checks[-1]["sequence"]:
-            raise InputValidationError(
-                "New development evidence arrived; review it before changing parameters"
-            )
-        reference = f"observation:{execution.pk}:{latest.sequence}"
+        metric = request.metric.removeprefix("/") if request.metric else None
+        captured_checks = [
+            check
+            for check in captured["development_trajectory"]
+            if metric in check["payload"].get("metrics", {})
+        ]
+        if not captured_checks:
+            raise InputValidationError("An intervention requires an observed development check")
+        reviewed = captured_checks[-1]
+        reference = f"observation:{execution.pk}:{reviewed['sequence']}"
         if reference not in decision.evidence:
             raise InputValidationError(
                 "Cite the observed development measurement for this intervention"
@@ -152,7 +235,9 @@ def apply_control(campaign, episode, decision, investigation):
             revision=request.expected_revision,
             metric=request.metric,
             expected_effect=investigation.hypothesis["prediction"],
+            reviewed_sequence=reviewed["sequence"],
         )
+        verification["reviewed_sequence"] = reviewed["sequence"]
         verification["investigation"] = str(investigation.pk)
         if request.operation == "rollback":
             if execution.controls.filter(state="requested").exists():

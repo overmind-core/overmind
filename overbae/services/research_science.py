@@ -8,6 +8,7 @@ from overbae.core.errors import InputValidationError
 from overbae.models import (
     ComponentExecution,
     DatasetPipelineRun,
+    EvalRun,
     ExperimentNodeExecution,
     ExperimentScope,
     NativeEvaluationPlan,
@@ -130,7 +131,7 @@ def post_qualification(node_receipt, qualifiers):
     }
 
 
-def pending(assignment, receipt=None):
+def pending(assignment, receipt=None, *, action=None):
     # Qualification waits on sibling work, never the controllers waiting for itself.
     from overbae.services.experiment_execution import has_unconfirmed_work
     from overbae.services.research_tools import owned_work
@@ -149,16 +150,25 @@ def pending(assignment, receipt=None):
     ):
         return True
     controllers, ancestors, controller_actions = controller_chain(assignment, receipt)
+    if action is not None:
+        controller_actions.add(action.pk)
     qualifiers = [
         node
         for node in ExperimentNodeExecution.objects.filter(execution_id__in=owners).select_related(
             "scope"
         )
         if any(
-            item["id"] == node.node and item["kind"] == "qualify"
+            item["id"] == node.node
+            and (
+                item["kind"] == "qualify"
+                or (item.get("operation") or {}).get("tool") == "benchmark"
+                and item["operation"]["arguments"].get("phase") == "final"
+            )
             for item in node.scope.document["nodes"]
         )
     ]
+    qualifier_ids = {node.pk for node in qualifiers}
+    controller_actions.update(node.action_id for node in qualifiers if node.action_id)
     for campaign in TrainingCampaign.objects.filter(research_assignment_id__in=owners):
         if campaign.state == "running" or training_campaigns.unsettled(campaign):
             return True
@@ -179,7 +189,7 @@ def pending(assignment, receipt=None):
             and ExperimentScope.objects.filter(parent=node_receipt).exists()
         ):
             continue
-        if node.get("kind") not in {"qualify"}:
+        if node_receipt.pk not in qualifier_ids:
             return True
     development = NativeEvaluationPlan.objects.filter(
         project=assignment.project,
@@ -192,7 +202,14 @@ def pending(assignment, receipt=None):
     ):
         return True
     if (
-        PredictionSet.objects.filter(
+        EvalRun.objects.filter(
+            project=assignment.project,
+            params__benchmark_assignment__in=[str(key) for key in owners],
+            params__benchmark_phase="development",
+        )
+        .exclude(status__in=EvalRun.TERMINAL)
+        .exists()
+        or PredictionSet.objects.filter(
             assignment_id__in=owners, state__in=["pending", "running"]
         ).exists()
         or PredictionEvaluation.objects.filter(
@@ -334,7 +351,7 @@ def freeze(
         else None
     )
     key = qualification if qualification != "selection" else qualification_key(action)
-    if pending(assignment, receipt):
+    if pending(assignment, receipt, action=action):
         raise InputValidationError(
             "Settle all adaptive work in this experiment before qualification"
         )
@@ -535,7 +552,21 @@ def development_evidence(assignment, reference):
             config__purpose="development",
         ).first()
         if plan is None:
-            raise InputValidationError("Cite a settled development evaluation from this experiment")
+            run = EvalRun.objects.filter(
+                pk=identifier,
+                project=assignment.project,
+                params__benchmark_assignment__in=[str(value) for value in owners],
+                params__benchmark_phase="development",
+                status__in=[EvalRun.Status.COMPLETED, EvalRun.Status.FAILED],
+            ).first()
+            if run is None:
+                raise InputValidationError(
+                    "Cite a settled development evaluation from this experiment"
+                )
+            return {
+                "reference": reference,
+                "fingerprint": context_graph.fingerprint([run.matrix, run.params, run.summary]),
+            }
         return {"reference": reference, "fingerprint": context_graph.fingerprint(plan.results)}
     if kind == "comparison":
         node = (

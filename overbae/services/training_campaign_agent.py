@@ -63,7 +63,11 @@ Use control for an advertised safe-point operation on the observed execution and
 revision. An execution must be running and the action listed in available_controls. A qualifying,
 queued or finalizing execution cannot accept these controls; wait for actual running observations.
 Numeric changes require a finite complete development metric and enough remaining checks to verify
-their effect. Do not stack unverified changes. Do not guess that a requested control ran:
+their effect. Cite the exact observation:<execution>:<sequence> reference of the last development
+check in the execution's development_trajectory for numeric controls and rollback; a development
+receipt id alone is not that reference. Compatible checks arriving during your decision advance
+the verification baseline; changed sample/configuration or recovery to the observed incumbent
+requires a fresh review. Do not stack unverified changes. Do not guess that a requested control ran:
 read its receipt and subsequent measurements. evaluate requests a fresh task evaluation. finish
 ends that trial gracefully and publishes its selected checkpoint; cancel terminates it without
 publishing a selectable model. Neither ends
@@ -667,6 +671,15 @@ def claim(campaign):
     if campaign.decisions.filter(state="running").exists():
         return None
     work_pending = training_campaigns.unsettled(campaign)
+    if (
+        campaign.decisions.count() >= campaign.specification["budget"]["max_decisions"]
+        or timezone.now() >= campaign.deadline
+    ):
+        campaign.result = {**campaign.result, "limitation": "decision_allowance_exhausted"}
+        campaign.save(update_fields=["result"])
+        if not work_pending:
+            training_campaigns.finish(campaign)
+        return None
     comparisons = comparison_evidence(campaign)
     observation = observation_evidence(campaign, comparisons)
     previous = campaign.decisions.order_by("-revision").first()
@@ -679,15 +692,6 @@ def claim(campaign):
         )
         and previous.input.get("observation", {}).get("fingerprint") == observation["fingerprint"]
     ):
-        return None
-    if (
-        campaign.decisions.count() >= campaign.specification["budget"]["max_decisions"]
-        or timezone.now() >= campaign.deadline
-    ):
-        if not work_pending:
-            campaign.result = {**campaign.result, "limitation": "decision_allowance_exhausted"}
-            campaign.save(update_fields=["result"])
-            training_campaigns.finish(campaign)
         return None
     if (
         work_pending

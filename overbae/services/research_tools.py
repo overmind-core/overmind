@@ -18,6 +18,7 @@ from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
     DataPartitionPlan,
+    Dataset,
     DatasetPipelineRun,
     ExperimentNodeExecution,
     FinetuningJob,
@@ -36,6 +37,7 @@ from overbae.services import (
     context_query,
     execution_mandates,
     experiment_execution,
+    experiment_operator,
     research,
     research_acceptance,
     research_benchmarks,
@@ -209,7 +211,7 @@ def work_evidence(assignment):
             {
                 "id": str(run.pk),
                 "state": run.state,
-                "error": workbench.record_error(run),
+                "error": run.error,
                 "output": str(run.output_id) if run.output_id else None,
             }
             for run in pipelines.exclude(delegated)
@@ -218,7 +220,7 @@ def work_evidence(assignment):
             {
                 "id": str(plan.pk),
                 "state": plan.state,
-                "error": partition_plans.record_error(plan),
+                "error": plan.error,
                 "members": [
                     {
                         "role": m.role,
@@ -314,18 +316,6 @@ def denied_cells(assignment, *, exclude_partition=None):
     return sealed, denied
 
 
-class SealedSourceError(InputValidationError):
-    """The cell exists, but it holds final-evaluation rows the agent may not read."""
-
-    def __init__(self, cell):
-        super().__init__(
-            "Sealed qualification data and its source ancestors are unavailable to research agents. "
-            "Inspect context.input_partitions for readable training/development members and reuse "
-            "their retained partition policy."
-        )
-        self.cell = cell
-
-
 def cell_identity(cell):
     return {
         "cell": str(cell.pk),
@@ -339,24 +329,6 @@ def cell_identity(cell):
             "brief": cell.dataset.brief,
         },
         "row_count": cell.rows,
-    }
-
-
-def sealed_view(assignment, cell):
-    """What a read of sealed data may return: its identity and the members that can be read."""
-    partitions = input_partitions(assignment, source=cell, include_unavailable=True)
-    return cell_identity(cell) | {
-        "access": "sealed",
-        "readable_partitions": [
-            partition
-            for partition in partitions
-            if any(member["access"] == "readable" for member in partition["members"])
-        ],
-        "unavailable_partitions": [
-            partition
-            for partition in partitions
-            if any(member.get("reason") for member in partition["members"])
-        ],
     }
 
 
@@ -424,19 +396,9 @@ def visible_context(assignment, request):
             "input_partitions": partitions[request.offset : end],
             "next_offset": end if end < len(partitions) else None,
         }
-    sealed, denied = set(), set()
     if request.operation == "read" and request.reference.startswith("cell:"):
-        boundary = source_boundary(assignment)
-        sealed, denied, _, sealed_hashes = boundary
-        try:
-            source_cell(assignment, request.reference.split(":", 1)[1], boundary=boundary)
-        except SealedSourceError as exc:
-            denied.add(str(exc.cell.pk))
-            if exc.cell.fingerprint in sealed_hashes:
-                sealed.add(str(exc.cell.pk))
-    return context_query.execute(
-        assignment.project, request, denied=denied, sealed=sealed, assignment=assignment
-    )
+        source_cell(assignment, request.reference.split(":", 1)[1])
+    return context_query.execute(assignment.project, request, assignment=assignment)
 
 
 def approved_source_hashes(assignment):
@@ -642,50 +604,43 @@ def platform(action, request):
             raise InputValidationError(
                 "This training job is unavailable for this operation in this project"
             )
-    try:
-        for name in (
-            "cell",
-            "source_cell",
-            "train_cell",
-            "development_cell",
-            "calibration_cell",
-            "prepared_cell",
-        ):
-            if args.get(name):
-                if name in {"source_cell", "prepared_cell"} and args[name] in metadata_cells:
-                    continue
-                source = source_cell(
-                    assignment,
-                    args[name],
-                    platform_reads=request.name in {"prepare_dataset", "create_data_partition"},
-                )
-        for evidence in args.get("evidence", []):
-            for identifier in evidence.get("cells", []):
-                if evidence["kind"] == "audit" and identifier in metadata_cells:
-                    continue
-                source_cell(assignment, identifier)
-        if args.get("partition") and not partitions.filter(pk=args["partition"]).exists():
-            raise InputValidationError(
-                "Select a completed partition in this project, or one this assignment started"
+    for name in (
+        "cell",
+        "source_cell",
+        "train_cell",
+        "development_cell",
+        "calibration_cell",
+        "prepared_cell",
+    ):
+        if args.get(name):
+            if name in {"source_cell", "prepared_cell"} and args[name] in metadata_cells:
+                continue
+            source = source_cell(
+                assignment,
+                args[name],
+                platform_reads=request.name in {"prepare_dataset", "create_data_partition"},
             )
-        if args.get("dataset"):
-            dataset = research_services.dataset(assignment.project, args["dataset"])
-            pinned_destination = (
-                request.name in research_services.PIPELINE_RUNS
-                and source is not None
-                and source.dataset_id == dataset.pk
-            )
-            if not pinned_destination:
-                selected = dataset.active_cell.pk if dataset.active_cell else None
-                if selected is None:
-                    raise InputValidationError("Select a dataset with a readable source cell")
-                source_cell(assignment, selected)
-    except SealedSourceError as sealed:
-        # Nothing runs on sealed data: the answer names what can be read in its place.
-        view = sealed_view(assignment, sealed.cell)
-        if request.name == "inspect_dataset_workbench":
-            return view
-        return {"executed": False, "reason": sealed.detail} | view
+    for evidence in args.get("evidence", []):
+        for identifier in evidence.get("cells", []):
+            if evidence["kind"] == "audit" and identifier in metadata_cells:
+                continue
+            source_cell(assignment, identifier)
+    if args.get("partition") and not partitions.filter(pk=args["partition"]).exists():
+        raise InputValidationError(
+            "Select a completed partition in this project, or one this assignment started"
+        )
+    if args.get("dataset"):
+        dataset = research_services.dataset(assignment.project, args["dataset"])
+        pinned_destination = (
+            request.name in research_services.PIPELINE_RUNS
+            and source is not None
+            and source.dataset_id == dataset.pk
+        )
+        if not pinned_destination:
+            selected = dataset.active_cell.pk if dataset.active_cell else None
+            if selected is None:
+                raise InputValidationError("Select a dataset with a readable source cell")
+            source_cell(assignment, selected)
     if request.name in {"run_dataset_pipeline", "validate_dataset_pipeline"}:
         # Authorship projection calls source admission; defer the reverse dependency.
         from overbae.services import research_context_authorship
@@ -1169,6 +1124,38 @@ def finish_answer(action, request, scope):
     return research_requests.finish(action, request, record=record)
 
 
+def supervise(action, request):
+    # The engine and its task import the tool dispatcher.
+    from overbae.services import experiment_engine
+    from overbae.tasks.research import advance_flow
+
+    assignment = action.agent.assignment
+    if not experiment_operator.is_operator(assignment):
+        raise InputValidationError("Supervision belongs to an experiment's operator")
+    if request.operation == "inspect":
+        if request.run is None:
+            from overbae.services import research_agent  # The agent loop owns this dispatcher.
+
+            observed = research_agent.evidence(action.agent)
+            return {
+                "supervision": observed["supervision"],
+                "supervised_runs": observed["supervised_runs"],
+                "observation_identity": research_agent.evidence_identity(observed),
+                "epoch": action.agent.execution_epoch,
+            }
+        return experiment_operator.inspect(assignment, run=request.run, node=request.node)
+    if request.operation == "note":
+        return experiment_operator.note(action, request)
+    run = experiment_operator.runs(assignment).filter(pk=request.run).first()
+    if run is None:
+        raise InputValidationError("This run is not supervised by this operator")
+    experiment_operator.require_remediation(assignment, run=run)
+    experiment_engine.retry(run, request_key=f"operator:{action.pk}")
+    identifier = str(run.pk)
+    transaction.on_commit(lambda: advance_flow.delay(identifier), robust=True)
+    return experiment_operator.acted(action, "retry", {"run": identifier, "state": "running"})
+
+
 def finish(action, request):
     agent = action.agent
     scope = research_requests.current(agent)
@@ -1370,9 +1357,21 @@ def invoke(action, *, workspace=None):
     if action.state not in {"pending", "running"}:
         raise InputValidationError("This action has already settled")
     family = execution_mandates.operation_family(action.tool, action.arguments)
+    if (
+        experiment_operator.is_operator(assignment)
+        and action.tool not in {"supervise", "wait", "remember"}
+        and (remote is not None or TOOLS[action.tool].execution_effect(action.arguments) != "read")
+    ):
+        experiment_operator.require_remediation(assignment)
     if family:
         execution_mandates.require_action(action, family)
     if not research_requests.permits(agent, action.tool, action.arguments):
+        if research_requests.workshop_owned(action.tool, action.arguments):
+            raise InputValidationError(
+                "Delegate data processing with workshop(operation=prepare), passing the pinned "
+                "source_cell, the user's request and downstream_context. Wait for its publication "
+                "and use the returned cells in the experiment. Do not author or run a pipeline here."
+            )
         raise InputValidationError("This operation is outside the current request scope")
     if not research_team.permits(agent, action.tool, action.arguments):
         raise InputValidationError(
@@ -1416,7 +1415,18 @@ def invoke(action, *, workspace=None):
 
         return research_questions.eval_set(action, request)
     if action.tool == "experiment":
-        return research_experiments.agent_operation(action, request)
+        remediating = (
+            experiment_operator.is_operator(assignment)
+            and request.operation in experiment_operator.MUTATIONS
+        )
+        if remediating:
+            experiment_operator.require_remediation(assignment)
+        result = research_experiments.agent_operation(action, request)
+        return (
+            experiment_operator.acted(action, request.operation, result) if remediating else result
+        )
+    if action.tool == "supervise":
+        return supervise(action, request)
     if action.tool == "review_handoff":
         return research_team.review_handoff(action, request)
     if action.tool == "inbox":
@@ -1447,8 +1457,20 @@ def invoke(action, *, workspace=None):
     if action.tool == "inspect_source":
         try:
             cell = source_cell(assignment, request.cell)
-        except SealedSourceError as sealed:
-            return sealed_view(assignment, sealed.cell)
+        except InputValidationError:
+            dataset = Dataset.objects.filter(pk=request.cell, project=assignment.project).first()
+            if dataset is None:
+                raise
+            current = dataset.active_cell
+            if current is None:
+                raise InputValidationError(
+                    "That ID identifies a dataset, not a cell; the dataset has no published cell."
+                ) from None
+            execution_mandates.require_published_cell(current, project_id=assignment.project_id)
+            raise InputValidationError(
+                "That ID identifies a dataset, not a cell. Inspect its current published version "
+                f"with inspect_source(cell='{current.pk}'); retain that exact cell for the flow."
+            ) from None
         originals = cell.dataset.source_spec.get("sources", []) if cell.position == 0 else []
         if request.original:
             original = next((item for item in originals if item["id"] == request.original), None)
@@ -1699,6 +1721,19 @@ def invoke(action, *, workspace=None):
             agent.actions.filter(tool="model", state="completed").order_by("-created_at").first()
         )
         observed = model.arguments.get("observation_identity") if model else None
+        if experiment_operator.is_operator(assignment):
+            current = evidence_identity(evidence(agent))
+            if (experiment_operator.seen(agent) or current) != current:
+                # Standing by here would sleep over an event the operator has not read.
+                return {
+                    "state": "ready",
+                    "running": False,
+                    "note": "A supervised run changed after you last read it. Read "
+                    "supervise(operation=inspect) with no run, act on it, then wait.",
+                }
+            wake = experiment_operator.standing(assignment, current)
+            research_team.transition(agent, fence=agent.lease, state="waiting", wake=wake)
+            return wake
         if not progress_possible(agent):
             # Yielding here would never be woken: return at once and say why.
             return {

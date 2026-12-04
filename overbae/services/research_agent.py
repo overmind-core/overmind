@@ -34,6 +34,7 @@ from overbae.services import (
     execution_mandates,
     experiment_conversation,
     experiment_native,
+    experiment_operator,
     experiment_stages,
     model_catalog,
     research,
@@ -117,6 +118,14 @@ def evidence(agent):
         assignment,
         {
             "flow_runs": experiment_dispatch.observations(assignment),
+            **(
+                {
+                    "supervision": {"autonomy": experiment_operator.autonomy(assignment)},
+                    "supervised_runs": experiment_operator.observations(assignment),
+                }
+                if experiment_operator.is_operator(assignment)
+                else {}
+            ),
             # A lead that works alone has no team to be told about.
             **(
                 {}
@@ -152,10 +161,7 @@ def evidence(agent):
                 .values("id", "payload")
             ),
             "campaigns": campaigns,
-            "benchmarks": [
-                research_benchmarks.describe(p, detail=False)
-                for p in research_benchmarks.plans(assignment, observe=True)
-            ],
+            "benchmarks": research_benchmarks.observations(assignment),
             "serving": research_serving.describe(assignment),
             "executions": outputs,
             "data_work": research_tools.work_evidence(assignment),
@@ -419,6 +425,10 @@ def evidence_identity(observed):
                 for task in work["workshop"]
             ]
         }
+    if "supervised_runs" in meaningful:
+        meaningful["supervised_runs"] = experiment_operator.wake_facts(
+            meaningful["supervised_runs"]
+        )
     meaningful["flow_runs"] = [
         flow
         if flow["state"] in research.TERMINAL
@@ -473,7 +483,7 @@ def state(agent):
     observed = evidence(agent)
     revision = (
         research_experiments.current_revision(assignment)
-        if assignment.experiment_revision_id
+        if assignment.experiment_revision_id or experiment_operator.is_operator(assignment)
         else None
     )
     return {
@@ -482,6 +492,20 @@ def state(agent):
             {
                 "id": str(revision.experiment_id),
                 "revision": revision.number,
+                **(
+                    {
+                        "chat_workflow": "Save the requested edits and finish with delivery=definition. "
+                        "The user starts a ready flow with Run on the canvas. The background "
+                        "agent monitors execution. For requested data processing, delegate "
+                        "with workshop(operation=prepare), passing the pinned source_cell, "
+                        "the request and downstream_context. Wait for verified publication, "
+                        "then wire its exact cells and partition roles into the experiment. "
+                        "Workshop preparation does not require running the experiment or "
+                        "creating a temporary data-only revision."
+                    }
+                    if research_requests.construction_only(assignment)
+                    else {}
+                ),
                 **experiment_stages.describe(
                     research_context_authorship.project_document(assignment, revision)
                 ),

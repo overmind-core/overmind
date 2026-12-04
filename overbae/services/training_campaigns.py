@@ -109,10 +109,6 @@ def require_readable_inputs(campaign):
         }
         if not sources_permitted(campaign.research_assignment, cells):
             raise training_sources.InputAccessChangedError()
-    training_sources.require_readable_inputs(
-        campaign.project,
-        [campaign.specification["inputs"][role]["cell"] for role in ("train", "development")],
-    )
 
 
 @transaction.atomic
@@ -334,7 +330,6 @@ def create(
             raise InputValidationError(exc.detail) from exc
         use.freeze(cell)
         cells[role] = cell
-    training_sources.require_readable_inputs(project, [cell.pk for cell in cells.values()])
     if cells["train"].pk == cells["development"].pk:
         raise InputValidationError("Training and development inputs must be distinct")
     if dataset_objective(cells["train"]) != dataset_objective(cells["development"]):
@@ -668,6 +663,44 @@ def published_checkpoint(job):
         reason=None if job.status in TRAINED else "Training has not succeeded",
     )
     return evidence
+
+
+def model_handoff(job):
+    proof = published_checkpoint(job)
+    result = {**proof, "state": "waiting", "assessment": None}
+    if job.status not in TERMINAL_JOBS:
+        return {**result, "reason": "training_active"}
+    if not proof["eligible"]:
+        return {**result, "state": "unavailable", "reason": "checkpoint_unverified"}
+    if (
+        TrainingControl.objects.filter(execution__job=job)
+        .filter(
+            models.Q(state="requested") | models.Q(state="applied", verification__state="pending")
+        )
+        .exists()
+    ):
+        return {**result, "reason": "control_verification_pending"}
+    trial = TrainingTrial.objects.select_related("campaign").filter(job=job).first()
+    if trial:
+        campaign = trial.campaign
+        result["assessment"] = {"state": campaign.state, "result": campaign.result}
+        if campaign.state in {"running", "stopping"} or unsettled(campaign):
+            return {**result, "reason": "campaign_assessment_pending"}
+        if campaign.state not in {"selected", "evaluating", "completed"} or (
+            campaign.selected_trial_id != trial.pk
+        ):
+            return {**result, "state": "unavailable", "reason": "campaign_not_selected"}
+    else:
+        execution = job.executions.order_by("generation").last()
+        if execution is None:
+            return {**result, "state": "unavailable", "reason": "supervision_unavailable"}
+        assessment = execution.monitoring.get("final_assessment", {})
+        result["assessment"] = assessment
+        if assessment.get("state") in {"blocked", "failed", "cancelled"}:
+            return {**result, "state": "unavailable", "reason": "assessment_unavailable"}
+        if assessment.get("state") != "completed":
+            return {**result, "reason": "assessment_pending"}
+    return {**result, "state": "ready", "reason": None}
 
 
 def selection_evidence(trial, metric):
@@ -1153,6 +1186,11 @@ def describe(campaign):
         "latest_decision": campaign.decisions.order_by("-revision")
         .values("id", "revision", "state", "result", "error", "created_at", "completed_at")
         .first(),
+        "decisions": list(
+            campaign.decisions.order_by("revision").values(
+                "id", "revision", "state", "result", "error", "created_at", "completed_at"
+            )
+        ),
         "diagnostics": [
             {
                 "id": str(decision.pk),

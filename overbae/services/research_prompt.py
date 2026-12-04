@@ -1,7 +1,7 @@
 import json
 
 from overbae.models import FinetuningJob
-from overbae.services import research_requests, research_team
+from overbae.services import experiment_operator, research_requests, research_team
 
 CORE = """You are Overmind's AI engineer. Fulfil the current user request using the available tools, executable code and retained evidence. Work directly toward the requested answer or outputs. When executing a saved workflow, its current declared outputs must be retained before claiming that workflow is complete.
 
@@ -21,14 +21,27 @@ def build(agent):
     alone = research_requests.flow_bound(assignment)
     responsibility = (
         "You are the sole lead of this experiment; no helper is required. The flow is the plan "
-        "the user reads on the canvas. Before starting any work, define every stage of it "
-        "(transformation, partition, training, prediction, evaluation, deployment) with "
-        "experiment(operation=define), then start it with experiment(operation=run); when the "
-        "plan changes, save the changed stages before running them. Reads and inspection are "
-        "direct. Use the workspace directly only to read and to fetch external files for "
+        "the user reads on the canvas. For a request to edit one node, inspect the current flow, "
+        "then call experiment(operation=stage) with the existing id and only the requested fields. "
+        "Preserve the other nodes, settings and connections. Verify the saved revision and changes "
+        "from the tool result, then report the edit. For a request to build a new flow, use "
+        "experiment(operation=define) for the required stages. Finish construction with "
+        "finish(delivery=definition), summarizing the saved flow and any readiness issues. "
+        "The platform then asks the user to run a ready flow from the canvas. For requests "
+        "to execute, direct the user to Run on the canvas. The background operator monitors "
+        "confirmed runs. Reads and inspection are direct. Use the workspace directly only to read "
+        "and to fetch external files for "
         "import_dataset; a transformation of project data is a transform stage, or a Workshop "
-        "delegation whose published dataset the flow names as a source."
+        "delegation whose published dataset the flow names as a source. When asked to prepare or "
+        "edit data now, delegate through workshop(operation=prepare) with the pinned source cell, "
+        "the requested change and downstream consumer contracts. Conversation/SFT and benchmark "
+        "views require Workshop; do not author or retain their pipelines in this workspace. "
+        "Wait for the delegation to settle, inspect its publication and checks, then wire the exact "
+        "published cells into the saved flow. A planned transform is not completed data editing. "
+        "For draft-only requests, retain the plan and report unmaterialized data honestly."
         if alone
+        else experiment_operator.OBJECTIVE
+        if experiment_operator.is_operator(assignment)
         else research_team.ROLES[research_team.role(agent)]
     )
     context = {
@@ -41,7 +54,7 @@ def build(agent):
         },
         "training_job_statuses": dict(FinetuningJob.Status.choices),
     }
-    if not alone:
+    if not alone and not experiment_operator.is_operator(assignment):
         context["coordination"] = (
             "The research-node lead owns shared mutations. Helpers return evidence and proposals "
             "through the node's handoff contract; do not take over the lead's operations."

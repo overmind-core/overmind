@@ -62,7 +62,9 @@ services:
     user: "0:0"
     restart: unless-stopped
     image: temporalio/temporal@sha256:003508da05989e7cf0d583cfce521c4bb2732e733574e3040db8f1284783baa2
-    command: server start-dev --ip 0.0.0.0 --db-filename /var/lib/temporal/development.db
+    command: >-
+      server start-dev --ip 0.0.0.0 --db-filename /var/lib/temporal/development.db
+      --dynamic-config-value limit.historyCount.suggestContinueAsNew=1000
     ports:
       - "127.0.0.1:7233:7233"
       - "127.0.0.1:8233:8233"

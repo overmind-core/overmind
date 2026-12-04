@@ -18,6 +18,7 @@ from overbae.models import (
 from overbae.services import (
     context_graph,
     experiment_execution,
+    experiment_operator,
     experiment_partitions,
     experiment_preflight,
     experiment_stages,
@@ -100,7 +101,7 @@ def validate_document(project, document):
                 identifier = UUID(str(node.config.get("cell", "")))
             except ValueError as exc:
                 raise InputValidationError(
-                    "Data nodes require a local platform dataset version"
+                    "Data nodes require cell as a local version UUID string, not a cell descriptor."
                 ) from exc
             cell = Cell.objects.filter(pk=identifier, dataset__project=project, state="ok").first()
             # The cell identifies the version; an omitted fingerprint is recorded from it.
@@ -214,11 +215,6 @@ def inline_models(document):
 
 
 def sources(project):
-    from overbae.services.research_tools import (
-        project_source_boundary,  # Research tools execute experiment nodes.
-    )
-
-    _, denied, fingerprints, _ = project_source_boundary(project)
     cells = (
         Cell.objects.filter(dataset__project=project, state="ok")
         .exclude(fingerprint="")
@@ -241,10 +237,8 @@ def sources(project):
             "title": c.title,
             "version": c.position,
             "fingerprint": c.fingerprint,
-            "available": str(c.pk) not in denied and c.fingerprint not in fingerprints,
-            "reason": "Reserved for final evaluation"
-            if str(c.pk) in denied or c.fingerprint in fingerprints
-            else "",
+            "available": True,
+            "reason": "",
         }
         for c in sorted(cells, key=lambda item: item.dataset.name.lower())
     ]
@@ -383,7 +377,7 @@ def start(
     event_sources=None,
 ):
     # Research tools dispatch flow edits through this document service.
-    from overbae.services.research_tools import source_boundary, source_cell
+    from overbae.services.research_tools import source_cell
 
     experiment = ResearchExperiment.objects.select_for_update().get(pk=experiment.pk)
     from overbae.services import execution_mandates  # Admission shares research contracts.
@@ -421,20 +415,6 @@ def start(
         execution_mandates.require_cell(execution_mandate, cell, project=experiment.project)
         roots.append(f"cell:{cell.pk}")
     roots = list(dict.fromkeys(roots))
-    sealed, denied, denied_hashes, sealed_hashes = source_boundary(
-        ResearchAssignment(project=experiment.project, specification={})
-    )
-    source_hashes = dict(
-        Cell.objects.filter(pk__in=[root.split(":", 1)[1] for root in roots]).values_list(
-            "pk", "fingerprint"
-        )
-    )
-    if any(
-        root.split(":", 1)[1] in sealed
-        or source_hashes[UUID(root.split(":", 1)[1])] in sealed_hashes
-        for root in roots
-    ):
-        raise InputValidationError("Sealed qualification data cannot be a research input")
     request = {
         "request_key": key,
         "objective": frozen_objective if frozen_objective is not None else experiment.objective,
@@ -490,20 +470,7 @@ def start(
         assignment.save(update_fields=["result"])
     for root in roots:
         identifier = root.split(":", 1)[1]
-        # Sealed ancestors remain metadata-only; the lead can select readable training descendants.
-        if identifier not in denied and source_hashes[UUID(identifier)] not in denied_hashes:
-            source_cell(assignment, identifier)
-        elif not assignment.events.filter(kind="input_reserved", payload__cell=identifier).exists():
-            research.event(
-                assignment,
-                "input_reserved",
-                {
-                    "cell": identifier,
-                    "dataset": Cell.objects.values_list("dataset__name", flat=True).get(
-                        pk=identifier
-                    ),
-                },
-            )
+        source_cell(assignment, identifier)
     if assignment.experiment_revision_id is None:
         assignment.experiment_revision = version
         assignment.save(update_fields=["experiment_revision"])
@@ -580,6 +547,9 @@ def node_identity(document, node_id):
 def current_revision(assignment):
     initial = assignment.experiment_revision
     if initial is None:
+        # An operator belongs to the experiment, not to one of its revisions.
+        if experiment_operator.is_operator(assignment):
+            return experiment_operator.experiment(assignment).revisions.order_by("-number").first()
         return None
     if hasattr(assignment, "execution"):
         return initial
@@ -876,11 +846,15 @@ def admit_inputs(agent, base, document):
     """New data cannot silently widen the input authority a run was admitted with."""
     from overbae.services import research_tools  # Native tool execution uses this service.
 
-    admitted = {node["config"]["cell"] for node in base["nodes"] if node["kind"] == "data"}
+    admitted = {
+        node["config"]["cell"]
+        for node in base["nodes"]
+        if node["kind"] == "data" and not list(references(node["config"]))
+    }
     partitioned = None
     for node in document["nodes"]:
         cell = node["config"].get("cell") if node["kind"] == "data" else None
-        if cell is None or cell in admitted or list(references(node["config"])):
+        if cell is None or list(references(node["config"])) or cell in admitted:
             continue
         if partitioned is None:
             # A partition's source is named for its retained split, never read.
@@ -981,6 +955,12 @@ def agent_operation(action, request):
             "flow_runs": experiment_dispatch.observations(agent.assignment, include_reports=True),
         }
     if request.operation == "run":
+        if research_requests.construction_only(agent.assignment):
+            return {
+                "started": False,
+                "revision": revision.number,
+                "reason": research_requests.CANVAS_EXECUTION,
+            }
         version = (
             experiment.revisions.filter(number=request.revision).first()
             if request.revision
@@ -1040,22 +1020,10 @@ def agent_operation(action, request):
             experiment.project, revision.document, request
         )
     # Native tool execution uses this document service.
-    from overbae.services import research_tools
 
-    try:
-        admit_inputs(agent, revision.document, document)
-    except research_tools.SealedSourceError as sealed:
-        # No stage is bound to sealed data. The call is answered with how that data is named.
-        return {
-            "executed": False,
-            "reason": "This cell is sealed for final evaluation, so no stage reads it and "
-            "nothing was saved. A train stage reserves its partition's sealed output by itself "
-            "(shown as reserved on the stage) and a qualify stage reads it by default. To name "
-            "it, name the Partition stage's final output, not the cell.",
-            "revision": revision.number,
-            **research_tools.sealed_view(agent.assignment, sealed.cell),
-        }
-    unchanged = validate_document(experiment.project, document) == revision.document
+    document = validate_document(experiment.project, document)
+    admit_inputs(agent, revision.document, document)
+    unchanged = document == revision.document
     saved = (
         revision
         if unchanged and not experiment.revisions.filter(request_key=str(action.pk)).exists()
@@ -1074,6 +1042,8 @@ def agent_operation(action, request):
         "previous_revision": revision.number,
     }
     if request.operation == "define" and request.run:
+        if research_requests.construction_only(agent.assignment):
+            return result | {"started": False, "reason": research_requests.CANVAS_EXECUTION}
         if not result["ready"]:
             return result | {"started": False}
         try:

@@ -6,16 +6,19 @@ from django.db.models import Q
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
-from overbae.core.model_registry import decision_models, openrouter_configured
+from overbae.core.model_registry import openrouter_configured
 from overbae.models import (
     Cell,
+    EvalRun,
     FinetuningJob,
     NativeEvaluationPlan,
     TrainingCampaign,
     TrainingTrial,
 )
 from overbae.services import (
+    benchmark_evaluations,
     context_graph,
+    model_catalog,
     native_evaluation,
     research,
     research_evidence,
@@ -38,6 +41,8 @@ def candidate_identity(participant):
 
 
 def qualification_descriptor(assignment, request, *, retained=None):
+    if request.eval_set or request.suite:
+        return benchmark_evaluations.qualification_descriptor(assignment, request)
     generation = request.generation.model_dump(mode="json") if request.generation else None
     qualified = qualify_participants(
         assignment.project,
@@ -200,6 +205,13 @@ def plans(assignment, *, observe=False):
     )
 
 
+def observations(assignment, *, detail=False):
+    return [
+        *(describe(plan, detail=detail) for plan in plans(assignment, observe=True)),
+        *benchmark_evaluations.observations(assignment),
+    ]
+
+
 def report_summary(results):
     return {
         "participants": [
@@ -227,80 +239,6 @@ def report_summary(results):
 
 
 CATALOG_PAGE = 40
-_METRIC_FIELDS = ("mean", "interval_95", "decisions", "groups")
-_CARD_FIELDS = (
-    "scored",
-    "expected",
-    "coverage",
-    "missing_predictions",
-    "invalid_predictions",
-    "incompatible_predictions",
-    "macro_f1",
-    "expected_top1_ece",
-)
-
-
-def recorded_api_cost(plan, participant):
-    """What the evaluation requests recorded, without a rate card or a pricing refresh."""
-    usages = [
-        attempt.get("usage", {})
-        for row in plan.requests.filter(participant=participant)
-        for attempt in (row.attempts or [{"usage": row.usage}])
-    ]
-    return {
-        "recorded_evaluation_api_usd": sum(usage.get("response_cost") or 0 for usage in usages),
-        "unknown_api_attempts": sum(usage.get("response_cost") is None for usage in usages),
-    }
-
-
-def measurements(plan):
-    """Scores a completed benchmark recorded, without curves or provider receipts."""
-    if plan.state != "completed" or not isinstance(plan.results, dict):
-        return []
-    owner = str((plan.config.get("research") or {}).get("assignment") or "")
-    completion = plan.results.get("completion") or {}
-    rows = []
-    for participant in plan.results.get("participants") or []:
-        if not isinstance(participant, dict):
-            continue
-        modes = plan.results.get("comparisons", {}).get(participant.get("key"), {})
-        if not isinstance(modes, dict):
-            continue
-        spent = recorded_api_cost(plan, participant.get("key"))
-        for mode, comparison in modes.items():
-            candidate = (comparison or {}).get("candidate") or {}
-            for name, card in (candidate.get("benchmarks") or {}).items():
-                if not isinstance(card, dict):
-                    continue
-                metrics = card.get("metrics") if isinstance(card.get("metrics"), dict) else {}
-                rows.append(
-                    {
-                        "run": owner,
-                        "evaluation": str(plan.pk),
-                        "phase": plan.config.get("purpose"),
-                        "benchmark": name,
-                        "calibration": mode,
-                        "participant": {
-                            key: participant.get(key) for key in ("key", "name", "model")
-                        },
-                        "completion": completion.get("status"),
-                        "metrics": {
-                            metric: {key: value[key] for key in _METRIC_FIELDS if key in value}
-                            for metric, value in metrics.items()
-                            if isinstance(value, dict)
-                        },
-                        **{key: card[key] for key in _CARD_FIELDS if key in card},
-                        **{
-                            key: spent[key]
-                            for key in (
-                                "recorded_evaluation_api_usd",
-                                "unknown_api_attempts",
-                            )
-                            if key in spent
-                        },
-                    }
-                )
-    return rows
 
 
 def score_reports(plan, binding):
@@ -441,10 +379,14 @@ def active(plan):
 
 
 def pending(assignment):
-    return any(active(plan) for plan in plans(assignment))
+    return benchmark_evaluations.active(assignment).exists() or any(
+        active(plan) for plan in plans(assignment)
+    )
 
 
 def reconcile(assignment, *, cancelling=False):
+    if cancelling or assignment.deadline <= timezone.now():
+        benchmark_evaluations.cancel(assignment)
     for plan in plans(assignment):
         expired = datetime.fromisoformat(plan.config["research"]["deadline"]) <= timezone.now()
         if active(plan) and (cancelling or expired):
@@ -492,27 +434,25 @@ def invoke(action, request):
             if option["kind"] == "trained"
         ]
         wanted = request.search.strip().lower()
+        eval_set_comparison = bool(request.eval_set or request.suite)
+        catalogue = (
+            model_catalog.fetch_model_catalog()[0] if eval_set_comparison else openrouter_models()
+        )
         models = [
-            {
-                "model": model.slug,
-                "name": model.name,
-                "kind": "external",
-                "probabilities": "native",
-            }
-            for model in decision_models()
-        ] + [
             {
                 "model": model["id"],
                 "name": model["name"],
                 "kind": "external",
-                "probabilities": "answer_token",
+                "probabilities": "answer_token"
+                if not eval_set_comparison or "logprobs" in model["supported_parameters"]
+                else None,
                 "context_length": model["context_length"],
                 "usd_per_million_tokens": {
                     "prompt": model["prompt_price"],
                     "completion": model["completion_price"],
                 },
             }
-            for model in openrouter_models()
+            for model in catalogue
         ]
         models = [
             model
@@ -532,6 +472,10 @@ def invoke(action, request):
             else None,
             "participant_contract": (
                 "Participants are OpenRouter models (kind=external, model=<id>) and this "
+                "project's trained checkpoints (kind=trained, job=<id>). Eval-set comparisons "
+                "use chat models and the selected set's scoring criteria."
+                if eval_set_comparison
+                else "Participants are OpenRouter models (kind=external, model=<id>) and this "
                 "project's trained checkpoints (kind=trained, job=<id>). Only OpenRouter models "
                 "that report token probabilities are listed, because decisions are scored by "
                 "accuracy and cross-entropy. Training catalogue models are not participants."
@@ -541,20 +485,31 @@ def invoke(action, request):
     generation = request.generation.model_dump(mode="json") if request.generation else None
     owned = plans(assignment)
     if request.operation == "inspect":
-        owned = plans(assignment, observe=True)
-        if request.evaluation:
-            owned = NativeEvaluationPlan.objects.filter(
-                pk=request.evaluation,
-                project=assignment.project,
+        if not request.evaluation:
+            return research_evidence.visible(
+                assignment, observations(assignment, detail=request.detail)
             )
-            if not owned.exists():
-                raise InputValidationError("The requested benchmark is unavailable in this project")
-        return research_evidence.visible(
-            assignment, [describe(plan, detail=request.detail) for plan in owned]
+        cohort = list(
+            benchmark_evaluations.records(assignment, observe=True).filter(group=request.evaluation)
         )
+        if cohort:
+            return benchmark_evaluations.describe(cohort)
+        plan = NativeEvaluationPlan.objects.filter(
+            pk=request.evaluation,
+            project=assignment.project,
+        ).first()
+        if plan is None:
+            raise InputValidationError("The requested benchmark is unavailable in this project")
+        return research_evidence.visible(assignment, [describe(plan, detail=request.detail)])
     if agent.parent_id:
         raise InputValidationError("Only the research owner may launch or stop benchmarks")
     if request.operation == "stop":
+        cohort = list(benchmark_evaluations.records(assignment).filter(group=request.evaluation))
+        if cohort:
+            benchmark_evaluations.cancel(assignment, group=request.evaluation)
+            return benchmark_evaluations.describe(
+                list(benchmark_evaluations.records(assignment).filter(group=request.evaluation))
+            )
         plan = owned.filter(pk=request.evaluation).first()
         if plan is None:
             raise InputValidationError("Select an evaluation owned by this assignment")
@@ -575,18 +530,26 @@ def create(action, request, participants, generation):
     prior = owned.filter(request_key=f"research:{action.pk}").first()
     if prior:
         return describe(prior)
+    cohort = list(benchmark_evaluations.records(assignment).filter(group=action.pk))
+    if cohort:
+        return benchmark_evaluations.describe(cohort)
     research_team.admit_mutation(agent)
     if assignment.result.get("selection_locked") and request.phase == "development":
         raise InputValidationError("Development is closed after final selection")
     if not participants:
         raise InputValidationError("Choose OpenRouter models or verified trained checkpoints")
-    if any(p.get("kind") == "external" for p in participants) and not openrouter_configured():
+    using_eval_set = bool(request.eval_set or request.suite)
+    if (
+        not using_eval_set
+        and any(p.get("kind") == "external" for p in participants)
+        and not openrouter_configured()
+    ):
         raise InputValidationError(
             "OpenRouter is not configured on this deployment, so its models cannot run. "
             "Tell the user; do not substitute another model."
         )
-    jobs = admitted_jobs(assignment)
-    if any(p.get("job") and str(p["job"]) not in jobs for p in participants):
+    jobs = {p["job"] for p in participants if p.get("job")}
+    if not using_eval_set and jobs and not jobs <= admitted_jobs(assignment):
         raise InputValidationError(
             "Job participants require a succeeded, reload-verified published checkpoint in this project"
         )
@@ -612,29 +575,34 @@ def create(action, request, participants, generation):
                 "Final comparison requires a sealed final cell from this experiment: a "
                 "partition's final member, a campaign's final dataset or an admitted sealed cell"
             )
+        owners = [str(key) for key in research_evidence.investigation(assignment)]
         if (
             NativeEvaluationPlan.objects.filter(
                 project=assignment.project,
-                config__research__assignment__in=[
-                    str(key) for key in research_evidence.investigation(assignment)
-                ],
+                config__research__assignment__in=owners,
                 final_cell_id=request.cell,
             )
             .exclude(config__purpose="development", config__purpose__isnull=False)
             .exists()
+            or EvalRun.objects.filter(
+                project=assignment.project,
+                params__benchmark_assignment__in=owners,
+                params__benchmark_phase="final",
+                cell_id=request.cell,
+            ).exists()
         ):
             raise InputValidationError("This sealed comparison has already been admitted")
         if campaigns.filter(final_cell_id=request.cell, evaluation__isnull=False).exists():
             raise InputValidationError("This sealed comparison has already been admitted")
-        cell = Cell.objects.select_related("dataset").get(
-            pk=request.cell, dataset__project=assignment.project
-        )
+        cell = source_cell(assignment, request.cell)
         descriptor = qualification_descriptor(
             assignment,
             request,
             retained=research_science.retained_qualification(assignment, action),
         )
         research_science.freeze(assignment, action=action, **descriptor)
+    if using_eval_set:
+        return benchmark_evaluations.start(action, request, cell)
     remaining = int((assignment.deadline - timezone.now()).total_seconds())
     if remaining < 180:
         raise InputValidationError("The assignment has insufficient time for a native benchmark")

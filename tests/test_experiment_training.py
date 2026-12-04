@@ -9,10 +9,8 @@ from test_training_campaigns import campaign_setup
 from overbae.core.errors import InputValidationError
 from overbae.models import TrainingProgram
 from overbae.services import (
-    experiment_execution,
     experiment_training,
     native_training,
-    research_evidence,
     research_experiments,
     training_agent,
     training_campaigns,
@@ -25,7 +23,7 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
 
 @pytest.mark.parametrize("verified", [False, True])
-def test_single_trial_returns_published_model_without_claiming_measured_selection(
+def test_single_trial_withholds_model_until_measured_selection(
     settings, tmp_path, fake_llm, verified
 ):
     _, _, run, receipt = authored_flow(settings, tmp_path, fake_llm)
@@ -39,7 +37,7 @@ def test_single_trial_returns_published_model_without_claiming_measured_selectio
     job.status = "succeeded"
     job.result = {"checkpoint_selection": "1:8", "artifact_identity": "b" * 64}
     job.save(update_fields=["status", "result"])
-    checkpoint = job.retained_checkpoints.create(
+    job.retained_checkpoints.create(
         key="1:8",
         attempt=1,
         step=8,
@@ -51,27 +49,8 @@ def test_single_trial_returns_published_model_without_claiming_measured_selectio
     with patch("overbae.tasks.training_campaigns.advance.delay"):
         result = experiment_training.advance(action, node)
     if verified:
-        assert result["state"] == "completed", result
-        assert result["outputs"]["model"]["job"] == str(job.pk)
-        assert result["outputs"]["model"]["fingerprint"] == checkpoint.identity
-        binding = result["outputs"]["model"]
-        assert research_evidence.verified_model(run.project, binding)
-        assert not research_evidence.verified_model(
-            run.project, {**binding, "fingerprint": "c" * 64}
-        )
-        experiment_execution.validate_native_bindings(
-            run,
-            "benchmark",
-            {"operation": "run", "participants": [{"kind": "trained", "job": str(job.pk)}]},
-            {"model": binding},
-        )
-        with pytest.raises(InputValidationError, match="selected candidate"):
-            experiment_execution.validate_native_bindings(
-                run,
-                "training",
-                {"operation": "qualify", "campaign": str(campaign.pk)},
-                {"model": binding},
-            )
+        assert result["state"] == "running", result
+        assert not result["outputs"]
     else:
         assert result["state"] == "failed", result
         assert not result["outputs"]
@@ -85,7 +64,9 @@ def test_single_trial_returns_published_model_without_claiming_measured_selectio
     assert campaign.state == "exhausted"
     assert not training_campaigns.pending_work([run.pk])
     assert campaign.trials.count() == 1
-    assert experiment_training.advance(action, node) == result
+    result = experiment_training.advance(action, node)
+    assert result["state"] == "failed", result
+    assert not result["outputs"]
 
 
 def authored_flow(settings, tmp_path, fake_llm, *, explicit_program=True, mismatched_runtime=False):

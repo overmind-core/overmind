@@ -3,34 +3,15 @@ import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 from uuid import UUID
 
 from openhands.sdk import LLM
 from pydantic import SecretStr
 
 from agent_runtime.openhands_session import deliver_context, deliver_message, open_conversation
-from agent_runtime.research_disposition import execution_exit_code
+from agent_runtime.research_disposition import TRANSPORT_UNAVAILABLE, execution_exit_code
 from agent_runtime.research_events import SDKProjection
-
-
-class RuntimeClient:
-    def __init__(self, endpoint, token):
-        self.endpoint = endpoint.rstrip("/")
-        self.token = token
-
-    def post(self, operation, body=None):
-        request = Request(
-            f"{self.endpoint}/{operation}/",
-            data=json.dumps(body or {}).encode(),
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
-        )
-        try:
-            with urlopen(request, timeout=180) as response:
-                return json.load(response) if response.status != 204 else None
-        except HTTPError as error:
-            raise RuntimeError(f"Research runtime request returned HTTP {error.code}") from None
+from agent_runtime.runtime_transport import RuntimeClient, RuntimeUnavailableError
 
 
 def text_content(content):
@@ -88,8 +69,7 @@ def projection(event):
     return SDKProjection.model_validate(value).model_dump(mode="json")
 
 
-def main():
-    client = RuntimeClient(os.environ["RESEARCH_API_URL"], os.environ["RESEARCH_RUNTIME_TOKEN"])
+def run(client):
     config = client.post("bootstrap")
     identifier = UUID(config["conversation_id"])
     persistence = Path("/state")
@@ -97,6 +77,7 @@ def main():
     projection_lock = threading.Lock()
     stopped = threading.Event()
     transport_failed = threading.Event()
+    heartbeat_failed = threading.Event()
     stop_reason = None
 
     def flush():
@@ -168,9 +149,12 @@ def main():
                 if status["messages"] or status["state"] != "running":
                     stop_reason = "amendment" if status["messages"] else "platform_stop"
                     conversation.interrupt()
-            except Exception:
+            except Exception as error:
                 if not stopped.is_set():
-                    transport_failed.set()
+                    if isinstance(error, RuntimeUnavailableError):
+                        transport_failed.set()
+                    else:
+                        heartbeat_failed.set()
                     conversation.pause()
                 return
 
@@ -184,7 +168,7 @@ def main():
         stopped.set()
         heartbeat_thread.join(timeout=190)
         outcome = execution_exit_code(
-            conversation.state.execution_status.value,
+            "error" if heartbeat_failed.is_set() else conversation.state.execution_status.value,
             errors=[
                 event.code
                 for event in conversation.state.events
@@ -192,10 +176,22 @@ def main():
                 and type(event).__name__ == "ConversationErrorEvent"
             ],
             stop_reason=stop_reason,
-            transport_failed=transport_failed.is_set() or heartbeat_thread.is_alive(),
+            transport_failed=(
+                transport_failed.is_set() or client.transport_failed or heartbeat_thread.is_alive()
+            ),
         )
         conversation.close()
     return outcome
+
+
+def main():
+    client = RuntimeClient(os.environ["RESEARCH_API_URL"], os.environ["RESEARCH_RUNTIME_TOKEN"])
+    try:
+        return run(client)
+    except Exception:
+        if client.transport_failed:
+            return TRANSPORT_UNAVAILABLE
+        raise
 
 
 if __name__ == "__main__":

@@ -402,10 +402,7 @@ def facts(assignment):
             "scores": score_facts(assignment),
             "discovery": discovery_facts(assignment),
             "input_partitions": acceptance_partitions(assignment),
-            "benchmarks": [
-                research_benchmarks.describe(p, detail=False)
-                for p in research_benchmarks.plans(assignment, observe=True)
-            ],
+            "benchmarks": research_benchmarks.observations(assignment),
             # What the trained-on data was made from is part of what a model's result means.
             "transformations": transformation_facts(
                 assignment,

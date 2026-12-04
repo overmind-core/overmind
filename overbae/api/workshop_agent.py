@@ -124,6 +124,20 @@ class ChatTerminalSerializer(serializers.Serializer):
     duration_ms = serializers.IntegerField(required=False, allow_null=True)
 
 
+class WorkshopHandoffActionSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    text = serializers.CharField()
+    status = serializers.CharField()
+
+
+class WorkshopDatasetActivitySerializer(serializers.Serializer):
+    task = serializers.UUIDField()
+    dataset = serializers.UUIDField()
+    name = serializers.CharField()
+    state = serializers.CharField()
+    actions = WorkshopHandoffActionSerializer(many=True, required=False)
+
+
 class WorkshopMessageSerializer(serializers.Serializer):
     questions = ChatQuestionSerializer(many=True, required=False)
     question = serializers.UUIDField(required=False)
@@ -138,6 +152,7 @@ class WorkshopMessageSerializer(serializers.Serializer):
     revision = serializers.IntegerField(default=0)
     queue_position = serializers.IntegerField(required=False)
     cells = WorkshopCellReferenceSerializer(many=True, required=False)
+    dataset_activity = WorkshopDatasetActivitySerializer(required=False)
     tool = serializers.CharField(required=False)
     code = serializers.CharField(required=False, allow_blank=True)
     error = serializers.CharField(required=False, allow_null=True)

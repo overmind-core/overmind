@@ -554,7 +554,7 @@ expanding or collapsing the group preserves each cell's open sections. Existing
 cell widths and type sizes match the dataset Workshop. Cell export keeps its dialog.
 
 Chat bubbles, composers, reply tables and code blocks use the shared radius.
-Assistant prose stays unboxed.
+Assistant prose stays unboxed. Chat Markdown follows the AI SDK Agents Markdown component: 15px body text, 1.6 line height, 12px block gaps, 1.3em first-level headings and 1.15em second-level headings. It retains Console fonts, 4px radii and entity citations.
 
 The pixel logic extends past radius. The sidebar's sub-item connector is drawn as
 a stepped staircase in SVG mask data rather than a smooth elbow. Icons are
@@ -1157,9 +1157,9 @@ they name a symbol or quote a wire value.
 ### Tabbed workspace shell
 
 The black sidebar and bezel surround a card-colored workspace with a muted border
-following its outer edge and the active tab. Inactive tabs are lighter borderless
-detached chips; the active tab joins the workspace
-through curved shoulders. Home starts flush with the workspace's left edge.
+following its outer edge. All tabs are detached, equally sized chips. The selected
+tab has a light foreground-colored background with dark text and icons; inactive
+tabs use the neutral control surface. Home starts flush with the workspace's left edge.
 There is no global header. Home is
 pinned first and cannot close, rename or move. Other tabs follow routes, retain
 their search URLs, and support close and drag or keyboard reordering. Tab titles follow their page or request and cannot be renamed.
@@ -1213,3 +1213,7 @@ with 24px file marks, retaining the 12px text floor. Completion toast marks use
 Canvas chat opens from a single-line prompt bar at the bottom of the canvas. The bar shows the current activity as its placeholder, with a spinner while running or a tick when idle, and an open-chat button on the right. Hovering does not expand the bar; typing replaces the activity line with an editable draft. Thinking and tool activity sit directly in the expanded thread as unboxed icon-and-text rows, with no filled status tiles. Tool details, Python source, and interrupted or cancelled replies remain available. Questions persist until answered or cancelled; answers wake the waiting lead. Inline ghost suggestions use recent user prompts and local action phrases, with Tab to accept, Alt/Control Right for one word and Escape to dismiss. All chat controls retain the shared compact type and button scale.
 
 Explicit execution mandates bound proactive Research work. Durable trigger firings retain immutable source evidence and versioned admission receipts. Each campaign has one scientific decision owner; final qualification freezes adaptive selection across an experiment.
+
+Experiment and dataset canvas chat lives in a black right sidebar matching the left navigation. It shares the canvas height and border colour, from below the tabs to the bottom bezel. The button in the canvas’s top-right corner toggles chat without discarding the conversation or draft. Home and the dataset list do not show this panel.
+
+The tabs span both canvas and chat. The canvas chat sidebar has no title bar, a scrolling transcript, and a bottom composer enclosing the text field and its attachment and send actions in one bordered surface. Sidebar prose and composer text are 14px with 1.45 line height, 15px headings and 13px code. Its initial width is 384px; the divider appears on hover or focus, supports keyboard resizing and resets on double-click.

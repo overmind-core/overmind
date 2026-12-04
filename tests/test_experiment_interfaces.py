@@ -6,11 +6,58 @@ from test_research_experiments import setup_experiment, split_document
 
 from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAssignment
-from overbae.services import experiment_compiler, experiment_engine, research_experiments
+from overbae.services import (
+    experiment_compiler,
+    experiment_engine,
+    experiment_stages,
+    research_experiments,
+)
 from overbae.services.datasets import land
 from overbae.services.experiment_interfaces import validate_availability
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_inferred_outputs_do_not_require_a_deployment_on_the_rejected_branch(explicit):
+    name = "required_deployment" if explicit else "publish_deployment"
+    document = {
+        "nodes": [
+            {"id": "measure", "kind": "evaluate"},
+            {"id": "gate", "kind": "condition"},
+            {
+                "id": "publish",
+                "kind": "publish",
+                "config": {},
+                "operation": {"tool": "serving", "arguments": {"operation": "deploy"}},
+            },
+            {
+                "id": "stop",
+                "kind": "stop_deployment",
+                "config": {},
+                "operation": {"tool": "serving", "arguments": {"operation": "stop"}},
+            },
+            {"id": "outcome", "kind": "join"},
+        ],
+        "edges": [
+            {"source": "measure", "output": "scores", "target": "gate", "input": "scores"},
+            {"source": "gate", "output": "passed", "target": "publish", "input": "scores"},
+            {"source": "publish", "output": "deployment", "target": "stop", "input": "deployment"},
+            {"source": "gate", "output": "passed", "target": "outcome", "input": "scores"},
+            {"source": "gate", "output": "otherwise", "target": "outcome", "input": "scores"},
+        ],
+        "outputs": {name: {"node": "publish", "port": "deployment"}},
+    }
+    experiment_stages.declare(document)
+    assert document["outputs"]["outcome_scores"] == {"node": "outcome", "port": "scores"}
+    assert "stop_receipt" not in document["outputs"]
+    if explicit:
+        assert name in document["outputs"]
+        with pytest.raises(InputValidationError, match="conditional branch"):
+            validate_availability(document)
+    else:
+        assert name not in document["outputs"]
+        validate_availability(document)
 
 
 def python_transform():

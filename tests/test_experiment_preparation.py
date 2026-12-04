@@ -25,7 +25,7 @@ from test_transform_spec import PASSENGERS, SPEC
 
 from modal_shared.modelfam import serve_image_key
 from modal_shared.stacks import worker_cls_name
-from overbae.core.errors import DatasetError, InputValidationError
+from overbae.core.errors import InputValidationError
 from overbae.models import (
     DataPartitionMember,
     DataPartitionPlan,
@@ -46,8 +46,6 @@ from overbae.services import (
     experiment_engine,
     experiment_execution,
     experiment_partitions,
-    experiment_plans,
-    experiment_scopes,
     inference_requests,
     research,
     research_acceptance,
@@ -55,6 +53,7 @@ from overbae.services import (
     research_evidence,
     research_experiments,
     research_orchestration,
+    research_questions,
     research_serving,
     research_tools,
 )
@@ -65,18 +64,18 @@ from overbae.services.datasets import (
     lineage,
     partition_plans,
     paths,
+    pipeline_packages,
     pipeline_runner,
     prepare,
     rows,
     store,
     workbench,
 )
-from overbae.services.research_contract import Artifact, Delegate, Explore
+from overbae.services.research_contract import Artifact, Delegate
 from sandbox.protocol import header_bytes
 from tests.fakes.llm import tool_call
 from tests.workshop_script_fixtures import (
     execute_fixture,
-    identity_script,
     rename_script,
     retained_package,
 )
@@ -194,9 +193,7 @@ def test_a_transform_spec_stage_prepares_and_its_partition_follows_the_spec():
         for role, cell in members.items()
     }
     assert not tickets["train"] & tickets["final"] and not tickets["train"] & tickets["development"]
-    # The raw file now holds sealed rows; the saved flow that prepares it stays runnable.
-    _, denied = research_tools.denied_cells(run)
-    assert str(dataset.source.pk) in denied
+    assert research_tools.source_cell(run, dataset.source.pk) == dataset.source
     flow = invoke(run, "inspect")
     assert flow["ready"], flow
 
@@ -216,13 +213,14 @@ def test_a_flow_with_a_second_source_prepares_its_partitioned_file_again():
     )
     run = start(experiment, user)
     split, plan = prepare_and_partition(run, SPEC)
-    # The file now holds sealed rows, so the rerun's readable sources no longer list it; the
-    # platform still prepares it, and no agent reads what it wrote before.
     completed_child = type(run).objects.get(
         project=run.project, state="completed", specification__task__execution="flow"
     )
     again = execute_saved(run, split["revision"], admission=continuation(run, completed_child))
-    assert again.specification["context_roots"] == [f"cell:{other.source.pk}"]
+    assert set(again.specification["context_roots"]) == {
+        f"cell:{dataset.source.pk}",
+        f"cell:{other.source.pk}",
+    }
     prepared = again.execution.nodes.get(node="prepare")
     assert prepared.state != "failed", prepared.error
     # Reused from the first run, the partition's training rows are this run's own stage
@@ -377,61 +375,8 @@ def test_a_spec_that_does_not_fit_the_source_keeps_the_flow_from_running():
 
 
 @pytest.mark.covers("privacy")
-@pytest.mark.parametrize("probe", ["target", "filter", "cast"])
-def test_held_out_preparation_rejects_new_value_and_failure_probes(probe):
-    dataset, user = passengers()
-    first = start(experiment_on(dataset, user), user)
-    prepare_and_partition(first, SPEC)
-    source = dataset.source
-    owner = start(experiment_on(dataset, user, key="probe"), user)
-    spec = deepcopy(SPEC)
-    if probe == "target":
-        spec["target"]["options"] = [
-            {"value": "probe-a", "label": "First"},
-            {"value": "probe-b", "label": "Second"},
-        ]
-    elif probe == "filter":
-        spec["filter"] = "\"Age\" = '20'"
-    else:
-        spec["inputs"][1]["sql"] = (
-            "CAST(CASE WHEN \"Age\" = '20' THEN 'invalid' ELSE '1' END AS INTEGER)"
-        )
-    before = set(DatasetPipelineRun.objects.values_list("pk", flat=True))
-    staged = invoke(
-        owner,
-        "stage",
-        id="probe",
-        kind="transform",
-        inputs={"data": "data_0"},
-        settings={"spec": spec},
-    )
-    assert not staged["ready"]
-    assert any("previously verified preparation" in issue for issue in staged["issues"])
-    adaptive = preparation_research(dataset, user, key=f"direct-{probe}")
-    action = research.claim(
-        adaptive.agents.get(parent__isnull=True),
-        f"direct-{probe}",
-        "platform",
-        {
-            "name": "prepare_dataset",
-            "arguments": {
-                "dataset": str(dataset.pk),
-                "source_cell": str(source.pk),
-                "source_fingerprint": source.fingerprint,
-                "spec": spec,
-            },
-        },
-    )
-    with pytest.raises(
-        (DatasetError, InputValidationError), match="previously verified preparation"
-    ):
-        research_tools.invoke(action)
-    assert set(DatasetPipelineRun.objects.values_list("pk", flat=True)) == before
-
-
-@pytest.mark.covers("privacy")
 @pytest.mark.parametrize("copy_kind", ["attachment", "derive", "uploaded_transform"])
-def test_copied_sources_preserve_final_sealing_and_partition_membership(copy_kind):
+def test_copied_sources_preserve_final_partition_membership(copy_kind):
     dataset, user = passengers()
     owner = start(experiment_on(dataset, user), user)
     source = dataset.source
@@ -509,8 +454,7 @@ def test_copied_sources_preserve_final_sealing_and_partition_membership(copy_kin
         copied = transformed.output
     assert copied.fingerprint != source.fingerprint
     assert held & keys(copied)
-    with pytest.raises(research_tools.SealedSourceError):
-        research_tools.source_cell(owner, copied.pk)
+    assert research_tools.source_cell(owner, copied.pk) == copied
     train = first.members.select_related("cell__dataset").get(role="train").cell
     assert research_tools.source_cell(owner, train.pk) == train
     successor = partition_plans.request_plan(
@@ -529,7 +473,7 @@ def test_copied_sources_preserve_final_sealing_and_partition_membership(copy_kin
 
 
 @pytest.mark.covers("privacy")
-def test_the_same_file_uploaded_again_is_prepared_without_showing_its_rows():
+def test_reuploaded_source_preserves_inherited_final_rows():
     dataset, user = passengers()
     first = start(experiment_on(dataset, user), user)
     _, sealed = prepare_and_partition(first, SPEC)
@@ -540,161 +484,14 @@ def test_the_same_file_uploaded_again_is_prepared_without_showing_its_rows():
     assert again.source.fingerprint == dataset.source.fingerprint
     second = start(experiment_on(again, user, key="again"), user)
     (described,) = research_tools.approved_inputs(second)
-    assert described["access"] == "platform_only"
-    assert "profile" not in described
-    with pytest.raises(research_tools.SealedSourceError):
-        research_tools.source_cell(second, again.source.pk)
+    assert described["access"] == "readable"
+    assert described["profile"]
+    assert research_tools.source_cell(second, again.source.pk) == again.source
     _, plan = prepare_and_partition(second, SPEC, {"recipe": sealed.recipe})
     assert plan.report["inherited_final_rows"] == sealed.members.get(role="final").cell.rows
     raw = {key for key in held if key[1].startswith("record:v1:")}
     for member in plan.members.exclude(role="final").select_related("cell"):
         assert not keys(member.cell) & raw
-
-
-@pytest.mark.covers("privacy")
-def test_platform_only_context_does_not_expose_small_column_values_or_statistics():
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Private observations")
-    observations = [
-        {"prompt": f"withheld-observation-{index}", "measurement": 731023 + index}
-        for index in range(20)
-    ]
-    land.land_rows(dataset, observations, user=user)
-    dataset.refresh_from_db()
-    partition = partition_plans.request_plan(
-        project,
-        name="Held-out observations",
-        request_key="private-observations",
-        source_cell=dataset.source,
-        recipe={"seed": 7, "fractions": {"train": 0.5, "final": 0.5}},
-    )
-    partition_plans.build(partition.pk)
-    partition.refresh_from_db()
-    assert partition.state == "completed", partition.error
-    owner = start(experiment_on(dataset, user), user)
-    (described,) = research_tools.approved_inputs(owner)
-    assert described["access"] == "platform_only"
-    assert described["schema"] and described["readable_partitions"]
-    assert "profile" not in described
-    context = json.dumps(described)
-    for row in observations:
-        assert row["prompt"] not in context
-        assert str(row["measurement"]) not in context
-    with pytest.raises(research_tools.SealedSourceError):
-        research_tools.source_cell(owner, dataset.source.pk)
-    uploaded = Dataset.objects.create(project=project, name="Uploaded observations")
-    land.land_rows(uploaded, observations, user=user)
-    uploaded.refresh_from_db()
-    other = start(experiment_on(uploaded, user, key="copied-observations"), user)
-    for path in ("", "/stats/profile/columns/prompt/values"):
-        page = research_tools.visible_context(
-            other, Explore(operation="read", reference=f"cell:{uploaded.source.pk}", path=path)
-        )
-        context = json.dumps(page, default=str)
-        for row in observations:
-            assert row["prompt"] not in context
-            assert str(row["measurement"]) not in context
-
-
-@pytest.mark.covers("authentication")
-@pytest.mark.parametrize("grant", ["empty", "unrelated"])
-@pytest.mark.parametrize("controlled", [False, True])
-def test_hidden_platform_source_requires_effective_mandate_grant(grant, controlled):
-    dataset, user = passengers()
-    experiment = experiment_on(dataset, user)
-    author = start(experiment, user)
-    staged = invoke(
-        author,
-        "stage",
-        id="prepare",
-        kind="transform",
-        inputs={"data": "data_0"},
-        settings={"spec": SPEC},
-    )
-    assert staged["ready"], staged
-    source = dataset.source
-    verified = prepare.prepare(
-        dataset,
-        user,
-        source_cell=source.pk,
-        source_fingerprint=source.fingerprint,
-        spec=SPEC,
-        request_key="verified-before-holdout",
-    )
-    workbench.execute(verified.pk, script_executor=pipeline_runner.execute_script)
-    verified.refresh_from_db()
-    assert verified.state == "completed", verified.error
-    partition = partition_plans.request_plan(
-        experiment.project,
-        source_cell=source,
-        recipe={"seed": 37, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
-        name="Seal part of the raw source",
-        request_key="sealed-before-new-admission",
-    )
-    partition_plans.build(partition.pk)
-    partition.refresh_from_db()
-    assert partition.state == "completed", partition.error
-    _, pinned, _ = experiment_plans.definition(experiment, staged["revision"], {})
-    assert list(experiment_scopes.data_roots(pinned)) == []
-    assert list(experiment_scopes.platform_sources(pinned)) == [str(source.pk)]
-    other = Dataset.objects.create(project=experiment.project, name="Different admitted source")
-    land.land_rows(other, [{"text": "This is unrelated to the passengers"}], user=user)
-    other.refresh_from_db()
-    assert other.active_cell.fingerprint != source.fingerprint
-    roots = [] if grant == "empty" else [f"cell:{other.active_cell.pk}"]
-    mandate = execution_mandates.admission(
-        roots=roots,
-        experiment=experiment.pk,
-        families=["read", "author", "prepare"],
-    )
-    controller = (
-        research.claim(
-            author.agents.get(parent__isnull=True),
-            "controlled-hidden-source",
-            "experiment",
-            {"operation": "run"},
-        )
-        if controlled
-        else None
-    )
-    with pytest.raises(InputValidationError):
-        experiment_engine.start(
-            experiment,
-            user,
-            revision=staged["revision"],
-            request_key="ungranted-hidden-source",
-            budget={},
-            execution_mandate=mandate,
-            controller=controller,
-        )
-    assert not ResearchAssignment.objects.filter(
-        project=experiment.project,
-        request_key=f"flow:{experiment.pk}:ungranted-hidden-source",
-    ).exists()
-    assert list(
-        DatasetPipelineRun.objects.filter(dataset__project=experiment.project).values_list(
-            "pk", flat=True
-        )
-    ) == [verified.pk]
-
-    admitted = experiment_engine.start(
-        experiment,
-        user,
-        revision=staged["revision"],
-        request_key="granted-hidden-source",
-        budget={},
-        execution_mandate=execution_mandates.admission(
-            roots=[f"cell:{source.pk}"],
-            experiment=experiment.pk,
-            families=["read", "author", "prepare"],
-        ),
-        controller=controller,
-    )
-    assert admitted.specification["context_roots"] == []
-    assert admitted.specification["task"]["platform_sources"] == [str(source.pk)]
-    with pytest.raises(InputValidationError, match="Sealed qualification"):
-        research_tools.source_cell(admitted, source.pk)
 
 
 @pytest.mark.covers("privacy")
@@ -744,8 +541,7 @@ def test_every_published_pipeline_step_preserves_earlier_final_members(last_inpu
     assert len({source.fingerprint, *(cell.fingerprint for cell in outputs)}) == 3
     for cell in outputs:
         assert held <= keys(cell)
-        with pytest.raises(research_tools.SealedSourceError):
-            research_tools.source_cell(owner, cell.pk)
+        assert research_tools.source_cell(owner, cell.pk) == cell
     train = first.members.select_related("cell__dataset").get(role="train").cell
     assert research_tools.source_cell(owner, train.pk) == train
     successor = partition_plans.request_plan(
@@ -803,7 +599,7 @@ def seal_preparation_source(dataset, key):
 
 @pytest.mark.covers("privacy")
 @pytest.mark.parametrize("damage", ["missing_checks", "different_output"])
-def test_an_incomplete_preparation_receipt_cannot_authorize_sealed_replay(damage):
+def test_incomplete_publication_receipts_retain_their_source_dependency(damage):
     dataset, user = passengers()
     verified = prepare.prepare(
         dataset,
@@ -816,97 +612,25 @@ def test_an_incomplete_preparation_receipt_cannot_authorize_sealed_replay(damage
     workbench.execute(verified.pk, script_executor=pipeline_runner.execute_script)
     verified.refresh_from_db()
     assert verified.state == "completed", verified.error
-    # An independent source partition keeps the source sealed even when a damaged
-    # publication receipt can no longer establish the prepared output's lineage.
-    seal_preparation_source(dataset, "independent-source-holdout")
+    assert pipeline_packages.cell_sources(verified.output) == set()
+    retained = deepcopy(verified.output.review)
     damaged = deepcopy(verified.result)
     if damage == "missing_checks":
         damaged["steps"][0].pop("preparation")
     else:
         damaged["steps"][0]["output_fingerprint"] = "0" * 64
     DatasetPipelineRun.objects.filter(pk=verified.pk).update(result=damaged)
-    owner = preparation_research(dataset, user, key="damaged-proof")
-    with pytest.raises(research_tools.SealedSourceError):
-        research_tools.source_cell(owner, dataset.source.pk)
-    before = set(DatasetPipelineRun.objects.values_list("pk", flat=True))
-    with pytest.raises(DatasetError) as refused:
-        preparation_platform_call(
-            owner,
-            "replay-with-damaged-proof",
-            "prepare_dataset",
-            dataset=str(dataset.pk),
-            source_cell=str(dataset.source.pk),
-            source_fingerprint=dataset.source.fingerprint,
-            spec=SPEC,
-        )
-    assert refused.value.code == "sealed_preparation"
-    assert set(DatasetPipelineRun.objects.values_list("pk", flat=True)) == before
-
-
-@pytest.mark.covers("privacy")
-@pytest.mark.parametrize("recipe_kind", ["custom", "compiled"])
-def test_a_queued_research_preparation_cannot_probe_a_newly_sealed_source(
-    recipe_kind, settings, scripted
-):
-    dataset, user = passengers()
-    owner = preparation_research(dataset, user, key="queued-preparation")
-    arguments = {
-        "dataset": str(dataset.pk),
-        "source_cell": str(dataset.source.pk),
-        "source_fingerprint": dataset.source.fingerprint,
-    }
-    if recipe_kind == "compiled":
-        name = "prepare_dataset"
-        arguments["spec"] = SPEC
-    else:
-        name = "run_dataset_pipeline"
-        pipeline = workbench.save_pipeline(
-            dataset.project,
-            user,
-            name="Queued custom preparation",
-            request_key="queued-custom-recipe",
-            package=retained_package(dataset.project, user, [identity_script()]),
-            dataset=dataset,
-        )
-        arguments["pipeline"] = str(pipeline.pk)
-    submitted = preparation_platform_call(owner, "queued-before-sealing", name, **arguments)
-    native = DatasetPipelineRun.objects.get(pk=submitted["run"]["id"])
-    assert native.state == "queued"
-    seal_preparation_source(dataset, "sealed-after-queueing")
-    if recipe_kind == "compiled":
-        replay = prepare.prepare(
-            dataset, user, source_cell=dataset.source.pk, spec=SPEC, request_key=native.request_key
-        )
-        assert replay.pk == native.pk
-        changed = deepcopy(SPEC)
-        changed["target"]["question"] = "A different preparation"
-        with pytest.raises(DatasetError) as conflict:
-            prepare.prepare(
-                dataset,
-                user,
-                source_cell=dataset.source.pk,
-                spec=changed,
-                request_key=native.request_key,
-            )
-        assert conflict.value.code == "conflict"
-    settings.SANDBOX_URL = "https://sandbox.sealed-preparation.test"
-    settings.SANDBOX_TOKEN = "sealed-preparation-test-token"
-    sandbox = scripted(settings.SANDBOX_URL)
-    sandbox.then(lambda _: pytest.fail("Newly sealed research work reached the sandbox"))
-    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
-    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
-    native.refresh_from_db()
-    assert native.state == "failed"
-    assert native.output_id is None
-    assert sandbox.calls == []
-    assert not any(step.get("submission_started_at") for step in native.result.get("steps", []))
+    verified.refresh_from_db()
+    assert pipeline_packages.cell_sources(verified.output) == (
+        {str(dataset.source.pk)} if damage == "missing_checks" else {"unresolved_evidence"}
+    )
+    verified.output.refresh_from_db()
+    assert verified.output.review == retained
 
 
 @pytest.mark.covers("privacy")
 @pytest.mark.parametrize("outcome", ["completed", "provider_error"])
-def test_verified_replay_replies_keep_source_examples_checks_and_runtime_errors_private(
-    outcome, settings, scripted
-):
+def test_preparation_replies_retain_checks_errors_and_settled_identity(outcome, settings, scripted):
     dataset, user = passengers()
     spec = deepcopy(SPEC)
     spec["inputs"].append({"name": "sex", "sql": '"Sex"'})
@@ -936,12 +660,12 @@ def test_verified_replay_replies_keep_source_examples_checks_and_runtime_errors_
     node = child.execution.nodes.select_related("action").get(node="prepare")
     native = DatasetPipelineRun.objects.get(request_key=f"research:{node.action_id}")
     assert any(column.get("examples") for column in native.result["source_columns"])
-    replies = [node.action.result]
-    replies.append(
-        preparation_platform_call(
-            owner, "queued-replay-status", "get_job", kind="dataset_pipeline", id=str(native.pk)
-        )
+    queued = preparation_platform_call(
+        owner, "queued-replay-status", "get_job", kind="dataset_pipeline", id=str(native.pk)
     )
+    assert node.action.result["run"]["id"] == str(native.pk)
+    assert queued["progress"]["id"] == str(native.pk)
+    assert queued["progress"]["result"]["source_columns"] == native.result["source_columns"]
 
     private_error = "private-source-runtime-detail-734"
     sandbox = None
@@ -963,60 +687,39 @@ def test_verified_replay_replies_keep_source_examples_checks_and_runtime_errors_
         assert native.state == "failed"
         assert private_error in native.error
         assert sandbox.calls
-    replies.append(
-        preparation_platform_call(
-            owner, "settled-replay-status", "get_job", kind="dataset_pipeline", id=str(native.pk)
-        )
+    settled = preparation_platform_call(
+        owner, "settled-replay-status", "get_job", kind="dataset_pipeline", id=str(native.pk)
     )
+    assert settled["progress"]["id"] == str(native.pk)
+    assert settled["progress"]["error"] == native.error
     experiment_engine.advance(child.pk)
     observed = invoke(owner, "inspect")
     flow = next(run for run in observed["flow_runs"] if run["run"] == str(child.pk))
-    assert "data_checks" not in flow
-    replies.append(flow)
-    for reply in replies:
-        encoded = json.dumps(reply)
-        assert '"examples"' not in encoded
-        assert '"source_columns"' not in encoded
-        assert '"labels"' not in encoded
-        assert '"agreeing_rows"' not in encoded
-        assert "female" not in encoded and "male" not in encoded
-        assert private_error not in encoded
+    if outcome == "completed":
+        checks = native.result["steps"][-1]["preparation"]
+        assert settled["progress"]["result"]["steps"][-1]["preparation"] == checks
+        assert flow["data_checks"]["prepare"] == {
+            "flagged": checks["flagged"],
+            "failed": checks["failed"],
+        }
+    else:
+        failed = next(item for item in flow["nodes"] if item["node"] == "prepare")
+        assert failed["state"] == "failed" and private_error in failed["error"]
+    retained = (native.state, native.output_id, deepcopy(native.result), native.error)
+    provider_calls = len(sandbox.calls) if sandbox else None
+    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
+    native.refresh_from_db()
+    assert (native.state, native.output_id, native.result, native.error) == retained
+    assert DatasetPipelineRun.objects.filter(request_key=f"research:{node.action_id}").count() == 1
+    if sandbox:
+        assert len(sandbox.calls) == provider_calls
 
 
 @pytest.mark.covers("privacy")
 @pytest.mark.parametrize("probe", ["stratify", "group", "holdout"])
-def test_native_research_cannot_probe_a_held_out_ancestor_with_partition_parameters(
+def test_queued_partitions_preserve_final_membership_without_revoking_source_reads(
     probe, capture_queues
 ):
-    dataset, user = passengers()
-    sealed = seal_preparation_source(dataset, "seal-before-partition-probe")
-    final = sealed.members.select_related("cell__dataset").get(role="final").cell
-    hidden = next(store.iter_rows(rows.frame_path(final)))["PassengerId"]
-    recipe = deepcopy(sealed.recipe)
-    if probe == "stratify":
-        recipe["stratify_by"] = "PassengerId"
-    elif probe == "group":
-        recipe["group_by"] = ["Ticket"]
-    else:
-        recipe["holdouts"] = [{"field": "PassengerId", "values": [hidden], "role": "train"}]
-    owner = preparation_research(dataset, user, key="partition-probe")
-    before = set(DataPartitionPlan.objects.values_list("pk", flat=True))
-    with pytest.raises(InputValidationError):
-        preparation_platform_call(
-            owner,
-            "probe",
-            "create_data_partition",
-            name="Partition probe",
-            source_cell=str(dataset.source.pk),
-            recipe=recipe,
-        )
-    assert set(DataPartitionPlan.objects.values_list("pk", flat=True)) == before
-    capture_queues.assert_not_called()
-
-
-@pytest.mark.covers("privacy")
-@pytest.mark.parametrize("probe", ["stratify", "group", "holdout"])
-def test_a_queued_native_partition_cannot_probe_a_newly_sealed_source(probe, capture_queues):
     dataset, user = passengers()
     owner = preparation_research(dataset, user, key="partition-before-sealing")
     recipe = {"seed": 19, "fractions": {"train": 0.5, "final": 0.5}}
@@ -1040,19 +743,25 @@ def test_a_queued_native_partition_cannot_probe_a_newly_sealed_source(probe, cap
     seal_preparation_source(dataset, "sealed-after-partition-queue")
     partition_plans.build(plan.pk)
     plan.refresh_from_db()
-    assert plan.state == "failed"
-    assert not plan.members.exists()
-    assert not (paths.media_root() / "data-partitions" / str(plan.pk)).exists()
+    if probe == "holdout":
+        assert plan.state == "failed"
+        assert not plan.members.exists()
+        assert not list((paths.media_root() / "data-partitions" / str(plan.pk)).rglob("*"))
+    else:
+        assert plan.state == "completed", plan.error
+        assert plan.report["inherited_final_rows"] > 0
+        for member in plan.members.select_related("cell__dataset"):
+            assert research_tools.source_cell(owner, member.cell_id) == member.cell
     observed = preparation_platform_call(
-        owner, "failed-status", "get_job", kind="data_partition", id=str(plan.pk)
+        owner, "retained-status", "get_job", kind="data_partition", id=str(plan.pk)
     )
-    assert observed["status"] == "failed"
-    assert observed["progress"]["error"] and observed["progress"]["error"] != plan.error
+    assert observed["status"] == plan.state
+    assert observed["progress"]["error"] == plan.error
 
 
 @pytest.mark.covers("privacy")
 @pytest.mark.parametrize("alias", [False, True])
-def test_native_research_replays_the_exact_verified_partition_and_keeps_final_rows_sealed(alias):
+def test_native_partitions_inherit_final_rows_across_source_aliases(alias):
     dataset, user = passengers()
     sealed = seal_preparation_source(dataset, "verified-partition")
     final = sealed.members.select_related("cell__dataset").get(role="final").cell
@@ -1064,8 +773,7 @@ def test_native_research_replays_the_exact_verified_partition_and_keeps_final_ro
         dataset.refresh_from_db()
         assert dataset.source.fingerprint == original.source.fingerprint
     owner = preparation_research(dataset, user, key="exact-partition-replay")
-    with pytest.raises(research_tools.SealedSourceError):
-        research_tools.source_cell(owner, dataset.source.pk)
+    assert research_tools.source_cell(owner, dataset.source.pk) == dataset.source
     submitted = preparation_platform_call(
         owner,
         "replay",
@@ -1083,13 +791,12 @@ def test_native_research_replays_the_exact_verified_partition_and_keeps_final_ro
     assert held <= keys(members["final"])
     assert not held & keys(members["train"])
     assert research_tools.source_cell(owner, members["train"].pk) == members["train"]
-    with pytest.raises(research_tools.SealedSourceError):
-        research_tools.source_cell(owner, members["final"].pk)
+    assert research_tools.source_cell(owner, members["final"].pk) == members["final"]
 
 
 @pytest.mark.covers("privacy")
 @pytest.mark.parametrize("outcome", ["completed", "failed"])
-def test_native_partition_create_retry_and_status_hide_newly_sealed_reports_and_errors(outcome):
+def test_native_partition_retries_preserve_identity_reports_and_errors(outcome):
     dataset, user = passengers()
     owner = preparation_research(dataset, user, key="partition-projection")
     recipe = {
@@ -1130,279 +837,13 @@ def test_native_partition_create_retry_and_status_hide_newly_sealed_reports_and_
     for reply in (repeated, observed):
         progress = reply["progress"]
         assert progress["state"] == outcome
-        assert "strata" not in progress["report"]
-        if outcome == "failed":
-            assert progress["error"] and plan.error not in json.dumps(reply)
+        assert progress["report"] == plan.report
+        assert progress["error"] == plan.error
         for member in progress["members"]:
             assert not {"profile", "stats", "examples", "data"} & member["cell"].keys()
     evidence = research_tools.work_evidence(owner)
     if outcome == "failed":
-        assert plan.error not in json.dumps(evidence)
-
-
-@pytest.mark.covers("privacy")
-def test_a_flow_reuses_verified_partition_members_from_a_source_fingerprint_alias():
-    dataset, user = passengers()
-    sealed = seal_preparation_source(dataset, "flow-source-holdout")
-    again = Dataset.objects.create(project=dataset.project, name="Same source for a flow")
-    land.land_rows(again, PASSENGERS, user=user)
-    again.refresh_from_db()
-    owner = start(experiment_on(again, user, key="alias-flow"), user)
-    staged = invoke(
-        owner,
-        "stage",
-        id="split",
-        kind="split",
-        inputs={"data": "data_0"},
-        settings={"recipe": sealed.recipe},
-    )
-    assert staged["ready"], staged
-    child = execute_saved(owner, staged["revision"])
-    experiment_engine.advance(child.pk)
-    split = child.execution.nodes.get(node="split")
-    assert split.state == "completed", split.error
-    assert DataPartitionPlan.objects.count() == 1
-    for member in sealed.members.all():
-        assert split.outputs[member.role]["cell"] == str(member.cell_id)
-
-
-@pytest.mark.covers("privacy")
-@pytest.mark.parametrize("record_kind", ["prepare", "get_job", "inspect_source"])
-def test_retained_source_replies_are_projected_again_after_the_source_is_sealed(record_kind):
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Retained source replies")
-    hidden = "withheld-source-value-731023"
-    land.land_rows(dataset, [{**row, "Sex": hidden} for row in PASSENGERS], user=user)
-    dataset.refresh_from_db()
-    owner = preparation_research(dataset, user, key="retained-source-replies")
-    lead = owner.agents.get(parent__isnull=True)
-    submitted = invoke_native(
-        lead,
-        "platform",
-        {
-            "name": "prepare_dataset",
-            "arguments": {
-                "dataset": str(dataset.pk),
-                "source_cell": str(dataset.source.pk),
-                "source_fingerprint": dataset.source.fingerprint,
-                "spec": SPEC,
-            },
-        },
-        key="queued-source-preparation",
-    )
-    retained = submitted
-    if record_kind == "get_job":
-        retained = invoke_native(
-            lead,
-            "platform",
-            {
-                "name": "get_job",
-                "arguments": {"kind": "dataset_pipeline", "id": submitted.result["run"]["id"]},
-            },
-            key="unsealed-job-status",
-        )
-    elif record_kind == "inspect_source":
-        retained = invoke_native(
-            lead,
-            "inspect_source",
-            {"cell": str(dataset.source.pk), "limit": 1},
-            key="unsealed-source-read",
-        )
-    assert hidden in json.dumps(retained.result)
-    cached_inspection = invoke_native(
-        lead,
-        "inspect_action",
-        {"action": str(retained.pk), "limit": 32000},
-        key="unsealed-cached-inspection",
-    )
-    cached_history = invoke_native(
-        lead,
-        "history",
-        {"tool": retained.tool, "limit": 20},
-        key="unsealed-cached-history",
-    )
-    nested_inspection = invoke_native(
-        lead,
-        "inspect_action",
-        {"action": str(cached_history.pk), "limit": 32000},
-        key="unsealed-cached-history-inspection",
-    )
-    lead.messages = [
-        *research_agent.messages(lead, tools=[]),
-        {
-            "role": "assistant",
-            "tool_calls": [
-                {
-                    "id": retained.request_key,
-                    "type": "function",
-                    "function": {
-                        "name": retained.tool,
-                        "arguments": json.dumps(retained.arguments),
-                    },
-                }
-            ],
-        },
-        {
-            "role": "tool",
-            "tool_call_id": retained.request_key,
-            "content": json.dumps(research_agent.tool_observation(retained)),
-        },
-    ]
-    lead.save(update_fields=["messages"])
-    assert hidden in json.dumps(lead.messages)
-    prior = [retained, cached_inspection, cached_history, nested_inspection]
-    saved = {action.pk: deepcopy(action.result) for action in prior}
-    assert all(hidden in json.dumps(action.result) for action in prior)
-    partition = seal_preparation_source(dataset, "seal-retained-source-replies")
-    assert hidden in json.dumps(
-        next(store.iter_rows(rows.frame_path(partition.members.get(role="final").cell)))
-    )
-
-    assert hidden not in json.dumps(research_agent.messages(lead, tools=[]))
-    assert hidden in json.dumps(lead.messages)
-    for index, action in enumerate(prior):
-        retrieved = invoke_native(
-            lead,
-            "inspect_action",
-            {"action": str(action.pk), "limit": 32000},
-            key=f"sealed-inspection-{index}",
-        )
-        assert hidden not in json.dumps(retrieved.result), action.tool
-        assert hidden not in json.dumps(research_agent.tool_content(action)), action.tool
-        action.refresh_from_db()
-        assert action.result == saved[action.pk]
-    history = invoke_native(
-        lead, "history", {"tool": retained.tool, "limit": 20}, key="sealed-history"
-    )
-    assert hidden not in json.dumps(history.result)
-    searched = invoke_native(
-        lead,
-        "history",
-        {"tool": retained.tool, "query": hidden, "limit": 20},
-        key="sealed-hidden-value-search",
-    )
-    assert searched.result["actions"] == []
-    assert searched.result["next_offset"] is None
-    run = DatasetPipelineRun.objects.get(pk=submitted.result["run"]["id"])
-    assert run.state == "queued"
-    assert hidden in json.dumps(run.result)
-
-
-@pytest.mark.covers("privacy")
-def test_exported_source_bytes_cannot_be_reopened_after_the_source_is_sealed():
-    dataset, user = passengers()
-    owner = preparation_research(dataset, user, key="retained-source-export")
-    lead = owner.agents.get(parent__isnull=True)
-    exported = invoke_native(
-        lead,
-        "platform",
-        {
-            "name": "export_data",
-            "arguments": {"source_cell": str(dataset.source.pk), "format": "jsonl"},
-        },
-        key="unsealed-data-export",
-    )
-    artifact_id = exported.result["outputs"]["artifact"]["artifact"]
-    artifact = ResearchArtifact.objects.get(pk=artifact_id)
-    before = research.artifact_bytes(
-        research.accessible_artifact(owner, artifact_id), limit=artifact.size
-    )
-    assert b'"PassengerId"' in before
-    cached = invoke_native(
-        lead,
-        "inspect_action",
-        {"action": artifact_id, "limit": 32000},
-        key="unsealed-export-inspection",
-    )
-    cached_result = deepcopy(cached.result)
-    assert '"PassengerId"' in json.loads(cached.result["text"])["text"]
-    partition = seal_preparation_source(dataset, "seal-retained-data-export")
-    final_row = next(store.iter_rows(rows.frame_path(partition.members.get(role="final").cell)))
-    private_record = next(
-        line
-        for line in before.decode().splitlines()
-        if json.loads(line)["PassengerId"] == final_row["PassengerId"]
-    )
-
-    for index, identifier in enumerate([artifact_id, str(cached.pk)]):
-        retrieved = invoke_native(
-            lead,
-            "inspect_action",
-            {"action": identifier, "limit": 32000},
-            key=f"sealed-export-inspection-{index}",
-        )
-        assert private_record not in json.dumps(retrieved.result)
-        assert "PassengerId" not in json.dumps(retrieved.result)
-    assert "PassengerId" not in json.dumps(research_agent.tool_content(cached))
-    with pytest.raises(InputValidationError):
-        research.artifact_bytes(
-            research.accessible_artifact(owner, artifact_id), limit=artifact.size
-        )
-    cached.refresh_from_db()
-    artifact.refresh_from_db()
-    assert cached.result == cached_result
-    assert research.artifact_bytes(artifact, limit=artifact.size) == before
-
-
-@pytest.mark.covers("privacy")
-def test_helper_inspections_reapply_sealing_to_nested_and_cached_source_receipts():
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Helper source inspection")
-    hidden = "withheld-helper-source-917223"
-    land.land_rows(dataset, [{**row, "Sex": hidden} for row in PASSENGERS], user=user)
-    dataset.refresh_from_db()
-    owner = preparation_research(dataset, user, key="helper-source-inspection")
-    lead = owner.agents.get(parent__isnull=True)
-    helper = specialist(lead)
-    source_read = invoke_native(
-        helper, "inspect_source", {"cell": str(dataset.source.pk), "limit": 1}
-    )
-    nested_read = invoke_native(
-        helper, "inspect_action", {"action": str(source_read.pk), "limit": 32000}
-    )
-    cached = invoke_native(lead, "inspect_agent", {"agent": str(helper.pk)})
-    assert hidden in json.dumps(nested_read.result)
-    assert hidden in json.dumps(cached.result)
-    raw_results = {action.pk: deepcopy(action.result) for action in (nested_read, cached)}
-    lead.messages = [
-        *research_agent.messages(lead, tools=[]),
-        {
-            "role": "assistant",
-            "tool_calls": [
-                {
-                    "id": cached.request_key,
-                    "type": "function",
-                    "function": {
-                        "name": "inspect_agent",
-                        "arguments": json.dumps(cached.arguments),
-                    },
-                }
-            ],
-        },
-        {
-            "role": "tool",
-            "tool_call_id": cached.request_key,
-            "content": json.dumps(research_agent.tool_observation(cached)),
-        },
-    ]
-    lead.save(update_fields=["messages"])
-    assert hidden in json.dumps(lead.messages)
-    partition = seal_preparation_source(dataset, "seal-helper-source-inspection")
-    assert hidden in json.dumps(
-        next(store.iter_rows(rows.frame_path(partition.members.get(role="final").cell)))
-    )
-
-    fresh = invoke_native(lead, "inspect_agent", {"agent": str(helper.pk)})
-    reopened = invoke_native(lead, "inspect_action", {"action": str(cached.pk), "limit": 32000})
-    assert hidden not in json.dumps(fresh.result)
-    assert hidden not in json.dumps(reopened.result)
-    assert hidden not in json.dumps(research_agent.tool_content(cached))
-    assert hidden not in json.dumps(research_agent.messages(lead, tools=[]))
-    for action in (nested_read, cached):
-        action.refresh_from_db()
-        assert action.result == raw_results[action.pk]
+        assert plan.error in json.dumps(evidence)
 
 
 @pytest.fixture
@@ -1586,7 +1027,7 @@ def copy_source_and_checkpoint(lead, staged_path):
     return deepcopy(lead.workspace["snapshot"])
 
 
-def assert_fresh_source_workspace(lead):
+def assert_restored_source_workspace(lead, expected):
     checked = invoke_native(
         lead,
         "workspace",
@@ -1594,72 +1035,70 @@ def assert_fresh_source_workspace(lead):
             "operation": "python",
             "code": (
                 "print('source_memory' in globals())\n"
-                "try:\n"
-                "    with open('copied.jsonl') as source:\n"
-                "        print(source.read())\n"
-                "except FileNotFoundError:\n"
-                "    print('copy_absent')\n"
+                "with open('copied.jsonl') as source:\n"
+                "    print(source.read())\n"
             ),
         },
     )
     assert checked.result["exit_code"] == 0, checked.result
-    assert checked.result["output"].splitlines() == ["False", "copy_absent"]
+    assert checked.result["output"] == "False\n" + expected.decode() + "\n"
 
 
 @pytest.mark.covers("privacy")
 @pytest.mark.parametrize("transfer", ["export", "original", "artifact"])
 @pytest.mark.parametrize("provided_sandbox", [False, True])
-def test_source_sealing_fences_workspace_bytes_copies_memory_and_snapshot(
+def test_partitioning_retains_published_workspace_bytes_and_memory(
     research_source_sandbox, transfer, provided_sandbox
 ):
     provider = research_source_sandbox
     dataset, user = passengers()
-    owner = preparation_research(dataset, user, key="source-workspace-fence")
+    owner = preparation_research(dataset, user, key="published-workspace-source")
     lead = owner.agents.get(parent__isnull=True)
     staged_path = stage_private_source(lead, dataset, transfer)
     before = invoke_native(lead, "workspace", {"operation": "read", "path": staged_path})
-    assert before.result["text"]
     snapshot = copy_source_and_checkpoint(lead, staged_path)
     old = provider.cloud.sandboxes[lead.workspace["sandbox"]]
     assert old.files["/workspace/work/copied.jsonl"] == old.files[staged_path]
     assert provider.snapshots[snapshot["image"]][staged_path] == old.files[staged_path]
-    seal_preparation_source(dataset, "seal-workspace-source")
-    previous_calls = len(provider.calls)
+    seal_preparation_source(dataset, "partition-workspace-source")
     read = research.claim(
-        lead, "sealed-workspace-read", "workspace", {"operation": "read", "path": staged_path}
+        lead, "published-workspace-read", "workspace", {"operation": "read", "path": staged_path}
     )
-
-    with pytest.raises(InputValidationError):
-        research_tools.invoke(read, workspace=old if provided_sandbox else None)
-
-    assert old.object_id in provider.terminations
-    assert old.poll() is not None
-    assert not [
-        call
-        for call in provider.calls[previous_calls:]
-        if call[0] == old.object_id and call[2] and call[2].get("operation") != "health"
-    ]
-    assert_fresh_source_workspace(lead)
+    result = research_tools.invoke(read, workspace=old if provided_sandbox else None)
+    research.complete(read, result, cost=0)
+    assert result["text"] == before.result["text"]
+    memory = invoke_native(
+        lead, "workspace", {"operation": "python", "code": "print(source_memory)"}
+    )
+    assert memory.result["output"] == old.files[staged_path].decode() + "\n"
     lead.refresh_from_db()
-    assert lead.workspace["sandbox"] != old.object_id
-    assert not provider.mounts
-    with pytest.raises(InputValidationError):
-        invoke_native(lead, "workspace", {"operation": "read", "path": staged_path})
+    assert lead.workspace["sandbox"] == old.object_id
+    assert lead.workspace["snapshot"] == snapshot
+    assert old.poll() is None
+    assert provider.terminations == [] and provider.mounts == []
 
 
 @pytest.mark.covers("privacy")
-def test_unknown_workspace_exit_keeps_the_original_identity_and_blocks_reads_and_python(
+def test_network_change_waits_for_confirmed_workspace_exit_and_restores_snapshot(
     research_source_sandbox,
 ):
     provider = research_source_sandbox
     dataset, user = passengers()
-    owner = preparation_research(dataset, user, key="source-workspace-unknown-exit")
+    owner = preparation_research(dataset, user, key="workspace-unknown-exit")
     lead = owner.agents.get(parent__isnull=True)
     staged_path = stage_private_source(lead, dataset, "export")
     copy_source_and_checkpoint(lead, staged_path)
     old = provider.cloud.sandboxes[lead.workspace["sandbox"]]
+    saved = deepcopy(lead.workspace)
+    expected = old.files[staged_path]
     provider.deferred.add(old.object_id)
-    seal_preparation_source(dataset, "seal-workspace-unknown-exit")
+    request = invoke_native(
+        lead, "request_access", {"purpose": "Read project documentation", "hosts": ["example.org"]}
+    )
+    research_questions.answer(
+        owner, question=request.pk, text="Approved", approved=True, request_key="network-change"
+    )
+    assert research_agent.prepare(lead)
     previous_calls = len(provider.calls)
     for index, arguments in enumerate(
         [
@@ -1668,12 +1107,11 @@ def test_unknown_workspace_exit_keeps_the_original_identity_and_blocks_reads_and
         ]
     ):
         action = research.claim(lead, f"await-workspace-exit-{index}", "workspace", arguments)
-        with pytest.raises(InputValidationError):
-            research_tools.invoke(action, workspace=old)
+        with pytest.raises(InputValidationError, match="termination is still unconfirmed"):
+            research_tools.invoke(action)
         lead.refresh_from_db()
-        assert lead.workspace["sandbox"] == old.object_id
-        assert lead.workspace.get("snapshot")
-        assert provider.snapshots[lead.workspace["snapshot"]["image"]][staged_path]
+        assert all(lead.workspace[key] == saved[key] for key in ("sandbox", "lease", "generation"))
+        assert provider.snapshots[lead.workspace["snapshot"]["image"]][staged_path] == expected
         assert old.poll() is None
         assert len(provider.cloud.sandboxes) == 1
     assert not [
@@ -1682,42 +1120,36 @@ def test_unknown_workspace_exit_keeps_the_original_identity_and_blocks_reads_and
         if call[2] and call[2].get("operation") != "health"
     ]
     assert old.object_id in provider.terminations
-
-    # The provider finally confirms the original sandbox exited.
+    snapshot = deepcopy(lead.workspace["snapshot"])
     old.exit_code = 137
     provider.deferred.remove(old.object_id)
-    with pytest.raises(InputValidationError):
-        invoke_native(lead, "workspace", {"operation": "read", "path": "copied.jsonl"})
-    lead.refresh_from_db()
-    assert not lead.workspace.get("snapshot")
-    assert_fresh_source_workspace(lead)
+    assert_restored_source_workspace(lead, expected)
     lead.refresh_from_db()
     assert lead.workspace["sandbox"] != old.object_id
-    assert not provider.mounts
+    assert lead.workspace["generation"] != saved["generation"]
+    assert provider.mounts == [(lead.workspace["sandbox"], snapshot["image"])]
+    assert len(provider.cloud.sandboxes) == 2
 
 
 @pytest.mark.covers("privacy")
-def test_sealed_source_snapshot_is_not_restored_after_the_original_workspace_expired(
+def test_expired_workspace_restores_published_files_with_a_fresh_python_session(
     research_source_sandbox,
 ):
     provider = research_source_sandbox
     dataset, user = passengers()
-    owner = preparation_research(dataset, user, key="source-workspace-expired")
+    owner = preparation_research(dataset, user, key="workspace-expired")
     lead = owner.agents.get(parent__isnull=True)
     staged_path = stage_private_source(lead, dataset, "export")
-    copy_source_and_checkpoint(lead, staged_path)
+    snapshot = copy_source_and_checkpoint(lead, staged_path)
     old = provider.cloud.sandboxes[lead.workspace["sandbox"]]
+    expected = old.files[staged_path]
     old.exit_code = 0
-    seal_preparation_source(dataset, "seal-expired-workspace-source")
-
-    with pytest.raises(InputValidationError):
-        invoke_native(lead, "workspace", {"operation": "read", "path": "copied.jsonl"})
-
-    assert len(provider.cloud.sandboxes) == 1
-    assert_fresh_source_workspace(lead)
+    seal_preparation_source(dataset, "partition-expired-workspace-source")
+    assert_restored_source_workspace(lead, expected)
     lead.refresh_from_db()
     assert lead.workspace["sandbox"] != old.object_id
-    assert not provider.mounts
+    assert provider.mounts == [(lead.workspace["sandbox"], snapshot["image"])]
+    assert len(provider.cloud.sandboxes) == 2
 
 
 @pytest.mark.covers("privacy")
@@ -1894,7 +1326,7 @@ def test_partition_publication_rechecks_final_rows_after_assignment_was_prepared
 
 @pytest.mark.covers("privacy")
 @pytest.mark.parametrize("state", ["failed", "cancelled"])
-def test_retained_interrupted_partition_seals_final_but_cannot_admit_training_members(state):
+def test_interrupted_partition_members_stay_unpublished_and_retain_final_lineage(state):
     dataset, user = passengers()
     owner = preparation_research(dataset, user, key="historical-partition-members")
     interrupted = seal_preparation_source(dataset, "historical-interrupted-partition")
@@ -1905,9 +1337,8 @@ def test_retained_interrupted_partition_seals_final_but_cannot_admit_training_me
         member.role: member.cell for member in interrupted.members.select_related("cell__dataset")
     }
     held = keys(members["final"])
-    with pytest.raises(research_tools.SealedSourceError):
-        research_tools.source_cell(owner, dataset.source.pk)
-    with pytest.raises(research_tools.SealedSourceError):
+    assert research_tools.source_cell(owner, dataset.source.pk) == dataset.source
+    with pytest.raises(InputValidationError):
         research_tools.source_cell(owner, members["final"].pk)
     for platform_reads in (False, True):
         with pytest.raises(InputValidationError):
@@ -1980,7 +1411,7 @@ def test_native_action_context_read_projects_a_retained_source_error_after_seali
 
 
 @pytest.mark.covers("privacy")
-def test_cached_workspace_output_keeps_its_source_dependency_after_the_workspace_is_discarded(
+def test_cached_workspace_output_and_artifacts_retain_published_source_provenance(
     research_source_sandbox,
 ):
     dataset, owner, lead, hidden = source_with_private_value("cached-workspace-source")
@@ -2019,46 +1450,31 @@ def test_cached_workspace_output_keeps_its_source_dependency_after_the_workspace
     helper = specialist(lead)
     staged_copy = invoke_native(helper, "fetch_artifact", {"artifact": artifact_id})
     assert staged_copy.result["bytes"] > 0
-    lead.messages = [
-        *research_agent.messages(lead, tools=[]),
-        {
-            "role": "assistant",
-            "tool_calls": [
-                {
-                    "id": printed.request_key,
-                    "type": "function",
-                    "function": {"name": "workspace", "arguments": json.dumps(printed.arguments)},
-                }
-            ],
-        },
-        {
-            "role": "tool",
-            "tool_call_id": printed.request_key,
-            "content": json.dumps(research_agent.tool_observation(printed)),
-        },
-    ]
-    lead.save(update_fields=["messages"])
-    seal_preparation_source(dataset, "seal-cached-workspace-source")
-    with pytest.raises(InputValidationError):
-        invoke_native(lead, "workspace", {"operation": "read", "path": staged_path})
-    assert_fresh_source_workspace(lead)
-
-    with pytest.raises(InputValidationError):
-        invoke_native(lead, "fetch_artifact", {"artifact": artifact_id})
-    with pytest.raises(InputValidationError):
-        invoke_native(
-            helper, "workspace", {"operation": "read", "path": staged_copy.result["path"]}
-        )
-    assert not research_evidence.artifacts(owner).filter(pk=artifact_id).exists()
-    artifact_after = invoke_native(lead, "inspect_action", {"action": artifact_id, "limit": 32000})
-    assert hidden not in json.dumps(artifact_after.result)
+    artifact = research_evidence.artifacts(owner).get(pk=artifact_id)
+    assert str(dataset.source.pk) in artifact.metadata["source_cells"]
+    assert str(dataset.source.pk) in research_evidence.artifact_sources(artifact)
+    retained_artifact = (deepcopy(artifact.metadata), artifact.sha256, artifact.size)
+    with artifact.file.open("rb") as source:
+        artifact_bytes = source.read()
+    seal_preparation_source(dataset, "partition-cached-workspace-source")
+    read = invoke_native(lead, "workspace", {"operation": "read", "path": staged_path})
+    assert hidden in read.result["text"]
+    fetched = invoke_native(lead, "fetch_artifact", {"artifact": artifact_id})
+    assert fetched.result["bytes"] == staged_copy.result["bytes"]
+    helper_read = invoke_native(
+        helper, "workspace", {"operation": "read", "path": staged_copy.result["path"]}
+    )
+    assert hidden in helper_read.result["text"]
+    assert research_evidence.artifacts(owner).filter(pk=artifact_id).exists()
     for action in (printed, cached, artifact_page):
         reopened = invoke_native(lead, "inspect_action", {"action": str(action.pk), "limit": 32000})
-        assert hidden not in json.dumps(reopened.result)
-        assert hidden not in json.dumps(research_agent.tool_content(action))
+        assert hidden in json.dumps(reopened.result)
     history = invoke_native(lead, "history", {"tool": "workspace", "query": hidden})
-    assert history.result["actions"] == []
-    assert hidden not in json.dumps(research_agent.messages(lead, tools=[]))
+    assert history.result["actions"]
+    artifact.refresh_from_db()
+    assert (artifact.metadata, artifact.sha256, artifact.size) == retained_artifact
+    with artifact.file.open("rb") as source:
+        assert source.read() == artifact_bytes
     printed.refresh_from_db()
     assert printed.result == retained
 

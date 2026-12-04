@@ -1,14 +1,19 @@
 import os
+import re
 import uuid
 from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.utils import timezone
+from temporalio.exceptions import ApplicationError
 
 from agent_runtime.container_runtime import ContainerRuntime
+from agent_runtime.research_disposition import TRANSPORT_UNAVAILABLE
+from agent_runtime.runtime_transport import RuntimeUnavailableError
 from overbae.core.errors import InputValidationError
-from overbae.models import ResearchAgent, ResearchAssignment
+from overbae.models import ResearchAgent, ResearchAssignment, ResearchEvent
 from overbae.services import (
+    experiment_operator,
     research,
     research_agent,
     research_runtime,
@@ -88,6 +93,120 @@ def validate_container(agent, container):
         raise InputValidationError("The retained executor identity does not match its container")
 
 
+def runtime_dependencies(runtime, release):
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", release):
+        raise InputValidationError("Select an immutable executor image")
+    image = runtime.request("GET", f"/images/{release}/json")
+    history = runtime.request("GET", f"/images/{release}/history")
+    layers = image["RootFS"]["Layers"]
+    steps = [step for step in reversed(history) if step.get("Size", 0) > 0]
+    boundaries = [
+        index
+        for index, step in enumerate(steps)
+        if step["CreatedBy"].startswith("COPY agent_runtime /opt/runtime/agent_runtime")
+    ]
+    if image["Id"] != release or len(steps) != len(layers) or len(boundaries) != 1:
+        raise InputValidationError("Cannot verify the executor dependency layers")
+    boundary = boundaries[0]
+    if not boundary:
+        raise InputValidationError("The executor has no retained dependency layers")
+    license_copy = (
+        "COPY docker/research/OPENHANDS-LICENSE /opt/runtime/OPENHANDS-LICENSE # buildkit"
+    )
+    if any(
+        step["CreatedBy"] not in {license_copy, "WORKDIR /opt/runtime"}
+        for step in steps[boundary + 1 :]
+    ):
+        raise InputValidationError(
+            "The executor modifies its environment after copying runtime source"
+        )
+    return {
+        "layers": [
+            "runtime-source"
+            if index == boundary
+            else "runtime-license"
+            if step["CreatedBy"] == license_copy
+            else layers[index]
+            for index, step in enumerate(steps)
+        ],
+        "steps": [step["CreatedBy"] for step in history],
+        "architecture": image["Architecture"],
+        "os": image["Os"],
+        "configuration": {
+            key: image["Config"].get(key) for key in ("User", "Entrypoint", "WorkingDir", "Env")
+        },
+    }
+
+
+def upgrade_runtime(agent_id, *, conversation, release, replacement, epoch, reason):
+    if not reason.strip() or len(reason) > 2000 or release == replacement:
+        raise InputValidationError("Supply a different runtime and a bounded recovery reason")
+    runtime = ContainerRuntime(os.environ.get("RESEARCH_DOCKER_SOCKET", "/var/run/docker.sock"))
+    dependencies = runtime_dependencies(runtime, release)
+    if dependencies != runtime_dependencies(runtime, replacement):
+        raise InputValidationError("Runtime recovery requires identical SDK dependency layers")
+    with transaction.atomic():
+        agent = locked_current(load(agent_id))
+        payload = {
+            "conversation": str(conversation),
+            "from_release": release,
+            "to_release": replacement,
+            "from_epoch": epoch,
+            "to_epoch": epoch + 1,
+            "reason": reason,
+            "dependencies": dependencies,
+        }
+        if (
+            agent.sdk_release == replacement
+            and agent.execution_epoch == epoch + 1
+            and agent.assignment.state == "blocked"
+            and agent.assignment.events.filter(
+                agent=agent, kind="runtime_upgraded", payload=payload
+            ).exists()
+        ):
+            return
+        if (
+            agent.parent_id is not None
+            or agent.assignment.state != "blocked"
+            or agent.state not in research.TERMINAL
+            or str(agent.sdk_conversation_id) != str(conversation)
+            or agent.sdk_release != release
+            or agent.execution_epoch != epoch
+            or (agent.lease_expires_at and agent.lease_expires_at > timezone.now())
+        ):
+            raise InputValidationError("Recovery requires the exact blocked idle lead and epoch")
+        research_runtime.conversation_contract(agent)
+        launch = agent.checkpoint_manifest.get("launch", {})
+        expected_volumes = {
+            f"overmind-research-state-{agent.sdk_conversation_id}": "/state",
+            f"overmind-research-work-{agent.sdk_conversation_id}": "/work",
+        }
+        if launch.get("image") != release or launch.get("volumes") != expected_volumes:
+            raise InputValidationError("The retained executor does not own this conversation")
+        container = runtime.inspect(launch["name"])
+        validate_container(agent, container)
+        if container is None or any(
+            container["State"].get(key) for key in ("Running", "Restarting", "Paused")
+        ):
+            raise InputValidationError("Confirm the previous executor has exited before recovery")
+        agent.sdk_release = replacement
+        agent.checkpoint_manifest["runtime_contract"]["release"] = replacement
+        agent.execution_epoch += 1
+        agent.lease = agent.lease_expires_at = None
+        agent.save(
+            update_fields=[
+                "sdk_release",
+                "checkpoint_manifest",
+                "execution_epoch",
+                "lease",
+                "lease_expires_at",
+            ]
+        )
+        ResearchEvent.objects.create(
+            assignment=agent.assignment, agent=agent, kind="runtime_upgraded", payload=payload
+        )
+
+
 @transaction.atomic
 def start_launch(agent, runtime, endpoint):
     current = locked_current(agent)
@@ -134,11 +253,17 @@ def advance(identifier):
                 runtime.stop([launch["name"]])
                 agent = current
         valid = admitted(agent)
-        if container and container["State"]["Status"] == "created" and valid:
+        retired = agent.checkpoint_manifest.get("retired_launch") == launch["name"]
+        if container and container["State"]["Status"] == "created" and valid and not retired:
             return start_launch(agent, runtime, os.environ["RESEARCH_SDK_API_URL"])
-        failed_exit = bool(container and container["State"].get("ExitCode", 0))
+        interrupted = active or retired
+        exit_code = container["State"].get("ExitCode", 0) if container and not interrupted else 0
+        unavailable = exit_code == TRANSPORT_UNAVAILABLE
+        failed_exit = bool(exit_code)
         failures = (
-            agent.checkpoint_manifest.get("consecutive_failures", 0) + 1 if failed_exit else 0
+            agent.checkpoint_manifest.get("consecutive_failures", 0) + (not unavailable)
+            if failed_exit
+            else 0
         )
         if (
             failures >= 3
@@ -159,9 +284,16 @@ def advance(identifier):
             current.checkpoint_manifest = {
                 **current.checkpoint_manifest,
                 "launch": None,
+                "retired_launch": None,
                 "consecutive_failures": failures,
             }
             current.save(update_fields=["lease", "lease_expires_at", "checkpoint_manifest"])
+            # An operator takes one turn per wake. One that ended its turn without calling
+            # wait stands by against what the turn was shown, instead of starting another.
+            if not interrupted and not failed_exit and launch.get("evidence"):
+                experiment_operator.stand_by(current, launch["evidence"])
+        if unavailable:
+            return {"state": "wait", "seconds": 15}
         agent = load(identifier)
     if agent.assignment.state != "running" or agent.state in research.TERMINAL:
         return {"state": "end"}
@@ -206,6 +338,11 @@ def advance(identifier):
                 "overmind.agent": str(current.pk),
                 "overmind.epoch": str(current.execution_epoch),
             },
+            **(
+                {"evidence": research_agent.evidence_identity(research_agent.evidence(current))}
+                if experiment_operator.is_operator(current.assignment)
+                else {}
+            ),
         }
         current.checkpoint_manifest = {**current.checkpoint_manifest, "launch": launch}
         current.save(
@@ -218,9 +355,16 @@ def advance(identifier):
                 "checkpoint_manifest",
             ]
         )
-    with research_team.turn(current):
-        research_agent.observe(current)
-    return start_launch(current, runtime, endpoint)
+    try:
+        with research_team.turn(current):
+            research_agent.observe(current)
+        return start_launch(current, runtime, endpoint)
+    except Exception as error:
+        if isinstance(error, RuntimeUnavailableError):
+            raise
+        raise ApplicationError(
+            "Research launch failed", current.execution_epoch, type=type(error).__name__
+        ) from error
 
 
 @transaction.atomic

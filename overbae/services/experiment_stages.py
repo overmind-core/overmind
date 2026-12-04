@@ -509,13 +509,18 @@ def produced(node):
 
 
 def declare(document):
-    """Keep every declared flow output that still exists and add what each final stage
-    produces: a flow delivers what its last stages do."""
     nodes = {node["id"]: node for node in document["nodes"]}
+    available = experiment_interfaces.unconditional_outputs(document)
+    # Generated exports cannot require a skipped branch; explicitly named outputs remain required.
     outputs = {
         name: output
         for name, output in document.get("outputs", {}).items()
-        if output["node"] in nodes and output["port"] in resolved(nodes[output["node"]]).outputs
+        if output["node"] in nodes
+        and output["port"] in resolved(nodes[output["node"]]).outputs
+        and (
+            name != f"{output['node']}_{output['port']}"
+            or (output["node"], output["port"]) in available
+        )
     }
     declared = {(output["node"], output["port"]) for output in outputs.values()}
     consumed = {edge["source"] for edge in document["edges"]}
@@ -523,7 +528,7 @@ def declare(document):
         if node["id"] in consumed or node["kind"] in SOURCES:
             continue
         for port in produced(node):
-            if (node["id"], port) not in declared:
+            if (node["id"], port) in available and (node["id"], port) not in declared:
                 outputs[f"{node['id']}_{port}"] = {"node": node["id"], "port": port}
     document["outputs"] = outputs
 
@@ -976,10 +981,13 @@ def contract(kind, operation=None):
         "outputs": dict(component.outputs),
         **(
             {
-                "completion": "The single configured trial emits its exact reload-verified published "
-                "checkpoint. Publication does not claim measured campaign selection. Final "
-                "qualification needs development evidence for that checkpoint; use a development "
-                "benchmark when training monitoring is disabled."
+                "completion": "The single configured trial waits for its independent campaign monitor "
+                "to finish assessment and select the candidate from retained development measurements. "
+                "It then emits the exact reload-verified selected checkpoint. A connected "
+                "qualify stage also waits for campaign settlement and verifies the exact selected "
+                "checkpoint. Configure monitoring and enough campaign decisions/time for this "
+                "handoff; one trial does not mean one monitoring decision. When monitoring is "
+                "disabled, provide development measurements before qualification."
             }
             if kind == "train" and selected == ("training", "create")
             else {}
@@ -987,11 +995,26 @@ def contract(kind, operation=None):
         "operation": ".".join(selected) if selected else None,
         **(
             {
+                "editing": "To add models to a saved benchmark, call experiment(stage) with its "
+                "id and settings.participants containing the existing explicit participants plus "
+                "the new entries. A connected training node supplies its published checkpoint "
+                "at execution. Keep the data, model and suite inputs, eval_set and baseline as "
+                "configured. Use exact OpenRouter IDs from benchmark(catalog), passing the eval "
+                "set or suite for chat comparisons."
+            }
+            if selected == ("benchmark", "run")
+            else {}
+        ),
+        **(
+            {
                 "prerequisites": "training.qualify evaluates the campaign's scientifically selected "
-                "trial, requiring retained development measurement and campaign selection. A train "
-                "stage publishes its configured checkpoint without making that selection. To compare "
-                "that checkpoint, use evaluate with benchmark.run on development, then qualify with "
-                "settings.operation=benchmark.run on final after development completes."
+                "trial using retained development measurement. Connect the train stage's model "
+                "output and its reserved final data directly. The flow waits while any campaign "
+                "in the investigation is running or unsettled; the background campaign monitor "
+                "selects the trial when it finishes. No separate selection stage is required. "
+                "Admission then verifies that the connected checkpoint is exactly the selected "
+                "candidate; exhaustion or missing development evidence cannot qualify. Allow "
+                "campaign time beyond the trial for this final evaluation."
             }
             if selected == ("training", "qualify")
             else {}
