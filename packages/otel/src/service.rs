@@ -1,0 +1,593 @@
+use std::{collections::HashSet, sync::Arc};
+
+use buffa::Message;
+use buffa_types::google::protobuf::{ListValue, Struct, Timestamp, Value, value::Kind};
+use connectrpc::{
+    ConnectError, ErrorCode, RequestContext, Response, ServiceRequest, ServiceResult,
+};
+use tokio::sync::Semaphore;
+
+use crate::cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
+use crate::pb::{
+    GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest, GetTraceResponse,
+    HistogramBucketSummary, ListEventsRequest, ListEventsResponse, ListLogsRequest,
+    ListLogsResponse, ListMetricsRequest, ListMetricsResponse, ListModelsRequest,
+    ListModelsResponse, ListServicesRequest, ListServicesResponse, ListTracesRequest,
+    ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint, MetricSeries,
+    MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, QueryMetricsRequest,
+    QueryMetricsResponse, ServiceMetricSummary, Span, SpanEvent, SpanRow, TelemetryBucket,
+    TraceService, Usage,
+};
+use crate::store::{
+    LogEntry, MetricCatalogEntryData, MetricPoint as StoreMetricPoint, SpanEventRecord, SpanRecord,
+    Store, UsageTotals,
+};
+
+const DEFAULT_PAGE_SIZE: i64 = 50;
+const MAX_PAGE_SIZE: i64 = 500;
+
+pub struct TraceServer {
+    pub store: Store,
+    read_semaphore: Arc<Semaphore>,
+    list_traces_cache: ReadCache<ListTracesResponse>,
+    telemetry_metrics_cache: ReadCache<GetTelemetryMetricsResponse>,
+    query_metrics_cache: ReadCache<QueryMetricsResponse>,
+}
+
+impl TraceServer {
+    pub fn new(store: Store) -> Self {
+        let ttl = read_cache_ttl_from_env();
+        let max_reads = max_concurrent_reads_from_env();
+        tracing::info!(
+            cache_ttl_ms = ttl.as_millis() as u64,
+            max_concurrent_reads = max_reads,
+            "configured otel trace rpc read cache and concurrency guard"
+        );
+        Self {
+            store,
+            read_semaphore: Arc::new(Semaphore::new(max_reads)),
+            list_traces_cache: ReadCache::new(ttl),
+            telemetry_metrics_cache: ReadCache::new(ttl),
+            query_metrics_cache: ReadCache::new(ttl),
+        }
+    }
+}
+
+#[allow(refining_impl_trait)]
+impl TraceService for TraceServer {
+    async fn list_traces(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ListTracesRequest>,
+    ) -> ServiceResult<ListTracesResponse> {
+        let req = request.to_owned_message();
+        let (offset, limit) = pagination(req.page_size, &req.page_token)?;
+        let key = req.encode_to_vec();
+        let store = self.store.clone();
+        let response = self
+            .list_traces_cache
+            .get_or_load(&self.read_semaphore, key, move || async move {
+                let page = blocking(move || store.list_spans(&req, offset, limit)).await?;
+                Ok::<_, ConnectError>(ListTracesResponse {
+                    next_page_token: next_token(offset, page.rows.len(), page.total_count),
+                    total_count: page.total_count,
+                    rows: page
+                        .rows
+                        .into_iter()
+                        .map(|(span, usage)| SpanRow {
+                            span: Some(span_to_pb(span)).into(),
+                            usage: Some(usage_to_pb(usage)).into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            })
+            .await?;
+        Response::ok(response)
+    }
+
+    async fn get_trace(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, GetTraceRequest>,
+    ) -> ServiceResult<GetTraceResponse> {
+        let req = request.to_owned_message();
+        if req.trace_id.is_empty() {
+            return Err(ConnectError::new(
+                ErrorCode::InvalidArgument,
+                "trace_id is required",
+            ));
+        }
+        let trace_id = req.trace_id.clone();
+        let store = self.store.clone();
+        let spans = blocking(move || store.trace_spans(&trace_id)).await?;
+        if spans.is_empty() {
+            return Err(ConnectError::new(
+                ErrorCode::NotFound,
+                format!("trace {} not found", req.trace_id),
+            ));
+        }
+        // A span whose parent is not in the set counts as a root, so broken
+        // parent links across services still render a tree.
+        let local: HashSet<&str> = spans.iter().map(|s| s.span_id.as_str()).collect();
+        let root = spans
+            .iter()
+            .find(|s| {
+                s.parent_span_id
+                    .as_deref()
+                    .is_none_or(|parent| !local.contains(parent))
+            })
+            .cloned();
+        let usage = UsageTotals::sum(&spans);
+        Response::ok(GetTraceResponse {
+            trace_id: req.trace_id,
+            root: root.map(span_to_pb).into(),
+            span_count: spans.len() as i32,
+            usage: Some(usage_to_pb(usage)).into(),
+            spans: spans.into_iter().map(span_to_pb).collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn list_services(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, ListServicesRequest>,
+    ) -> ServiceResult<ListServicesResponse> {
+        let _permit = self
+            .read_semaphore
+            .acquire()
+            .await
+            .expect("read concurrency semaphore is never closed");
+        let store = self.store.clone();
+        let service_names = blocking(move || store.service_names()).await?;
+        Response::ok(ListServicesResponse {
+            service_names,
+            ..Default::default()
+        })
+    }
+
+    async fn list_models(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, ListModelsRequest>,
+    ) -> ServiceResult<ListModelsResponse> {
+        let _permit = self
+            .read_semaphore
+            .acquire()
+            .await
+            .expect("read concurrency semaphore is never closed");
+        let store = self.store.clone();
+        let models = blocking(move || store.model_names()).await?;
+        Response::ok(ListModelsResponse {
+            models,
+            ..Default::default()
+        })
+    }
+
+    async fn list_metrics(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ListMetricsRequest>,
+    ) -> ServiceResult<ListMetricsResponse> {
+        let req = request.to_owned_message();
+        let (offset, limit) = pagination(req.page_size, &req.page_token)?;
+        let _permit = self
+            .read_semaphore
+            .acquire()
+            .await
+            .expect("read concurrency semaphore is never closed");
+        let store = self.store.clone();
+        let page = blocking(move || store.list_metrics(&req, offset, limit)).await?;
+        Response::ok(ListMetricsResponse {
+            next_page_token: next_token(offset, page.points.len(), page.total_count),
+            total_count: page.total_count,
+            points: page.points.into_iter().map(metric_to_pb).collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn list_events(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ListEventsRequest>,
+    ) -> ServiceResult<ListEventsResponse> {
+        let req = request.to_owned_message();
+        let (offset, limit) = pagination(req.page_size, &req.page_token)?;
+        let _permit = self
+            .read_semaphore
+            .acquire()
+            .await
+            .expect("read concurrency semaphore is never closed");
+        let store = self.store.clone();
+        let page = blocking(move || store.list_events(&req, offset, limit)).await?;
+        Response::ok(ListEventsResponse {
+            next_page_token: next_token(offset, page.events.len(), page.total_count),
+            total_count: page.total_count,
+            events: page.events.into_iter().map(event_to_pb).collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn list_logs(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ListLogsRequest>,
+    ) -> ServiceResult<ListLogsResponse> {
+        let req = request.to_owned_message();
+        let (offset, limit) = pagination(req.page_size, &req.page_token)?;
+        let _permit = self
+            .read_semaphore
+            .acquire()
+            .await
+            .expect("read concurrency semaphore is never closed");
+        let store = self.store.clone();
+        let page = blocking(move || store.list_logs(&req, offset, limit)).await?;
+        Response::ok(ListLogsResponse {
+            next_page_token: next_token(offset, page.logs.len(), page.total_count),
+            total_count: page.total_count,
+            logs: page.logs.into_iter().map(log_to_pb).collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_telemetry_metrics(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, GetTelemetryMetricsRequest>,
+    ) -> ServiceResult<GetTelemetryMetricsResponse> {
+        let req = request.to_owned_message();
+        let key = req.encode_to_vec();
+        let store = self.store.clone();
+        let response = self
+            .telemetry_metrics_cache
+            .get_or_load(&self.read_semaphore, key, move || async move {
+                let data = blocking(move || store.telemetry_metrics(&req)).await?;
+                Ok::<_, ConnectError>(GetTelemetryMetricsResponse {
+                    total_traces: data.total_traces,
+                    total_spans: data.total_spans,
+                    error_spans: data.error_spans,
+                    error_rate: data.error_rate,
+                    p50_duration_ms: data.p50_duration_ms,
+                    p95_duration_ms: data.p95_duration_ms,
+                    p99_duration_ms: data.p99_duration_ms,
+                    avg_duration_ms: data.avg_duration_ms,
+                    total_input_tokens: data.total_input_tokens,
+                    total_output_tokens: data.total_output_tokens,
+                    total_tokens: data.total_tokens,
+                    total_cost_usd: data.total_cost_usd,
+                    bucket_seconds: data.bucket_seconds,
+                    buckets: data
+                        .buckets
+                        .into_iter()
+                        .map(|b| TelemetryBucket {
+                            bucket_start_ns: b.bucket_start_ns,
+                            span_count: b.span_count,
+                            trace_count: b.trace_count,
+                            error_count: b.error_count,
+                            p50_duration_ms: b.p50_duration_ms,
+                            p95_duration_ms: b.p95_duration_ms,
+                            p99_duration_ms: b.p99_duration_ms,
+                            input_tokens: b.input_tokens,
+                            output_tokens: b.output_tokens,
+                            cost_usd: b.cost_usd,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    by_service: data
+                        .by_service
+                        .into_iter()
+                        .map(|s| ServiceMetricSummary {
+                            service_name: s.service_name,
+                            trace_count: s.trace_count,
+                            span_count: s.span_count,
+                            error_count: s.error_count,
+                            error_rate: s.error_rate,
+                            p50_duration_ms: s.p50_duration_ms,
+                            p95_duration_ms: s.p95_duration_ms,
+                            total_tokens: s.total_tokens,
+                            cost_usd: s.cost_usd,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    by_model: data
+                        .by_model
+                        .into_iter()
+                        .map(|m| ModelMetricSummary {
+                            model: m.model,
+                            call_count: m.call_count,
+                            error_count: m.error_count,
+                            p50_duration_ms: m.p50_duration_ms,
+                            p95_duration_ms: m.p95_duration_ms,
+                            input_tokens: m.input_tokens,
+                            output_tokens: m.output_tokens,
+                            cost_usd: m.cost_usd,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            })
+            .await?;
+        Response::ok(response)
+    }
+
+    async fn query_metrics(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, QueryMetricsRequest>,
+    ) -> ServiceResult<QueryMetricsResponse> {
+        let req = request.to_owned_message();
+        let key = req.encode_to_vec();
+        let store = self.store.clone();
+        let response = self
+            .query_metrics_cache
+            .get_or_load(&self.read_semaphore, key, move || async move {
+                let data = blocking(move || store.query_metrics(&req)).await?;
+                Ok::<_, ConnectError>(QueryMetricsResponse {
+                    catalog: data.catalog.into_iter().map(catalog_entry_to_pb).collect(),
+                    selected_metric: data.selected_metric.map(catalog_entry_to_pb).into(),
+                    summary: data
+                        .summary
+                        .map(|s| MetricSummaryStats {
+                            latest: s.latest,
+                            avg: s.avg,
+                            min: s.min,
+                            max: s.max,
+                            p50: s.p50,
+                            p95: s.p95,
+                            p99: s.p99,
+                            total_points: s.total_points,
+                            ..Default::default()
+                        })
+                        .into(),
+                    series: data
+                        .series
+                        .into_iter()
+                        .map(|s| MetricSeries {
+                            label: s.label,
+                            points: s
+                                .points
+                                .into_iter()
+                                .map(|p| MetricSeriesPoint {
+                                    bucket_start_ns: p.bucket_start_ns,
+                                    value: p.value,
+                                    count: p.count,
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    histogram_buckets: data
+                        .histogram_buckets
+                        .into_iter()
+                        .map(|b| HistogramBucketSummary {
+                            upper_bound: b.upper_bound,
+                            label: b.label,
+                            count: b.count,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    exemplars: data
+                        .exemplars
+                        .into_iter()
+                        .map(|e| MetricExemplar {
+                            time_ns: e.time_ns,
+                            value: e.value,
+                            trace_id: e.trace_id,
+                            span_id: e.span_id,
+                            service_name: e.service_name,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    bucket_seconds: data.bucket_seconds,
+                    ..Default::default()
+                })
+            })
+            .await?;
+        Response::ok(response)
+    }
+}
+
+fn pagination(page_size: i32, page_token: &str) -> Result<(i64, i64), ConnectError> {
+    let limit = match i64::from(page_size) {
+        0 => DEFAULT_PAGE_SIZE,
+        n if (1..=MAX_PAGE_SIZE).contains(&n) => n,
+        _ => {
+            return Err(ConnectError::new(
+                ErrorCode::InvalidArgument,
+                format!("page_size must be between 1 and {MAX_PAGE_SIZE}"),
+            ));
+        }
+    };
+    let offset = match page_token {
+        "" => 0,
+        token => token
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| ConnectError::new(ErrorCode::InvalidArgument, "invalid page_token"))?,
+    };
+    Ok((offset, limit))
+}
+
+fn next_token(offset: i64, count: usize, total_count: i64) -> String {
+    let next_offset = offset + count as i64;
+    if next_offset < total_count {
+        next_offset.to_string()
+    } else {
+        String::new()
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, ConnectError> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => {
+            tracing::error!(?error, "rpc failed");
+            Err(ConnectError::new(ErrorCode::Internal, "internal error"))
+        }
+        Err(error) => {
+            tracing::error!(?error, "rpc failed");
+            Err(ConnectError::new(ErrorCode::Internal, "internal error"))
+        }
+    }
+}
+
+fn timestamp_ms(ms: i64) -> Timestamp {
+    Timestamp {
+        seconds: ms.div_euclid(1000),
+        nanos: (ms.rem_euclid(1000) * 1_000_000) as i32,
+        ..Default::default()
+    }
+}
+
+fn usage_to_pb(usage: UsageTotals) -> Usage {
+    Usage {
+        total_tokens: usage.total_tokens,
+        total_cost: usage.total_cost,
+        cache_read_tokens: usage.cache_read_tokens,
+        model: usage.model,
+        ..Default::default()
+    }
+}
+
+fn span_to_pb(span: SpanRecord) -> Span {
+    Span {
+        span_id: span.span_id,
+        trace_id: span.trace_id,
+        parent_span_id: span.parent_span_id,
+        name: span.name,
+        kind: span.kind,
+        start_time_ns: span.start_time_ns,
+        end_time_ns: span.end_time_ns,
+        duration_ns: span.duration_ns,
+        status_code: span.status_code,
+        status_message: span.status_message,
+        service_name: span.service_name,
+        resource_attributes: Some(to_struct(span.resource_attrs)).into(),
+        scope_name: span.scope_name,
+        scope_version: span.scope_version,
+        attributes: Some(to_struct(span.attributes)).into(),
+        events: Some(to_list(span.events)).into(),
+        links: Some(to_list(span.links)).into(),
+        received_at: Some(timestamp_ms(span.received_at_ms)).into(),
+        ..Default::default()
+    }
+}
+
+fn metric_to_pb(m: StoreMetricPoint) -> MetricPoint {
+    MetricPoint {
+        metric_name: m.metric_name,
+        description: m.description,
+        unit: m.unit,
+        metric_type: m.metric_type,
+        temporality: m.temporality,
+        is_monotonic: m.is_monotonic,
+        service_name: m.service_name,
+        resource_attributes: Some(to_struct(m.resource_attrs)).into(),
+        scope_name: m.scope_name,
+        scope_version: m.scope_version,
+        attributes: Some(to_struct(m.attributes)).into(),
+        start_time_ns: m.start_time_ns,
+        time_ns: m.time_ns,
+        int_value: m.int_value,
+        double_value: m.double_value,
+        count: m.count,
+        sum: m.sum,
+        min: m.min,
+        max: m.max,
+        buckets: m.buckets.map(to_value).into(),
+        received_at: Some(timestamp_ms(m.received_at_ms)).into(),
+        trace_id: m.trace_id,
+        span_id: m.span_id,
+        ..Default::default()
+    }
+}
+
+fn event_to_pb(e: SpanEventRecord) -> SpanEvent {
+    SpanEvent {
+        trace_id: e.trace_id,
+        span_id: e.span_id,
+        span_name: e.span_name,
+        service_name: e.service_name,
+        name: e.name,
+        time_ns: e.time_ns,
+        attributes: Some(to_struct(e.attributes)).into(),
+        received_at: Some(timestamp_ms(e.received_at_ms)).into(),
+        ..Default::default()
+    }
+}
+
+fn catalog_entry_to_pb(c: MetricCatalogEntryData) -> MetricCatalogEntry {
+    MetricCatalogEntry {
+        name: c.name,
+        kind: c.kind,
+        unit: c.unit,
+        description: c.description,
+        services: c.services,
+        point_count: c.point_count,
+        latest_value: c.latest_value,
+        latest_time_ns: c.latest_time_ns,
+        sparkline: c.sparkline,
+        attribute_keys: c.attribute_keys,
+        ..Default::default()
+    }
+}
+
+fn log_to_pb(l: LogEntry) -> LogRecord {
+    LogRecord {
+        time_ns: l.time_ns,
+        observed_time_ns: l.observed_time_ns,
+        trace_id: l.trace_id,
+        span_id: l.span_id,
+        severity_number: l.severity_number,
+        severity_text: l.severity_text,
+        body: Some(to_value(l.body)).into(),
+        service_name: l.service_name,
+        resource_attributes: Some(to_struct(l.resource_attrs)).into(),
+        scope_name: l.scope_name,
+        scope_version: l.scope_version,
+        attributes: Some(to_struct(l.attributes)).into(),
+        received_at: Some(timestamp_ms(l.received_at_ms)).into(),
+        ..Default::default()
+    }
+}
+
+fn to_struct(value: serde_json::Value) -> Struct {
+    match value {
+        serde_json::Value::Object(map) => {
+            Struct::from_fields(map.into_iter().map(|(k, v)| (k, to_value(v))))
+        }
+        _ => Struct::new(),
+    }
+}
+
+fn to_list(value: serde_json::Value) -> ListValue {
+    match value {
+        serde_json::Value::Array(items) => ListValue {
+            values: items.into_iter().map(to_value).collect(),
+            ..Default::default()
+        },
+        _ => ListValue::default(),
+    }
+}
+
+fn to_value(value: serde_json::Value) -> Value {
+    let kind = match value {
+        serde_json::Value::Null => return Value::null(),
+        serde_json::Value::Bool(b) => Kind::BoolValue(b),
+        serde_json::Value::Number(n) => Kind::NumberValue(n.as_f64().unwrap_or_default()),
+        serde_json::Value::String(s) => Kind::StringValue(s),
+        serde_json::Value::Array(_) => Kind::ListValue(Box::new(to_list(value))),
+        serde_json::Value::Object(_) => Kind::StructValue(Box::new(to_struct(value))),
+    };
+    Value {
+        kind: Some(kind),
+        ..Default::default()
+    }
+}

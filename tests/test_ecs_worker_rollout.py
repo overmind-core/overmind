@@ -196,6 +196,41 @@ def test_document_parser_runs_the_reviewed_sandbox_command(definition):
     assert rendered["containerDefinitions"][0]["command"] == ["python", "-m", "sandbox"]
 
 
+def test_collector_release_moves_both_images_and_keeps_terraform_commands(definition):
+    definition["family"] = "overmind-staging-collector"
+    definition["containerDefinitions"] = [
+        {
+            "name": "collector",
+            "image": "repo:old",
+            "command": ["/usr/local/bin/server"],
+            "environment": [{"name": "OTEL_LISTEN_ADDR", "value": "127.0.0.1:4318"}],
+            "essential": True,
+        },
+        {
+            "name": "caddy",
+            "image": "repo:old",
+            "command": [
+                "caddy",
+                "run",
+                "--config",
+                "/etc/caddy/Caddyfile",
+                "--adapter",
+                "caddyfile",
+            ],
+            "environment": [{"name": "PORT", "value": "8080"}],
+            "essential": True,
+        },
+    ]
+    rendered = render_task_definition(definition, service="collector", image="repo:new")
+    images = {item["name"]: item["image"] for item in rendered["containerDefinitions"]}
+    assert images == {"collector": "repo:new", "caddy": "repo:new"}
+    collector, caddy = rendered["containerDefinitions"]
+    assert collector["command"] == ["/usr/local/bin/server"]
+    assert collector["environment"] == [{"name": "OTEL_LISTEN_ADDR", "value": "127.0.0.1:4318"}]
+    assert caddy["command"][0] == "caddy"
+    assert "entryPoint" not in collector
+
+
 def test_dedicated_workshop_controller_has_no_deployable_command(definition):
     definition["containerDefinitions"][0]["name"] = "workshop-runner"
     with pytest.raises(ValueError, match="No reviewed command"):

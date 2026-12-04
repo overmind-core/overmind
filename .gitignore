@@ -198,3 +198,12 @@ tests/journeys/.runs/
 
 # Local interview packs (candidate task and answer key)
 /interview/
+
+# Rust collector workspace
+/target/
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

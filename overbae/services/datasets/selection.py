@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from overbae.models.traces import Span
-from overbae.services import trace_selection
+from overbae.services import otel_collector, trace_selection
 
 MAX_TRACE_IDS = 10_000
 # Not selection predicates: paging, the span-level toggle, and ids that name one span.
@@ -139,6 +139,20 @@ class TraceSource:
         if self.trace_ids:
             yield from self.trace_ids
             return
+        if otel_collector.enabled():
+            try:
+                if otel_collector.has_traces(project_id):
+                    yield from otel_collector.iter_selection_trace_ids(
+                        project_id,
+                        filters=self.filters,
+                        search=self.search,
+                        ordering=self.ordering,
+                        exclude_trace_ids=self.exclude_trace_ids,
+                        limit=self.limit,
+                    )
+                    return
+            except (otel_collector.CollectorError, ValueError) as exc:
+                raise TraceSourceError(str(exc)) from exc
         try:
             yield from trace_selection.iter_selection_trace_ids([project_id], self._selection())
         except ValueError as exc:
@@ -147,8 +161,15 @@ class TraceSource:
     def count(self, project_id: Any) -> int:
         """Traces that exist and match, before any row is built."""
         if self.trace_ids:
-            total = 0
             ids = list(self.trace_ids)
+            total = 0
+            if otel_collector.enabled():
+                try:
+                    found = otel_collector.existing_trace_ids(project_id, ids)
+                except otel_collector.CollectorError as exc:
+                    raise TraceSourceError(str(exc)) from exc
+                total = len(found)
+                ids = [tid for tid in ids if tid not in found]
             for start in range(0, len(ids), trace_selection.ID_CHUNK_SIZE):
                 chunk = ids[start : start + trace_selection.ID_CHUNK_SIZE]
                 total += (
@@ -158,6 +179,20 @@ class TraceSource:
                     .count()
                 )
             return total
+        if otel_collector.enabled():
+            try:
+                matched = otel_collector.count_selection(
+                    project_id,
+                    filters=self.filters,
+                    search=self.search,
+                    ordering=self.ordering,
+                    exclude_trace_ids=self.exclude_trace_ids,
+                    limit=self.limit,
+                )
+                if matched > 0 or otel_collector.has_traces(project_id):
+                    return matched
+            except (otel_collector.CollectorError, ValueError) as exc:
+                raise TraceSourceError(str(exc)) from exc
         try:
             queryset = trace_selection.selection_queryset([project_id], self._selection())
         except ValueError as exc:

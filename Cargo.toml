@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "packages/trace-types",
+    "packages/controlplane",
+    "packages/otel",
+    "packages/signals",
+    "packages/graph",
+    "packages/evals",
+    "packages/server",
+]
+resolver = "2"
+
+[workspace.dependencies]   # shared version pinning
+serde = "1"

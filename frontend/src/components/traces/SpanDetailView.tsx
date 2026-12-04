@@ -13,6 +13,18 @@ import {
   InspectorSection as Section,
   StackTraceContent,
 } from "@/components/traces/inspector-section";
+import {
+  ExpectationsPanel,
+  expectationList,
+  FeedbackPanel,
+  LogsPanel,
+  MetricsPanel,
+  mergeTraceEvents,
+  RecordedScores,
+  ScopeToggle,
+  spanNoteBundle,
+  useSpanSideData,
+} from "@/components/traces/span-side-panels";
 import { TraceErrorDetailsView } from "@/components/traces/trace-error-details";
 import { Badge } from "@/components/ui/badge";
 import { BlockActions } from "@/components/ui/block-actions";
@@ -27,6 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -997,7 +1010,23 @@ interface SpanDetailViewProps {
 }
 
 export function SpanDetailView({ span }: SpanDetailViewProps) {
-  const { projectId } = useTraceData();
+  const { projectId, spans } = useTraceData();
+  const side = useSpanSideData(span.traceId, projectId);
+  const expectations = expectationList(span);
+  const notes = spanNoteBundle(span);
+  const [eventScope, setEventScope] = useState<"span" | "trace" | null>(null);
+  const spanNameById = useMemo(
+    () => new Map(spans.map((item) => [item.spanId, item.name])),
+    [spans]
+  );
+  const eventSpans = useMemo(() => {
+    if (!spans.some((item) => item.spanId === span.spanId)) return [...spans, span];
+    return spans.map((item) => (item.spanId === span.spanId ? span : item));
+  }, [span, spans]);
+  const shownEvents = useMemo(
+    () => mergeTraceEvents(side.events.data?.events ?? [], eventSpans),
+    [eventSpans, side.events.data]
+  );
   const { groups: overmindGroups, rest: spanAttributeEntries } = groupSpanAttributes(
     span.spanAttributes,
     [span.inputAttribute, span.outputAttribute]
@@ -1018,6 +1047,16 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
   ];
 
   const scoreCount = metricResults(span.evalMetrics).length + (span.trajectory ? 1 : 0);
+  const childNanos = spans
+    .filter((item) => item.parentSpanId === span.spanId)
+    .reduce((total, item) => total + item.durationNano, 0);
+  const ownMs = (span.durationNano - childNanos) / 1_000_000;
+  const logCount = side.logs.data?.logs.length;
+  const metricCount = side.metrics.data?.points.length;
+  const spanEvents = shownEvents.filter((event) => event.spanId === span.spanId);
+  const activeEventScope =
+    eventScope ?? (spanEvents.length > 0 ? "span" : shownEvents.length > 0 ? "trace" : "span");
+  const visibleEvents = activeEventScope === "span" ? spanEvents : shownEvents;
   const TypeIcon =
     span.spanType === "llm_call"
       ? Icon.model
@@ -1102,9 +1141,13 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
               ? formatDuration(span.durationNano / 1_000_000)
               : "Duration unavailable"}
           </span>
+          {childNanos > 0 && ownMs > 0 ? <span>own {formatDuration(ownMs)}</span> : null}
           {span.totalTokens != null && <span>{formatNumber(span.totalTokens)} tokens</span>}
           {span.totalCost != null && <span>{formatCost(span.totalCost)}</span>}
         </div>
+        {span.statusMessage && !span.errorDetails ? (
+          <p className="mt-1 text-xs text-destructive">{span.statusMessage}</p>
+        ) : null}
       </div>
       {span.errorDetails && <TraceErrorDetailsView details={span.errorDetails} />}
       <Tabs className="flex min-h-0 flex-1 flex-col" defaultValue="preview">
@@ -1115,8 +1158,12 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
           {[
             { label: "Preview", value: "preview" },
             { label: "Attributes", value: "attributes" },
-            { count: scoreCount, label: "Scores", value: "scores" },
-            { count: span.events.length, label: "Events", value: "events" },
+            { count: shownEvents.length, label: "Events", value: "events" },
+            { count: logCount, label: "Logs", value: "logs" },
+            { count: metricCount, label: "Metrics", value: "metrics" },
+            { count: expectations.length, label: "Expectations", value: "expectations" },
+            { count: scoreCount + notes.scores.length, label: "Scores", value: "scores" },
+            { count: notes.feedback.length, label: "Feedback", value: "feedback" },
           ].map(({ value, label, count }) => (
             <TabsTrigger
               aria-label={count === undefined ? label : `${label} (${count})`}
@@ -1167,6 +1214,15 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
           <Section label="Span">
             <KeyValueRows entries={spanInfoEntries} />
           </Section>
+          {Object.keys(span.resourceAttributes ?? {}).length > 0 && (
+            <Section label="Resource">
+              <KeyValueRows
+                entries={Object.entries(span.resourceAttributes ?? {}).sort(([left], [right]) =>
+                  left.localeCompare(right)
+                )}
+              />
+            </Section>
+          )}
           {modelUsageEntries.length > 0 && (
             <Section label="Model / usage">
               <KeyValueRows entries={modelUsageEntries} />
@@ -1189,28 +1245,113 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
           )}
         </TabsContent>
         <TabsContent className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden" value="scores">
-          {scoreCount > 0 ? (
-            <TraceScoresSection span={span} />
-          ) : (
+          {scoreCount > 0 ? <TraceScoresSection span={span} /> : null}
+          <RecordedScores notes={notes.scores} />
+          {scoreCount === 0 && notes.scores.length === 0 ? (
             <EmptyState
               description="Evaluation results for this span will appear here."
               icon={Icon.listBox}
               size="compact"
               title="No recorded scores"
             />
+          ) : null}
+        </TabsContent>
+        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="events">
+          {side.events.isPending && shownEvents.length === 0 ? (
+            <Skeleton className="h-20 w-full" />
+          ) : side.events.isError && shownEvents.length === 0 ? (
+            <p className="text-sm text-destructive">{side.events.error.message}</p>
+          ) : (
+            <div className="grid gap-3">
+              <ScopeToggle
+                onChange={setEventScope}
+                scope={activeEventScope}
+                spanCount={spanEvents.length}
+                traceCount={shownEvents.length}
+              />
+              {visibleEvents.length === 0 ? (
+                <EmptyState
+                  description={
+                    activeEventScope === "span"
+                      ? "This span has no captured events."
+                      : "This trace has no captured events."
+                  }
+                  icon={Icon.list}
+                  size="compact"
+                  title="No recorded events"
+                />
+              ) : (
+                visibleEvents.map((event, index) => {
+                  const time = eventDate(event.timeUnixNano);
+                  return (
+                    <Section
+                      actions={
+                        <BlockActions
+                          mode="raw"
+                          onToggleMode={NOOP}
+                          showToggle={false}
+                          text={JSON.stringify(event, null, 2)}
+                        />
+                      }
+                      badge={
+                        <>
+                          <Badge size="chip" variant="neutral">
+                            Event
+                          </Badge>
+                          {activeEventScope === "trace" ? (
+                            <Badge size="chip" variant="neutral">
+                              {event.spanName || event.spanId.slice(0, 8)}
+                            </Badge>
+                          ) : null}
+                          {time ? (
+                            <time
+                              className="font-mono text-xs text-muted-foreground"
+                              dateTime={time.toISOString()}
+                            >
+                              {time.toLocaleString()}
+                            </time>
+                          ) : null}
+                        </>
+                      }
+                      key={`${event.spanId}-${event.name}-${index}`}
+                      label={event.name}
+                    >
+                      <KeyValueRows
+                        entries={[
+                          ...(time ? [["Time", time.toISOString()] as [string, unknown]] : []),
+                          ...Object.entries(event.attributes ?? {}),
+                        ]}
+                      />
+                    </Section>
+                  );
+                })
+              )}
+            </div>
           )}
         </TabsContent>
-        <TabsContent className="mt-0 px-3 py-2" value="events">
-          {span.events.length === 0 ? (
-            <EmptyState
-              description="This span has no captured events."
-              icon={Icon.list}
-              size="compact"
-              title="No recorded events"
-            />
-          ) : (
-            eventSections
-          )}
+        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="logs">
+          <LogsPanel
+            error={side.logs.error}
+            isPending={side.logs.isPending}
+            logs={side.logs.data?.logs ?? []}
+            selectedSpanId={span.spanId}
+            spanNameById={spanNameById}
+          />
+        </TabsContent>
+        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="metrics">
+          <MetricsPanel
+            error={side.metrics.error}
+            isPending={side.metrics.isPending}
+            points={side.metrics.data?.points ?? []}
+            selectedSpanId={span.spanId}
+            spanNameById={spanNameById}
+          />
+        </TabsContent>
+        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="expectations">
+          <ExpectationsPanel expectations={expectations} />
+        </TabsContent>
+        <TabsContent className="mt-0 min-h-0 flex-1 overflow-auto px-3 py-2" value="feedback">
+          <FeedbackPanel notes={notes.feedback} />
         </TabsContent>
       </Tabs>
     </div>

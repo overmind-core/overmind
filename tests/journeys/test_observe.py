@@ -63,7 +63,6 @@ def test_observe(
     console.goto(f"/observability?projectId={project}")
     console.click("Signals")
     console.sees("Signal checks")
-    console.click("Runs")
     console.click("Traces")
     console.sees("handle_ticket")
 

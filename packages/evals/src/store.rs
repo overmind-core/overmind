@@ -1,0 +1,516 @@
+//! DuckDB persistence for live span and trajectory evaluations, sharing the
+//! project's DuckDB file via `from_shared_connection` just like `SignalStore` and `GraphStore`.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result};
+use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Value as SqlValue};
+
+use crate::model::{
+    CLAIM_TTL_MS, Metric, SpanEvalState, SpanMetric, TrajectoryEvalState,
+};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS span_evals (
+    span_id VARCHAR PRIMARY KEY,
+    trace_id VARCHAR NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0,
+    intent VARCHAR NOT NULL DEFAULT '',
+    fingerprint VARCHAR NOT NULL DEFAULT '',
+    has_score BOOLEAN NOT NULL DEFAULT FALSE,
+    score DOUBLE,
+    metrics JSON NOT NULL,
+    partial JSON NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error VARCHAR NOT NULL DEFAULT '',
+    claimed_at_ms BIGINT,
+    updated_at_ms BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS span_evals_trace_idx ON span_evals (trace_id);
+CREATE INDEX IF NOT EXISTS span_evals_updated_idx ON span_evals (updated_at_ms);
+
+CREATE TABLE IF NOT EXISTS trajectory_evals (
+    trace_id VARCHAR PRIMARY KEY,
+    root_span_id VARCHAR NOT NULL,
+    span_count INTEGER NOT NULL DEFAULT 0,
+    has_trajectory BOOLEAN NOT NULL DEFAULT FALSE,
+    score DOUBLE,
+    passed BOOLEAN,
+    metrics JSON NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trajectory_evals_updated_idx ON trajectory_evals (updated_at_ms);
+
+CREATE TABLE IF NOT EXISTS eval_scores (
+    source_type VARCHAR NOT NULL,
+    source_id VARCHAR NOT NULL,
+    trace_id VARCHAR NOT NULL,
+    score DOUBLE,
+    metrics JSON NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS eval_scores_source_idx ON eval_scores (source_type, source_id);
+CREATE INDEX IF NOT EXISTS eval_scores_trace_idx ON eval_scores (trace_id);
+";
+
+const SPAN_EVAL_SELECT: &str = "span_id, trace_id, version, intent, fingerprint, has_score, \
+    score, metrics::VARCHAR, partial::VARCHAR, attempts, error";
+
+const TRAJ_EVAL_SELECT: &str = "trace_id, root_span_id, span_count, has_trajectory, \
+    score, passed, metrics::VARCHAR, attempts";
+
+const READ_POOL_SIZE: usize = 4;
+
+#[derive(Debug, Clone)]
+pub struct EvalScoreRecord {
+    pub source_type: String,
+    pub source_id: String,
+    pub trace_id: String,
+    pub score: Option<f64>,
+    pub metrics_json: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone)]
+pub struct EvalStore {
+    writer: Arc<Mutex<Connection>>,
+    readers: Arc<Mutex<Vec<Connection>>>,
+    read_pool_size: usize,
+}
+
+struct Reader<'a> {
+    conn: Option<Connection>,
+    pool: &'a Mutex<Vec<Connection>>,
+    max_size: usize,
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.conn
+            .as_ref()
+            .expect("reader holds a connection until dropped")
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            let mut pool = self.pool.lock().unwrap_or_else(|p| p.into_inner());
+            if pool.len() < self.max_size {
+                pool.push(conn);
+            }
+        }
+    }
+}
+
+impl EvalStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = Connection::open(path.as_ref())
+            .with_context(|| format!("opening evals duckdb at {}", path.as_ref().display()))?;
+        Self::from_shared_connection(conn, READ_POOL_SIZE)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory().context("opening in-memory evals duckdb")?;
+        Self::from_shared_connection(conn, READ_POOL_SIZE)
+    }
+
+    pub fn from_shared_connection(writer: Connection, read_pool_size: usize) -> Result<Self> {
+        writer
+            .execute_batch(SCHEMA)
+            .context("initializing evals schema")?;
+        let pool_size = read_pool_size.max(1);
+        let mut readers = Vec::with_capacity(pool_size);
+        for _ in 0..pool_size {
+            readers.push(
+                writer
+                    .try_clone()
+                    .context("cloning duckdb reader connection for evals")?,
+            );
+        }
+        Ok(Self {
+            writer: Arc::new(Mutex::new(writer)),
+            readers: Arc::new(Mutex::new(readers)),
+            read_pool_size: pool_size,
+        })
+    }
+
+    fn reader(&self) -> Result<Reader<'_>> {
+        let pooled = self
+            .readers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pop();
+        let conn = match pooled {
+            Some(c) => c,
+            None => {
+                let writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+                writer.try_clone().context("cloning evals reader")?
+            }
+        };
+        Ok(Reader {
+            conn: Some(conn),
+            pool: &self.readers,
+            max_size: self.read_pool_size,
+        })
+    }
+
+    pub fn get_span_eval(&self, span_id: &str) -> Result<Option<SpanEvalState>> {
+        let conn = self.reader()?;
+        conn.query_row(
+            &format!("SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE span_id = ?"),
+            [span_id],
+            read_span_eval,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn get_span_evals_for_ids(&self, span_ids: &[String]) -> Result<HashMap<String, SpanEvalState>> {
+        if span_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.reader()?;
+        let mut out = HashMap::new();
+        for chunk in span_ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE span_id IN ({placeholders})"
+            );
+            let args: Vec<SqlValue> = chunk.iter().cloned().map(SqlValue::Text).collect();
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(args.iter()), read_span_eval)?;
+            for row in rows {
+                let item = row?;
+                out.insert(item.span_id.clone(), item);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_span_evals_for_trace(&self, trace_id: &str) -> Result<HashMap<String, SpanEvalState>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SPAN_EVAL_SELECT} FROM span_evals WHERE trace_id = ?"
+        ))?;
+        let rows = stmt.query_map([trace_id], read_span_eval)?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let item = row?;
+            out.insert(item.span_id.clone(), item);
+        }
+        Ok(out)
+    }
+
+    pub fn get_trajectory_eval(&self, trace_id: &str) -> Result<Option<TrajectoryEvalState>> {
+        let conn = self.reader()?;
+        conn.query_row(
+            &format!("SELECT {TRAJ_EVAL_SELECT} FROM trajectory_evals WHERE trace_id = ?"),
+            [trace_id],
+            read_trajectory_eval,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Stale-safe claim for a single span. Returns `Some(existing_or_empty_state)` if claimed,
+    /// or `None` if already final (with the same fingerprint) or actively claimed by another pass.
+    pub fn claim_span(
+        &self,
+        span_id: &str,
+        trace_id: &str,
+        fingerprint: &str,
+    ) -> Result<Option<SpanEvalState>> {
+        let now = now_ms();
+        let stale_before = now - CLAIM_TTL_MS;
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+
+        let existing: Option<(SpanEvalState, Option<i64>)> = conn
+            .query_row(
+                &format!(
+                    "SELECT {SPAN_EVAL_SELECT}, claimed_at_ms FROM span_evals WHERE span_id = ?"
+                ),
+                [span_id],
+                |row| Ok((read_span_eval(row)?, row.get(11)?)),
+            )
+            .optional()?;
+
+        match existing {
+            Some((state, claimed_at)) => {
+                if state.has_score && (state.fingerprint.is_empty() || state.fingerprint == fingerprint)
+                {
+                    return Ok(None);
+                }
+                if claimed_at.is_some_and(|ts| ts >= stale_before) {
+                    return Ok(None);
+                }
+                // If attributes changed on re-ingest, reset state so it is scored fresh.
+                let mut next = if state.has_score && state.fingerprint != fingerprint {
+                    let mut reset = SpanEvalState::empty(span_id, trace_id);
+                    reset.version = state.version;
+                    reset
+                } else {
+                    state
+                };
+                conn.execute(
+                    "UPDATE span_evals
+                     SET trace_id = ?, has_score = ?, score = ?, metrics = ?, partial = ?,
+                         attempts = ?, error = ?, claimed_at_ms = ?, updated_at_ms = ?
+                     WHERE span_id = ?",
+                    params![
+                        trace_id,
+                        next.has_score,
+                        next.score,
+                        serde_json::to_string(&next.metrics)?,
+                        serde_json::to_string(&next.partial)?,
+                        next.attempts as i32,
+                        next.error,
+                        now,
+                        now,
+                        span_id,
+                    ],
+                )?;
+                next.trace_id = trace_id.to_string();
+                Ok(Some(next))
+            }
+            None => {
+                let state = SpanEvalState::empty(span_id, trace_id);
+                conn.execute(
+                    "INSERT INTO span_evals (
+                         span_id, trace_id, version, intent, fingerprint, has_score, score,
+                         metrics, partial, attempts, error, claimed_at_ms, updated_at_ms
+                     ) VALUES (?, ?, 0, '', '', FALSE, NULL, '{}', '{}', 0, '', ?, ?)",
+                    params![span_id, trace_id, now, now],
+                )?;
+                Ok(Some(state))
+            }
+        }
+    }
+
+    /// Persists the incremented attempt count before calling judges so hung/killed passes count.
+    pub fn record_span_attempt(&self, span_id: &str, attempts: u32) -> Result<bool> {
+        let now = now_ms();
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let updated = conn.execute(
+            "UPDATE span_evals SET attempts = ?, updated_at_ms = ?
+             WHERE span_id = ? AND has_score = FALSE",
+            params![attempts as i32, now, span_id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// Persists a span's evaluation state and clears its claim. If final, appends a row
+    /// to `eval_scores` and returns `true`.
+    pub fn persist_span_eval(&self, state: &SpanEvalState) -> Result<bool> {
+        let now = now_ms();
+        let metrics_json = serde_json::to_string(&state.metrics)?;
+        let partial_json = serde_json::to_string(&state.partial)?;
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+
+        let updated = conn.execute(
+            "UPDATE span_evals
+             SET trace_id = ?, version = ?, intent = ?, fingerprint = ?, has_score = ?,
+                 score = ?, metrics = ?, partial = ?, attempts = ?, error = ?,
+                 claimed_at_ms = NULL, updated_at_ms = ?
+             WHERE span_id = ? AND has_score = FALSE",
+            params![
+                state.trace_id,
+                state.version as i32,
+                state.intent,
+                state.fingerprint,
+                state.has_score,
+                state.score,
+                metrics_json,
+                partial_json,
+                state.attempts as i32,
+                state.error,
+                now,
+                state.span_id,
+            ],
+        )?;
+        let stored_final = updated > 0 && state.has_score;
+        if stored_final {
+            conn.execute(
+                "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
+                 VALUES ('span', ?, ?, ?, ?, ?)",
+                params![state.span_id, state.trace_id, state.score, metrics_json, now],
+            )?;
+        }
+        Ok(stored_final)
+    }
+
+    /// Records a trajectory attempt before calling `PathJudgeEvaluator`.
+    /// Returns `Some(new_attempts)` if this pass should proceed, `None` if already scored.
+    pub fn record_trajectory_attempt(
+        &self,
+        trace_id: &str,
+        root_span_id: &str,
+        span_count: usize,
+        max_attempts: u32,
+    ) -> Result<Option<u32>> {
+        let now = now_ms();
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let existing: Option<(bool, i32)> = conn
+            .query_row(
+                "SELECT has_trajectory, attempts FROM trajectory_evals WHERE trace_id = ?",
+                [trace_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        match existing {
+            Some((true, _)) => Ok(None),
+            Some((false, prev_attempts)) => {
+                let prev = prev_attempts.max(0) as u32;
+                let next = if prev >= max_attempts { prev } else { prev + 1 };
+                conn.execute(
+                    "UPDATE trajectory_evals SET attempts = ?, span_count = ?, updated_at_ms = ?
+                     WHERE trace_id = ? AND has_trajectory = FALSE",
+                    params![next as i32, span_count as i32, now, trace_id],
+                )?;
+                Ok(Some(next))
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO trajectory_evals (
+                         trace_id, root_span_id, span_count, has_trajectory, score, passed,
+                         metrics, attempts, updated_at_ms
+                     ) VALUES (?, ?, ?, FALSE, NULL, NULL, '{}', 1, ?)",
+                    params![trace_id, root_span_id, span_count as i32, now],
+                )?;
+                Ok(Some(1))
+            }
+        }
+    }
+
+    /// Persists a completed trajectory evaluation and appends a history row to `eval_scores`.
+    pub fn persist_trajectory_eval(&self, state: &TrajectoryEvalState) -> Result<bool> {
+        let now = now_ms();
+        let metrics_json = serde_json::to_string(&state.metrics)?;
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let updated = conn.execute(
+            "UPDATE trajectory_evals
+             SET root_span_id = ?, span_count = ?, has_trajectory = TRUE,
+                 score = ?, passed = ?, metrics = ?, attempts = ?, updated_at_ms = ?
+             WHERE trace_id = ? AND has_trajectory = FALSE",
+            params![
+                state.root_span_id,
+                state.span_count as i32,
+                state.score,
+                state.passed,
+                metrics_json,
+                state.attempts as i32,
+                now,
+                state.trace_id,
+            ],
+        )?;
+        let stored = updated > 0;
+        if stored {
+            conn.execute(
+                "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
+                 VALUES ('trajectory', ?, ?, ?, ?, ?)",
+                params![state.trace_id, state.trace_id, state.score, metrics_json, now],
+            )?;
+        }
+        Ok(stored)
+    }
+
+    /// Returns trace IDs that have at least one final `span_evals` row updated since
+    /// `since_ms` and do not yet have a final `trajectory_evals` row.
+    pub fn pending_trajectory_trace_ids(&self, since_ms: i64, limit: usize) -> Result<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT s.trace_id
+             FROM span_evals s
+             LEFT JOIN trajectory_evals t
+               ON t.trace_id = s.trace_id AND t.has_trajectory = TRUE
+             WHERE s.has_score = TRUE
+               AND s.updated_at_ms >= ?
+               AND t.trace_id IS NULL
+             LIMIT ?",
+        )?;
+        let rows = stmt
+            .query_map(params![since_ms, limit as i64], |row| row.get::<_, String>(0))?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_eval_scores(&self, trace_id: &str) -> Result<Vec<EvalScoreRecord>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT source_type, source_id, trace_id, score, metrics::VARCHAR, created_at_ms
+             FROM eval_scores
+             WHERE trace_id = ?
+             ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt
+            .query_map([trace_id], |row| {
+                Ok(EvalScoreRecord {
+                    source_type: row.get(0)?,
+                    source_id: row.get(1)?,
+                    trace_id: row.get(2)?,
+                    score: row.get(3)?,
+                    metrics_json: row.get(4)?,
+                    created_at_ms: row.get(5)?,
+                })
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+}
+
+fn read_span_eval(row: &Row<'_>) -> duckdb::Result<SpanEvalState> {
+    let metrics_raw: String = row.get(7)?;
+    let partial_raw: String = row.get(8)?;
+    let metrics: BTreeMap<String, SpanMetric> =
+        serde_json::from_str(&metrics_raw).unwrap_or_default();
+    let partial: BTreeMap<String, SpanMetric> =
+        serde_json::from_str(&partial_raw).unwrap_or_default();
+    Ok(SpanEvalState {
+        span_id: row.get(0)?,
+        trace_id: row.get(1)?,
+        version: row.get::<_, i32>(2)?.max(0) as u32,
+        intent: row.get(3)?,
+        fingerprint: row.get(4)?,
+        has_score: row.get(5)?,
+        score: row.get(6)?,
+        metrics,
+        partial,
+        attempts: row.get::<_, i32>(9)?.max(0) as u32,
+        error: row.get(10)?,
+    })
+}
+
+fn read_trajectory_eval(row: &Row<'_>) -> duckdb::Result<TrajectoryEvalState> {
+    let metrics_raw: String = row.get(6)?;
+    let metrics: BTreeMap<String, Metric> =
+        serde_json::from_str(&metrics_raw).unwrap_or_default();
+    Ok(TrajectoryEvalState {
+        trace_id: row.get(0)?,
+        root_span_id: row.get(1)?,
+        span_count: row.get::<_, i32>(2)?.max(0) as usize,
+        has_trajectory: row.get(3)?,
+        score: row.get(4)?,
+        passed: row.get(5)?,
+        metrics,
+        attempts: row.get::<_, i32>(7)?.max(0) as u32,
+    })
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
