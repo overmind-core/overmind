@@ -119,6 +119,7 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
     # generations, so a few 100s+ outliers wreck an average. The median is
     # outlier-proof and adapts to each model's own baseline automatically.
     (p50_latency, p95_latency) = _warm_percentiles(calls, "latency_ms", (0.5, 0.95))
+    (p50_ttft,) = _warm_percentiles(calls, "ttft_ms", (0.5,))
     (p50_tps,) = _warm_percentiles(calls, "tokens_per_second", (0.5,))
     prompt = agg["prompt_tokens"] or 0
     completion = agg["completion_tokens"] or 0
@@ -177,6 +178,7 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
         "cost_is_estimate": False,
         "avg_tokens_per_second": p50_tps,
         "avg_latency_ms": p50_latency,
+        "ttft_p50_ms": p50_ttft,
         "latency_p95_ms": p95_latency,
         "cold_start_ms": agg["cold_start_ms"],
         "baseline_model": baseline_model or None,

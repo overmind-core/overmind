@@ -210,6 +210,7 @@ def test_model_metrics_endpoint_aggregates():
     assert r.data["cost_is_estimate"] is False
     assert r.data["avg_tokens_per_second"] == pytest.approx(50.0)
     assert r.data["avg_latency_ms"] == pytest.approx(300.0)
+    assert r.data["ttft_p50_ms"] is None
 
 
 @pytest.mark.covers("measured-facts")

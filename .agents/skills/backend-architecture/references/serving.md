@@ -34,7 +34,7 @@ MCP `run_inference` and REST `POST /api/deployed-models/{id}/inference/` (chat o
 - `services/serving_context.py` sizes serving context from the pinned evaluation inputs, references and output headroom, independently of training `context_length`. Overflow warns; it never excludes a candidate.
 - `modal_shared/context_budget.py` reserves a positive output budget (default 8,192 tokens) and rejects prompt truncation. Requests never shrink silently to the remaining context; MCP returns `context_length_exceeded`.
 - Token-limited generations keep their finish reason and stop before tool execution or parsing.
-- `services/inference_metrics.py` and `inference_live.py` serve metrics and worker state without invoking inference. Measured runners decide warm or asleep before recent requests; zero means asleep. Unavailable counts stay unknown, and only then do warm-up and recent requests decide.
+- `services/inference_metrics.py` and `inference_live.py` serve metrics and worker state without invoking inference. Warm `ttft_p50_ms` is the median of vLLM `time_to_first_token_ms` (`InferenceCall.ttft_ms`); a call with no per-request metrics leaves it null. The same completion is the observability span described in `tracing-and-scoring.md`. Measured runners decide warm or asleep before recent requests; zero means asleep. Unavailable counts stay unknown, and only then do warm-up and recent requests decide.
 
 ## Native decision serving
 

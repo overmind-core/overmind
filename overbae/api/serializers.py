@@ -2988,6 +2988,8 @@ class InferenceMetricsSerializer(serializers.Serializer):
     # queue/network/cold-start excluded). Median (not mean) so long-generation
     # outliers don't skew the headline.
     avg_latency_ms = serializers.FloatField(allow_null=True)
+    # Median warm-call time to first token from vLLM. Null when no call reported it.
+    ttft_p50_ms = serializers.FloatField(allow_null=True)
     # p95 warm-call model-inference latency — the tail, surfaced alongside median.
     latency_p95_ms = serializers.FloatField(allow_null=True)
     # Average wall-clock of cold-start calls (includes container boot); null when

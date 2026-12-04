@@ -775,19 +775,22 @@ class TestChatCompletionsEndpoint:
             assert r.status_code == status.HTTP_200_OK
             raw = drain_stream(r).decode()
         assert raw.startswith(": ")
-        return _sse_payloads(raw), record.call_args.args[1]
+        return _sse_payloads(raw), record.call_args.args[1], record.call_args.kwargs
 
     def test_stream_forwards_deltas_when_usage_is_forced_on_every_chunk(self):
-        payloads, billed = self._run_forced_usage_stream()
+        payloads, billed, recorded = self._run_forced_usage_stream()
 
         content = "".join(c["choices"][0]["delta"]["content"] for c in payloads)
         assert content == "Hello!"
+        assert recorded["messages"] == self.MESSAGES
+        assert recorded["output_message"]["content"] == "Hello!"
+        assert recorded["streaming"] is True
         assert all("usage" not in c for c in payloads)
         assert all("metrics" not in c for c in payloads)
         assert billed == _BILLED_USAGE
 
     def test_stream_include_usage_exposes_usage_and_bills_the_same(self):
-        payloads, billed = self._run_forced_usage_stream({"include_usage": True})
+        payloads, billed, _recorded = self._run_forced_usage_stream({"include_usage": True})
 
         content = "".join(c["choices"][0]["delta"]["content"] for c in payloads if c.get("choices"))
         assert content == "Hello!"
@@ -799,7 +802,7 @@ class TestChatCompletionsEndpoint:
 
     @pytest.mark.parametrize("omit_terminal_choices", [False, True])
     def test_stream_drops_usage_only_terminal_chunk(self, omit_terminal_choices):
-        payloads, billed = self._run_forced_usage_stream(
+        payloads, billed, _recorded = self._run_forced_usage_stream(
             omit_terminal_choices=omit_terminal_choices
         )
 
