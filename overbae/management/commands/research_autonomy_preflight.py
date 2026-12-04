@@ -34,7 +34,7 @@ class Command(BaseCommand):
             raise CommandError(
                 "This database has no applied Overmind migrations; select the development database"
             )
-        apps = executor.loader.project_state([max(applied)]).apps
+        apps = executor.loader.project_state(applied).apps
         if options["reconcile_preparation"]:
             if options["mapping"] or options["apply_mapping"]:
                 raise CommandError("Reconcile one preparation separately from authority mappings")

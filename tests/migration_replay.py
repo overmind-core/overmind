@@ -15,7 +15,18 @@ from contextlib import contextmanager
 import psycopg2
 from django.db import connections
 from django.db.backends.postgresql.base import DatabaseWrapper
+from django.db.migrations.loader import MigrationLoader
 from django.test import override_settings
+
+
+class PriorBranchLoader(MigrationLoader):
+    def load_disk(self):
+        super().load_disk()
+        self.disk_migrations = {
+            key: migration
+            for key, migration in self.disk_migrations.items()
+            if key[0] != "overbae" or int(key[1][:4]) < 109
+        }
 
 
 @contextmanager

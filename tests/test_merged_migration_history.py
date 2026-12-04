@@ -1,19 +1,9 @@
 import pytest
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
-from migration_replay import scratch_database
+from migration_replay import PriorBranchLoader, scratch_database
 
 pytestmark = pytest.mark.covers("migrations")
-
-
-class PriorBranchLoader(MigrationLoader):
-    def load_disk(self):
-        super().load_disk()
-        self.disk_migrations = {
-            key: migration
-            for key, migration in self.disk_migrations.items()
-            if key[0] != "overbae" or int(key[1][:4]) < 109
-        }
 
 
 @pytest.mark.parametrize("origin", ["empty", "main", "main_late", "native", "partial", "branch"])

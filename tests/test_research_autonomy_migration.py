@@ -23,7 +23,7 @@ from overbae.services.mcp.errors import MCPError
 from overbae.services.workshop_agent import agent as workshop_agent
 from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.contracts import StartTask
-from tests.migration_replay import scratch_database
+from tests.migration_replay import PriorBranchLoader, scratch_database
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("recovery")]
 
@@ -254,6 +254,7 @@ ADDITIVE = ("overbae", "0093_research_execution_authority")
 
 def migrate_apps(connection, target):
     executor = MigrationExecutor(connection)
+    executor.loader = PriorBranchLoader(connection)
     executor.migrate([target])
     return executor.loader.project_state([target]).apps
 
