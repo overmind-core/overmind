@@ -81,6 +81,7 @@ from common import (  # noqa: E402
     LOGGING_EVERY,
     LORA_DROPOUT,
     LORA_R,
+    MAX_GRAD_NORM,
     MAX_LENGTH,
     MAX_STEPS,
     MODEL_ID,
@@ -552,7 +553,7 @@ def main() -> None:
         # transformers≥5.15 dropped warmup_ratio; float warmup_steps in [0,1) is a ratio.
         warmup_steps=WARMUP_RATIO,
         weight_decay=WEIGHT_DECAY,
-        max_grad_norm=1.0,
+        max_grad_norm=MAX_GRAD_NORM,
         lr_scheduler_type="cosine",
         logging_steps=LOGGING_EVERY,
         max_length=MAX_LENGTH,

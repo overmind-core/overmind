@@ -67,6 +67,30 @@ class CancelFinetuneOutput(MCPModel):
     resource: ResourceLinkContract
 
 
+class ControlTrainingInput(MCPModel):
+    job: UUID
+    operation: Literal[
+        "set_learning_rate",
+        "set_clip_norm",
+        "checkpoint",
+        "restore_checkpoint",
+        "finish",
+        "stop",
+    ]
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        description="{value} for set_learning_rate and set_clip_norm; {step} for restore_checkpoint.",
+    )
+    reason: str = Field(default="", max_length=1200)
+    request_key: str = Field(min_length=1, max_length=128)
+
+
+class ControlTrainingOutput(MCPModel):
+    summary: str
+    control: dict[str, Any]
+    resource: ResourceLinkContract
+
+
 class CheckFinetuneReadinessInput(FinetuneSelectionInput):
     dataset: str = Field(min_length=1, max_length=255)
     capability: str | None = Field(

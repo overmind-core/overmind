@@ -6,6 +6,7 @@ import { DefRow, Eyebrow, FtStatusBadge } from "@/components/finetuning/finetuni
 import { FinetuningModelChip } from "@/components/finetuning/finetuning-model-chip";
 import { isTerminalStatus } from "@/components/finetuning/job-snapshot";
 import { TIER_META, userFacingJobError } from "@/components/finetuning/train/model-config";
+import { TrainingAgent } from "@/components/finetuning/training-agent";
 import { getModelProviderInfo } from "@/components/model-provider";
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Alert } from "@/components/ui/alert";
@@ -105,6 +106,7 @@ function JobDetail({ jobId, projectId }: { jobId: string; projectId: string }) {
       </SheetHeader>
 
       <SheetBody className="space-y-6">
+        <TrainingAgent jobId={job.id} terminal={terminal} />
         <section>
           <Eyebrow>Model</Eyebrow>
           <ModelProviderChip model={job.baseModel} />

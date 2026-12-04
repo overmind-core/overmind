@@ -48,6 +48,7 @@ EXPECTED_TOOL_NAMES = {
     "inspect_native_evaluation",
     "resume_dataset_import",
     "inspect_training_progress",
+    "control_training",
     "cancel_finetune",
     "explore_dataset",
     "derive_dataset",

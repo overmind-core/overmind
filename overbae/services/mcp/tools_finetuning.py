@@ -14,6 +14,7 @@ from django.db.models import Q
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from overbae.api.serializers import CapabilitySerializer
+from overbae.api.training_agent import TrainingAgentSerializer, TrainingControlSerializer
 from overbae.core.errors import InputValidationError
 from overbae.modal.decision_catalog import get as decision_catalog_model
 from overbae.modal.decision_catalog import options as decision_model_options
@@ -25,8 +26,14 @@ from overbae.models import (
     DeployedModel,
     EvalSet,
     FinetuningJob,
+    TrainingControl,
 )
-from overbae.services import inference_requests, native_evaluation, training_monitoring
+from overbae.services import (
+    inference_requests,
+    native_evaluation,
+    training_agent,
+    training_monitoring,
+)
 from overbae.services.capabilities import identity
 from overbae.services.datasets import review
 from overbae.services.datasets import use as dataset_use
@@ -50,6 +57,8 @@ from overbae.services.mcp.contracts.finetuning import (
     CancelFinetuneOutput,
     CheckFinetuneReadinessInput,
     CheckFinetuneReadinessOutput,
+    ControlTrainingInput,
+    ControlTrainingOutput,
     DecisionModelsInput,
     DecisionModelsOutput,
     DeployFinetuneInput,
@@ -1110,7 +1119,10 @@ def inspect_training_progress_sync(payload, context):
                 job, payload.check, offset=payload.offset, limit=payload.limit
             )
             if payload.check
-            else training_monitoring.overview(job, offset=payload.offset, limit=payload.limit)
+            else {
+                **training_monitoring.overview(job, offset=payload.offset, limit=payload.limit),
+                "agent": TrainingAgentSerializer(training_agent.detail(job)).data,
+            }
         )
     except (ValueError, training_monitoring.TrainingValidationRun.DoesNotExist) as exc:
         raise MCPError(
@@ -1137,6 +1149,30 @@ def cancel_finetune_sync(payload, context):
         id=job.id,
         status=job.status,
         warning=job.error_message or "",
+        resource=resource_link("finetunes", str(job.id), "Training run"),
+    )
+
+
+def control_training_sync(payload, context):
+    job = _resolve_finetune(context, str(payload.job))
+    try:
+        control = training_agent.request(
+            job,
+            operation=payload.operation,
+            arguments=payload.arguments,
+            reason=payload.reason,
+            request_key=payload.request_key,
+            author=TrainingControl.Author.PERSON,
+            user=context.user,
+        )
+    except InputValidationError as exc:
+        raise MCPError("training_change_refused", exc.detail) from exc
+    return ControlTrainingOutput(
+        summary=f"{control.operation.replace('_', ' ').capitalize()} {control.state}; "
+        "the trainer applies it at its next step and reports the step back.",
+        control=json.loads(
+            json.dumps(TrainingControlSerializer(control).data, cls=DjangoJSONEncoder)
+        ),
         resource=resource_link("finetunes", str(job.id), "Training run"),
     )
 
@@ -1170,6 +1206,19 @@ def register_finetuning_tools(catalog) -> None:
             "free",
             "sync",
             {"overmind:read"},
+        ),
+        (
+            "control_training",
+            "Change a running training job",
+            "Change a running Modal training job within its limits: set the peak learning rate or clip norm, save a checkpoint, reload a retained checkpoint's weights, finish with the best checkpoint, or stop. Applied at the next step boundary; read the applied step back with inspect_training_progress. A retry with the same request_key returns the same change.",
+            ControlTrainingInput,
+            ControlTrainingOutput,
+            control_training_sync,
+            False,
+            True,
+            "gpu",
+            "sync",
+            {"overmind:train"},
         ),
         (
             "cancel_finetune",

@@ -12,6 +12,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.validators import UniqueTogetherValidator
 
+from modal_shared import training_control
 from modal_shared.decision_checkpoint_policy import validate_policy
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.serving.args import require_lora_alpha, require_lora_rank
@@ -1902,6 +1903,18 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
 
         hp = attrs.get("hyperparameters", getattr(self.instance, "hyperparameters", {})) or {}
         try:
+            if self.instance is None and hp.get("execution_limits") is not None:
+                hp = {**hp, "execution_limits": training_control.limits(hp["execution_limits"])}
+                if hp.get("max_grad_norm") is not None:
+                    low, high = hp["execution_limits"]["clip_norm"]
+                    if not low <= hp["max_grad_norm"] <= high:
+                        raise ValueError(f"max_grad_norm must be between {low:g} and {high:g}")
+                # The duration limit is the run's own Modal timeout.
+                if settings.FINETUNING_BACKEND == "modal" and not (
+                    hp.get("runtime_limit_seconds") or hp.get("runtime_profile")
+                ):
+                    hp["runtime_limit_seconds"] = max(60, hp["execution_limits"]["max_seconds"])
+                attrs["hyperparameters"] = hp
             profile_options(hp)
             if (
                 hp.get("runtime_limit_seconds") is not None

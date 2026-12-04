@@ -441,6 +441,8 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
     "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
     "overbae.tasks.training_experiments.prepare_experiment": {"queue": "batch"},
+    "overbae.tasks.training_agent.send_controls": {"queue": "io"},
+    "overbae.tasks.training_agent.review_check": {"queue": "interactive"},
     "overbae.tasks.data_exploration.run": {"queue": "batch"},
     "overbae.tasks.data_partitions.build_plan": {"queue": "batch"},
     "overbae.tasks.decision_performance.measure": {"queue": "batch"},

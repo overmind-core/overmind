@@ -295,6 +295,13 @@ COVERAGE_MAP: dict[str, Entry] = {
         "The CLI reads agent code into the call graphs, anchors and trajectories that exist, "
         "never overwrites config from an incomplete scan, and rewrites entrypoints that still run.",
     ),
+    "training-changes": Entry(
+        S3,
+        INVARIANT,
+        "A change to a running training job stays inside the person's limits, is recorded "
+        "once per request key, reaches the trainer and reports the step it took effect; the "
+        "training agent changes a run only through those same controls.",
+    ),
     "plans": Entry(
         S3,
         LOGIC,

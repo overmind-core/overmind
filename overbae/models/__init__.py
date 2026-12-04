@@ -78,7 +78,12 @@ from .mcp_oauth import MCPOAuthClient, MCPOAuthGrant, MCPOAuthToken
 from .mcp_operations import EvalMatrixRevision, MCPMutation
 from .operations import InferenceRequest, OperationalEvent, OperationalRun
 from .traces import Conversation, Span
-from .training_monitoring import TrainingCheckpoint, TrainingValidationRun
+from .training_monitoring import (
+    TrainingCheckpoint,
+    TrainingControl,
+    TrainingReview,
+    TrainingValidationRun,
+)
 from .training_plan import TrainingPlan
 
 __all__ = [
@@ -99,6 +104,8 @@ __all__ = [
     "DocumentExtractionPage",
     "TrainingPlan",
     "TrainingCheckpoint",
+    "TrainingControl",
+    "TrainingReview",
     "TrainingValidationRun",
     "DatasetTransfer",
     "InferenceRequest",

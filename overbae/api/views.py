@@ -103,6 +103,11 @@ from overbae.api.span_ordering import (
     annotate_spans_for_ordering,
     llm_model_sql,
 )
+from overbae.api.training_agent import (
+    TrainingAgentSerializer,
+    TrainingControlRequestSerializer,
+    TrainingControlSerializer,
+)
 from overbae.api.training_monitoring import (
     TrainingEvidenceSerializer,
     TrainingMonitoringQuerySerializer,
@@ -125,11 +130,12 @@ from overbae.models import (
     ProjectInvite,
     ProjectMembership,
     Span,
+    TrainingControl,
     User,
 )
 from overbae.services import feedback as feedback_service
 from overbae.services import native_evaluation as native_evaluation_service
-from overbae.services import training_monitoring
+from overbae.services import training_agent, training_monitoring
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_checkpoints import (
@@ -979,6 +985,31 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
                 "The requested training evidence is unavailable"
             ) from exc
         return Response(TrainingEvidenceSerializer(detail).data)
+
+    @extend_schema(summary="The training agent of a job", responses=TrainingAgentSerializer)
+    @action(detail=True, methods=["get"], url_path="training-agent")
+    def training_agent(self, request, id=None):
+        return Response(TrainingAgentSerializer(training_agent.detail(self.get_object())).data)
+
+    @extend_schema(
+        summary="Change a running training job",
+        request=TrainingControlRequestSerializer,
+        responses={201: TrainingControlSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="training-controls")
+    def training_controls(self, request, id=None):
+        body = TrainingControlRequestSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            control = training_agent.request(
+                self.get_object(),
+                **body.validated_data,
+                author=TrainingControl.Author.PERSON,
+                user=request.user if request.user.is_authenticated else None,
+            )
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError(exc.detail) from exc
+        return Response(TrainingControlSerializer(control).data, status=201)
 
     @extend_schema(
         summary="Cancel a finetuning job",
