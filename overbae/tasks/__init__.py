@@ -22,6 +22,7 @@ from . import (  # noqa: E402
     model_deployment,
     queue_metrics,
     training_agent,
+    training_campaigns,
     training_experiments,
     training_preparation,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "process_span",
     "refresh_dataset_context",
     "training_agent",
+    "training_campaigns",
     "training_experiments",
     "training_preparation",
 ]

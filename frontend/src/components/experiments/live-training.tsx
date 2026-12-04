@@ -1,11 +1,62 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 
 import api from "@/client";
 import { buildTrainLossPoints } from "@/components/finetuning/loss-series";
 import { type LossCurveData, useFinetuningJobQuery } from "@/hooks/use-finetuning";
 import { parseFinetuningProgress, progressPhaseLabel } from "@/lib/finetuning-progress";
+import type { TrainingCampaign } from "@/openapi";
 
 const ENDED = ["succeeded", "failed", "cancelled"];
+
+/** The run a campaign shows: its selected run once it has one, else its newest. */
+export function campaignJob(campaign: TrainingCampaign | undefined): string | undefined {
+  return campaign?.selectedJob ?? campaign?.trials.at(-1)?.job;
+}
+
+/** A Train step's record as it trains: a run, or the run a campaign follows. */
+export function LiveTrainingRecord({
+  kind,
+  id,
+  projectId,
+}: {
+  kind: string;
+  id: string;
+  projectId: string;
+}) {
+  const campaign = useQuery({
+    enabled: kind === "training_campaign",
+    queryFn: () => api.trainingCampaigns.trainingCampaignsRetrieve({ id }),
+    queryKey: ["training-campaign", id],
+    refetchInterval: (query) => (query.state.data?.completedAt ? false : 5000),
+  });
+  if (kind !== "training_campaign") return <LiveTraining job={id} />;
+  const job = campaignJob(campaign.data);
+  const trials = campaign.data?.trials.length ?? 0;
+  return (
+    <>
+      {campaign.data && (
+        <p className="pt-2 text-muted-foreground">
+          Run {trials} of up to {campaign.data.maxTrials}
+          {campaign.data.selectedJob ? " · best run selected" : ""}
+          {job && (
+            <>
+              {" · "}
+              <Link
+                className="text-foreground underline-offset-2 hover:underline"
+                search={{ job, projectId }}
+                to="/training"
+              >
+                Open training run
+              </Link>
+            </>
+          )}
+        </p>
+      )}
+      {job && <LiveTraining job={job} key={job} />}
+    </>
+  );
+}
 
 /** A Train step's run as it trains: the latest train loss, the phase and step N of M, and
  *  the agent's last change. */

@@ -18,6 +18,7 @@ const LINKS: Record<string, string> = {
   eval_run: "/evaluations",
   finetune_job: "/training",
   native_evaluation: "/evaluations",
+  training_campaign: "/training",
 };
 
 function ScoresTable({ scores }: { scores: Scores }) {

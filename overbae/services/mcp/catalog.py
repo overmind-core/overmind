@@ -38,6 +38,7 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
         "retry_data_partition",
         "cancel_dataset_pipeline_run",
         "cancel_finetune",
+        "cancel_training_campaign",
         "cancel_native_evaluation",
     }
 )

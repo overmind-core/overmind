@@ -32,6 +32,7 @@ ALLOWED_LIFECYCLE_TOOLS = {
     "retry_data_partition",
     "cancel_dataset_pipeline_run",
     "cancel_finetune",
+    "cancel_training_campaign",
     "cancel_native_evaluation",
 }
 DESTRUCTIVE_TOOLS = {"cancel_dataset", "delete_eval_matrix_row", "delete_experiment"}

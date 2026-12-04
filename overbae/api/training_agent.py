@@ -1,7 +1,11 @@
-from rest_framework import serializers
+from drf_spectacular.utils import extend_schema
+from rest_framework import serializers, viewsets
+from rest_framework.response import Response
 
 from modal_shared import training_control
-from overbae.models import TrainingControl, TrainingReview
+from overbae.api.scoping import project_ids_for
+from overbae.models import TrainingCampaign, TrainingControl, TrainingReview
+from overbae.services import training_campaigns
 
 
 class TrainingReviewSerializer(serializers.ModelSerializer):
@@ -72,3 +76,40 @@ class TrainingAgentSerializer(serializers.Serializer):
     checkpoints = RetainedCheckpointSerializer(many=True)
     reviews = TrainingReviewSerializer(many=True)
     controls = TrainingControlSerializer(many=True)
+
+
+class TrainingTrialSerializer(serializers.Serializer):
+    index = serializers.IntegerField()
+    job = serializers.UUIDField()
+    status = serializers.CharField()
+    recipe = serializers.DictField()
+    reason = serializers.CharField(allow_blank=True)
+    best_development_loss = serializers.FloatField(allow_null=True)
+
+
+class TrainingCampaignSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    state = serializers.CharField()
+    max_trials = serializers.IntegerField()
+    selected_job = serializers.UUIDField(allow_null=True)
+    summary = serializers.CharField(allow_blank=True)
+    trials = TrainingTrialSerializer(many=True)
+    created_at = serializers.DateTimeField()
+    completed_at = serializers.DateTimeField(allow_null=True)
+
+
+class TrainingCampaignViewSet(viewsets.GenericViewSet):
+    lookup_field = "id"
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return TrainingCampaign.objects.none()
+        return TrainingCampaign.objects.filter(
+            project_id__in=project_ids_for(self.request.user, self.request.auth)
+        )
+
+    @extend_schema(responses=TrainingCampaignSerializer)
+    def retrieve(self, request, id=None):
+        return Response(
+            TrainingCampaignSerializer(training_campaigns.describe(self.get_object())).data
+        )

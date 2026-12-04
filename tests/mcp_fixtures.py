@@ -49,6 +49,8 @@ EXPECTED_TOOL_NAMES = {
     "resume_dataset_import",
     "inspect_training_progress",
     "control_training",
+    "start_training_campaign",
+    "cancel_training_campaign",
     "cancel_finetune",
     "explore_dataset",
     "derive_dataset",

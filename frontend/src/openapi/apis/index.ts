@@ -40,6 +40,7 @@ export * from './SessionsApi';
 export * from './SignalEventsApi';
 export * from './SignalSubscriptionsApi';
 export * from './TracesApi';
+export * from './TrainingCampaignsApi';
 export * from './TrainingExperimentsApi';
 export * from './TrainingPlansApi';
 export * from './TrainingPreparationsApi';

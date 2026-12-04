@@ -38,6 +38,7 @@ apis/SessionsApi.ts
 apis/SignalEventsApi.ts
 apis/SignalSubscriptionsApi.ts
 apis/TracesApi.ts
+apis/TrainingCampaignsApi.ts
 apis/TrainingExperimentsApi.ts
 apis/TrainingPlansApi.ts
 apis/TrainingPreparationsApi.ts
@@ -468,6 +469,7 @@ models/TraceUsage.ts
 models/TracesServicesList200Response.ts
 models/TrainFormatEnum.ts
 models/TrainingAgent.ts
+models/TrainingCampaign.ts
 models/TrainingCheck.ts
 models/TrainingCheckpoint.ts
 models/TrainingControl.ts
@@ -483,6 +485,7 @@ models/TrainingPreparation.ts
 models/TrainingPreparationRequestRequest.ts
 models/TrainingProfileRequest.ts
 models/TrainingReview.ts
+models/TrainingTrial.ts
 models/TrainingTypeEnum.ts
 models/Transfer.ts
 models/TransferFile.ts

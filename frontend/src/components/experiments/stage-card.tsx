@@ -22,7 +22,7 @@ import {
   type StageStatus,
   stageStatus,
 } from "./flow";
-import { LiveTraining } from "./live-training";
+import { LiveTrainingRecord } from "./live-training";
 
 /** The settings a stage shows on its card: set, plain values. */
 function facts(node: FlowNode, kind: StageKind | undefined) {
@@ -365,8 +365,10 @@ export function StageReport({
           <Icon.expand />
         </Button>
       </header>
-      {training?.id && <LiveTraining job={training.id} />}
-      {training && (
+      {training?.id && (
+        <LiveTrainingRecord id={training.id} kind={training.kind} projectId={projectId} />
+      )}
+      {training && training.kind !== "training_campaign" && (
         <p className="pt-2 text-muted-foreground">
           {training.status ?? "Submitted"} ·{" "}
           <Link

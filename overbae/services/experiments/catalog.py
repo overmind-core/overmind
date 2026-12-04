@@ -223,6 +223,9 @@ KINDS = {
             settings={
                 "base_model": _text("Base model", description="Used when no model is bound."),
                 "name": _text("Training run name"),
+                "trials": _number("Trials", 1, 1, 5, "integer"),
+                "allowance": _number("Execution allowance per model ($)", 25, 1, 1000000),
+                "max_hours": _number("Maximum duration (hours)", 24, 0.05, 24),
                 "hyperparameters": {
                     "type": "object",
                     "title": "Recipe overrides",

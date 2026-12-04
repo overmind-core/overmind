@@ -11,6 +11,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import Q
+from pydantic import ValidationError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from overbae.api.serializers import CapabilitySerializer
@@ -26,12 +27,14 @@ from overbae.models import (
     DeployedModel,
     EvalSet,
     FinetuningJob,
+    TrainingCampaign,
     TrainingControl,
 )
 from overbae.services import (
     inference_requests,
     native_evaluation,
     training_agent,
+    training_campaigns,
     training_monitoring,
 )
 from overbae.services.capabilities import identity
@@ -55,6 +58,7 @@ from overbae.services.mcp.contracts.common import JobReceipt
 from overbae.services.mcp.contracts.finetuning import (
     CancelFinetuneInput,
     CancelFinetuneOutput,
+    CancelTrainingCampaignInput,
     CheckFinetuneReadinessInput,
     CheckFinetuneReadinessOutput,
     ControlTrainingInput,
@@ -89,6 +93,8 @@ from overbae.services.mcp.contracts.finetuning import (
     StartDecisionJobOutput,
     StartFinetuneInput,
     StartFinetuneOutput,
+    StartTrainingCampaignInput,
+    TrainingCampaignOutput,
 )
 from overbae.services.mcp.contracts.inference import (
     GetModelSwapPromptInput,
@@ -674,6 +680,11 @@ def _start_sync(
     hyperparameters = {
         **hyperparameters,
         "monitoring": monitoring_policy(payload, cell, has_development=payload.validation_enabled),
+        **(
+            {"execution_limits": payload.execution_limits}
+            if payload.execution_limits is not None
+            else {}
+        ),
     }
 
     catalog_entry = model_entry
@@ -1177,6 +1188,46 @@ def control_training_sync(payload, context):
     )
 
 
+def _campaign_output(campaign, summary):
+    return TrainingCampaignOutput(
+        summary=summary,
+        campaign=json.loads(
+            json.dumps(training_campaigns.describe(campaign), cls=DjangoJSONEncoder)
+        ),
+        resource=resource_link("jobs", f"training_campaign/{campaign.pk}", "Training campaign"),
+    )
+
+
+def start_training_campaign_sync(payload, context):
+    if "request_key" in payload.run:
+        raise MCPError("invalid_input", "Give the campaign's request_key, not the run's.")
+    try:
+        StartFinetuneInput.model_validate(payload.run)
+        campaign = training_campaigns.start(
+            context.project,
+            context.user,
+            arguments=payload.run,
+            max_trials=payload.trials,
+            request_key=payload.request_key,
+        )
+    except ValidationError as exc:
+        raise MCPError(
+            "invalid_input", "The run arguments are not valid start_finetune input."
+        ) from exc
+    except InputValidationError as exc:
+        raise MCPError("training_campaign_refused", exc.detail) from exc
+    return _campaign_output(
+        campaign, f"Campaign of up to {campaign.max_trials} runs started; poll get_job."
+    )
+
+
+def cancel_training_campaign_sync(payload, context):
+    campaign = TrainingCampaign.objects.filter(project=context.project, pk=payload.campaign).first()
+    if campaign is None:
+        raise MCPError("resource_not_found", "The training campaign was not found.")
+    return _campaign_output(training_campaigns.cancel(campaign), "Campaign cancelled.")
+
+
 def register_finetuning_tools(catalog) -> None:
     from overbae.services.mcp.catalog import ToolDefinition
 
@@ -1217,6 +1268,32 @@ def register_finetuning_tools(catalog) -> None:
             False,
             True,
             "gpu",
+            "sync",
+            {"overmind:train"},
+        ),
+        (
+            "start_training_campaign",
+            "Start a training campaign",
+            "Train up to `trials` runs of one dataset version. After each run ends the training agent plans the next learning rate and epochs from the measured runs, or stops; the campaign keeps the run with the lowest development loss. Poll get_job with kind training_campaign. Check readiness and cost first.",
+            StartTrainingCampaignInput,
+            TrainingCampaignOutput,
+            start_training_campaign_sync,
+            False,
+            True,
+            "gpu",
+            "job",
+            {"overmind:train"},
+        ),
+        (
+            "cancel_training_campaign",
+            "Cancel a training campaign",
+            "End a training campaign and cancel its running run. Finished runs and their evidence remain.",
+            CancelTrainingCampaignInput,
+            TrainingCampaignOutput,
+            cancel_training_campaign_sync,
+            False,
+            True,
+            "free",
             "sync",
             {"overmind:train"},
         ),

@@ -79,9 +79,11 @@ from .mcp_operations import EvalMatrixRevision, MCPMutation
 from .operations import InferenceRequest, OperationalEvent, OperationalRun
 from .traces import Conversation, Span
 from .training_monitoring import (
+    TrainingCampaign,
     TrainingCheckpoint,
     TrainingControl,
     TrainingReview,
+    TrainingTrial,
     TrainingValidationRun,
 )
 from .training_plan import TrainingPlan
@@ -103,9 +105,11 @@ __all__ = [
     "ActivityClient",
     "DocumentExtractionPage",
     "TrainingPlan",
+    "TrainingCampaign",
     "TrainingCheckpoint",
     "TrainingControl",
     "TrainingReview",
+    "TrainingTrial",
     "TrainingValidationRun",
     "DatasetTransfer",
     "InferenceRequest",

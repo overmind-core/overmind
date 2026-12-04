@@ -322,6 +322,15 @@ def _train(stage: Stage):
     }
     if hyperparameters:
         arguments["hyperparameters"] = hyperparameters
+    # The training agent runs each run within these limits.
+    arguments["execution_limits"] = {
+        "max_cost_usd": stage.settings.get("allowance") or 25,
+        "max_seconds": round((stage.settings.get("max_hours") or 24) * 3600),
+    }
+    trials = stage.settings.get("trials") or 1
+    if trials > 1:
+        content = stage.invoke("start_training_campaign", {"run": arguments, "trials": trials})
+        return Waiting([{"kind": "training_campaign", "id": content["campaign"]["id"]}])
     content = stage.invoke("start_finetune", arguments)
     return Waiting([{"kind": "finetune_job", "id": str(content["finetune"]["id"])}])
 
@@ -651,7 +660,16 @@ def _finished_split(stage: Stage, jobs):
 
 
 def _finished_train(stage: Stage, jobs):
-    job = FinetuningJob.objects.get(pk=jobs[0]["id"])
+    found = jobs[0]
+    if found["kind"] == "training_campaign":
+        # The campaign's model is its selected run's.
+        selected = (found.get("details") or {}).get("selected_job")
+        if not selected:
+            raise StageFailedError(
+                found.get("job_error") or "No run of the campaign finished with a development loss."
+            )
+        found = {"id": selected}
+    job = FinetuningJob.objects.get(pk=found["id"])
     return Done({"model": {"finetune": str(job.pk), **_served(job)}})
 
 
@@ -755,6 +773,7 @@ FINISH = {
 # How a stop reaches the work a stage started, by the record's kind.
 CANCEL = {
     "finetune_job": ("cancel_finetune", "job"),
+    "training_campaign": ("cancel_training_campaign", "campaign"),
     "native_evaluation": ("cancel_native_evaluation", "evaluation"),
     "dataset_pipeline": ("cancel_dataset_pipeline_run", "run"),
 }

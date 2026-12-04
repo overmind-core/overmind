@@ -139,3 +139,57 @@ class TrainingControl(models.Model):
                 fields=["job", "request_key"], name="training_control_request_key"
             )
         ]
+
+
+class TrainingCampaign(models.Model):
+    """A set of training runs on one dataset version: after each run ends, the training agent
+    plans the next recipe or stops, and the campaign keeps the best run."""
+
+    class State(models.TextChoices):
+        RUNNING = "running"
+        COMPLETED = "completed"
+        FAILED = "failed"
+        CANCELLED = "cancelled"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
+    )
+    request_key = models.CharField(max_length=128)
+    fingerprint = models.CharField(max_length=64)
+    # The start_finetune arguments every run shares; a run's recipe overrides them.
+    arguments = models.JSONField()
+    max_trials = models.PositiveSmallIntegerField()
+    state = models.CharField(max_length=16, choices=State.choices, default=State.RUNNING)
+    selected = models.ForeignKey(
+        "overbae.FinetuningJob", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    summary = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "request_key"], name="training_campaign_request_key"
+            )
+        ]
+
+
+class TrainingTrial(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    campaign = models.ForeignKey(TrainingCampaign, on_delete=models.CASCADE, related_name="trials")
+    job = models.OneToOneField(
+        "overbae.FinetuningJob", on_delete=models.CASCADE, related_name="trial"
+    )
+    index = models.PositiveSmallIntegerField()
+    recipe = models.JSONField(default=dict)
+    reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["index"]
+        constraints = [
+            models.UniqueConstraint(fields=["campaign", "index"], name="training_trial_index")
+        ]

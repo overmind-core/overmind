@@ -302,6 +302,13 @@ COVERAGE_MAP: dict[str, Entry] = {
         "once per request key, reaches the trainer and reports the step it took effect; the "
         "training agent changes a run only through those same controls.",
     ),
+    "training-campaigns": Entry(
+        S3,
+        INVARIANT,
+        "A training campaign starts each run through start_finetune, plans the next run only "
+        "after the newest one ends, stays inside its trial count and keeps the run with the "
+        "lowest development loss.",
+    ),
     "plans": Entry(
         S3,
         LOGIC,
