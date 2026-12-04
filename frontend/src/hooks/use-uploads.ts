@@ -91,6 +91,11 @@ export interface DatasetUpload {
   reviewed?: boolean;
 }
 
+/** A file read as rows, whose first rows and read options a person reviews before it lands. */
+export function tabular(name: string) {
+  return /\.(csv|tsv|json|jsonl|ndjson|parquet|xlsx)(\.gz)?$/i.test(name);
+}
+
 export function useDatasetUploads() {
   const [files, setFiles] = useState<DatasetUpload[]>([]);
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -149,7 +154,8 @@ export function useDatasetUploads() {
         file,
         id: crypto.randomUUID(),
         percent: 0,
-        reviewed: false,
+        // Documents and images have no rows to preview or read options to choose.
+        reviewed: !tabular(file.name),
         status: "queued",
       }));
       setFiles((previous) => [...previous, ...entries]);

@@ -4,7 +4,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useDatasetUploads } from "./use-uploads";
+import { tabular, useDatasetUploads } from "./use-uploads";
 
 const api = vi.hoisted(() => ({
   uploadsChunkUpdate: vi.fn(),
@@ -148,4 +148,9 @@ it("waits for a review and rereads the same uploaded bytes with new options", as
     },
     { signal: expect.any(AbortSignal) }
   );
+});
+
+it("reviews only files read as rows", () => {
+  expect(["a.csv", "b.TSV", "c.jsonl.gz", "d.xlsx", "e.parquet"].every(tabular)).toBe(true);
+  expect(["photo.jpg", "notes.md", "report.pdf", "brief.docx"].some(tabular)).toBe(false);
 });
