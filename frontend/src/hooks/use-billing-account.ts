@@ -21,29 +21,10 @@ export function useCommercialBilling() {
   return { enabled: me?.billingEnabled === true, ready: isSuccess };
 }
 
-export interface LedgerFilters {
-  project?: string;
-  experiment?: string;
-  service?: string;
-}
-
-export function useBillingLedgerQuery(
-  page = 1,
-  pageSize = 25,
-  ordering?: string,
-  filters: LedgerFilters = {}
-) {
+export function useBillingLedgerQuery(page = 1, pageSize = 25, ordering?: string) {
   return useQuery({
-    queryFn: () => api.billing.billingLedgerList({ ordering, page, pageSize, ...filters }),
-    queryKey: [...billingLedgerQueryKey, page, pageSize, ordering, filters],
-  });
-}
-
-export function useBillingExperimentsQuery(project?: string) {
-  return useQuery({
-    enabled: !!project,
-    queryFn: () => api.billing.billingExperimentsList({ project: project! }),
-    queryKey: [...billingLedgerQueryKey, "experiments", project],
+    queryFn: () => api.billing.billingLedgerList({ ordering, page, pageSize }),
+    queryKey: [...billingLedgerQueryKey, page, pageSize, ordering],
   });
 }
 

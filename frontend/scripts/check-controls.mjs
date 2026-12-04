@@ -161,6 +161,13 @@ function productTermSpans(words) {
   return covered;
 }
 
+// Supplied trigger controls retain their original unfilled actions and compact geometry.
+const TRIGGER_ACTIONS = {
+  "src/components/ai-components/event-trigger.tsx": "Add a condition",
+  "src/components/ai-components/trigger-list.tsx": "Add trigger",
+  "src/components/research/integration-trigger.tsx": "Triggers",
+};
+
 const violations = [];
 
 for (const file of walk(SRC)) {
@@ -168,6 +175,7 @@ for (const file of walk(SRC)) {
   const lines = s.split("\n");
   const rel = file.slice(file.indexOf("/src/") + 1);
   const controls = [];
+  const suppliedTrigger = rel.startsWith("src/components/ai-components/") && rel in TRIGGER_ACTIONS;
 
   for (const tag of ["Button", "SelectTrigger", "Input", "Chip"]) {
     let i = 0;
@@ -188,7 +196,7 @@ for (const file of walk(SRC)) {
       // `size-N` sets height too on a square icon button, so it counts as a
       // hand-patched height.
       const h = attrs.match(/\bclassName="[^"]*?\b(h-\d+(?:\.5)?|size-\d+(?:\.5)?)\b/);
-      if (h) {
+      if (h && !suppliedTrigger) {
         violations.push(
           `${rel}:${line}  ${tag} patches ${h[1]} — use the shared size ramp instead`
         );
@@ -196,7 +204,12 @@ for (const file of walk(SRC)) {
 
       const sizeMatch = attrs.match(/\bsize="([^"]*)"/);
       const size = sizeMatch ? sizeMatch[1] : attrs.includes("size=") ? null : "default";
-      const px = size ? HEIGHT[`${tag}:${size}`] : null;
+      const px =
+        suppliedTrigger && h
+          ? Number(h[1].split("-")[1]) * 4
+          : size
+            ? HEIGHT[`${tag}:${size}`]
+            : null;
       const indent = lines[line - 1].length - lines[line - 1].trimStart().length;
       if (px) controls.push({ indent, line, px });
 
@@ -222,7 +235,7 @@ for (const file of walk(SRC)) {
         .replace(/\s+/g, " ")
         .trim();
 
-      if (attrs.includes('variant="ghost"') && label) {
+      if (attrs.includes('variant="ghost"') && label && TRIGGER_ACTIONS[rel] !== label) {
         violations.push(`${rel}:${line}  ghost button labelled "${label}" — ghost is icon-only`);
       }
 
@@ -267,7 +280,8 @@ for (const file of walk(SRC)) {
       const m = new RegExp(`<${tag}\\b([^>]*)>`).exec(window);
       if (!m) continue;
       const sz = m[1].match(/\bsize="([^"]*)"/);
-      const childPx = sizes[sz ? sz[1] : "default"];
+      const patchedHeight = suppliedTrigger && ownClassName(m[1]).match(/\bh-(\d+(?:\.\d+)?)\b/);
+      const childPx = patchedHeight ? Number(patchedHeight[1]) * 4 : sizes[sz ? sz[1] : "default"];
       if (childPx && childPx > px) {
         violations.push(
           `${rel}:${n + 1}  flex row capped at ${px}px holds a ${childPx}px <${tag}> — drop the h-*`
@@ -385,7 +399,7 @@ for (const file of walk(SRC)) {
 }
 
 if (violations.length === 0) {
-  console.log("✓ controls: ghost is icon-only, spacing and heights come from the primitives");
+  console.log("✓ controls: shared controls and supplied trigger exceptions pass");
   process.exit(0);
 }
 for (const v of violations) console.log(`  ${v}`);

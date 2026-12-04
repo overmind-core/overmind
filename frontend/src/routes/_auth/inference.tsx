@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { InferenceToolbar } from "@/components/inference/inference-toolbar";
-import { InferenceModelCard, InferenceModelCardSkeleton } from "@/components/inference/model-card";
+import { InferenceModelCard } from "@/components/inference/model-card";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
 import { DetailErrorState } from "@/components/route-error";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,6 @@ import { TablePagination } from "@/components/ui/table-pagination";
 import { useProjectCapabilitiesQuery } from "@/hooks/use-evaluations";
 import { useDeployedModelsQuery } from "@/hooks/use-inference";
 import { type InferenceSearch, inferenceSearchSchema } from "@/lib/schemas";
-import { cn } from "@/lib/utils";
 import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 const INFERENCE_HEADER = (
@@ -149,20 +148,10 @@ function InferencePage() {
           />
         </div>
         <div
-          aria-busy={isLoading || isPlaceholderData}
-          className={cn(
-            "flex-1 space-y-4 overflow-y-auto py-4 transition-opacity",
-            isPlaceholderData && "opacity-60"
-          )}
+          aria-busy={isPlaceholderData}
+          className="flex-1 space-y-4 overflow-y-auto scroll-fade-y py-4"
           inert={isPlaceholderData}
         >
-          {isLoading && (
-            <div aria-label="Loading models" className="space-y-4" role="status">
-              {[0, 1, 2].map((slot) => (
-                <InferenceModelCardSkeleton key={slot} />
-              ))}
-            </div>
-          )}
           {error && (
             <DetailErrorState
               action={
@@ -177,7 +166,7 @@ function InferencePage() {
           {data?.results.map((model) => (
             <InferenceModelCard key={model.id} model={model} projectId={projectId} />
           ))}
-          {!isLoading && !isPlaceholderData && !error && !data?.results.length && (
+          {!error && !isPlaceholderData && !data?.results.length && (
             <EmptyState
               action={
                 hasActiveFilters ? (

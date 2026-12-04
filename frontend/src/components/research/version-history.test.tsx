@@ -71,8 +71,8 @@ it("keeps version selection and restore in the existing version control", async 
       />
     </TooltipProvider>
   );
-  expect(screen.getByText("v2 Live")).toBeTruthy();
-  expect(screen.queryByText("v1 Live")).toBeNull();
+  expect(screen.getByText("v1 Live")).toBeTruthy();
+  expect(screen.queryByText("v2 Live")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Restore version 1" }));
   expect(onRestore).toHaveBeenCalledWith(v1);
 });

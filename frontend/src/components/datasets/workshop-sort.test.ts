@@ -1,7 +1,7 @@
 // covers: console-logic
 import { expect, it } from "vitest";
 
-import { sortData } from "./workshop-sort";
+import { sortData } from "@/components/tool-ui/data-table/utilities";
 
 it.each([
   [

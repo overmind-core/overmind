@@ -512,10 +512,6 @@ export function useTrainWizard({
     return {
       longest,
       pricedCount: priced.length,
-      // A total over priced models only; the rest are named, never counted as zero.
-      unpriced: selectedDrafts
-        .filter((d) => estimates.get(d.id)?.costEstimate == null)
-        .map((d) => d.displayName),
       usd: priced.reduce((sum, e) => sum + (e?.costEstimate?.usd ?? 0), 0),
     };
   }, [selectedDrafts, estimates]);

@@ -110,7 +110,7 @@ export function IntegrationTriggers({
     return (
       <>
         <div className="px-3 pt-3">
-          <Button onClick={() => setEditor(null)} size="sm" variant="secondary">
+          <Button onClick={() => setEditor(null)} size="sm" variant="ghost">
             <Icon.chevronLeft />
             Triggers
           </Button>

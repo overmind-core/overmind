@@ -273,7 +273,7 @@ export function EventTrigger({
                   <Input
                     aria-label={`Value for ${fields[condition.field]?.label ?? "condition"}`}
                     autoComplete="off"
-                    className="[field-sizing:content] w-auto max-w-full min-w-16 rounded-full border border-border bg-card px-2.5 text-[13px] leading-5 font-medium"
+                    className="[field-sizing:content] h-7 w-auto max-w-full min-w-16 rounded-full border border-border bg-card px-2.5 text-[13px] leading-5 font-medium"
                     disabled={disabled}
                     min={0}
                     onChange={(event) =>
@@ -312,7 +312,6 @@ export function EventTrigger({
                         setAdded(null);
                       }
                     }}
-                    size="sm"
                     spellCheck={false}
                     style={{ width: `${Math.max(5, String(condition.value).length + 1)}ch` }}
                     type={fields[condition.field]?.type === "number" ? "number" : "text"}
@@ -337,7 +336,7 @@ export function EventTrigger({
         </div>
         <div className="mt-1.5 flex min-h-7 min-w-0 items-center pl-[42px]">
           <Button
-            className="-ml-2 rounded-full px-2 text-[13px] text-muted-foreground"
+            className="-ml-2 h-7 rounded-full px-2 text-[13px] text-muted-foreground"
             disabled={disabled || !event || rule.conditions.length >= 20}
             onClick={() => {
               const field =
@@ -356,7 +355,7 @@ export function EventTrigger({
               }
             }}
             size="xs"
-            variant="secondary"
+            variant="ghost"
           >
             <Icon.add />
             Add a condition

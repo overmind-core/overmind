@@ -96,7 +96,6 @@ export const useModelMetricsQuery = (
 ) =>
   useQuery({
     enabled: !!id,
-    placeholderData: (previous, query) => (query?.queryKey[1] === id ? previous : undefined),
     queryFn: () =>
       apiClient.deployedModels.deployedModelsMetricsRetrieve({ id: id!, period, source }),
     queryKey: ["model-metrics", id, period, source],
@@ -111,7 +110,6 @@ export const useModelActivityQuery = (
 ) =>
   useQuery({
     enabled: !!id,
-    placeholderData: (previous, query) => (query?.queryKey[1] === id ? previous : undefined),
     queryFn: () =>
       apiClient.deployedModels.deployedModelsActivityRetrieve({
         granularity,

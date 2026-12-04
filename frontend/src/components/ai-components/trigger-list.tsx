@@ -57,7 +57,7 @@ export function TriggerList({
       className="@container/trigger-list flex w-full min-w-0 flex-col gap-2.5 rounded-2xl bg-card p-3 text-card-foreground"
       data-slot="trigger-list"
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex h-6 min-w-0 items-center gap-2">
         <span className="inline-flex size-6 flex-none items-center justify-center rounded-md bg-muted text-muted-foreground">
           <Icon.zap className="size-3.5" />
         </span>
@@ -66,11 +66,11 @@ export function TriggerList({
         </div>
         {triggers.length > 0 && (
           <Button
-            className="-mr-1 flex-none rounded-full px-2 text-muted-foreground hover:text-card-foreground"
+            className="-mr-1 h-6 flex-none rounded-full px-2 text-muted-foreground hover:text-card-foreground"
             disabled={disabled}
             onClick={onAdd}
-            size="xs"
-            variant="secondary"
+            size="sm"
+            variant="ghost"
           >
             <Icon.add className="size-3.5" />
             Add trigger

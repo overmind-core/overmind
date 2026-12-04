@@ -585,7 +585,9 @@ bare `rounded`, larger utility names and arbitrary radius classes.
   already-filled surface.
 - **Ghost:** Icon-only affordances only: a close ×, a disclosure chevron, a
   row action. A ghost button carrying a label reads as body text, so a labelled
-  button always takes a filled variant. `check:controls` enforces this.
+  button takes a filled variant. The supplied trigger editor retains its original
+  unfilled Add trigger, Add a condition and Triggers back actions; `check:controls`
+  checks these named exceptions.
 - **Focus:** 2px ring at 60% of `--ring`. No shadow, ever.
 - **Icon spacing is the primitive's job.** Every size sets its own `gap`; a call
   site must not add `mr-*` to the icon, which stacks on the gap and makes the
@@ -1142,7 +1144,7 @@ they name a symbol or quote a wire value.
   master, so a weight utility renders synthesized bold.
 - Apply `uppercase`, `text-transform`, or `tracking-wide/wider/widest`.
 - Use `text-[Npx]`; the tokenized ramp bottoms out at `text-xs` (12px).
-- Put a label inside a ghost button. A labelled button takes a filled variant.
+- Put a label inside a ghost button outside the supplied trigger actions described above.
 - Import from `lucide-react` or the raw glyph modules under `ui/icons/`; render
   a semantic name from the `Icon` registry so one concept maps to one glyph.
 - Hand-roll a spinner (`animate-spin`), a `window.confirm()`, or a second

@@ -19,7 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TraceSelectionSpec } from "@/hooks/use-datasets";
-import { useCollectorTracesList } from "@/lib/otel-rpc/observability-traces";
+import { useTracesList } from "@/hooks/use-traces";
 
 type StatusFilter = "all" | "ok" | "error";
 
@@ -60,12 +60,8 @@ export function TraceBulkSourcePicker({ projectId, onChange }: Props) {
       // on as the selection, which the server resolves against every project
       // the user belongs to.
       project: projectId,
-      start_time_ns__gte: resolvedRange.gte
-        ? String(Date.parse(resolvedRange.gte) * 1e6)
-        : undefined,
-      start_time_ns__lte: resolvedRange.lte
-        ? String(Date.parse(resolvedRange.lte) * 1e6)
-        : undefined,
+      received_at__gte: resolvedRange.gte,
+      received_at__lte: resolvedRange.lte,
     };
     if (capabilityId !== "all") next.capability = capabilityId;
     // Same mapping as the traces page toolbar (URL error__isnull → API has_error).
@@ -74,7 +70,7 @@ export function TraceBulkSourcePicker({ projectId, onChange }: Props) {
     return next;
   }, [projectId, resolvedRange, capabilityId, status]);
 
-  const previewQuery = useCollectorTracesList({
+  const previewQuery = useTracesList({
     enabled: !!projectId && !rangeIncomplete,
     filters,
     ordering: "-start_time_ns",

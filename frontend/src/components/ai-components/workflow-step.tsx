@@ -79,17 +79,8 @@ export const formatTokens = (tokens: number): string => {
   return `${trimDecimal(value / 1_000_000)}M`;
 };
 
-export interface WorkflowStepClassNames {
+interface WorkflowStepClassNames {
   root?: string;
-  header?: string;
-  icon?: string;
-  title?: string;
-  detail?: string;
-  status?: string;
-  body?: string;
-  branch?: string;
-  result?: string;
-  port?: string;
 }
 
 export interface WorkflowStepProps {
@@ -104,9 +95,8 @@ export interface WorkflowStepProps {
   now?: number;
   selected?: boolean;
   onSelect?: () => void;
-  onRetry?: () => void;
   children?: ReactNode;
-  renderPort?: (port: WorkflowStepPortInfo) => ReactNode;
+  renderPort: (port: WorkflowStepPortInfo) => ReactNode;
   className?: string;
   classNames?: WorkflowStepClassNames;
   style?: CSSProperties;
@@ -207,13 +197,11 @@ const Collapse = ({ children, open }: { children: ReactNode; open: boolean }) =>
 );
 
 const Port = ({
-  className,
   port,
   renderPort,
 }: {
-  className?: string;
   port: WorkflowStepPortInfo;
-  renderPort?: (port: WorkflowStepPortInfo) => ReactNode;
+  renderPort: (port: WorkflowStepPortInfo) => ReactNode;
 }) => (
   <span
     className="absolute size-0"
@@ -222,19 +210,7 @@ const Port = ({
     data-slot="workflow-step-port"
     data-taken={port.taken ? "true" : undefined}
   >
-    {renderPort ? (
-      renderPort(port)
-    ) : (
-      <span
-        aria-hidden="true"
-        className={cn(
-          "absolute top-0 left-0 block size-2.5 -translate-1/2 rounded-sm bg-card  transition-[background-color,box-shadow]",
-          TINT_CLASS,
-          port.taken && "bg-(--workflow-step-tone) ",
-          className
-        )}
-      />
-    )}
+    {renderPort(port)}
   </span>
 );
 
@@ -282,7 +258,6 @@ export const WorkflowStep = ({
   now,
   selected = false,
   onSelect,
-  onRetry,
   renderPort,
   children,
   className,
@@ -317,8 +292,7 @@ export const WorkflowStep = ({
       <span
         className={cn(
           "inline-flex size-6 flex-none items-center justify-center rounded-md [&_img]:size-full [&_img]:rounded-sm [&_img]:object-cover [&_svg]:size-3.5",
-          icon ? "bg-muted " : "bg-(--workflow-step-icon-bg) text-(--workflow-step-tone)",
-          classNames?.icon
+          icon ? "bg-muted " : "bg-(--workflow-step-icon-bg) text-(--workflow-step-tone)"
         )}
         data-slot="workflow-step-icon"
       >
@@ -326,7 +300,7 @@ export const WorkflowStep = ({
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 pt-1">
         <span
-          className={cn("truncate text-xs leading-4 font-medium ", classNames?.title)}
+          className={cn("truncate text-xs leading-4 font-medium ")}
           data-slot="workflow-step-title"
           title={name}
         >
@@ -334,7 +308,7 @@ export const WorkflowStep = ({
         </span>
         {detail ? (
           <span
-            className={cn("truncate text-xs leading-4 text-muted-foreground", classNames?.detail)}
+            className={cn("truncate text-xs leading-4 text-muted-foreground")}
             data-slot="workflow-step-detail"
             title={detail}
           >
@@ -351,8 +325,7 @@ export const WorkflowStep = ({
         "flex min-w-0 items-baseline gap-2 transition-opacity",
         TINT_CLASS,
         stale && "opacity-45",
-        listed && "mt-1.5 border-t border-border/60 pt-1.5",
-        classNames?.result
+        listed && "mt-1.5 border-t border-border/60 pt-1.5"
       )}
       data-slot="workflow-step-result"
     >
@@ -368,32 +341,12 @@ export const WorkflowStep = ({
       {shown.tokens ? (
         <span className="flex-none text-muted-foreground tabular-nums">{shown.tokens}</span>
       ) : null}
-      {shown.failed && onRetry && !stale ? (
-        <button
-          className={cn(
-            "nodrag nopan relative flex-none cursor-pointer rounded-sm border-0 bg-transparent p-0 font-medium text-card-foreground bg-control px-2 py-1 transition-[text-decoration-color,scale] duration-150 ease-out after:absolute after:-inset-2 after:content-[''] hover:bg-control-hover active:scale-[0.97] motion-reduce:transition-none",
-            FOCUS_CLASS
-          )}
-          data-slot="workflow-step-retry"
-          onClick={(event) => {
-            // Retrying is its own action, not a click on the step around it.
-            event.stopPropagation();
-            onRetry();
-          }}
-          type="button"
-        >
-          Retry
-        </button>
-      ) : null}
     </div>
   ) : null;
 
   const well = (
     <div
-      className={cn(
-        "flex min-w-0 flex-col rounded-md bg-muted px-2 py-1.5 text-xs leading-4 ",
-        classNames?.body
-      )}
+      className={cn("flex min-w-0 flex-col rounded-md bg-muted px-2 py-1.5 text-xs leading-4 ")}
       data-slot="workflow-step-body"
     >
       {listed ? (
@@ -406,8 +359,7 @@ export const WorkflowStep = ({
                 className={cn(
                   "relative flex min-w-0 items-center gap-2 transition-colors",
                   TINT_CLASS,
-                  status === "done" && !taken ? "text-muted-foreground/70" : "text-card-foreground",
-                  classNames?.branch
+                  status === "done" && !taken ? "text-muted-foreground/70" : "text-card-foreground"
                 )}
                 data-slot="workflow-step-branch"
                 data-taken={taken ? "true" : undefined}
@@ -418,11 +370,7 @@ export const WorkflowStep = ({
                 </span>
                 {/* The well is inset by its own padding and the card's. */}
                 <span className="absolute top-1/2 -right-4.5 size-0">
-                  <Port
-                    className={classNames?.port}
-                    port={{ ...port, side: "out", taken }}
-                    renderPort={renderPort}
-                  />
+                  <Port port={{ ...port, side: "out", taken }} renderPort={renderPort} />
                 </span>
               </div>
             );
@@ -459,10 +407,7 @@ export const WorkflowStep = ({
       role="group"
       style={style}
     >
-      <div
-        className={cn("flex min-w-0 items-start gap-2", classNames?.header)}
-        data-slot="workflow-step-header"
-      >
+      <div className={cn("flex min-w-0 items-start gap-2")} data-slot="workflow-step-header">
         {onSelect ? (
           <button
             aria-pressed={selected}
@@ -478,7 +423,7 @@ export const WorkflowStep = ({
         ) : (
           heading
         )}
-        <StatusText className={classNames?.status} now={now} run={run} />
+        <StatusText now={now} run={run} />
       </div>
 
       {/* With branches or content the well always shows. Otherwise it opens with the result. */}
@@ -496,11 +441,7 @@ export const WorkflowStep = ({
           key={port.id}
           style={{ marginTop: index * PORT_GAP_PX }}
         >
-          <Port
-            className={classNames?.port}
-            port={{ ...port, side: "in", taken: reached }}
-            renderPort={renderPort}
-          />
+          <Port port={{ ...port, side: "in", taken: reached }} renderPort={renderPort} />
         </span>
       ))}
       {listed
@@ -511,11 +452,7 @@ export const WorkflowStep = ({
               key={port.id}
               style={{ marginTop: index * PORT_GAP_PX }}
             >
-              <Port
-                className={classNames?.port}
-                port={{ ...port, side: "out", taken: isTaken(port) }}
-                renderPort={renderPort}
-              />
+              <Port port={{ ...port, side: "out", taken: isTaken(port) }} renderPort={renderPort} />
             </span>
           ))}
     </div>

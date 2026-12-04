@@ -86,7 +86,7 @@ const flagOn = (flag: Flag | null): boolean => flag === null || featureFlags[fla
 
 const platformNavTree: NavEntry[] = [
   { flag: null, icon: Icon.agent, label: "Agent", to: "/agent" },
-  { flag: null, icon: Icon.observability, label: "Traces", to: "/observability" },
+  { flag: null, icon: Icon.observability, label: "Observability", to: "/observability" },
   { flag: null, icon: Icon.notify, label: "Signals", to: "/telemetry/signals" },
   { flag: null, icon: Icon.chartBar, label: "Metrics", to: "/telemetry/metrics" },
   { flag: null, icon: Icon.gitBranch, label: "Graph", to: "/telemetry/graph" },

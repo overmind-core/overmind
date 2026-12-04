@@ -59,7 +59,7 @@ export function sortData<T, K extends Extract<keyof T, string>>(
   });
 }
 
-export function parseNumericLike(input: string): number | null {
+function parseNumericLike(input: string): number | null {
   let s = input.replace(/[\u00A0\u202F\s]/g, "").trim();
   if (!s) return null;
 
