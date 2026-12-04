@@ -22,7 +22,16 @@ from overbae.models import (
     ExperimentStep,
     ExperimentTrigger,
 )
-from overbae.services.experiments import document, operator, records, runs, stages, triggers
+from overbae.services.experiments import (
+    describe,
+    document,
+    failures,
+    operator,
+    records,
+    runs,
+    stages,
+    triggers,
+)
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("experiments")]
 
@@ -157,11 +166,45 @@ def test_a_failed_stage_ends_the_run_incomplete_and_a_retry_runs_it_again(setup)
     run = runs.start(experiment, context.user, origin="mcp")
     run.refresh_from_db()
     assert run.state == ExperimentRun.State.UNMET
-    assert run.steps.get(node="check").error == "2 of 2 rows break the schema."
+    step = run.steps.get(node="check")
+    assert step.error == "2 of 2 rows break the schema."
+    assert step.report["failure"] == {"code": "check_failed", "retryable": False}
+    assert step.report["tool"] is None and step.report["duration_seconds"] >= 0
+    described = {item["node"]: item for item in describe.run(run)["steps"]}
+    assert described["check"]["report"] == step.report
+    notice = AssistantInput.objects.get(thread=experiment.assistant_thread, origin="run")
+    assert "- check (check_failed, not retryable): 2 of 2 rows" in notice.text
 
     retried = runs.retry(run, context.user)
     assert retried.state == ExperimentRun.State.UNMET
     assert sorted(run.steps.filter(node="check").values_list("attempt", flat=True)) == [1, 2]
+
+
+def test_a_failed_job_is_classed_by_the_exception_its_program_raised_last():
+    output = "\n".join(
+        [
+            "Traceback (most recent call last):",
+            '  File "step.py", line 3, in <module>',
+            "KeyError: 'label'",
+            "",
+            "During handling of the above exception, another exception occurred:",
+            "",
+            "Traceback (most recent call last):",
+            '  File "step.py", line 5, in <module>',
+            "    raise ValueError(f'no label in {row}')",
+            "ValueError: no label in {'id': 1}",
+        ]
+    )
+    failed = {"status": "failed", "job_error": output}
+    assert failures.failed_job(failed) == {
+        "code": "code_error",
+        "exception": "ValueError: no label in {'id': 1}",
+    }
+    assert failures.failed_job({"status": "failed", "job_error": "Quota."}) == {
+        "code": "operation_failed"
+    }
+    assert failures.failed_job({"status": "cancelled"}) == {"code": "stopped"}
+    assert failures.failed_job({"status": "submission_unknown"}) == {"code": "outcome_unknown"}
 
 
 def test_a_stop_ends_the_run_and_names_work_it_could_not_stop(setup):

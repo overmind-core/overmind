@@ -1,7 +1,11 @@
+import { isValidElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 
 import remarkGfm from "remark-gfm";
 
+import { useCopy } from "@/components/ui/block-actions";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
 import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 
@@ -9,7 +13,35 @@ export interface MarkdownContentProps {
   children: string;
   compact?: boolean;
   dividers?: boolean;
+  /** Chat replies: the larger chat type scale (styles.css `.chat-prose`) and copyable code. */
+  chat?: boolean;
   className?: string;
+}
+
+function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children);
+  return "";
+}
+
+function CopyableBlock({ children }: { children: ReactNode }) {
+  const { copied, copy } = useCopy(textOf(children).replace(/\n$/u, ""));
+  return (
+    <div className="relative min-w-0 rounded-sm bg-muted">
+      <pre className="overflow-x-auto py-2.5 pr-11 pl-3 whitespace-pre">{children}</pre>
+      <Button
+        aria-label={copied ? "Copied" : "Copy code"}
+        className="absolute top-1.5 right-1.5 text-muted-foreground"
+        onClick={copy}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        {copied ? <Icon.success className="size-3.5" /> : <Icon.copy className="size-3.5" />}
+      </Button>
+    </div>
+  );
 }
 
 /** Import the wrapper in `markdown.tsx`, not this module, so react-markdown and
@@ -18,10 +50,17 @@ export default function MarkdownContentImpl({
   children,
   compact = false,
   dividers = true,
+  chat = false,
   className,
 }: MarkdownContentProps) {
   return (
-    <div className={cn(PROSE, compact ? "text-xs" : "text-sm leading-relaxed", className)}>
+    <div
+      className={cn(
+        PROSE,
+        chat ? "chat-prose" : compact ? "text-xs" : "text-sm leading-relaxed",
+        className
+      )}
+    >
       <ReactMarkdown
         components={{
           a: ({ href, children }) => {
@@ -43,6 +82,16 @@ export default function MarkdownContentImpl({
           ),
           code: ({ children, className }) => {
             const isBlock = className?.includes("language-");
+            if (chat)
+              return (
+                <code
+                  className={
+                    isBlock ? undefined : "rounded-sm bg-foreground/6 px-1 py-px font-mono"
+                  }
+                >
+                  {children}
+                </code>
+              );
             return isBlock ? (
               <code className="block overflow-x-auto rounded-sm bg-muted px-3 py-2 font-mono text-xs">
                 {children}
@@ -92,16 +141,24 @@ export default function MarkdownContentImpl({
             <ol className="mb-3 list-decimal pl-5 last:mb-0 space-y-0.5">{children}</ol>
           ),
           p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
-          pre: ({ children }) => (
-            <pre className="mb-2 overflow-x-auto rounded-md bg-wash-raised px-3 py-2 last:mb-0">
-              {children}
-            </pre>
-          ),
+          pre: ({ children }) =>
+            chat ? (
+              <CopyableBlock>{children}</CopyableBlock>
+            ) : (
+              <pre className="mb-2 overflow-x-auto rounded-md bg-wash-raised px-3 py-2 last:mb-0">
+                {children}
+              </pre>
+            ),
           strong: ({ children }) => (
             <strong className="font-semibold text-foreground">{children}</strong>
           ),
           table: ({ children }) => (
-            <div className="mb-2 overflow-x-auto last:mb-0">
+            <div
+              className={cn(
+                "mb-2 overflow-x-auto last:mb-0",
+                chat && "rounded-sm border border-border"
+              )}
+            >
               <table className="w-full border-collapse text-xs">{children}</table>
             </div>
           ),

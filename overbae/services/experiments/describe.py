@@ -97,6 +97,7 @@ def step(found: ExperimentStep) -> dict:
         "receipts": found.receipts,
         "calls": found.calls,
         "error": found.error,
+        "report": found.report,
         "reused_from": str(found.reused_from_id) if found.reused_from_id else None,
         "started_at": found.started_at,
         "ended_at": found.ended_at,
@@ -137,6 +138,7 @@ def _stage_states(found: ExperimentRun) -> list[dict]:
             "node": item.node,
             "state": item.state,
             **({"error": item.error} if item.error else {}),
+            **({"failure": item.report["failure"]} if "failure" in item.report else {}),
             **({"outputs": item.outputs} if item.outputs else {}),
         }
         for item in latest.values()

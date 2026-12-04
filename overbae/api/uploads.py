@@ -30,14 +30,36 @@ class UploadReservedSerializer(serializers.Serializer):
     max_bytes = serializers.IntegerField()
 
 
+class UploadReadOptionsSerializer(serializers.Serializer):
+    delimiter = serializers.ChoiceField(choices=list(files.DELIMITERS), required=False)
+    encoding = serializers.ChoiceField(choices=files.ENCODINGS, required=False)
+    header = serializers.BooleanField(
+        required=False, help_text="Whether the first row holds the column names."
+    )
+    sheet = serializers.CharField(
+        max_length=255, required=False, help_text="One workbook sheet; absent reads every sheet."
+    )
+
+
 class InspectUploadSerializer(serializers.Serializer):
     size = serializers.IntegerField(min_value=0, max_value=files.MAX_UPLOAD_BYTES)
+    preview = serializers.BooleanField(
+        default=False, help_text="Also return the first rows, their columns and the sheets."
+    )
+    options = UploadReadOptionsSerializer(required=False)
 
 
 class UploadInspectionSerializer(serializers.Serializer):
     filename = serializers.CharField()
     bytes = serializers.IntegerField()
     rows = serializers.IntegerField(allow_null=True)
+    options = UploadReadOptionsSerializer(required=False)
+    sheets = serializers.ListField(child=serializers.CharField(), required=False)
+    columns = serializers.ListField(child=serializers.CharField(), required=False)
+    preview = serializers.ListField(
+        child=serializers.DictField(child=serializers.CharField(allow_blank=True)),
+        required=False,
+    )
 
 
 class OctetStreamParser(BaseParser):
@@ -66,7 +88,7 @@ class UploadViewSet(viewsets.ViewSet):
             raise PermissionDenied("Use the project-scoped dataset transfer receipt.")
 
     @extend_schema(
-        summary="Validate an uploaded file and count its rows",
+        summary="Validate an uploaded file, count its rows and preview them",
         request=InspectUploadSerializer,
         responses={200: UploadInspectionSerializer},
     )
@@ -76,7 +98,7 @@ class UploadViewSet(viewsets.ViewSet):
         payload = InspectUploadSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         try:
-            result = files.inspect_upload(upload_id, size=payload.validated_data["size"])
+            result = files.inspect_upload(upload_id, **payload.validated_data)
         except files.FileError as exc:
             raise ValidationError({"detail": exc.detail}) from exc
         return Response(UploadInspectionSerializer(result).data)

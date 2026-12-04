@@ -67,6 +67,7 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
     )
     console.upload('input[type="file"]', tickets(tmp_path))
     console.sees("3 rows")
+    console.press("Continue")
     console._browser.call(lambda: console._page.get_by_role("tab", name="From repository").click())
     console.sees("Copy prompt")
     console.press("Choose coding agent")
@@ -125,6 +126,9 @@ def use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_
     labels.write_text("text,label\nhello,greeting\n")
     console.goto(f"/?projectId={project}")
     console.upload('input[aria-label="Attach dataset files"]', tickets(tmp_path), labels)
+    console.press("Continue")
+    console.sees("labels.csv")
+    console.press("Continue")
     console.press("Send")
 
     def landed():

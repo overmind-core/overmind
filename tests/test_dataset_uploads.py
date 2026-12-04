@@ -7,6 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from conftest import read_table
+from openpyxl import Workbook
 from rest_framework.test import APIClient
 
 from overbae.models import Dataset, Project, ProjectMembership, User
@@ -208,3 +209,62 @@ def test_invalid_multi_file_sources_are_rejected_before_creation(client_project)
         )
         assert response.status_code == 400, response.data
     assert not Dataset.objects.filter(project=project).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_reading_options_set_how_a_delimited_file_previews_and_lands(client_project):
+    client, project = client_project
+    content = "Café;3\nThé;4\n".encode("windows-1252")
+    upload_id = _upload("menu.csv", content)
+    url = f"/api/uploads/{upload_id}/inspect/"
+    plain = client.post(url, {"size": len(content), "preview": True}, format="json")
+    assert plain.status_code == 400
+    options = {"delimiter": "semicolon", "encoding": "windows-1252", "header": False}
+    read = client.post(
+        url, {"size": len(content), "preview": True, "options": options}, format="json"
+    )
+    assert read.status_code == 200, read.data
+    assert read.data["rows"] == 2
+    assert read.data["columns"] == ["column_1", "column_2"]
+    assert read.data["preview"] == [
+        {"column_1": "Café", "column_2": "3"},
+        {"column_1": "Thé", "column_2": "4"},
+    ]
+    refused = client.post(url, {"size": len(content), "options": {"delimiter": "x"}}, format="json")
+    assert refused.status_code == 400
+    body = {"project": str(project.id), "name": "Menu", "source": {"uploads": [upload_id]}}
+    created = client.post("/api/datasets/", body, format="json")
+    assert created.status_code == 201, created.data
+    dataset = Dataset.objects.get(pk=created.data["id"])
+    assert dataset.state == Dataset.State.IDLE, dataset.error
+    landed = read_table(paths.cell_path(dataset.id, dataset.source.id))
+    assert landed["column_1"].tolist() == ["Café", "Thé"]
+    assert landed["column_2"].tolist() == [3, 4]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_chosen_sheet_is_the_only_one_that_lands(client_project, tmp_path):
+    client, project = client_project
+    workbook = Workbook()
+    workbook.active.title = "orders"
+    for row in (["id"], ["a"], ["b"]):
+        workbook.active.append(row)
+    notes = workbook.create_sheet("notes")
+    for row in (["note"], ["first"]):
+        notes.append(row)
+    path = tmp_path / "book.xlsx"
+    workbook.save(path)
+    content = path.read_bytes()
+    upload_id = _upload("book.xlsx", content)
+    every = files.inspect_upload(upload_id, size=len(content), preview=True)
+    assert (every["rows"], every["sheets"], every["columns"]) == (3, ["orders", "notes"], ["id"])
+    chosen = files.inspect_upload(
+        upload_id, size=len(content), preview=True, options={"sheet": "notes"}
+    )
+    assert (chosen["rows"], chosen["preview"]) == (1, [{"note": "first"}])
+    body = {"project": str(project.id), "name": "Notes", "source": {"uploads": [upload_id]}}
+    created = client.post("/api/datasets/", body, format="json")
+    assert created.status_code == 201, created.data
+    dataset = Dataset.objects.get(pk=created.data["id"])
+    assert dataset.state == Dataset.State.IDLE, dataset.error
+    assert read_table(paths.cell_path(dataset.id, dataset.source.id))["note"].tolist() == ["first"]

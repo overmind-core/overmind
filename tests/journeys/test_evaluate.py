@@ -2,8 +2,10 @@ import json
 
 import pytest
 
+from overbae.models import EvalRun
+
 from .datasets import JUDGE, tickets, upload
-from .stack import drain, drain_run
+from .stack import drain, drain_run, settle
 
 pytestmark = pytest.mark.covers("evaluate")
 
@@ -32,9 +34,14 @@ def test_evaluate(workshop, cli, sample_agent, worker, tmp_path, fake_llm, conso
             ],
         },
     )
-    drain(worker)
 
-    runs = {run["label"]: workshop.read(run["resource"]["uri"]) for run in group["runs"]}
+    # A target's judging is queued once its generation commits, after the drain
+    # may already have found the queue empty.
+    def ended():
+        read = {run["label"]: workshop.read(run["resource"]["uri"]) for run in group["runs"]}
+        return read if all(run["status"] in EvalRun.TERMINAL for run in read.values()) else None
+
+    runs = settle(worker, ended)
     assert {label: run["status"] for label, run in runs.items()} == dict.fromkeys(
         ("recorded", "candidate", "weak"), "completed"
     )

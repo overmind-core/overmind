@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import apiClient from "@/client";
+import { ApprovalCard } from "@/components/assistant/approval-card";
 import { Button } from "@/components/ui/button";
 import { CreditsAmount } from "@/components/ui/credits";
 import { Icon } from "@/components/ui/icons";
@@ -16,11 +17,18 @@ const value = (raw: unknown) =>
       ? raw
       : JSON.stringify(raw);
 
-/** The agent's change to settings a person chose: nothing changes until they apply it. */
-export function ProposalCards({ detail }: { detail: ExperimentDetail }) {
+/** The agent's change to settings a person chose: nothing changes until they approve it.
+ *  Denying it with a reason sends the reason to the agent. */
+export function ProposalCards({
+  detail,
+  onDenied,
+}: {
+  detail: ExperimentDetail;
+  onDenied: (message: string) => void;
+}) {
   const qc = useQueryClient();
   const decide = useMutation({
-    mutationFn: ({ proposal, apply }: { proposal: Proposal; apply: boolean }) =>
+    mutationFn: ({ proposal, apply }: { proposal: Proposal; apply: boolean; reason: string }) =>
       apiClient.experiments.experimentsProposalsCreate({
         id: detail.id,
         proposalDecisionRequest: { apply },
@@ -28,44 +36,29 @@ export function ProposalCards({ detail }: { detail: ExperimentDetail }) {
       }),
     onError: (error) => notify.error(error, "The proposal could not be resolved"),
     onSettled: () => invalidateExperiment(qc, detail.id),
+    onSuccess: (_, { apply, proposal, reason }) => {
+      if (apply || !reason) return;
+      const titles = [...new Set(proposal.changes.map((change) => change.title))].join(", ");
+      onDenied(`I denied your proposed change to ${titles}. ${reason}`);
+    },
   });
   if (!detail.proposals.length) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex flex-col items-center gap-2 px-14">
       {detail.proposals.map((proposal) => (
-        <section
-          aria-label="The agent proposes a change"
-          className="pointer-events-auto w-full max-w-lg space-y-2 rounded-md border border-border bg-card p-3 text-xs"
-          key={proposal.sequence}
-        >
-          <p className="font-medium">The agent proposes a change to settings you chose</p>
-          <ul className="space-y-1 text-muted-foreground">
-            {proposal.changes.map((change) => (
-              <li key={`${change.node}.${change.key}`}>
-                <span className="text-foreground">{change.title}</span> · {change.key}:{" "}
-                {change.beforeLabel ?? value(change.before)} →{" "}
-                {change.afterLabel ?? value(change.after)}
-              </li>
-            ))}
-          </ul>
-          <div className="flex justify-end gap-2">
-            <Button
-              disabled={decide.isPending}
-              onClick={() => decide.mutate({ apply: false, proposal })}
-              size="xs"
-              variant="secondary"
-            >
-              Dismiss
-            </Button>
-            <Button
-              disabled={decide.isPending}
-              onClick={() => decide.mutate({ apply: true, proposal })}
-              size="xs"
-            >
-              Apply
-            </Button>
-          </div>
-        </section>
+        <div className="pointer-events-auto flex w-full justify-center" key={proposal.sequence}>
+          <ApprovalCard
+            detail="The agent proposes a change to settings you chose."
+            disabled={decide.isPending}
+            fields={proposal.changes.map((change) => ({
+              label: `${change.title} · ${change.key}`,
+              value: `${change.beforeLabel ?? value(change.before)} → ${change.afterLabel ?? value(change.after)}`,
+            }))}
+            icon={<Icon.settings aria-hidden className="size-3.5" />}
+            onDecide={(apply, reason) => decide.mutateAsync({ apply, proposal, reason })}
+            title="Change settings"
+          />
+        </div>
       ))}
     </div>
   );

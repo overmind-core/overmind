@@ -189,7 +189,7 @@ export function AppSidebar({ onSearchOpen }: { onSearchOpen: () => void }) {
                   src={overmindEyeIcon}
                 />
                 <span className={cn("absolute inset-0 grid place-items-center", styles.toggle)}>
-                  {expanded ? <Icon.panelLeftClose /> : <Icon.panelLeftOpen />}
+                  <Icon.sidebar />
                 </span>
               </Button>
             </TooltipTrigger>

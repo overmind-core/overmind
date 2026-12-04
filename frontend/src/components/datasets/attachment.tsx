@@ -24,6 +24,7 @@ export function Attachment({
   disabled,
   onRemove,
   onRetry,
+  onPreview,
   detailed = false,
   compact = false,
 }: {
@@ -31,6 +32,8 @@ export function Attachment({
   disabled: boolean;
   onRemove: () => void;
   onRetry: () => void;
+  /** Opens the file's import review in place of the quick-look popover. */
+  onPreview?: () => void;
   detailed?: boolean;
   compact?: boolean;
 }) {
@@ -85,7 +88,12 @@ export function Attachment({
       layout={!reduce}
       transition={{ duration: reduce ? 0 : 0.2, ease: [0.4, 0, 0.2, 1] }}
     >
-      <Popover>
+      <Popover
+        onOpenChange={(open) => {
+          if (open) onPreview?.();
+        }}
+        open={onPreview ? false : undefined}
+      >
         <PopoverTrigger
           aria-describedby={statusId}
           aria-label={`View ${entry.file.name}`}

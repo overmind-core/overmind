@@ -11,6 +11,7 @@ ENDED = {
     ExperimentRun.State.UNMET: "ended incomplete",
     ExperimentRun.State.STOPPED: "stopped",
 }
+RETRY = {True: ", retryable", False: ", not retryable"}
 
 
 def notify(experiment, user, *, origin: str, text: str, request_key: str):
@@ -36,7 +37,12 @@ def run_ended(run: ExperimentRun):
     # A retried stage's earlier attempts stay in the history, not in the notice.
     for step in run.steps.order_by("node", "-attempt").distinct("node"):
         if step.state in (ExperimentStep.State.FAILED, ExperimentStep.State.CANCELLED):
-            lines.append(f"- {step.node}: {step.error or step.state}")
+            failure = step.report.get("failure") or {}
+            retry = RETRY.get(failure.get("retryable"), "")
+            kind = f" ({failure['code']}{retry})" if failure else ""
+            lines.append(f"- {step.node}{kind}: {step.error or step.state}")
+            if failure.get("exception") and failure["exception"] not in step.error:
+                lines.append(f"  Last exception: {failure['exception']}")
     return notify(
         run.experiment,
         run.created_by,

@@ -1,29 +1,22 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { useRouter } from "@tanstack/react-router";
 
-import { ScriptCode } from "@/components/datasets/notebook/script-code";
+import { useCopy } from "@/components/ui/block-actions";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icons";
 import { MarkdownContent } from "@/components/ui/markdown";
-import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { writeClipboardText } from "@/lib/clipboard";
-import { cn } from "@/lib/utils";
 import type { Cell } from "@/openapi";
 import { AssistantResult, type ResultActions } from "./assistant-result";
-import type { AssistantEvent, Draft, Presentation, ToolCall } from "./types";
+import { ChatThread, type ChatTurn, UserBubble } from "./chat-thread";
+import { type CallState, ReplyActivity, type Step, stepLabel } from "./reply-activity";
+import { quoteReply, SelectionActions } from "./selection-actions";
+import type { AssistantEvent, Draft, Presentation } from "./types";
 
-type Result = Extract<AssistantEvent, { kind: "tool_result" }>["payload"];
+export { stepLabel };
+
 type Status = Extract<AssistantEvent, { kind: "status" }>["payload"];
-type CallState = "Running" | "Done" | "Failed" | "Interrupted";
-
-interface Step {
-  call: ToolCall;
-  state: CallState;
-  result?: Result;
-}
 
 type Segment =
   | { kind: "text"; key: string; text: string }
@@ -97,31 +90,6 @@ export function turnsOf(events: AssistantEvent[], active: boolean): Turn[] {
   return turns;
 }
 
-function argumentsOf(call: ToolCall): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(call.raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-const STEP_LABELS: Record<string, string> = {
-  open_toolset: "Opening more tools",
-  present: "Showing the result",
-  run_pipeline: "Running the transformation",
-  run_python: "Running Python",
-  stage_dataset: "Loading a dataset version",
-};
-
-/** What a call does, in the words the model wrote for the reader. */
-export function stepLabel(call: ToolCall): string {
-  const { summary } = argumentsOf(call);
-  if (typeof summary === "string" && summary.trim()) return summary.trim();
-  const name = call.name.replaceAll("_", " ");
-  return STEP_LABELS[call.name] ?? name.charAt(0).toUpperCase() + name.slice(1);
-}
-
 /** The label of the call the run works on now, if it works on one. */
 export function runningLabel(events: AssistantEvent[]): string | null {
   const answered = new Set<string>();
@@ -136,118 +104,11 @@ export function runningLabel(events: AssistantEvent[]): string | null {
   return null;
 }
 
-function errorOf(result: Result | undefined): string {
-  if (!result || result.ok) return "";
-  const content = result.content as { error?: unknown } | null;
-  const error = content?.error;
-  if (typeof error === "string") return error;
-  if (error && typeof error === "object" && "message" in error) return String(error.message);
-  return "The call failed.";
-}
-
-function ToolRow({ step }: { step: Step }) {
-  const { call, result, state } = step;
-  const python = call.name === "run_python";
-  const ToolIcon = python ? Icon.python : call.name === "present" ? Icon.chart : Icon.terminal;
-  const { summary: _summary, ...args } = argumentsOf(call);
-  const code = python ? String(args.code ?? "") : JSON.stringify(args, null, 2);
-  const output = python ? String((result?.content as { output?: string })?.output ?? "") : "";
-  const failure = errorOf(result);
-  // A presented result shows itself; a failed one shows only why.
-  const showCode = call.name !== "present" && code.trim() !== "{}";
-  const hasDetails = showCode || !!failure;
-  const Trigger = hasDetails ? CollapsibleTrigger : "div";
-  return (
-    <Collapsible className="assistant-tool-row group/tool">
-      <Trigger className="flex w-full min-w-0 items-start gap-2 py-1.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="flex shrink-0">
-              <ToolIcon
-                className={cn("size-4 shrink-0", call.name === "present" && "text-cat-4")}
-              />
-            </span>
-          </TooltipTrigger>
-          <TooltipContent>{python ? "Python" : call.name}</TooltipContent>
-        </Tooltip>
-        <span className="min-w-0 break-words">{stepLabel(call)}</span>
-        <span
-          className={cn(
-            "sr-only",
-            state === "Failed" && "not-sr-only text-error",
-            state === "Interrupted" && "not-sr-only text-warning"
-          )}
-        >
-          {state}
-        </span>
-        {hasDetails && (
-          <Icon.chevronRight className="size-3 shrink-0 transition-transform group-data-[state=open]/tool:rotate-90" />
-        )}
-      </Trigger>
-      {hasDetails && (
-        <CollapsibleContent className="flex flex-col gap-2 pt-1 pb-2 ps-6">
-          {showCode && <ScriptCode kind={python ? "python" : "shell"} source={code} />}
-          {output && (
-            <pre className="max-h-64 overflow-auto rounded-sm bg-wash-raised p-2 text-xs leading-relaxed">
-              {output}
-            </pre>
-          )}
-          {failure && <p className="break-words text-xs text-error">{failure}</p>}
-        </CollapsibleContent>
-      )}
-    </Collapsible>
-  );
-}
-
-function ToolGroup({ steps, active }: { steps: Step[]; active: boolean }) {
-  const running = steps.some((step) => step.state === "Running");
-  const failed = steps.some((step) => step.state === "Failed");
-  const [open, setOpen] = useState<boolean>();
-  const label = `${steps.length} tool ${steps.length === 1 ? "call" : "calls"}`;
-  const status = running
-    ? "Running"
-    : failed
-      ? "Failed"
-      : steps.some((step) => step.state === "Interrupted")
-        ? "Interrupted"
-        : "Done";
-  return (
-    // A failure the run went on from stays in the list; only one it ended on opens it.
-    <Collapsible
-      onOpenChange={setOpen}
-      open={open ?? (running || active || steps.at(-1)?.state === "Failed")}
-    >
-      <CollapsibleTrigger
-        aria-label={`${label} ${status}`}
-        className="group/trigger flex items-center gap-2 py-1.5 text-xs leading-none text-muted-foreground transition-colors hover:text-foreground"
-      >
-        {running && <Spinner size="sm" />}
-        <span className="assistant-tool-count">{label}</span>
-        <Icon.chevronDown className="size-3 shrink-0 -rotate-90 transition-transform group-data-[state=open]/trigger:rotate-0 motion-reduce:transition-none" />
-      </CollapsibleTrigger>
-      <CollapsibleContent className="ps-4">
-        {steps.map((step) => (
-          <ToolRow key={step.call.id} step={step} />
-        ))}
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-const STATUS_NOTE = {
-  continued: "text-muted-foreground",
-  failed: "text-error",
-  interrupted: "text-warning",
-  resumed: "text-muted-foreground",
-  stopped: "text-muted-foreground",
-  waiting: "text-muted-foreground",
-};
-
-// A mention the composer wrote as a markdown link to a Console page.
-const MENTION = /\[((?:[^\]\\]|\\.)+)\]\((\/[^\s)]*)\)/g;
+// A mention the composer wrote as a markdown link to a Console page or a canvas node.
+const MENTION = /\[((?:[^\]\\]|\\.)+)\]\(((?:\/|#node=)[^\s)]*)\)/g;
 
 /** A message's text with each mention shown as a link to the record it names. */
-export function MentionText({ text }: { text: string }) {
+export function MentionText({ text, onNode }: { text: string; onNode?: (id: string) => void }) {
   const router = useRouter();
   const parts: ReactNode[] = [];
   let at = 0;
@@ -259,9 +120,13 @@ export function MentionText({ text }: { text: string }) {
         href={match[2]}
         key={match.index}
         onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+          const node = match[2].startsWith("#node=")
+            ? decodeURIComponent(match[2].slice("#node=".length))
+            : null;
+          if (node === null && (event.metaKey || event.ctrlKey || event.shiftKey)) return;
           event.preventDefault();
-          router.history.push(match[2]);
+          if (node === null) router.history.push(match[2]);
+          else onNode?.(node);
         }}
       >
         {match[1].replace(/\\(.)/g, "$1")}
@@ -273,202 +138,64 @@ export function MentionText({ text }: { text: string }) {
   return <>{parts}</>;
 }
 
-export function AssistantTranscript({
-  events,
-  draft,
-  sent,
-  active,
-  activity,
-  cells,
-  teammates,
-  actions,
-  onSelectCell,
-}: {
-  events: AssistantEvent[];
-  /** Other members who wrote here, by user id. */
-  teammates: ReadonlyMap<number, string>;
-  draft: Draft | null;
-  /** How many messages this reader sent from this page: each brings the end into view. A
-   *  teammate's message follows the reader's place like any other content. */
-  sent: number;
-  active: boolean;
-  /** Shown while the run works and nothing else on screen says so. */
-  activity?: string;
-  cells: Cell[];
-  actions: ResultActions;
-  onSelectCell: (id: string) => void;
-}) {
-  const turns = useMemo(() => turnsOf(events, active), [events, active]);
-  const viewport = useRef<HTMLDivElement>(null);
-  const [atEnd, setAtEnd] = useState(true);
-  const follow = useRef(true);
-  const seen = useRef({ client: 0, height: 0, top: 0 });
-  const scrollToEnd = useCallback(
-    () => viewport.current?.scrollTo({ top: viewport.current.scrollHeight }),
-    []
-  );
-  // Follows new content only while the reader is at the end.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scrolls when the content changes
-  useEffect(() => {
-    if (follow.current) scrollToEnd();
-  }, [events, draft, scrollToEnd]);
-  // A chart, a table or an image gets its height after it is in the list, and the panel
-  // changes height while it opens: the end must stay in view through both.
-  useEffect(() => {
-    const node = viewport.current;
-    if (!node) return;
-    const resized = new ResizeObserver(() => follow.current && scrollToEnd());
-    resized.observe(node);
-    for (const child of node.children) resized.observe(child);
-    return () => resized.disconnect();
-  }, [scrollToEnd]);
+const STOPPED: Partial<Record<Status["state"], string>> = {
+  failed: "Response interrupted",
+  interrupted: "Response interrupted",
+  stopped: "Response stopped",
+};
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scrolls when a message is sent
-  useEffect(() => {
-    follow.current = true;
-    scrollToEnd();
-  }, [sent, scrollToEnd]);
-
+/** Why a reply ended early. */
+function InterruptedReply({ status }: { status: Status }) {
+  const label = STOPPED[status.state];
+  if (!label) return <p className="text-xs text-muted-foreground">{status.detail}</p>;
   return (
-    <div className="assistant-history relative flex min-h-0 flex-1 flex-col">
-      <div
-        className="assistant-conversation min-h-0 flex-1 overflow-y-auto overscroll-contain"
-        onScroll={(event) => {
-          const node = event.currentTarget;
-          const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
-          const before = seen.current;
-          // Only the reader's scroll up ends the follow. Content that grows and a panel
-          // that resizes also fire this event, and the reader did not leave the end.
-          const left =
-            node.scrollTop < before.top &&
-            node.scrollHeight === before.height &&
-            node.clientHeight === before.client;
-          if (distance < 48) follow.current = true;
-          else if (left) follow.current = false;
-          seen.current = {
-            client: node.clientHeight,
-            height: node.scrollHeight,
-            top: node.scrollTop,
-          };
-          setAtEnd(distance < 48 || follow.current);
-        }}
-        ref={viewport}
-      >
-        <div>
-          {turns.map((turn) =>
-            turn.kind === "user" &&
-            turn.event.payload.origin &&
-            turn.event.payload.origin !== "user" ? (
-              <article
-                aria-label={turn.event.payload.origin === "run" ? "Run notice" : "Trigger notice"}
-                className="assistant-message flex min-w-0 gap-2 text-xs text-muted-foreground"
-                data-role="notice"
-                key={turn.event.sequence}
-              >
-                <Icon.info className="mt-0.5 size-3.5 shrink-0" />
-                <p className="min-w-0 whitespace-pre-wrap">{turn.event.payload.text}</p>
-              </article>
-            ) : turn.kind === "user" ? (
-              <article
-                aria-label={
-                  teammates.has(turn.event.payload.user)
-                    ? `Message from ${teammates.get(turn.event.payload.user)}`
-                    : "Your message"
-                }
-                className="assistant-message min-w-0"
-                data-role="user"
-                key={turn.event.sequence}
-              >
-                {teammates.has(turn.event.payload.user) && (
-                  <p
-                    className="mb-1 truncate text-right text-xs text-muted-foreground"
-                    title={teammates.get(turn.event.payload.user)}
-                  >
-                    {teammates.get(turn.event.payload.user)}
-                  </p>
-                )}
-                <div className="assistant-user-prompt text-sm leading-relaxed">
-                  <MentionText text={turn.event.payload.text} />
-                </div>
-                {turn.event.payload.cells.length > 0 && (
-                  <div className="mt-1 flex flex-wrap justify-end gap-x-3 gap-y-1">
-                    {turn.event.payload.cells.map((id) => {
-                      const cell = cells.find((item) => item.id === id);
-                      const named = turn.event.payload.datasets?.[id];
-                      const label = cell?.title ?? named?.name;
-                      return (
-                        <Button
-                          className="max-w-full justify-start text-muted-foreground"
-                          disabled={!label}
-                          key={id}
-                          onClick={() =>
-                            cell || !named ? onSelectCell(id) : actions.onCell(id, named.dataset)
-                          }
-                          size="xs"
-                          variant="secondary"
-                        >
-                          <Icon.dataset className="size-3 text-cat-2" />
-                          <span className="truncate" title={label}>
-                            {label ?? "Dataset version"}
-                          </span>
-                        </Button>
-                      );
-                    })}
-                  </div>
-                )}
-              </article>
-            ) : (
-              <RunTurn
-                actions={actions}
-                key={turn.key}
-                last={turn === turns.at(-1) && active}
-                segments={turn.segments}
-              />
-            )
-          )}
-          {draft && (draft.text || draft.steps.length > 0) && (
-            <article aria-label="Overmind response" className="assistant-message min-w-0">
-              <div className="flex min-w-0 flex-col gap-4">
-                {draft.text && (
-                  <MarkdownContent className="break-words">{draft.text}</MarkdownContent>
-                )}
-                {draft.steps.length > 0 && (
-                  <p className="flex items-center gap-2 py-1.5 text-xs text-muted-foreground">
-                    <Spinner size="sm" />
-                    <span className="min-w-0 break-words">{draft.steps.at(-1) || "Working"}</span>
-                  </p>
-                )}
-              </div>
-            </article>
-          )}
-          {activity && (
-            <div
-              aria-live="polite"
-              className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground"
-              role="status"
+    <div className="min-w-0 space-y-1 text-xs" data-slot="interrupted-reply">
+      <output aria-live="polite" className="flex items-center gap-2 text-muted-foreground">
+        <Icon.warning aria-hidden className="size-3.5" />
+        {label}
+      </output>
+      {status.state === "failed" && status.detail && (
+        <p className="break-words whitespace-pre-wrap text-error">{status.detail}</p>
+      )}
+    </div>
+  );
+}
+
+function MessageActions({ text, onQuote }: { text: string; onQuote?: () => void }) {
+  const { copied, copy } = useCopy(text);
+  return (
+    <div
+      aria-label="Message actions"
+      className="mt-2 flex items-center gap-0.5 text-muted-foreground"
+      role="group"
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            aria-label={copied ? "Copied" : "Copy response"}
+            onClick={copy}
+            size="icon-xs"
+            variant="ghost"
+          >
+            {copied ? <Icon.success className="text-success" /> : <Icon.copy />}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{copied ? "Copied" : "Copy response"}</TooltipContent>
+      </Tooltip>
+      {onQuote && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              aria-label="Quote in follow-up"
+              onClick={onQuote}
+              size="icon-xs"
+              variant="ghost"
             >
-              <Spinner size="sm" />
-              <span>{activity}</span>
-            </div>
-          )}
-          {!turns.length && !draft && !activity && (
-            <p className="py-2 text-xs text-muted-foreground">No messages</p>
-          )}
-        </div>
-      </div>
-      {!atEnd && (
-        <Button
-          aria-label="Scroll to latest message"
-          className="absolute right-3 bottom-2 z-10 rounded-md border border-border bg-popover"
-          onClick={() => {
-            follow.current = true;
-            scrollToEnd();
-          }}
-          size="icon-xs"
-          variant="ghost"
-        >
-          <Icon.arrowDown />
-        </Button>
+              <Icon.session />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Quote in follow-up</TooltipContent>
+        </Tooltip>
       )}
     </div>
   );
@@ -478,27 +205,30 @@ function RunTurn({
   segments,
   last,
   actions,
+  onDraft,
 }: {
   segments: Segment[];
+  /** The newest turn of a working thread. */
   last: boolean;
   actions: ResultActions;
+  onDraft?: (text: string) => void;
 }) {
   const text = segments
     .flatMap((segment) => (segment.kind === "text" ? [segment.text] : []))
     .join("\n\n");
   return (
-    <article aria-label="Overmind response" className="assistant-message min-w-0">
-      <div className="flex min-w-0 flex-col gap-4">
+    <article aria-label="Overmind response" className="min-w-0" data-role="assistant">
+      <div className="flex min-w-0 flex-col gap-3">
         {segments.map((segment) =>
           segment.kind === "text" ? (
-            <MarkdownContent className="break-words" key={segment.key}>
+            <MarkdownContent chat className="break-words" key={segment.key}>
               {segment.text}
             </MarkdownContent>
           ) : segment.kind === "tools" ? (
-            <ToolGroup
-              active={last && segment === segments.at(-1)}
+            <ReplyActivity
               key={segment.key}
               steps={segment.steps}
+              working={last && segment === segments.at(-1)}
             />
           ) : segment.kind === "result" ? (
             <AssistantResult
@@ -512,29 +242,186 @@ function RunTurn({
               {segment.text}
             </p>
           ) : (
-            <p className={cn("text-xs", STATUS_NOTE[segment.status.state])} key={segment.key}>
-              {segment.status.detail}
-            </p>
+            <InterruptedReply key={segment.key} status={segment.status} />
           )
         )}
       </div>
       {text && !last && (
-        <div className="mt-2 flex items-center gap-1 text-muted-foreground">
-          <Tooltip>
-            <TooltipTrigger asChild>
+        <MessageActions onQuote={onDraft && (() => onDraft(quoteReply(text)))} text={text} />
+      )}
+    </article>
+  );
+}
+
+function UserTurn({
+  event,
+  teammates,
+  cells,
+  actions,
+  onSelectCell,
+  onNode,
+}: {
+  event: Extract<AssistantEvent, { kind: "user" }>;
+  teammates: ReadonlyMap<number, string>;
+  cells: Cell[];
+  actions: ResultActions;
+  onSelectCell: (id: string) => void;
+  onNode?: (id: string) => void;
+}) {
+  const { payload } = event;
+  if (payload.origin && payload.origin !== "user")
+    return (
+      <article
+        aria-label={payload.origin === "run" ? "Run notice" : "Trigger notice"}
+        className="flex min-w-0 gap-2 text-xs text-muted-foreground"
+        data-role="notice"
+      >
+        <Icon.info className="mt-0.5 size-3.5 shrink-0" />
+        <p className="min-w-0 whitespace-pre-wrap">{payload.text}</p>
+      </article>
+    );
+  const author = teammates.get(payload.user);
+  return (
+    <article
+      aria-label={author ? `Message from ${author}` : "Your message"}
+      className="min-w-0"
+      data-role="user"
+    >
+      <UserBubble author={author}>
+        <p className="chat-user-text">
+          <MentionText onNode={onNode} text={payload.text} />
+        </p>
+      </UserBubble>
+      {payload.cells.length > 0 && (
+        <div className="mt-2 flex flex-wrap justify-end gap-1">
+          {payload.cells.map((id) => {
+            const cell = cells.find((item) => item.id === id);
+            const named = payload.datasets?.[id];
+            const label = cell?.title ?? named?.name;
+            return (
               <Button
-                aria-label="Copy response"
-                onClick={() => void writeClipboardText(text)}
-                size="icon-xs"
-                variant="ghost"
+                aria-label={`Show ${label ?? "dataset"} cell`}
+                className="max-w-full"
+                disabled={!label}
+                key={id}
+                onClick={() =>
+                  cell || !named ? onSelectCell(id) : actions.onCell(id, named.dataset)
+                }
+                size="xs"
+                variant="secondary"
               >
-                <Icon.copy />
+                <Icon.dataset className="text-cat-2" />
+                <span className="truncate">{label ?? "Dataset version"}</span>
               </Button>
-            </TooltipTrigger>
-            <TooltipContent>Copy response</TooltipContent>
-          </Tooltip>
+            );
+          })}
         </div>
       )}
     </article>
+  );
+}
+
+/** The reply being written: its text so far, and what it does now. */
+function DraftReply({ draft }: { draft: Draft }) {
+  return (
+    <article aria-label="Overmind response" className="min-w-0" data-role="assistant">
+      <div className="flex min-w-0 flex-col gap-3">
+        {draft.text && (
+          <MarkdownContent chat className="break-words">
+            {draft.text}
+          </MarkdownContent>
+        )}
+        {(draft.steps.length > 0 || !draft.text) && (
+          <ReplyActivity label={draft.steps.at(-1) || undefined} steps={[]} working />
+        )}
+      </div>
+    </article>
+  );
+}
+
+export function AssistantTranscript({
+  events,
+  draft,
+  sent,
+  active,
+  activity,
+  cells,
+  teammates,
+  actions,
+  onSelectCell,
+  onDraft,
+  onNode,
+}: {
+  events: AssistantEvent[];
+  /** Other members who wrote here, by user id. */
+  teammates: ReadonlyMap<number, string>;
+  draft: Draft | null;
+  /** How many messages this reader sent from this page. */
+  sent: number;
+  active: boolean;
+  /** Shown while the run works and nothing else on screen says so. */
+  activity?: string;
+  cells: Cell[];
+  actions: ResultActions;
+  onSelectCell: (id: string) => void;
+  /** Puts text into the composer's draft. */
+  onDraft?: (text: string) => void;
+  /** Shows a mentioned canvas node. */
+  onNode?: (id: string) => void;
+}) {
+  const turns = useMemo(() => turnsOf(events, active), [events, active]);
+  const chat: ChatTurn[] = [];
+  for (const turn of turns) {
+    const opens = turn.kind === "user";
+    if (opens || !chat.length)
+      chat.push({
+        children: [],
+        key: String(turn.kind === "user" ? turn.event.sequence : turn.key),
+        sent: opens && (turn.event.payload.origin ?? "user") === "user",
+      });
+    const content =
+      turn.kind === "user" ? (
+        <UserTurn
+          actions={actions}
+          cells={cells}
+          event={turn.event}
+          key={turn.event.sequence}
+          onNode={onNode}
+          onSelectCell={onSelectCell}
+          teammates={teammates}
+        />
+      ) : (
+        <RunTurn
+          actions={actions}
+          key={turn.key}
+          last={turn === turns.at(-1) && active}
+          onDraft={onDraft}
+          segments={turn.segments}
+        />
+      );
+    (chat.at(-1)!.children as ReactNode[]).push(content);
+  }
+  const working = (() => {
+    const last = turns.at(-1);
+    return (
+      last?.kind === "run" &&
+      last.segments.some(
+        (segment) =>
+          segment.kind === "tools" && segment.steps.some((step) => step.state === "Running")
+      )
+    );
+  })();
+  const footer =
+    draft && (draft.text || draft.steps.length) ? (
+      <DraftReply draft={draft} />
+    ) : activity && !working ? (
+      <ReplyActivity label={activity} steps={[]} working />
+    ) : !turns.length ? (
+      <p className="py-2 text-xs text-muted-foreground">No messages</p>
+    ) : null;
+  return (
+    <SelectionActions onDraft={onDraft}>
+      <ChatThread footer={footer} sent={sent} turns={chat} />
+    </SelectionActions>
   );
 }

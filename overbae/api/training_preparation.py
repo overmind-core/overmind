@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from overbae.api.credit_gate import require_credits
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
-from overbae.models import Dataset, DecisionJob, TrainingPreparation
+from overbae.models import Dataset, TrainingPreparation
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.training_preparation import begin_preparation, retry_preparation
 from overbae.tasks.training_preparation import inspect_preparation
@@ -34,18 +34,13 @@ class TrainingPreparationSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.UUIDField(allow_null=True))
     def get_training_job(self, obj):
-        job_id = obj.training_jobs.order_by("created_at").values_list("id", flat=True).first()
-        return str(job_id) if job_id else None
+        job = obj.current_training_job()
+        return str(job.pk) if job else None
 
     @extend_schema_field(serializers.UUIDField(allow_null=True))
     def get_decision_job(self, obj):
-        job_id = (
-            DecisionJob.objects.filter(finetuning_job__preparation=obj)
-            .order_by("finetuning_job__created_at")
-            .values_list("id", flat=True)
-            .first()
-        )
-        return str(job_id) if job_id else None
+        identity = getattr(obj.current_training_job(), "decision_job", None)
+        return str(identity.pk) if identity else None
 
     class Meta:
         model = TrainingPreparation

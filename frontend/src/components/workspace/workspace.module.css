@@ -6,7 +6,6 @@
   align-items: end;
   min-width: 0;
   padding: 8px 12px 0 0;
-  margin-bottom: -1px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -52,17 +51,14 @@
   outline: 1px solid var(--foreground);
   outline-offset: -1px;
 }
-/* Taller to join the panel; the bottom padding keeps its title level with the others. */
+/* Detached chips: the active one inverts instead of joining the panel below. */
 .tab[data-active="true"] {
-  z-index: 1;
-  height: 42px;
-  padding-bottom: 8px;
-  margin-bottom: 0;
-  color: var(--foreground);
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-bottom-color: var(--card);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  color: var(--background);
+  background: var(--foreground);
+}
+.tab[data-active="true"] .close:hover {
+  color: var(--background);
+  background: color-mix(in srgb, var(--background) 10%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .tab {

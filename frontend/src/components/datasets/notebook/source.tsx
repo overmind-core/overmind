@@ -1,10 +1,8 @@
-import { type ReactNode, useRef, useState } from "react";
-
-import { AnimatePresence } from "motion/react";
+import { type ReactNode, useState } from "react";
 
 import apiClient from "@/client";
-import { Attachment } from "@/components/datasets/attachment";
 import { SOURCE_KIND_LABEL } from "@/components/datasets/badges";
+import { DatasetFileUpload } from "@/components/datasets/dataset-file-upload";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -153,20 +151,12 @@ export function SourceLanding({
   landingStatus?: string;
   actions?: ReactNode;
 }) {
-  const input = useRef<HTMLInputElement>(null);
   const upload = useDatasetUploads();
   const attach = useAttachDatasetSourceMutation(datasetId);
-  const [error, setError] = useState("");
-  const ready = upload.files.length > 0 && upload.files.every((file) => file.status === "ready");
-  const add = (files: File[]) => {
-    if (attach.isPending) return;
-    if (upload.files.length + files.length > 100) {
-      setError("Choose up to 100 files.");
-      return;
-    }
-    setError("");
-    upload.add(files);
-  };
+  const [error, setError] = useState<string | null>(null);
+  const ready =
+    upload.files.length > 0 &&
+    upload.files.every((file) => file.status === "ready" && file.reviewed === true);
   return (
     <article aria-label="Source" className="m-3 rounded-sm border border-border">
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2 text-xs">
@@ -174,14 +164,7 @@ export function SourceLanding({
         <span className="mr-auto">Source</span>
         {actions}
       </div>
-      <div
-        className="space-y-4 px-3 py-4"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => {
-          event.preventDefault();
-          add(Array.from(event.dataTransfer.files));
-        }}
-      >
+      <div className="space-y-4 px-3 py-4">
         {brief && (
           <p className="max-w-prose whitespace-pre-wrap text-sm leading-relaxed">{brief}</p>
         )}
@@ -192,58 +175,18 @@ export function SourceLanding({
           </p>
         ) : (
           <>
-            <p className="text-xs text-muted-foreground">
-              Drop tables, documents, PNG, JPEG or WebP images here.
-            </p>
+            <DatasetFileUpload busy={busy || attach.isPending} onError={setError} upload={upload} />
             {upload.files.length > 0 && (
-              <ul aria-label="Selected files" className="flex flex-wrap gap-2">
-                <AnimatePresence initial={false}>
-                  {upload.files.map((file) => (
-                    <Attachment
-                      disabled={attach.isPending}
-                      entry={file}
-                      key={file.id}
-                      onRemove={() => upload.remove(file.id)}
-                      onRetry={() => upload.retry(file)}
-                    />
-                  ))}
-                </AnimatePresence>
-              </ul>
-            )}
-            <input
-              accept=".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp"
-              aria-label="Attach source files"
-              className="hidden"
-              multiple
-              onChange={(event) => {
-                add(Array.from(event.target.files ?? []));
-                event.target.value = "";
-              }}
-              ref={input}
-              type="file"
-            />
-            <div className="flex gap-2">
               <Button
-                disabled={attach.isPending}
-                onClick={() => input.current?.click()}
+                disabled={busy || !ready || attach.isPending}
+                onClick={() =>
+                  attach.mutate({ uploads: upload.files.map((file) => file.uploadId!) })
+                }
                 size="sm"
-                variant="secondary"
               >
-                <Icon.add />
-                Add files
+                {attach.isPending && <Spinner className="size-3" />}Read source
               </Button>
-              {upload.files.length > 0 && (
-                <Button
-                  disabled={busy || !ready || attach.isPending}
-                  onClick={() =>
-                    attach.mutate({ uploads: upload.files.map((file) => file.uploadId!) })
-                  }
-                  size="sm"
-                >
-                  {attach.isPending && <Spinner className="size-3" />}Read source
-                </Button>
-              )}
-            </div>
+            )}
           </>
         )}
         {error && (

@@ -96,8 +96,6 @@ export const Icon = {
   observability: glyph("eye"),
   observabilityTitle: Eyeball,
   overmind: OvermindEyeMono,
-  panelLeftClose: glyph("arrow-bar-left"),
-  panelLeftOpen: glyph("arrow-bar-right"),
   pin: glyph("anchor"),
   play: glyph("play"),
   project: glyph("box"),
@@ -109,6 +107,7 @@ export const Icon = {
   server: glyph("server"),
   session: glyph("comment"),
   settings: glyph("settings-2"), // the plain settings glyph — the workshop cog is `workshop`
+  sidebar: glyph("sidebar"),
   skull: glyph("skull"),
   sort: glyph("sort-vertical"),
   sortable: glyph("chevrons-vertical"),

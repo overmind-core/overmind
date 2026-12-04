@@ -59,6 +59,13 @@ function choose(label: string, option: string) {
   fireEvent.click(screen.getByRole("option", { name: option }));
 }
 
+async function review(filename: string) {
+  const card = await screen.findByRole("region", { name: `Import ${filename}` });
+  const button = within(card).getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+}
+
 describe("dataset file dialog", () => {
   it("creates before an intent is chosen and resets the choice when reopened", async () => {
     const props = {
@@ -67,7 +74,7 @@ describe("dataset file dialog", () => {
       projectId: "project",
     };
     const view = render(<NewDatasetDialog {...props} open />);
-    await within(screen.getByRole("list", { name: "Selected files" })).findByText("7 rows");
+    await review("first.csv");
     const create = screen.getByRole("button", { name: "Create dataset" }) as HTMLButtonElement;
     expect(create.disabled).toBe(false);
     expect(screen.getByRole("combobox", { name: "Intent" }).textContent).toBe("Not set");
@@ -76,10 +83,12 @@ describe("dataset file dialog", () => {
     expect(create.disabled).toBe(false);
     view.rerender(<NewDatasetDialog {...props} open={false} />);
     view.rerender(<NewDatasetDialog {...props} open />);
+    expect(screen.queryByRole("button", { name: "Create dataset" })).toBeNull();
+    await review("first.csv");
     expect(screen.getByRole("combobox", { name: "Intent" }).textContent).toBe("Not set");
     expect(
       (screen.getByRole("button", { name: "Create dataset" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it.each([
@@ -95,7 +104,7 @@ describe("dataset file dialog", () => {
         projectId="project"
       />
     );
-    await within(screen.getByRole("list", { name: "Selected files" })).findByText("7 rows");
+    await review("first.csv");
     choose("Capability", "None");
     choose("Intent", purpose);
     fireEvent.click(
@@ -115,18 +124,16 @@ describe("dataset file dialog", () => {
     const input = screen.getByLabelText("Choose dataset files") as HTMLInputElement;
     expect(input.multiple).toBe(true);
     fireEvent.change(input, { target: { files: [new File(["a"], "first.csv")] } });
-    await within(screen.getByRole("list", { name: "Selected files" })).findByText("7 rows");
-    fireEvent.change(input, { target: { files: [new File(["bb"], "second.jsonl")] } });
-    await screen.findByText("15 rows");
-    const list = screen.getByRole("list", { name: "Selected files" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(list).getByText("CSV")).toBeTruthy();
-    expect(within(list).getByText("JSONL")).toBeTruthy();
-    expect(within(list).getByText("2 B")).toBeTruthy();
+    await review("first.csv");
+    fireEvent.change(screen.getByLabelText("Choose dataset files"), {
+      target: { files: [new File(["bb"], "second.jsonl")] },
+    });
+    await review("second.jsonl");
+    expect(screen.getByRole("region", { name: "Import first.csv" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Import second.jsonl" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Dataset name"), { target: { value: "Support data" } });
     fireEvent.click(screen.getByRole("button", { name: "Remove first.csv" }));
-    // The tile leaves through its exit animation.
-    await waitFor(() => expect(within(list).queryByText("first.csv")).toBeNull());
+    expect(screen.queryByRole("region", { name: "Import first.csv" })).toBeNull();
     expect((screen.getByLabelText("Dataset name") as HTMLInputElement).value).toBe("Support data");
     choose("Capability", "Support");
     choose("Intent", "Eval");
@@ -152,7 +159,8 @@ describe("dataset file dialog", () => {
         projectId="project"
       />
     );
-    await screen.findByText("15 rows");
+    await review("first.csv");
+    await review("second.jsonl");
     expect(screen.queryByRole("spinbutton", { name: "Data split" })).toBeNull();
     choose("Intent", "Train + eval");
     expect(screen.queryByLabelText("Group columns")).toBeNull();
@@ -191,7 +199,7 @@ describe("dataset file dialog", () => {
         projectId="project"
       />
     );
-    await screen.findByText("1 row");
+    await review("one.csv");
     choose("Intent", "Train + eval");
     expect(screen.getByRole("alert").textContent).toContain("At least two rows");
     const create = screen.getByRole("button", { name: "Create datasets" }) as HTMLButtonElement;

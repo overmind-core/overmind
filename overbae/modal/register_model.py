@@ -818,15 +818,20 @@ def _download_base_snapshot(repo_id: str, dest: Path, *, ignore_patterns: list[s
 @app.function(
     image=download_image,
     timeout=4 * 60 * 60,
+    startup_timeout=300,
+    retries=0,
     scaledown_window=2,
     ephemeral_disk=524288,
     volumes={WEIGHTS_MOUNT: weights_vol},
     secrets=[inference_secret],
     cpu=16.0,
+    memory=32768,
     max_containers=1,  # global mutex: never let two callers write one base dir
 )
 @modal.concurrent(max_inputs=1)
-@container_meter.metered(lambda base_model, **_: f"base_model:{base_model}", cpu=16.0)
+@container_meter.metered(
+    lambda base_model, **_: f"base_model:{base_model}", cpu=16.0, memory_gib=32.0
+)
 def fetch_base_model(*, base_model: str) -> dict:
     """The single choke point for base downloads: ``max_containers=1`` plus ``max_inputs=1`` make
     it a global mutex, so concurrent callers cannot corrupt a shared

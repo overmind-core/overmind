@@ -1,5 +1,6 @@
 import {
   type ComponentProps,
+  type ReactNode,
   type Ref,
   useId,
   useImperativeHandle,
@@ -59,10 +60,15 @@ function Mirror({
   );
 }
 
+export type LocalMention = MentionEntity & { icon: ReactNode };
+
 /** A textarea where `@` searches the project's evaluations, benchmarks, datasets and
- *  capabilities; a picked record is kept as a mention of that exact record. */
+ *  capabilities, or the given records instead; a picked record is kept as a mention of that
+ *  exact record. */
 export function MentionTextarea({
   projectId,
+  local,
+  overlay,
   references,
   onReferencesChange,
   onMention,
@@ -75,6 +81,10 @@ export function MentionTextarea({
 }: Omit<ComponentProps<"textarea">, "ref" | "value" | "onChange"> & {
   ref?: Ref<HTMLTextAreaElement>;
   projectId: string;
+  /** Records to mention in place of the project's, filtered here by label. */
+  local?: LocalMention[];
+  /** Drawn over the field, inside its box. */
+  overlay?: ReactNode;
   value: string;
   onValueChange: (text: string) => void;
   references: MentionRange[];
@@ -102,7 +112,23 @@ export function MentionTextarea({
     !!match &&
     start !== dismissed &&
     !references.some((r) => start >= r.start && start < r.end);
-  const catalogue = useMentionEntities(projectId, open && match ? match[1] : null);
+  const query = open && match ? match[1] : null;
+  const searched = useMentionEntities(projectId, local ? null : query);
+  const catalogue = local
+    ? {
+        loading: false,
+        sections: [
+          {
+            error: false,
+            group: local[0]?.group ?? "",
+            items: local
+              .filter((item) => item.label.toLowerCase().includes((query ?? "").toLowerCase()))
+              .slice(0, 8),
+          },
+        ],
+      }
+    : searched;
+  const icons = new Map(local?.map((item) => [item.id, item.icon]));
   const rows = catalogue.sections.flatMap((section) => section.items);
   const selected = Math.max(0, Math.min(active, rows.length - 1));
   useLayoutEffect(() => {
@@ -214,11 +240,13 @@ export function MentionTextarea({
         onSelect={(event) => {
           const node = event.currentTarget;
           setCaret(node.selectionStart === node.selectionEnd ? node.selectionStart : null);
+          props.onSelect?.(event);
         }}
         ref={field}
         role="combobox"
         value={value}
       />
+      {overlay}
       {open &&
         createPortal(
           <div
@@ -237,6 +265,7 @@ export function MentionTextarea({
                 {section.items.map((entity) => {
                   const index = rows.indexOf(entity);
                   const Glyph = ICONS[entity.group] ?? Icon.link;
+                  const icon = icons.get(entity.id);
                   return (
                     <button
                       aria-selected={selected === index}
@@ -252,9 +281,11 @@ export function MentionTextarea({
                       tabIndex={-1}
                       type="button"
                     >
-                      <Glyph className="size-4 shrink-0 text-info" />
+                      {icon ?? <Glyph className="size-4 shrink-0 text-info" />}
                       <span className="min-w-0 flex-1 truncate">{entity.label}</span>
-                      <span className="text-muted-foreground">{entity.id.slice(0, 8)}</span>
+                      {!local && (
+                        <span className="text-muted-foreground">{entity.id.slice(0, 8)}</span>
+                      )}
                     </button>
                   );
                 })}

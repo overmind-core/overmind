@@ -30,6 +30,7 @@ beforeEach(() => {
       file: new File(["input,output\na,b"], "source.csv"),
       id: "file-1",
       percent: 100,
+      reviewed: true,
       rows: 1,
       status: "ready",
       uploadId: "upload-1",

@@ -377,7 +377,10 @@ card, dialog, sheet, section and empty-state headings use Geist Pixel.
   genuine 700 cut. NeueBit sizes itself by hand because its caps are half its
   declared size.
 - **Prose** (400, inherits size, normal tracking): Markdown, chat and assistant
-  messages, score reasoning, long descriptions, empty-state subcopy.
+  messages, score reasoning, long descriptions, empty-state subcopy. Chat replies
+  (`.chat-prose`) set 15px body text, 1.6 line height, 12px block gaps, 1.3em and
+  1.15em first- and second-level headings, 0.86em code and tables, and a Copy
+  button on each code block.
 
 ### Named rules
 
@@ -533,8 +536,7 @@ a scale transform or hover lift.
 ## Shapes
 
 One corner: `--radius`, 4px. `rounded-xs`, `rounded-sm` and `rounded-md` all
-resolve to it. Joined surfaces keep square edges at the seam, such as the
-workspace panel under its tab strip.
+resolve to it. Joined surfaces keep square edges at the seam.
 
 The pixel logic extends past radius. The sidebar's sub-item connector is drawn as
 a stepped staircase in SVG mask data rather than a smooth elbow. Icons are
@@ -655,10 +657,17 @@ tones get away with a 1.65:1 border because their hue does the work.
   tab. Home is pinned first and cannot close; "New experiment" opens another Home
   chat tab that keeps its draft. Tabs reorder by drag or Alt+Arrow and restore per
   user and project for the browser session. A running job opens its own tab,
-  outlined until viewed.
+  outlined until viewed. All tabs are detached, equally sized chips: the selected
+  tab inverts to a foreground background with dark text and icons, and the
+  workspace panel below keeps its full border. One sidebar icon opens and closes
+  the sidebar.
 - **Experiment canvas:** A read-only graph of stage cards laid out left to right;
   a card shows its inputs, settings and state, its settings and results open as
-  dialogs over the canvas, and the conversation is the assistant dock at its foot.
+  dialogs over the canvas, and the conversation sits in the chat sidebar to its
+  right (320 to 720px, resizable, black, toggled by the inverted button at the
+  canvas's top right). In the sidebar, messages are 14px at 1.45, headings 15px,
+  code and tables 13px; the composer is a bordered field on the background tone
+  with an inverted send button.
 - **Scroll fades:** Scroll areas fade at an edge that has more content
   (`scroll-fade-y`; `scroll-fade-bottom` under a sticky table header).
 

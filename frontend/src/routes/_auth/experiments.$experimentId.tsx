@@ -5,7 +5,7 @@ import { createFileRoute, useBlocker } from "@tanstack/react-router";
 import z from "zod";
 
 import apiClient from "@/client";
-import { AssistantDock } from "@/components/assistant/assistant-dock";
+import { AssistantChat } from "@/components/assistant/assistant-chat";
 import { NotesAndSpend, ProposalCards } from "@/components/experiments/experiment-panel";
 import {
   asFlow,
@@ -16,6 +16,8 @@ import {
   newNodeId,
   removeNode,
   runLabel,
+  STAGE_COLORS,
+  STAGE_ICONS,
 } from "@/components/experiments/flow";
 import { FlowInterface } from "@/components/experiments/flow-interface";
 import { RunFlow } from "@/components/experiments/run-flow";
@@ -33,6 +35,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { LoadingState } from "@/components/ui/spinner";
+import { ChatPanel } from "@/components/workspace/chat-sidebar";
 import { type AssistantStreamEvent, useAssistantThread } from "@/hooks/use-assistant-thread";
 import { useEventStream } from "@/hooks/use-event-stream";
 import {
@@ -45,7 +48,8 @@ import {
 } from "@/hooks/use-experiments";
 import { errorMessage } from "@/lib/notify";
 import { projectIdSearchSchema } from "@/lib/schemas";
-import type { ExperimentDetail, PinnedDataset } from "@/openapi";
+import { cn } from "@/lib/utils";
+import type { ExperimentDetail, ExperimentRunSummary, PinnedDataset } from "@/openapi";
 
 export const Route = createFileRoute("/_auth/experiments/$experimentId")({
   component: ExperimentPage,
@@ -57,6 +61,16 @@ export const Route = createFileRoute("/_auth/experiments/$experimentId")({
 });
 
 const sameFlow = (a: FlowDocument, b: FlowDocument) => JSON.stringify(a) === JSON.stringify(b);
+
+/** What the chat offers to ask, from where the shown run stands. */
+function chatSuggestions(run: ExperimentRunSummary | undefined) {
+  if (!run) return ["Review this experiment plan and suggest the next step."];
+  if (run.state === "running" || run.state === "stopping")
+    return ["Summarize progress and flag anything that needs my input."];
+  if (run.state === "completed")
+    return ["Summarize the experiment outcome and suggest the next step."];
+  return ["Explain what stopped this experiment and suggest the next step."];
+}
 
 function ExperimentPage() {
   const { experimentId } = Route.useParams();
@@ -305,7 +319,12 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
           </Alert>
         )}
         <div className="relative flex min-h-0 flex-1">
-          <ProposalCards detail={detail} />
+          <ProposalCards
+            detail={detail}
+            onDenied={(text) =>
+              assistant.send.mutate({ cells: [], requestKey: crypto.randomUUID(), text })
+            }
+          />
           {draft.nodes.length ? (
             <StageCanvas
               below={renderBelow}
@@ -323,7 +342,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
             />
           )}
         </div>
-        <div className="absolute top-3 right-3 z-10 flex gap-1.5" hidden={!!focusedNode}>
+        <div className="absolute top-3 right-12 z-10 flex gap-1.5" hidden={!!focusedNode}>
           <NotesAndSpend detail={detail} />
           <Popover>
             <PopoverTrigger asChild>
@@ -522,14 +541,34 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
               ))}
           </DialogContent>
         </Dialog>
-        <AssistantDock
-          assistant={assistant}
-          idle="Ask about the experiment or describe a change…"
-          label="Experiment chat"
-          placeholder="Ask about the experiment or describe a change…"
-          projectId={detail.project}
-          readOnly={locked ? "Return to the latest revision to send a message" : undefined}
-        />
+        <ChatPanel>
+          <AssistantChat
+            assistant={assistant}
+            label="Experiment chat"
+            nodes={draft.nodes.map((node) => {
+              const Glyph = STAGE_ICONS[node.kind] ?? Icon.code;
+              const group = catalog.get(node.kind)?.group ?? "";
+              return {
+                group: "Steps",
+                href: `#node=${encodeURIComponent(node.id)}`,
+                icon: (
+                  <Glyph
+                    className={cn(
+                      "size-4 shrink-0",
+                      STAGE_COLORS[group] ?? "text-muted-foreground"
+                    )}
+                  />
+                ),
+                id: node.id,
+                label: node.title,
+              };
+            })}
+            onNode={select}
+            projectId={detail.project}
+            readOnly={locked ? "Return to the latest revision to send a message" : undefined}
+            suggestions={chatSuggestions(shownRun)}
+          />
+        </ChatPanel>
       </div>
       <ConfirmDialog
         confirmLabel="Load latest"

@@ -120,6 +120,10 @@ class ExperimentStepSerializer(serializers.Serializer):
     receipts = serializers.JSONField()
     calls = serializers.JSONField()
     error = serializers.CharField(allow_blank=True)
+    report = serializers.JSONField(
+        help_text="Once ended: tool, action, duration_seconds and, unless it completed, "
+        "failure {code, retryable, exception}."
+    )
     reused_from = serializers.UUIDField(allow_null=True)
     started_at = serializers.DateTimeField(allow_null=True)
     ended_at = serializers.DateTimeField(allow_null=True)

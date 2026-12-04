@@ -28,7 +28,7 @@ from overbae.models import (
     ExperimentStep,
 )
 from overbae.services import activity
-from overbae.services.experiments import describe, records, stages
+from overbae.services.experiments import describe, failures, records, stages
 from overbae.services.experiments import document as flow
 from overbae.services.experiments.catalog import FLOWS, KINDS
 
@@ -418,7 +418,9 @@ def _invoker(context, step: ExperimentStep, calls: list):
                 }
             )
         if result.isError:
-            raise stages.StageFailedError(_error(content))
+            error = content.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            raise stages.StageFailedError(_error(content), failures.tool_error(code))
         return content
 
     return invoke
@@ -441,14 +443,14 @@ def _advance(run_id) -> None:
         return
     if run.state == State.RUNNING and timezone.now() > run.deadline:
         hours = round((run.deadline - run.created_at).total_seconds() / 3600)
-        _halt(run, f"Reached its time limit of {hours} hours.")
+        _halt(run, f"Reached its time limit of {hours} hours.", "timeout")
         return
     if run.state == State.STOPPING:
-        _halt(run, "Stopped.")
+        _halt(run, "Stopped.", "stopped")
         return
     context = _context(run)
     if context is None:
-        _halt(run, "The person who started it left the project.")
+        _halt(run, "The person who started it left the project.", "admission_denied")
         return
     document = run.revision.document
     nodes = flow.order(document["nodes"])
@@ -525,7 +527,9 @@ def _gather(node, latest, status):
     return inputs
 
 
-def _save(step: ExperimentStep, **values) -> None:
+def _save(step: ExperimentStep, *, failure=None, action=None, **values) -> None:
+    """``failure`` is the class of a stage that did not complete; ``action`` the receipt
+    it ended on, when that is not its first."""
     now = timezone.now()
     for key, value in values.items():
         setattr(step, key, value)
@@ -533,6 +537,9 @@ def _save(step: ExperimentStep, **values) -> None:
         step.started_at = now
     if step.state in ENDED:
         step.ended_at = now
+        step.report = failures.report(
+            step, {"code": failure} if isinstance(failure, str) else failure, action
+        )
     step.save()
     records.changed(step.run.experiment_id, "experiment")
 
@@ -584,19 +591,32 @@ def _dispatch(run, step, node, settings, context) -> None:
     try:
         outcome = stages.START[node["kind"]](stage)
     except stages.StageFailedError as exc:
-        _save(step, state=Step.FAILED, error=exc.message, calls=calls)
+        failure = exc.failure or "invalid_configuration"
+        _save(step, state=Step.FAILED, error=exc.message, calls=calls, failure=failure)
         _logged(run, step, node)
         return
     except Exception:
         logger.exception("experiment stage %s of run %s failed to start", node["id"], run.pk)
         telemetry.report_failure("Experiment stage failed to start", run_id=run.pk)
-        _save(step, state=Step.FAILED, error="The stage failed to start.", calls=calls)
+        _save(
+            step,
+            state=Step.FAILED,
+            error="The stage failed to start.",
+            calls=calls,
+            failure="operation_failed",
+        )
         _logged(run, step, node)
         return
     if isinstance(outcome, stages.Done):
         _save(step, state=Step.COMPLETED, outputs=outcome.outputs, calls=calls)
     elif not outcome.receipts:
-        _save(step, state=Step.FAILED, error="The stage started no platform work.", calls=calls)
+        _save(
+            step,
+            state=Step.FAILED,
+            error="The stage started no platform work.",
+            calls=calls,
+            failure="output_contract",
+        )
     else:
         _save(step, receipts=outcome.receipts, calls=calls)
     _logged(run, step, node)
@@ -622,7 +642,8 @@ def _observe(run, step, node, settings, context) -> bool:
             return _observe_flow(run, step, node, settings)
         except (stages.StageFailedError, InputValidationError) as exc:
             message = getattr(exc, "message", None) or getattr(exc, "detail", str(exc))
-            _save(step, state=Step.FAILED, error=message)
+            failure = getattr(exc, "failure", None) or "invalid_configuration"
+            _save(step, state=Step.FAILED, error=message, failure=failure)
             _logged(run, step, node)
             return True
     if not step.receipts:
@@ -639,19 +660,32 @@ def _observe(run, step, node, settings, context) -> bool:
             job = invoke("get_job", {"kind": receipt["kind"], "id": receipt["id"], "view": "full"})
             jobs.append(job)
     except stages.StageFailedError as exc:
-        _save(step, state=Step.FAILED, error=exc.message)
+        # The record it waits on could not be read, so its outcome is not known.
+        _save(step, state=Step.FAILED, error=exc.message, failure="outcome_unknown")
         _logged(run, step, node)
         return True
     receipts = [
         {**r, "status": job.get("status")} for r, job in zip(step.receipts, jobs, strict=True)
     ]
-    failed = next((job for job in jobs if job.get("status") in FAILED_JOBS), None)
+    failed = next(
+        (
+            (receipt, job)
+            for receipt, job in zip(receipts, jobs, strict=True)
+            if job.get("status") in FAILED_JOBS
+        ),
+        None,
+    )
     if failed is not None:
-        reason = (
-            failed.get("job_error")
-            or f"{failed.get('label') or failed['kind']} {failed['status']}."
+        receipt, job = failed
+        reason = job.get("job_error") or f"{job.get('label') or job['kind']} {job['status']}."
+        _save(
+            step,
+            state=Step.FAILED,
+            error=str(reason)[:1000],
+            receipts=receipts,
+            failure=failures.failed_job(job),
+            action=receipt,
         )
-        _save(step, state=Step.FAILED, error=str(reason)[:1000], receipts=receipts)
         _logged(run, step, node)
         return True
     if not all(job.get("status") in stages.SUCCEEDED for job in jobs):
@@ -671,7 +705,14 @@ def _observe(run, step, node, settings, context) -> bool:
         outcome = stages.FINISH[node["kind"]](stage, jobs)
         _save(step, state=Step.COMPLETED, outputs=outcome.outputs, receipts=receipts, calls=calls)
     except stages.StageFailedError as exc:
-        _save(step, state=Step.FAILED, error=exc.message, receipts=receipts, calls=calls)
+        _save(
+            step,
+            state=Step.FAILED,
+            error=exc.message,
+            receipts=receipts,
+            calls=calls,
+            failure=exc.failure or "output_contract",
+        )
     _logged(run, step, node)
     return True
 
@@ -743,7 +784,8 @@ def _start_flow(run, step, node, settings) -> None:
             _child(run, step, target, revision, parameters, node["title"])
     except (stages.StageFailedError, InputValidationError) as exc:
         message = getattr(exc, "message", None) or getattr(exc, "detail", str(exc))
-        _save(step, state=Step.FAILED, error=message)
+        failure = getattr(exc, "failure", None) or "invalid_configuration"
+        _save(step, state=Step.FAILED, error=message, failure=failure)
     _logged(run, step, node)
 
 
@@ -796,7 +838,12 @@ def _observe_flow(run, step, node, settings) -> bool:
         return True
     last = children[-1]
     if last.state != State.COMPLETED:
-        _save(step, state=Step.FAILED, error=f"Its run ended {last.get_state_display().lower()}.")
+        _save(
+            step,
+            state=Step.FAILED,
+            error=f"Its run ended {last.get_state_display().lower()}.",
+            failure="stopped" if last.state == State.STOPPED else "child_run_failed",
+        )
         _logged(run, step, node)
         return True
     outputs = _child_outputs(last)
@@ -840,7 +887,7 @@ def _settle(run, nodes) -> None:
         _end(run, State.UNMET, reason, (State.RUNNING,))
 
 
-def _halt(run, reason: str) -> None:
+def _halt(run, reason: str, failure: str) -> None:
     """Stop the work each running stage started, then end the run."""
     context = _context(run)
     for step in _latest(run).values():
@@ -862,7 +909,7 @@ def _halt(run, reason: str) -> None:
                 _invoker(context, step, list(step.calls))(tool, {argument: receipt["id"]})
             except stages.StageFailedError as exc:
                 notes.append(f"Stopping {receipt['kind']} {receipt['id']} failed: {exc.message}")
-        _save(step, state=Step.CANCELLED, error=" ".join([reason, *notes]))
+        _save(step, state=Step.CANCELLED, error=" ".join([reason, *notes]), failure=failure)
     _end(run, State.STOPPED, reason, ACTIVE)
 
 

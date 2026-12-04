@@ -271,6 +271,7 @@ def _read_one(
     filename: str,
     on_progress: Callable[[dict], None] | None = None,
     json_rows_field: str | None = None,
+    options: dict | None = None,
     project_id=None,
     ocr_languages=None,
 ) -> list[Landing]:
@@ -300,17 +301,25 @@ def _read_one(
                     output.write(json.dumps(row) + "\n")
             parts = [(files.FileRows(cached, filename="extracted.jsonl"), extraction)]
         elif filename.lower().endswith(".xlsx"):
+            chosen = (options or {}).get("sheet")
             parts = [
-                (files.FileRows(path, filename=filename, sheet=sheet), {"sheet": sheet})
-                for sheet in spreadsheets.sheets(path)
+                (
+                    files.FileRows(path, filename=filename, sheet=sheet, options=options),
+                    {"sheet": sheet, **({"read_options": options} if options else {})},
+                )
+                for sheet in ([chosen] if chosen else spreadsheets.sheets(path))
             ]
         else:
-            rows = files.FileRows(path, filename=filename, json_rows_field=json_rows_field)
+            rows = files.FileRows(
+                path, filename=filename, json_rows_field=json_rows_field, options=options
+            )
             extraction = (
                 {"json_rows_field": json_rows_field, "selection": "explicit"}
                 if json_rows_field
                 else {}
             )
+            if options:
+                extraction["read_options"] = options
             parts = [(rows, extraction)]
     except (files.FileError, documents.DocumentError, spreadsheets.SpreadsheetError) as exc:
         progress({"stage": "failed"})
@@ -444,6 +453,7 @@ def read_uploads(
             if on_progress:
                 on_progress({"completed": index, "total": len(upload_ids), **detail})
 
+        inspected = files.inspection(upload_id) or {}
         parts.extend(
             _read_one(
                 path,
@@ -451,7 +461,8 @@ def read_uploads(
                 on_progress=progress,
                 project_id=project_id,
                 ocr_languages=ocr_languages,
-                json_rows_field=(files.inspection(upload_id) or {}).get("json_rows_field"),
+                json_rows_field=inspected.get("json_rows_field"),
+                options=inspected.get("options"),
             )
         )
     if on_progress:

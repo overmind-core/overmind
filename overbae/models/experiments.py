@@ -141,6 +141,8 @@ class ExperimentStep(models.Model):
     # Every tool call it made, with its arguments and result summary.
     calls = models.JSONField(default=list)
     error = models.TextField(blank=True, default="")
+    # Written when it ends: services/experiments/failures.py.
+    report = models.JSONField(default=dict)
     reused_from = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
