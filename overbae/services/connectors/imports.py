@@ -134,7 +134,7 @@ def request(project, *, connector_id, request_key, max_pages, source_fingerprint
         config_version=config.version,
         mode="manual",
         status="queued",
-        result={"cursor": {"mode": "backfill"}, "pages": 0, "trace_ids": []},
+        result={"cursor": {"mode": "backfill", "import_run": True}, "pages": 0, "trace_ids": []},
     )
     enqueue(run)
     return run
@@ -185,7 +185,11 @@ def advance(credential_id, run_id):
                 )
         run.traces_seen = len(traces)
         pages = run.result["pages"] + 1
-        run.result = {"cursor": page.next_state, "pages": pages, "trace_ids": sorted(traces)}
+        run.result = {
+            "cursor": {**page.next_state, "import_run": True},
+            "pages": pages,
+            "trace_ids": sorted(traces),
+        }
         run.window_from = run.window_from or page.window_from
         run.window_to = page.window_to or run.window_to
         if page.done:

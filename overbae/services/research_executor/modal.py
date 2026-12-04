@@ -30,8 +30,6 @@ CPU = 2.0
 MEMORY = 2048
 # One burst of turns; the workflow's activity ends sooner and the next epoch starts anew.
 LIFE_SECONDS = 2 * 60 * 60
-# The executor reaches the platform and the model provider, nothing else.
-PROVIDERS = ("openrouter.ai", "api.openai.com")
 
 
 def _environment():
@@ -98,7 +96,9 @@ class ModalExecutor:
                     memory=MEMORY,
                     timeout=LIFE_SECONDS,
                     workdir="/opt/runtime",
-                    outbound_domain_allowlist=[callback, *PROVIDERS],
+                    # The model is reached through the platform's metered relay, so the platform is
+                    # the only host a runner talks to.
+                    outbound_domain_allowlist=[callback],
                     volumes={
                         path: modal.Volume.from_name(
                             name,

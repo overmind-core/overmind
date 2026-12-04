@@ -2,8 +2,9 @@ import hashlib
 import json
 import logging
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from django.conf import settings
 from django.core import signing
 from django.db import transaction
 from django.utils import timezone
@@ -13,11 +14,15 @@ from rest_framework.exceptions import ValidationError as SerializerValidationErr
 from agent_runtime.research_events import SDKProjection
 from agent_runtime.tool_contract import ToolArgumentsError
 from overbae.core.errors import DatasetError, InputValidationError
-from overbae.core.model_registry import completion_provider, normalize_model_name, openrouter_slug
-from overbae.models import ResearchAgent, ResearchAssignment, ResearchEvent
+from overbae.core.model_registry import openrouter_configured, openrouter_slug
+from overbae.models import BillingService, ResearchAgent, ResearchAssignment, ResearchEvent
 from overbae.services import (
+    billing_ledger,
+    model_catalog,
+    model_meter,
     research,
     research_agent,
+    research_continuity,
     research_requests,
     research_science,
     research_team,
@@ -28,6 +33,34 @@ from overbae.services.research_contract import TOOLS
 
 TOKEN_SALT = "research-runtime"
 TOKEN_MAX_AGE = 900
+# The runner's model client keeps one key for its whole conversation. The key is bound to the
+# session's lease, which the heartbeat extends and a new launch replaces.
+MODEL_SALT = "research-model"
+MODEL_TOKEN_MAX_AGE = 24 * 3600
+# What a runner's chat completion may carry to the provider.
+MODEL_REQUEST = {
+    "messages",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+    "stop",
+    "seed",
+    "response_format",
+    "reasoning",
+    "reasoning_effort",
+    "stream",
+}
+MODEL_OUTPUT_TOKENS = 5000
+
+
+class ModelCallRefusedError(InputValidationError):
+    """The run allows no more model calls."""
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,19 +74,15 @@ def bootstrap(identity):
             "assignment__experiment_revision",
         ).get(pk=agent.pk)
         contract = conversation_contract(agent)
-    provider = completion_provider()
-    if not provider.configured():
+    if not openrouter_configured():
         raise InputValidationError("The research model provider is not configured")
-    model = (
-        normalize_model_name(agent.model)
-        if provider.name == "openai"
-        else openrouter_slug(agent.model)
-    )
+    # The runner reaches the model only through this platform, which meters every call. Its
+    # key opens that relay for this session alone; the provider's key never leaves here.
     return {
         "conversation_id": str(agent.sdk_conversation_id),
-        "model": f"{provider.name}/{model}",
-        "api_key": provider.key(),
-        "base_url": provider.base_url,
+        "model": f"openai/{openrouter_slug(agent.model)}",
+        "api_key": model_token(agent),
+        "base_url": f"{settings.RESEARCH_CALLBACK_URL.rstrip('/')}/model",
         "prompt": contract["prompt"],
         "context": research_agent.packet(agent),
         "tools": contract["tools"],
@@ -219,24 +248,33 @@ def acknowledge_message(identity, *, message_id, event_id):
         )
 
 
-def token(agent):
+def session_identity(agent):
     if not agent.sdk_conversation_id or not agent.lease:
         raise InputValidationError("The SDK session has no execution lease")
-    return signing.dumps(
-        {
-            "project": str(agent.assignment.project_id),
-            "assignment": str(agent.assignment_id),
-            "agent": str(agent.pk),
-            "conversation": str(agent.sdk_conversation_id),
-            "epoch": agent.execution_epoch,
-            "lease": str(agent.lease),
-        },
-        salt=TOKEN_SALT,
-    )
+    return {
+        "project": str(agent.assignment.project_id),
+        "assignment": str(agent.assignment_id),
+        "agent": str(agent.pk),
+        "conversation": str(agent.sdk_conversation_id),
+        "epoch": agent.execution_epoch,
+        "lease": str(agent.lease),
+    }
 
 
-def authenticate(value):
-    identity = signing.loads(value, salt=TOKEN_SALT, max_age=TOKEN_MAX_AGE)
+def token(agent):
+    return signing.dumps(session_identity(agent), salt=TOKEN_SALT)
+
+
+def model_token(agent):
+    return signing.dumps(session_identity(agent), salt=MODEL_SALT)
+
+
+def authenticate_model(value):
+    return authenticate(value, salt=MODEL_SALT, max_age=MODEL_TOKEN_MAX_AGE)
+
+
+def authenticate(value, *, salt=TOKEN_SALT, max_age=TOKEN_MAX_AGE):
+    identity = signing.loads(value, salt=salt, max_age=max_age)
     agent = ResearchAgent.objects.select_related("assignment__created_by").get(
         pk=identity["agent"],
         assignment_id=identity["assignment"],
@@ -247,6 +285,74 @@ def authenticate(value):
         lease_expires_at__gt=timezone.now(),
     )
     return agent, identity
+
+
+def admit_model_call(identity, body):
+    """Admit one of a runner's model requests against its run's model-call limit. Returns the
+    action that records the call and the request the provider receives. A refused call ends
+    the agent's turn as exhausted, as a refused call of the platform's own loop does."""
+    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+        raise InputValidationError("Send an OpenAI chat completion request")
+    output = body.get("max_completion_tokens") or body.get("max_tokens") or MODEL_OUTPUT_TOKENS
+    with transaction.atomic():
+        agent = locked_agent(identity)
+        prompt = research_continuity.tokens(json.dumps([body["messages"], body.get("tools")]))
+        # Research admission has no dollar ceiling: an unpriced model reserves nothing and its
+        # cost stays unknown rather than stopping the investigation.
+        quote = model_catalog.estimate_cost(agent.model, int(prompt * 1.25) + 1024, output)
+        action = research.claim(
+            agent,
+            f"runtime-model:{uuid4()}",
+            "model",
+            {"model": agent.model, "runtime": True, "messages": len(body["messages"])},
+            quote * 1.1 if quote is not None else 0,
+        )
+        if action.state == "denied":
+            agent.state, agent.result = "exhausted", action.result
+            agent.save(update_fields=["state", "result"])
+        else:
+            action.state, action.started_at = "running", timezone.now()
+            action.save(update_fields=["state", "started_at"])
+    if action.state == "denied":
+        research_agent.exhaust(agent)
+        raise ModelCallRefusedError(action.result.get("reason") or "model_call_limit")
+    request = {key: value for key, value in body.items() if key in MODEL_REQUEST}
+    request["model"] = openrouter_slug(agent.model)
+    if request.get("stream"):
+        request["stream_options"] = {"include_usage": True}
+    return action, request
+
+
+def settle_model_call(action, *, generation, usage, model, error=None):
+    """Charge an answered call to its run and record it on its action. A call the provider
+    never answered costs nothing; one whose cost did not arrive is priced later."""
+    assignment = action.agent.assignment
+    cost = getattr(usage, "cost", None)
+    tokens = {
+        "prompt_tokens": getattr(usage, "prompt_tokens", None),
+        "completion_tokens": getattr(usage, "completion_tokens", None),
+    }
+    if generation:
+        model_meter.settle(
+            generation,
+            cost,
+            model=model,
+            found=billing_ledger.cause(
+                assignment.project_id,
+                BillingService.RESEARCH,
+                "research_action",
+                action.pk,
+                actor=assignment.created_by_id,
+            ),
+            **tokens,
+        )
+    research.complete(
+        action,
+        {"generation": generation, "model": model, **({"error": error} if error else {})},
+        state="completed" if generation else "failed",
+        cost=cost,
+        usage=tokens,
+    )
 
 
 def locked_agent(identity):

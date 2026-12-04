@@ -68,6 +68,7 @@ from overbae.api.research_runtime import (
     NativeDispatchView,
     RuntimeBootstrapView,
     RuntimeHeartbeatView,
+    model_completion,
 )
 from overbae.api.robots import robots_txt
 from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
@@ -167,6 +168,7 @@ urlpatterns = [
     path("api/internal/research/messages/", MessageAcknowledgementView.as_view()),
     path("api/internal/research/tools/", NativeDispatchView.as_view()),
     path("api/internal/research/events/", EventProjectionView.as_view()),
+    path("api/internal/research/model/chat/completions", model_completion),
 ]
 # Register internal Overwatch metrics only when an admin token is configured.
 if settings.SALES_DASHBOARD_TOKEN:

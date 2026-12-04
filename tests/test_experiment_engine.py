@@ -196,6 +196,21 @@ def test_saved_flow_replays_and_resumes_without_a_model_call():
     )
 
 
+@pytest.fixture(autouse=True)
+def openrouter(fake_llm):
+    # A benchmark compares OpenRouter models that report token probabilities.
+    fake_llm.catalog_payload = [
+        {
+            "id": "openai/gpt-4o",
+            "name": "GPT-4o",
+            "supported_parameters": ["logprobs", "top_logprobs"],
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "architecture": {"modality": "text->text"},
+        }
+    ]
+    return fake_llm
+
+
 def measured_flow():
     user = make_user()
     project = make_project(member=user)
@@ -243,7 +258,7 @@ def measured_flow():
                             "key": "reference",
                             "name": "Reference",
                             "kind": "external",
-                            "model": "typesafe/jev-1.13",
+                            "model": "openai/gpt-4o",
                         }
                     ],
                 },

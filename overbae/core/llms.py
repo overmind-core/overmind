@@ -111,7 +111,7 @@ def _provider_client(provider: str | Provider) -> AsyncOpenAI:
     )
 
 
-def _openrouter_client() -> AsyncOpenAI:
+def openrouter_client() -> AsyncOpenAI:
     return _provider_client("openrouter")
 
 
@@ -202,7 +202,7 @@ def _model_spec_client_and_name(spec: ModelSpec) -> tuple[AsyncOpenAI, str, str]
         )
 
     slug = openrouter_slug(spec.model_id)
-    return _openrouter_client(), slug, "openrouter"
+    return openrouter_client(), slug, "openrouter"
 
 
 def effective_max_tokens(model_name: str, max_tokens: int = 5000) -> int:
@@ -639,7 +639,7 @@ def call_llm(
 
         selected_model_name = normalize_model_name(model) if model else _get_default_model()
         selected_model = openrouter_slug(selected_model_name)
-        client = _openrouter_client()
+        client = openrouter_client()
 
         completion_kwargs: dict = {
             "model": selected_model,

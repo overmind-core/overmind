@@ -404,45 +404,58 @@ def build(plan_id):
             finally:
                 for stream in streams.values():
                     stream.close()
-            for role in plan.recipe["fractions"]:
-                progress("preparing_member", 0, report["counts"][role], role=role)
-                # A worker whose plan was taken over stops before it lands anything.
-                if not owned.filter(state="running").exists():
-                    return
-                existing = plan.members.select_related("cell__dataset").filter(role=role).first()
-                if existing:
-                    rows.verify(existing.cell)
-                    continue
-                with transaction.atomic():
-                    dataset_id = uuid.uuid5(plan.pk, role)
-                    dataset, _ = Dataset.objects.get_or_create(
-                        pk=dataset_id,
-                        defaults={
-                            "project": plan.project,
-                            "name": f"{plan.name[: 252 - len(role)]} · {role}",
-                            "brief": plan.source_cell.dataset.brief,
-                            "intent": "eval" if role in {"calibration", "final"} else "train",
-                            "state": Dataset.State.LANDING,
-                        },
+            # Members land while the plan is locked, after one more check that its owner may
+            # still prepare data: a revoked owner publishes nothing.
+            with transaction.atomic():
+                current = (
+                    DataPartitionPlan.objects.select_for_update(of=("self",))
+                    .select_related("source_cell__dataset")
+                    .get(pk=plan.pk)
+                )
+                if current.state != "running" or current.attempt != plan.attempt:
+                    raise InputValidationError("Partition construction was stopped")
+                require_owner(current)
+                for role in plan.recipe["fractions"]:
+                    progress("preparing_member", 0, report["counts"][role], role=role)
+                    # A worker whose plan was taken over stops before it lands anything.
+                    if not owned.filter(state="running").exists():
+                        return
+                    existing = (
+                        plan.members.select_related("cell__dataset").filter(role=role).first()
                     )
-                    with (work / f"{role}.jsonl").open() as source:
-                        land.commit(
-                            dataset,
-                            land.Landing(
-                                prepared_member_rows(source, role),
-                                inherited=inherited[role],
-                                spec={
-                                    "partition_plan": str(plan.pk),
-                                    "role": role,
-                                    "source_cell": str(plan.source_cell_id),
-                                    "fingerprint": plan.source_fingerprint,
-                                },
-                            ),
-                            infer_capability=False,
+                    if existing:
+                        rows.verify(existing.cell)
+                        continue
+                    with transaction.atomic():
+                        dataset_id = uuid.uuid5(plan.pk, role)
+                        dataset, _ = Dataset.objects.get_or_create(
+                            pk=dataset_id,
+                            defaults={
+                                "project": plan.project,
+                                "name": f"{plan.name[: 252 - len(role)]} · {role}",
+                                "brief": plan.source_cell.dataset.brief,
+                                "intent": "eval" if role in {"calibration", "final"} else "train",
+                                "state": Dataset.State.LANDING,
+                            },
                         )
-                    member, _ = DataPartitionMember.objects.get_or_create(
-                        plan=plan, role=role, defaults={"cell": dataset.active_cell}
-                    )
+                        with (work / f"{role}.jsonl").open() as source:
+                            land.commit(
+                                dataset,
+                                land.Landing(
+                                    prepared_member_rows(source, role),
+                                    inherited=inherited[role],
+                                    spec={
+                                        "partition_plan": str(plan.pk),
+                                        "role": role,
+                                        "source_cell": str(plan.source_cell_id),
+                                        "fingerprint": plan.source_fingerprint,
+                                    },
+                                ),
+                                infer_capability=False,
+                            )
+                        member, _ = DataPartitionMember.objects.get_or_create(
+                            plan=plan, role=role, defaults={"cell": dataset.active_cell}
+                        )
             assignment_path = directory / "assignments.jsonl"
             (work / "assignments.jsonl").replace(assignment_path)
             report["assignments_sha256"] = store.file_sha256(assignment_path)

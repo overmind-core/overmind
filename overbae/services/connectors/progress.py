@@ -88,6 +88,9 @@ def prepare_backfill_progress(credential, client, state, windows, anchor):
         client.retry_attempts = attempts
     state["progress"] = snapshot
     state["backfill_anchor"] = anchor.isoformat()
+    # A research import pages with a cursor of its own; only the connector's sync owns this one.
+    if state.get("import_run"):
+        return
     type(credential).objects.filter(pk=credential.pk).update(
         sync_cursor=state, backfill_total=snapshot["total"]
     )

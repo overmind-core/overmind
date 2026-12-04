@@ -222,16 +222,18 @@ def inspect_bytes(data, *, require_runtime=True):
     return manifest, inventory, files
 
 
-def save(project, user, upload, *, actor=None, author=None, source_cells=None):
+def save(project, user, upload, *, runtime=None, actor=None, author=None, source_cells=None):
     """Retain a package once per project. The first author's record says which source cells
     the code could depend on: a research or Workshop action's reads, or nothing a person
-    uploads."""
+    uploads. ``runtime`` admits a package pinned to that runtime instead of the current one."""
     # Lazy: research and Workshop services retain packages through this module.
     from overbae.services import research_context_authorship, research_team  # noqa: PLC0415
     from overbae.services.workshop_agent import conversation  # noqa: PLC0415
 
     data = upload.read(MAX_BYTES + 1)
-    manifest, inventory, _ = inspect_bytes(data)
+    manifest, inventory, _ = inspect_bytes(data, require_runtime=runtime is None)
+    if runtime is not None and manifest["runtime"] != runtime:
+        raise error("The package pins a different runtime than the one admitted.")
     checksum = hashlib.sha256(data).hexdigest()
     with transaction.atomic():
         if actor is not None:

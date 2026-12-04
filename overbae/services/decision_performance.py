@@ -271,7 +271,12 @@ def advance(run_id):
             .select_related("evaluation__triggered_by", "evaluation__final_cell__dataset")
             .get(pk=run_id)
         )
-        if run.state == "completed":
+        # A research run that stopped marks its measurement stopping; it ends here.
+        if run.state == "stopping":
+            run.state = "cancelled"
+            run.save(update_fields=["state", "updated_at"])
+            return
+        if run.state in {"completed", "cancelled"}:
             return
         taken = heartbeat.take(run, running=run.state == "running")
         if taken == "held":
@@ -333,6 +338,11 @@ def advance(run_id):
                 ],
             ]
             for window in windows:
+                if DecisionPerformanceRun.objects.filter(pk=run.pk, state="stopping").exists():
+                    DecisionPerformanceRun.objects.filter(pk=run.pk).update(
+                        state="cancelled", updated_at=timezone.now()
+                    )
+                    return
                 started_window = time.perf_counter()
                 launched = 0
                 with ThreadPoolExecutor(max_workers=settings["concurrency"]) as executor:
@@ -518,7 +528,12 @@ def advance(run_id):
                     "shared_state_questions": settings["questions_per_request"],
                 },
             }
-        owned.update(state="completed", results=result, error="", updated_at=timezone.now())
+        owned.filter(state="running").update(
+            state="completed", results=result, error="", updated_at=timezone.now()
+        )
+        owned.filter(state="stopping").update(
+            state="cancelled", results=result, updated_at=timezone.now()
+        )
     except Exception as exc:
         owned.update(state="failed", error=type(exc).__name__, updated_at=timezone.now())
         raise
