@@ -139,6 +139,11 @@ def test_generation_selection_preserves_better_tool_quality_despite_lower_loss(t
                     "key": str(i),
                     "reference": "same",
                     "passed": success,
+                    "tool_call": {
+                        "name_correct": success,
+                        "arguments_valid": success,
+                        "arguments_equal": success,
+                    },
                     "status": "completed" if complete else "failed",
                 }
                 for i in indices
