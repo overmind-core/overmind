@@ -1,12 +1,9 @@
-"""Project-scoped MCP tools for signal subscriptions."""
+"""Project-scoped MCP tools for signal subscriptions on the collector."""
 
 from __future__ import annotations
 
 from asgiref.sync import sync_to_async
-from django.db.models import Q
 
-from overbae.innermind.signals import signal_factory
-from overbae.models import SignalEvent, SignalSubscription
 from overbae.services.entity_resolution import resolve_capability
 from overbae.services.mcp.context import MCPContext
 from overbae.services.mcp.contracts.signals import (
@@ -18,63 +15,75 @@ from overbae.services.mcp.contracts.signals import (
 )
 from overbae.services.mcp.errors import MCPError
 from overbae.services.mcp.resources import resource_link
+from overbae.services.otel_collector import (
+    CollectorError,
+    list_signal_catalog,
+    list_signal_events,
+    set_signal_subscription,
+)
 
 EVENTS_LINK_TITLE = "Signal events"
 
 
-def _capability(context: MCPContext, reference: str | None):
+def _capability_slug(context: MCPContext, reference: str | None) -> str:
     if not reference:
-        return None
+        return ""
     capability, error = resolve_capability(context.project, reference)
     if capability is None:
         raise MCPError("capability_not_found", error or "The capability was not found.")
-    return capability
-
-
-def _contract(subscription: SignalSubscription) -> SignalSubscriptionContract:
-    return SignalSubscriptionContract(
-        id=str(subscription.id),
-        capability=subscription.capability.slug if subscription.capability_id else None,
-        enabled=subscription.enabled,
-        config=subscription.config,
-    )
+    return capability.slug
 
 
 def _events_link() -> dict:
     return resource_link("signal-events", "", EVENTS_LINK_TITLE)
 
 
+def _collector(call):
+    try:
+        return call()
+    except CollectorError as exc:
+        raise MCPError("collector_unavailable", str(exc)) from None
+
+
 def _list_sync(payload: ListSignalsInput, context: MCPContext) -> ListSignalsOutput:
-    capability = _capability(context, payload.capability)
-    subscriptions = SignalSubscription.objects.filter(project=context.project).select_related(
-        "capability"
-    )
-    scope = Q(capability__isnull=True)
-    if capability is not None:
-        scope |= Q(capability=capability)
+    service_name = _capability_slug(context, payload.capability)
+    catalog = _collector(lambda: list_signal_catalog(context.project.id, service_name=service_name))
+    events = _collector(lambda: list_signal_events(context.project.id, pageSize=1))
+    subscriptions = catalog.get("subscriptions") or []
     by_type: dict[str, list[SignalSubscriptionContract]] = {}
-    for subscription in subscriptions.filter(scope):
-        by_type.setdefault(subscription.signal_type, []).append(_contract(subscription))
-    entries = []
-    for entry in signal_factory.catalog():
-        overrides = by_type.get(entry["signal_type"], [])
-        selected = next((s for s in overrides if s.capability), None) or next(
-            (s for s in overrides if s.capability is None), None
+    for subscription in subscriptions:
+        signal_type = str(subscription.get("signalType") or "")
+        scope = str(subscription.get("serviceName") or "")
+        if service_name and scope not in ("", service_name):
+            continue
+        by_type.setdefault(signal_type, []).append(
+            SignalSubscriptionContract(
+                id=f"{scope}:{signal_type}",
+                capability=scope or None,
+                enabled=bool(subscription.get("enabled")),
+                config=subscription.get("config") or {},
+            )
         )
+    entries = []
+    for item in catalog.get("items") or []:
+        signal_type = str(item.get("signalType") or "")
+        overrides = by_type.get(signal_type, [])
         entries.append(
             {
-                **entry,
-                "enabled": selected.enabled if selected else entry["default_enabled"],
+                "signal_type": signal_type,
+                "description": str(item.get("description") or item.get("title") or signal_type),
+                "params": item.get("defaultParams") or {},
+                "default_enabled": bool(item.get("defaultEnabled")),
+                "enabled": bool(item.get("enabled")),
                 "subscriptions": overrides[:20],
             }
         )
-    enabled = sum(entry["enabled"] for entry in entries)
+    entries = entries[:50]
+    enabled = sum(bool(entry["enabled"]) for entry in entries)
     return ListSignalsOutput(
         summary=f"{len(entries)} signals, {enabled} enabled.",
         signals=entries,
-        unseen_events=SignalEvent.objects.filter(
-            project=context.project, seen_at__isnull=True
-        ).count(),
+        unseen_events=int(events.get("unseenCount") or 0),
         resource_links=[_events_link()],
     )
 
@@ -82,28 +91,30 @@ def _list_sync(payload: ListSignalsInput, context: MCPContext) -> ListSignalsOut
 def _set_sync(
     payload: SetSignalSubscriptionInput, context: MCPContext
 ) -> SetSignalSubscriptionOutput:
-    capability = _capability(context, payload.capability)
-    try:
-        config = signal_factory.validate_config(payload.signal_type, payload.config)
-    except ValueError as error:
-        raise MCPError("invalid_input", str(error), fields={"config": "invalid"}) from None
-    subscription, created = SignalSubscription.objects.update_or_create(
-        project=context.project,
-        capability=capability,
-        signal_type=payload.signal_type,
-        defaults={"enabled": payload.enabled, "config": config},
-        create_defaults={
-            "enabled": payload.enabled,
-            "config": config,
-            "created_by": context.user,
-        },
+    service_name = _capability_slug(context, payload.capability)
+    result = _collector(
+        lambda: set_signal_subscription(
+            context.project.id,
+            signal_type=payload.signal_type,
+            enabled_flag=payload.enabled,
+            service_name=service_name,
+            config=payload.config,
+        )
     )
-    status = "created" if created else "updated"
+    subscription = result.get("subscription") or {}
+    scope = str(subscription.get("serviceName") or service_name)
+    signal_type = str(subscription.get("signalType") or payload.signal_type)
+    enabled = bool(subscription.get("enabled", payload.enabled))
     return SetSignalSubscriptionOutput(
-        summary=f"{payload.signal_type} {'enabled' if subscription.enabled else 'disabled'}.",
-        status=status,
-        subscription=_contract(subscription),
-        signal_type=subscription.signal_type,
+        summary=f"{signal_type} {'enabled' if enabled else 'disabled'}.",
+        status="updated",
+        subscription=SignalSubscriptionContract(
+            id=f"{scope}:{signal_type}",
+            capability=scope or None,
+            enabled=enabled,
+            config=subscription.get("config") or payload.config,
+        ),
+        signal_type=signal_type,
         resource_links=[_events_link()],
     )
 
@@ -124,8 +135,7 @@ def register_signal_tools(catalog) -> None:
             title="List signals",
             description="List automatic signal checks, effective enabled state, defaults and "
             "project/capability overrides, plus the unseen event count. Deterministic checks "
-            "run by default; plan_drift requires opt-in model calls. Read events at "
-            "overmind://signal-events.",
+            "run by default. Read events at overmind://signal-events.",
             input_model=ListSignalsInput,
             output_model=ListSignalsOutput,
             read_only=True,
@@ -141,9 +151,8 @@ def register_signal_tools(catalog) -> None:
         ToolDefinition(
             name="set_signal_subscription",
             title="Set signal subscription",
-            description="Override one signal for the project or one capability. Deterministic "
-            "checks run by default; plan_drift requires opt-in model calls. Capability settings "
-            "override project settings. Checks run every five minutes over the last day of spans.",
+            description="Override one signal for the project or one capability. Capability settings "
+            "use the capability slug as the collector service scope.",
             input_model=SetSignalSubscriptionInput,
             output_model=SetSignalSubscriptionOutput,
             read_only=False,

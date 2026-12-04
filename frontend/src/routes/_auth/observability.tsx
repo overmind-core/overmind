@@ -14,7 +14,6 @@ import {
   serializeFiltersToSearchParams,
   useRecentFilterParams,
 } from "@/components/traces/filters";
-import { SignalEvents } from "@/components/traces/signal-events";
 import { TraceSelectionBar } from "@/components/traces/trace-selection-bar";
 import { tracesColumns } from "@/components/traces/traces-columns";
 import {
@@ -35,7 +34,6 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { TraceSelectionSpec } from "@/hooks/use-datasets";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { useSessionDetail } from "@/hooks/use-sessions";
@@ -76,11 +74,10 @@ function TracesPage() {
     timeRange,
     detailExpanded,
     error__isnull,
-    view,
     session,
     signal_event: signalEvent,
   } = search;
-  const isSignalsView = featureFlags.signals && view === "signals";
+  const isSignalsView = false;
 
   const status: "all" | "success" | "error" =
     error__isnull === "true" ? "error" : error__isnull === "false" ? "success" : "all";
@@ -98,7 +95,7 @@ function TracesPage() {
     timeRange !== "all" ||
     status !== "all" ||
     !!session ||
-    (featureFlags.signals && !!signalEvent);
+    !!signalEvent;
 
   const [searchInput, setSearchInput] = useState(searchTerm ?? "");
 
@@ -195,7 +192,7 @@ function TracesPage() {
     }
     f.all_spans = "false";
     if (session) f.session = session;
-    if (featureFlags.signals && signalEvent) f.signal_event = signalEvent;
+    if (signalEvent) f.signal_type = signalEvent;
     return f;
   }, [
     advancedFilters,
@@ -361,136 +358,88 @@ function TracesPage() {
     timeRange: timeRange as TimeRangePreset,
   };
 
-  const viewTabs = featureFlags.signals ? (
-    <Tabs
-      className="w-fit shrink-0"
-      onValueChange={(next) => {
-        navigate({
-          search: { page: 1, projectId, timeRange: "all", view: next as typeof view },
-          to: "/observability",
-        });
-        setSearchInput("");
-        handleClearSelection();
-      }}
-      value={view}
-    >
-      <TabsList aria-label="Observability views">
-        <TabsTrigger value="roots">Traces</TabsTrigger>
-        <TabsTrigger value="signals">Signals</TabsTrigger>
-      </TabsList>
-    </Tabs>
-  ) : null;
+  const viewTabs = null;
 
   return (
     <PageShell header={header} variant="full">
-      {isSignalsView && viewTabs && <div className="pb-3">{viewTabs}</div>}
-      {isSignalsView ? (
-        <SignalEvents
-          onChange={setSearch}
-          onSelect={(id, conversation) => {
-            navigate({
-              search: {
-                page: 1,
-                projectId,
-                session: conversation || undefined,
-                signal_event: id,
-                timeRange: "all",
-                view: "roots",
-              },
-              to: "/observability",
-            });
-            setSearchInput("");
-          }}
-          page={page}
-          projectId={projectId}
-          session={session}
-          signal={search.signal}
-          unseen={!!search.unseen}
-        />
-      ) : (
-        <DataTable<TraceRow>
-          banner={
-            featureFlags.signals && signalEvent ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span>Traces checked for the selected signal.</span>
-                <Button
-                  aria-label="Clear signal filter"
-                  onClick={() =>
-                    setSearch({ page: 1, session: undefined, signal_event: undefined })
-                  }
-                  size="icon-sm"
-                  variant="ghost"
-                >
-                  <Icon.close />
-                </Button>
-              </div>
-            ) : session ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="chip-label inline-flex h-7 max-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-primary/40 bg-primary/5 px-2.5 text-xs text-primary">
-                  <Icon.session className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    Session:{" "}
-                    {sessionDetail?.name || sessionDetail?.externalId || `${session.slice(0, 8)}…`}
-                  </span>
-                  <button
-                    aria-label="Clear session filter"
-                    className="-mr-1 shrink-0 rounded-sm p-0.5 hover:bg-primary/20"
-                    onClick={() => setSearch({ page: 1, session: undefined })}
-                    type="button"
-                  >
-                    <Icon.close className="size-3" />
-                  </button>
+      <DataTable<TraceRow>
+        banner={
+          signalEvent ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <span>Traces checked for the selected signal.</span>
+              <Button
+                aria-label="Clear signal filter"
+                onClick={() => setSearch({ page: 1, session: undefined, signal_event: undefined })}
+                size="icon-sm"
+                variant="ghost"
+              >
+                <Icon.close />
+              </Button>
+            </div>
+          ) : session ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="chip-label inline-flex h-7 max-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-primary/40 bg-primary/5 px-2.5 text-xs text-primary">
+                <Icon.session className="size-3.5 shrink-0" />
+                <span className="truncate">
+                  Session:{" "}
+                  {sessionDetail?.name || sessionDetail?.externalId || `${session.slice(0, 8)}…`}
                 </span>
-              </div>
-            ) : null
-          }
-          columns={tracesColumns}
-          columnVisibility={columnVisibility}
-          data={data}
-          // Keyed so a project switch remounts it and the cached-key lookup re-runs.
-          emptyState={<TracesEmptyState key={projectId} />}
-          enableRowSelection
-          error={error}
-          getRowId={(row) => row.spanId || row.traceId}
-          hasActiveFilters={hasActiveFilters}
-          // `isFetched`, not `isLoading`: a disabled or unstarted query reports
-          // isLoading false while holding no rows, which would render the empty
-          // state over data still on its way.
-          isLoading={!isFetched}
-          isRowActive={(row) => !!traceId && row.traceId === traceId}
-          onClearFilters={handleResetAll}
-          onColumnVisibilityChange={setColumnVisibility}
-          onOrderingChange={(next) =>
-            setSearch({
-              ordering: nextOrdering(next, tracesOrdering, DEFAULT_TRACES_ORDERING),
-              page: 1,
-            })
-          }
-          onPageChange={(p) => setSearch({ page: p })}
-          onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
-          onRetry={() => refetch()}
-          onRowClick={(row) => handleTraceClick(row.traceId)}
-          onRowOpenInTab={(row) => handleTraceClick(row.traceId, true)}
-          onRowSelectionChange={handleRowSelectionChange}
-          ordering={tracesOrdering}
-          page={page}
-          pageSize={pageSize}
-          rowSelection={rowSelection}
-          storageKey="traces:table-cols"
-          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} viewTabs={viewTabs} />}
-        />
-      )}
+                <button
+                  aria-label="Clear session filter"
+                  className="-mr-1 shrink-0 rounded-sm p-0.5 hover:bg-primary/20"
+                  onClick={() => setSearch({ page: 1, session: undefined })}
+                  type="button"
+                >
+                  <Icon.close className="size-3" />
+                </button>
+              </span>
+            </div>
+          ) : null
+        }
+        columns={tracesColumns}
+        columnVisibility={columnVisibility}
+        data={data}
+        // Keyed so a project switch remounts it and the cached-key lookup re-runs.
+        emptyState={<TracesEmptyState key={projectId} />}
+        enableRowSelection
+        error={error}
+        getRowId={(row) => row.spanId || row.traceId}
+        hasActiveFilters={hasActiveFilters}
+        // `isFetched`, not `isLoading`: a disabled or unstarted query reports
+        // isLoading false while holding no rows, which would render the empty
+        // state over data still on its way.
+        isLoading={!isFetched}
+        isRowActive={(row) => !!traceId && row.traceId === traceId}
+        onClearFilters={handleResetAll}
+        onColumnVisibilityChange={setColumnVisibility}
+        onOrderingChange={(next) =>
+          setSearch({
+            ordering: nextOrdering(next, tracesOrdering, DEFAULT_TRACES_ORDERING),
+            page: 1,
+          })
+        }
+        onPageChange={(p) => setSearch({ page: p })}
+        onPageSizeChange={(s) => setSearch({ page: 1, page_size: s })}
+        onRetry={() => refetch()}
+        onRowClick={(row) => handleTraceClick(row.traceId)}
+        onRowOpenInTab={(row) => handleTraceClick(row.traceId, true)}
+        onRowSelectionChange={handleRowSelectionChange}
+        ordering={tracesOrdering}
+        page={page}
+        pageSize={pageSize}
+        rowSelection={rowSelection}
+        storageKey="traces:table-cols"
+        toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} viewTabs={viewTabs} />}
+      />
 
-      {!isSignalsView && (
-        <TraceSelectionBar
-          allPagesSelected={allPagesSelection != null}
-          onAddToDataset={featureFlags.datasets ? () => setShowAddToDataset(true) : undefined}
-          onClear={handleClearSelection}
-          onSelectAllPages={handleSelectAllAcrossPages}
-          selectedCount={selectionCount}
-          totalCount={activeCount}
-        />
-      )}
+      <TraceSelectionBar
+        allPagesSelected={allPagesSelection != null}
+        onAddToDataset={featureFlags.datasets ? () => setShowAddToDataset(true) : undefined}
+        onClear={handleClearSelection}
+        onSelectAllPages={handleSelectAllAcrossPages}
+        selectedCount={selectionCount}
+        totalCount={activeCount}
+      />
 
       {featureFlags.datasets && (
         <NewDatasetDialog

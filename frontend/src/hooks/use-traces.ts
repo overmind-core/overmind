@@ -3,6 +3,7 @@ import type { ListValue } from "@bufbuild/protobuf/wkt";
 import { useQuery } from "@tanstack/react-query";
 
 import apiClient from "@/client";
+import { traceClient } from "@/lib/otel-rpc/connect";
 import { listJson, structJson } from "@/lib/otel-rpc/format";
 import { INPUT_KEYS, OUTPUT_KEYS } from "@/lib/otel-rpc/genai";
 import { backoffPolling } from "@/lib/poll";
@@ -490,8 +491,14 @@ export function useTracesList(params: TracesListParams) {
 export type TraceDetailView = TraceDetail & { transformedSpans: SpanRow[] };
 
 async function fetchTraceDetail(traceId: string): Promise<TraceDetailView> {
-  const data = await apiClient.traces.tracesRetrieve({ traceId });
-  return { ...data, transformedSpans: (data.spans ?? []).map(transformSpan) };
+  const data = await traceClient.getTrace({ traceId });
+  const transformedSpans = data.spans.map((span) => spanRowFromCollector(span));
+  return {
+    spans: transformedSpans,
+    traceId: data.traceId,
+    traceStatus: "completed",
+    transformedSpans,
+  } as TraceDetailView;
 }
 
 // A live trace refetches until the root span arrives or the settle window passes.

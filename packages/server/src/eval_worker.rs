@@ -172,6 +172,7 @@ impl EvalMatrixProvider for PgEvalMatrixProvider {
                         span_type: row.span_type,
                         span_name: row.span_name,
                         enabled: row.enabled,
+                        // Live `eval_matrix` rows have no options column. The default scale applies.
                         judge_options: None,
                     })
                 })
@@ -190,9 +191,47 @@ impl EvalMatrixProvider for PgEvalMatrixProvider {
     }
 }
 
-pub fn build_backend(config: &EvalWorkerConfig) -> Result<Arc<dyn DecisionBackend>> {
+pub fn build_backend(
+    config: &EvalWorkerConfig,
+) -> Result<(Arc<dyn DecisionBackend>, evals::SpendQueue)> {
     let client = OpenRouterJevClient::new(config.jev.clone())?;
-    Ok(Arc::new(client))
+    let spend = client.spend_queue();
+    Ok((Arc::new(client), spend))
+}
+
+pub async fn flush_scoring_charges(
+    controlplane: &PgControlPlaneStore,
+    project_id: &str,
+    spend: &evals::SpendQueue,
+) {
+    let charges = std::mem::take(
+        &mut *spend.lock().unwrap_or_else(|err| err.into_inner()),
+    );
+    let Ok(project_uuid) = normalize_uuid(project_id) else {
+        return;
+    };
+    for charge in charges {
+        let cause_id = if charge.provider_ref.is_empty() {
+            format!("{}:{}", charge.kind, charge.model)
+        } else {
+            charge.provider_ref.clone()
+        };
+        if let Err(error) = controlplane
+            .record_scoring_charge(
+                project_uuid,
+                charge.usd,
+                charge.kind,
+                &cause_id,
+                &charge.model,
+                &charge.provider_ref,
+                charge.prompt_tokens,
+                charge.completion_tokens,
+            )
+            .await
+        {
+            tracing::warn!(?error, "scoring charge was not recorded");
+        }
+    }
 }
 
 pub fn runner_for_project(
@@ -222,9 +261,21 @@ pub async fn tick_project(
     matrix_provider: Arc<dyn EvalMatrixProvider>,
     backend: Arc<dyn DecisionBackend>,
     config: &EvalWorkerConfig,
+    controlplane: Option<&PgControlPlaneStore>,
+    spend: Option<&evals::SpendQueue>,
 ) -> Option<EvalTickReport> {
+    if let Some(controlplane) = controlplane {
+        match normalize_uuid(&ctx.project_id) {
+            Ok(project_id) => match controlplane.can_spend(project_id).await {
+                Ok(false) => return None,
+                Ok(true) => {}
+                Err(error) => tracing::warn!(?error, "scoring credit check failed; continuing"),
+            },
+            Err(error) => tracing::warn!(?error, "scoring credit check skipped"),
+        }
+    }
     let runner = runner_for_project(ctx, matrix_provider, backend, config);
-    match runner.run_once().await {
+    let report = match runner.run_once().await {
         Ok(report) => {
             if report.spans_finalized > 0 || report.trajectories_finalized > 0 {
                 tracing::info!(
@@ -241,7 +292,11 @@ pub async fn tick_project(
             tracing::warn!(project_id = %ctx.project_id, ?error, "background evals tick failed");
             None
         }
+    };
+    if let (Some(controlplane), Some(spend)) = (controlplane, spend) {
+        flush_scoring_charges(controlplane, &ctx.project_id, spend).await;
     }
+    report
 }
 
 #[derive(Debug)]
@@ -343,7 +398,7 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
         jev: JevClientConfig::from_env(),
     });
     worker_cfg.max_spans_per_tick = cli.limit;
-    let backend = build_backend(&worker_cfg)?;
+    let (backend, spend) = build_backend(&worker_cfg)?;
 
     let project_ids: Vec<String> = if let Some(pid) = cli.project_id {
         vec![normalize_uuid(&pid).map_err(|e| anyhow::anyhow!("{e}"))?.to_string()]
@@ -383,6 +438,9 @@ pub async fn run_cli(cli: RunEvalsCliConfig) -> Result<()> {
             );
         } else {
             let report = runner.run_once().await?;
+            if let Some(pg) = &controlplane {
+                flush_scoring_charges(pg, &pid, &spend).await;
+            }
             println!(
                 "project={pid} spans_evaluated={} spans_finalized={} trajectories_finalized={}",
                 report.spans_evaluated, report.spans_finalized, report.trajectories_finalized,

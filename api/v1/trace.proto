@@ -15,6 +15,14 @@ service TraceService {
   rpc ListLogs(ListLogsRequest) returns (ListLogsResponse);
   rpc GetTelemetryMetrics(GetTelemetryMetricsRequest) returns (GetTelemetryMetricsResponse);
   rpc QueryMetrics(QueryMetricsRequest) returns (QueryMetricsResponse);
+  rpc ListTraceScores(ListTraceScoresRequest) returns (ListTraceScoresResponse);
+  rpc GetCapabilityHealth(GetCapabilityHealthRequest) returns (GetCapabilityHealthResponse);
+  rpc ListFailures(ListFailuresRequest) returns (ListFailuresResponse);
+  rpc GetProjectTraceStats(GetProjectTraceStatsRequest) returns (GetProjectTraceStatsResponse);
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  rpc DeleteConnectorSpans(DeleteConnectorSpansRequest) returns (DeleteConnectorSpansResponse);
+  rpc RelabelCapabilitySpans(RelabelCapabilitySpansRequest) returns (RelabelCapabilitySpansResponse);
+  rpc ImportDemoState(ImportDemoStateRequest) returns (ImportDemoStateResponse);
 }
 
 message Span {
@@ -94,6 +102,16 @@ message ListTracesRequest {
   // Defaults to start time; descending unless ascending is set.
   OrderField order_by = 20;
   bool ascending = 21;
+
+  // overmind.capability.id. Empty matches every capability.
+  string capability_id = 22;
+  bool unbound_only = 23;
+  string conversation_id = 24;
+  optional int32 span_kind = 25;
+  string span_type = 26;
+  // Matches traces that have a signal_events row of this type.
+  string signal_type = 27;
+  optional bool has_failure = 28;
 }
 
 message ListTracesResponse {
@@ -362,4 +380,133 @@ message QueryMetricsResponse {
   repeated HistogramBucketSummary histogram_buckets = 5;
   repeated MetricExemplar exemplars = 6;
   int64 bucket_seconds = 7;
+}
+
+message ListTraceScoresRequest {
+  string trace_id = 1;
+  string span_id = 2;
+}
+
+message TraceScore {
+  string source_type = 1;
+  string source_id = 2;
+  string trace_id = 3;
+  optional double score = 4;
+  string metrics_json = 5;
+  int64 created_at_ms = 6;
+}
+
+message ListTraceScoresResponse {
+  repeated TraceScore scores = 1;
+}
+
+message GetCapabilityHealthRequest {
+  string capability_id = 1;
+  int32 days = 2;
+}
+
+message HealthMetric {
+  string name = 1;
+  optional double pass_rate = 2;
+  optional double avg_score = 3;
+  int64 scored = 4;
+}
+
+message GetCapabilityHealthResponse {
+  int64 traces = 1;
+  int64 errors = 2;
+  optional double error_rate = 3;
+  optional double avg_duration_ms = 4;
+  optional double p95_duration_ms = 5;
+  int64 scored = 6;
+  repeated HealthMetric metrics = 7;
+  int64 spans = 8;
+  optional double coverage = 9;
+  optional double avg_score = 10;
+  optional double pass_rate = 11;
+}
+
+message ListFailuresRequest {
+  string capability_id = 1;
+  int32 since_days = 2;
+  int32 limit = 3;
+}
+
+message FailureRow {
+  string trace_id = 1;
+  string summary = 2;
+  string tools_json = 3;
+}
+
+message ListFailuresResponse {
+  repeated FailureRow failures = 1;
+}
+
+message GetProjectTraceStatsRequest {}
+
+message GetProjectTraceStatsResponse {
+  int64 span_count = 1;
+  int64 trace_count = 2;
+  int64 error_traces = 3;
+  int64 last_start_time_ns = 4;
+}
+
+message GetSessionRequest {
+  string conversation_id = 1;
+}
+
+message GetSessionResponse {
+  string conversation_id = 1;
+  int64 span_count = 2;
+  int64 trace_count = 3;
+  int64 start_time_ns = 4;
+  int64 end_time_ns = 5;
+}
+
+message DeleteConnectorSpansRequest {
+  string credential_id = 1;
+}
+
+message DeleteConnectorSpansResponse {
+  int64 deleted = 1;
+}
+
+message RelabelCapabilitySpansRequest {
+  string credential_id = 1;
+  string capability_id = 2;
+}
+
+message RelabelCapabilitySpansResponse {
+  int64 updated = 1;
+}
+
+message DemoScore {
+  string source_type = 1;
+  string source_id = 2;
+  string trace_id = 3;
+  optional double score = 4;
+  string metrics_json = 5;
+  string root_span_id = 6;
+}
+
+message DemoSignalEvent {
+  string id = 1;
+  string signal_type = 2;
+  string severity = 3;
+  string service_name = 4;
+  string message = 5;
+  string trace_id = 6;
+  string conversation_id = 7;
+  string dedupe_key = 8;
+  int64 occurred_at_ms = 9;
+}
+
+message ImportDemoStateRequest {
+  repeated DemoScore scores = 1;
+  repeated DemoSignalEvent signal_events = 2;
+}
+
+message ImportDemoStateResponse {
+  int64 scores = 1;
+  int64 signal_events = 2;
 }

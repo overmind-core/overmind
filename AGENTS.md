@@ -22,13 +22,13 @@ This file is the playbook every task needs; Claude Code, Codex and Cursor read i
 
 ## Traps you can't guess from the code
 
-- Tracing is span-only: there is no Trace table. A trace is the spans sharing `trace_id`; the root has `parent_span_id IS NULL`. OTLP ingest is `POST /api/v1/traces`.
+- Console and MCP read traces from the Rust collector's per-project DuckDB. A trace is the spans sharing `trace_id`. The Python SDK posts OTLP to `POST /v1/traces` on the collector. Django `Span` remains for readers that have not moved.
 - Most status transitions use `.filter().update()`, so no Django signals fire and the in-memory object goes stale. Wire each side effect at the call site on a freshly reloaded row.
 - MCP (`/api/mcp/`, `services/mcp/`) is the first-class agent surface. REST, MCP and the Console share domain services; MCP is not a proxy of either. Every change gets an MCP-impact decision (mcp skill).
 - The frontend uses only the generated OpenAPI client in `frontend/src/openapi/`; never hand-edit it.
 - Platform model IDs (judges, generation, Jev) live in `overbae/core/model_registry.py`; the training and serving catalog lives in `overbae/modal/models.json`. Jev decisions use `overbae/core/decisions.py`.
 - Tenancy is project-scoped with no org layer. A view that accepts guest writes opts in with `guest_allowed = True`, never with a permission class or middleware.
-- OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone.
+- OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone. Console observability, MCP traces, signals and health read the collector.
 - Operator alerts come from New Relic: every `overbae.*` ERROR log becomes a New Relic error grouped by its unformatted message, so pass IDs as log args, never in an f-string. A caught failure with no log calls `telemetry.report_failure` (`overbae/core/telemetry.py`).
 - Celery routing must agree across `CELERY_TASK_ROUTES`, `make worker`, docker-compose and `docker/worker-topology.json`. Only prefork pools enforce `time_limit`. `tests/test_celery_topology.py` checks compose and `make worker` against the routes.
 - Two authors do interpretation, code and semantic work: a customer's coding agent over MCP, and the platform assistant in the Console (`services/assistant/`). Both call the same domain services; deterministic, lineage-bound operations stay in the platform. The assistant's turn runs in a worker, never in a sandbox; a project workspace (`services/workspaces/`) only runs code. Every assistant conversation is an experiment's; a setting a person set is protected, and the agent's change to it becomes a proposal.

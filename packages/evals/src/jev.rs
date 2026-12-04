@@ -401,15 +401,33 @@ impl DecisionCache {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ProviderSpend {
+    pub project_id: String,
+    pub model: String,
+    pub usd: f64,
+    pub kind: &'static str,
+    pub provider_ref: String,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+}
+
+pub type SpendQueue = Arc<Mutex<Vec<ProviderSpend>>>;
+
 pub struct OpenRouterJevClient {
     http: reqwest::Client,
     config: JevClientConfig,
     slots: Arc<Semaphore>,
     cache: Mutex<DecisionCache>,
+    spend: SpendQueue,
 }
 
 impl OpenRouterJevClient {
     pub fn new(config: JevClientConfig) -> anyhow::Result<Self> {
+        Self::with_spend(config, Arc::new(Mutex::new(Vec::new())))
+    }
+
+    pub fn with_spend(config: JevClientConfig, spend: SpendQueue) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.timeout)
             .connect_timeout(Duration::from_secs(5))
@@ -419,7 +437,21 @@ impl OpenRouterJevClient {
             config,
             slots: Arc::new(Semaphore::new(MAX_CONCURRENT_JUDGES)),
             cache: Mutex::new(DecisionCache::new()),
+            spend,
         })
+    }
+
+    pub fn spend_queue(&self) -> SpendQueue {
+        Arc::clone(&self.spend)
+    }
+
+    fn note_spend(&self, spend: ProviderSpend) {
+        if spend.usd > 0.0 {
+            self.spend
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .push(spend);
+        }
     }
 
     pub fn config(&self) -> &JevClientConfig {
@@ -440,15 +472,35 @@ impl OpenRouterJevClient {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ProviderUsage {
+    cost: Option<f64>,
+    total_cost: Option<f64>,
+    prompt_tokens: Option<i64>,
+    completion_tokens: Option<i64>,
+}
+
+impl ProviderUsage {
+    fn usd(&self) -> Option<f64> {
+        self.cost.or(self.total_cost).filter(|v| *v > 0.0)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct SystemOneResponse {
+    id: Option<String>,
     model: Option<String>,
     answers: Option<HashMap<String, ChoiceAnswer>>,
+    #[serde(default)]
+    usage: Option<ProviderUsage>,
 }
 
 #[derive(Debug, Deserialize)]
 struct OpenRouterChatResponse {
+    id: Option<String>,
     choices: Vec<OpenRouterChatChoice>,
+    #[serde(default)]
+    usage: Option<ProviderUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -585,6 +637,17 @@ impl DecisionBackend for OpenRouterJevClient {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(key, answer.clone());
+                if let Some(usd) = parsed.usage.as_ref().and_then(ProviderUsage::usd) {
+                    self.note_spend(ProviderSpend {
+                        project_id: project_id.to_string(),
+                        model: served_model.to_string(),
+                        usd,
+                        kind: "span",
+                        provider_ref: parsed.id.unwrap_or_default(),
+                        prompt_tokens: parsed.usage.as_ref().and_then(|u| u.prompt_tokens),
+                        completion_tokens: parsed.usage.as_ref().and_then(|u| u.completion_tokens),
+                    });
+                }
                 return Ok(answer);
             }
 
@@ -650,6 +713,20 @@ impl DecisionBackend for OpenRouterJevClient {
                     }
                     match resp.json::<OpenRouterChatResponse>().await {
                         Ok(parsed) => {
+                            if let Some(usd) = parsed.usage.as_ref().and_then(ProviderUsage::usd) {
+                                self.note_spend(ProviderSpend {
+                                    project_id: String::new(),
+                                    model: model.clone(),
+                                    usd,
+                                    kind: "trace",
+                                    provider_ref: parsed.id.clone().unwrap_or_default(),
+                                    prompt_tokens: parsed.usage.as_ref().and_then(|u| u.prompt_tokens),
+                                    completion_tokens: parsed
+                                        .usage
+                                        .as_ref()
+                                        .and_then(|u| u.completion_tokens),
+                                });
+                            }
                             if let Some(content) = parsed
                                 .choices
                                 .into_iter()

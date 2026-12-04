@@ -39,6 +39,7 @@ ErrorCode = Literal[
     "query_invalid",
     "query_capacity_busy",
     "query_capacity_unavailable",
+    "collector_unavailable",
     "dataset_build_not_found",
     "dataset_build_invalid",
     "dataset_build_conflict",

@@ -695,23 +695,10 @@ def _preferred_spans(spans: list[Span], capability_id: str | None) -> list[Span]
 
 
 def _spans_by_trace(project_id: Any, chunk: list[str]) -> dict[str, list[Span]]:
-    by_trace: dict[str, list[Span]] = {}
-    remaining = chunk
-    if otel_collector.enabled():
-        try:
-            by_trace = otel_collector.fetch_traces(project_id, chunk)
-        except otel_collector.CollectorError as exc:
-            raise LandError(str(exc)) from exc
-        remaining = [tid for tid in chunk if tid not in by_trace]
-    if remaining:
-        spans = (
-            Span.objects.filter(project_id=project_id, trace_id__in=remaining)
-            .select_related("capability", "conversation")
-            .order_by("start_time_ns")
-        )
-        for span in spans:
-            by_trace.setdefault(span.trace_id, []).append(span)
-    return by_trace
+    try:
+        return otel_collector.fetch_traces(project_id, chunk)
+    except otel_collector.CollectorError as exc:
+        raise LandError(str(exc)) from exc
 
 
 def iter_trace_rows(

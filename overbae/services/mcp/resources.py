@@ -43,8 +43,6 @@ from overbae.models import (
     FinetuningJob,
     InferenceRequest,
     ModelActivation,
-    SignalEvent,
-    SignalSubscription,
     Span,
     TrainingCheckpoint,
     TrainingPreparation,
@@ -675,17 +673,7 @@ def _capability_resource(project, value: str, uri: str) -> dict:
             .filter(Q(capability=capability) | Q(capability__isnull=True))
             .order_by("name")[:_MAX_LIST]
         ],
-        "signal_subscriptions": [
-            {
-                "signal_type": sub.signal_type,
-                "enabled": sub.enabled,
-                "config": sub.config,
-                "scope": "capability" if sub.capability_id else "project",
-            }
-            for sub in SignalSubscription.objects.filter(project=project).filter(
-                Q(capability=capability) | Q(capability__isnull=True)
-            )[:_MAX_LIST]
-        ],
+        "signal_subscriptions": _collector_signal_subscriptions(project, capability),
         "active_model": (
             {
                 "id": str(active_model.id),
@@ -985,27 +973,56 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
     }
 
 
+def _collector_signal_subscriptions(project, capability) -> list[dict]:
+    from overbae.services.otel_collector import CollectorError, list_signal_catalog
+
+    try:
+        catalog = list_signal_catalog(project.id, service_name=capability.slug)
+    except CollectorError:
+        return []
+    rows = []
+    for subscription in (catalog.get("subscriptions") or [])[:_MAX_LIST]:
+        scope = str(subscription.get("serviceName") or "")
+        if scope not in ("", capability.slug):
+            continue
+        rows.append(
+            {
+                "signal_type": subscription.get("signalType"),
+                "enabled": bool(subscription.get("enabled")),
+                "config": subscription.get("config") or {},
+                "scope": "capability" if scope else "project",
+            }
+        )
+    return rows
+
+
 def _signal_events_resource(project, uri: str) -> dict:
-    events = list(
-        SignalEvent.objects.filter(project=project).select_related("capability")[:_MAX_LIST]
-    )
+    from overbae.services.otel_collector import CollectorError, list_signal_events
+
+    try:
+        page = list_signal_events(project.id, pageSize=_MAX_LIST)
+    except CollectorError:
+        page = {}
+    events = page.get("events") or []
     return {
         "uri": uri,
         "kind": "signal_events",
-        "unseen": SignalEvent.objects.filter(project=project, seen_at__isnull=True).count(),
+        "unseen": int(page.get("unseenCount") or 0),
         "events": [
             {
-                "id": str(event.id),
-                "signal_type": event.signal_type,
-                "conversation_id": str(event.conversation_id) if event.conversation_id else None,
-                "capability": event.capability.slug if event.capability_id else None,
-                "message": event.message[:1_000],
-                "details": safe_json(event.details),
-                "trace": resource_link("traces", event.trace_id, f"Trace {event.trace_id}")
-                if event.trace_id
+                "id": str(event.get("id") or ""),
+                "signal_type": event.get("signalType"),
+                "conversation_id": event.get("conversationId"),
+                "capability": event.get("serviceName") or None,
+                "message": str(event.get("message") or "")[:1_000],
+                "details": safe_json(event.get("details")),
+                "trace": resource_link(
+                    "traces", event.get("traceId"), f"Trace {event.get('traceId')}"
+                )
+                if event.get("traceId")
                 else None,
-                "occurred_at": event.occurred_at,
-                "seen": event.seen_at is not None,
+                "occurred_at": event.get("occurredAtMs"),
+                "seen": event.get("seenAtMs") is not None,
             }
             for event in events
         ],
