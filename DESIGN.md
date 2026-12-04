@@ -663,7 +663,11 @@ tones get away with a 1.65:1 border because their hue does the work.
   the sidebar.
 - **Experiment canvas:** A read-only graph of stage cards laid out left to right;
   a card shows its inputs, settings and state, its settings and results open as
-  dialogs over the canvas, and the conversation is the assistant dock at its foot.
+  dialogs over the canvas, and the conversation sits in the chat sidebar to its
+  right (320 to 720px, resizable, black, toggled by the inverted button at the
+  canvas's top right). In the sidebar, messages are 14px at 1.45, headings 15px,
+  code and tables 13px; the composer is a bordered field on the background tone
+  with an inverted send button.
 - **Scroll fades:** Scroll areas fade at an edge that has more content
   (`scroll-fade-y`; `scroll-fade-bottom` under a sticky table header).
 

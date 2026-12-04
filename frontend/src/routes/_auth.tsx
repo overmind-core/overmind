@@ -15,6 +15,12 @@ import { ConnectionScene } from "@/components/connection-scene";
 import { WorkshopSidebar } from "@/components/datasets/workshop-sidebar";
 import { CreateAccountDialog } from "@/components/guest/create-account-dialog";
 import { AuthenticationLoadingState } from "@/components/route-error";
+import {
+  ChatSidebar,
+  ChatSidebarProvider,
+  ChatToggle,
+  useChatSidebar,
+} from "@/components/workspace/chat-sidebar";
 import { type HomeSearch, HomeWorkspace } from "@/components/workspace/home-workspace";
 import { WorkspaceTabs } from "@/components/workspace/workspace-tabs";
 import { useAuthContext } from "@/contexts/auth-context";
@@ -283,6 +289,9 @@ function RootLayout() {
   const flowFull = useRouterState({
     select: (s) => (s.location.search as { flowFull?: boolean }).flowFull === true,
   });
+  const shell = useRef<HTMLDivElement>(null);
+  const chatToggle = useRef<HTMLButtonElement>(null);
+  const chat = useChatSidebar(pathname, shell);
 
   return (
     <WorkshopSidebarContext.Provider
@@ -295,64 +304,74 @@ function RootLayout() {
         },
       }}
     >
-      <SidebarProvider defaultOpen={false}>
-        <AppSidebar onSearchOpen={() => setCmdOpen(true)} />
-        <CommandPalette onOpenChange={setCmdOpen} open={cmdOpen} />
-        <SidebarInset className="min-w-0 bg-sidebar">
-          <div className="flex h-svh min-w-0 flex-col p-2" data-workspace-shell>
-            <WorkspaceTabs
-              key={projectId ?? "no-project"}
-              onClosed={homes.close}
-              title={crumbs.at(-1)?.label ?? "Workspace"}
-            />
+      <ChatSidebarProvider sidebar={chat}>
+        <SidebarProvider defaultOpen={false}>
+          <AppSidebar onSearchOpen={() => setCmdOpen(true)} />
+          <CommandPalette onOpenChange={setCmdOpen} open={cmdOpen} />
+          <SidebarInset className="min-w-0 bg-sidebar">
             <div
-              className={cn(
-                "grid min-h-0 flex-1 min-w-0 overflow-clip rounded-md border border-border transition-[grid-template-columns] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-                workshopOpen
-                  ? "grid-cols-[minmax(0,1fr)_0px] duration-300 md:grid-cols-[248px_minmax(0,1fr)]"
-                  : "grid-cols-[0px_minmax(0,1fr)] duration-200"
-              )}
+              className="relative grid h-svh min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] grid-rows-[auto_minmax(0,1fr)] p-2"
+              data-workspace-shell
+              ref={shell}
             >
-              <WorkshopSidebar open={workshopOpen} />
+              <div className="col-span-3 min-w-0">
+                <WorkspaceTabs
+                  key={projectId ?? "no-project"}
+                  onClosed={homes.close}
+                  title={crumbs.at(-1)?.label ?? "Workspace"}
+                />
+              </div>
               <div
-                aria-hidden={mobile && workshopOpen ? true : undefined}
                 className={cn(
-                  "flex min-h-0 min-w-0 flex-col bg-card",
-                  mobile && workshopOpen && "invisible"
+                  "relative col-start-1 row-start-2 grid min-h-0 min-w-0 overflow-clip rounded-md border border-border transition-[grid-template-columns] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                  workshopOpen
+                    ? "grid-cols-[minmax(0,1fr)_0px] duration-300 md:grid-cols-[248px_minmax(0,1fr)]"
+                    : "grid-cols-[0px_minmax(0,1fr)] duration-200"
                 )}
-                inert={mobile && workshopOpen}
               >
-                {/* relative: absolute descendants (e.g. sr-only spans in pagination
+                <ChatToggle ref={chatToggle} sidebar={chat} />
+                <WorkshopSidebar open={workshopOpen} />
+                <div
+                  aria-hidden={mobile && workshopOpen ? true : undefined}
+                  className={cn(
+                    "flex min-h-0 min-w-0 flex-col bg-card",
+                    mobile && workshopOpen && "invisible"
+                  )}
+                  inert={mobile && workshopOpen}
+                >
+                  {/* relative: absolute descendants (e.g. sr-only spans in pagination
                   buttons) must resolve their containing block inside this clipper —
                   otherwise they escape to the ICB, extend the hidden-overflow body,
                   and any focus/scrollIntoView shoves the whole shell off screen. */}
-                <div
-                  aria-label={crumbs.at(-1)?.label ?? "Workspace"}
-                  className={cn(
-                    "relative flex min-h-0 flex-1 flex-col",
-                    flowFull || pathname === "/" || pathname.startsWith("/experiments/")
-                      ? "overflow-hidden p-0"
-                      : "overflow-y-auto scroll-fade-y p-4 md:p-6"
-                  )}
-                  id="workspace-panel"
-                  role="tabpanel"
-                >
-                  {homes.homes.map((home) => (
-                    <div
-                      className={home.active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
-                      inert={!home.active}
-                      key={home.key}
-                    >
-                      <HomeWorkspace active={home.active} search={home.search} />
-                    </div>
-                  ))}
-                  <Outlet />
+                  <div
+                    aria-label={crumbs.at(-1)?.label ?? "Workspace"}
+                    className={cn(
+                      "relative flex min-h-0 flex-1 flex-col",
+                      flowFull || pathname === "/" || pathname.startsWith("/experiments/")
+                        ? "overflow-hidden p-0"
+                        : "overflow-y-auto scroll-fade-y p-4 md:p-6"
+                    )}
+                    id="workspace-panel"
+                    role="tabpanel"
+                  >
+                    {homes.homes.map((home) => (
+                      <div
+                        className={home.active ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+                        inert={!home.active}
+                        key={home.key}
+                      >
+                        <HomeWorkspace active={home.active} search={home.search} />
+                      </div>
+                    ))}
+                    <Outlet />
+                  </div>
                 </div>
               </div>
+              <ChatSidebar sidebar={chat} toggle={chatToggle} />
             </div>
-          </div>
-        </SidebarInset>
-      </SidebarProvider>
+          </SidebarInset>
+        </SidebarProvider>
+      </ChatSidebarProvider>
     </WorkshopSidebarContext.Provider>
   );
 }

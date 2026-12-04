@@ -38,6 +38,8 @@ const buttonVariants = cva(
         outline: "border-border bg-transparent hover:bg-accent/50",
         // The neutral control face — a fill, not an outline.
         secondary: "bg-control text-foreground hover:bg-control-hover",
+        // The chat's send control: the one inverted face on a chat surface.
+        send: "bg-foreground text-background enabled:hover:bg-foreground/90 disabled:bg-control disabled:text-muted-foreground",
         warning: "bg-warning text-warning-foreground hover:bg-warning/90",
       },
     },
