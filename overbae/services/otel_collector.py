@@ -1,0 +1,567 @@
+"""ConnectRPC client for reading project traces from the OTel collector."""
+
+from __future__ import annotations
+
+import logging
+import time
+import warnings
+from collections.abc import Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC
+from typing import Any
+from uuid import UUID
+
+import httpx
+import jwt
+from django.conf import settings
+from django.utils.dateparse import parse_datetime
+
+from overbae.api import overmind_attrs as oc_attrs
+from overbae.api.otlp import span_from_record
+from overbae.models import Capability, Conversation, Project, ProjectMembership, SignalEvent, Span
+
+logger = logging.getLogger(__name__)
+
+_RPC_LIST_TRACES = "/api.v1.TraceService/ListTraces"
+_RPC_GET_TRACE = "/api.v1.TraceService/GetTrace"
+_TIMEOUT_SECONDS = 15.0
+_LIST_PAGE_SIZE = 500
+_FETCH_WORKERS = 8
+_EXACT_EXCLUDE_CAP = 50
+_CONVERSATION_KEYS = (
+    oc_attrs.CONVERSATION_ID,
+    oc_attrs.CONVERSATION_ID_LEGACY,
+    "gen_ai.conversation.id",
+)
+
+_ORDER_FIELDS = {
+    "duration_ns": "ORDER_FIELD_DURATION",
+    "model": "ORDER_FIELD_MODEL",
+    "name": "ORDER_FIELD_NAME",
+    "service_name": "ORDER_FIELD_SERVICE_NAME",
+    "start_time_ns": "ORDER_FIELD_START_TIME",
+    "status_code": "ORDER_FIELD_STATUS_CODE",
+    "total_cost": "ORDER_FIELD_TOTAL_COST",
+    "total_tokens": "ORDER_FIELD_TOTAL_TOKENS",
+}
+
+
+class CollectorError(RuntimeError):
+    """The collector could not be reached or rejected the read."""
+
+
+def enabled() -> bool:
+    return bool(getattr(settings, "OTEL_URL", ""))
+
+
+def _base_url() -> str:
+    return str(getattr(settings, "OTEL_URL", "")).strip().rstrip("/")
+
+
+def _token_for_project(project_id: Any) -> str | None:
+    user_id = (
+        ProjectMembership.objects.filter(project_id=project_id, user__is_active=True)
+        .order_by("created_at")
+        .values_list("user_id", flat=True)
+        .first()
+    )
+    if user_id is None:
+        user_id = (
+            Project.objects.filter(pk=project_id, owner__is_active=True)
+            .values_list("owner_id", flat=True)
+            .first()
+        )
+    if user_id is None:
+        return None
+    payload = {
+        "user_id": int(user_id),
+        "token_type": "access",
+        "exp": int(time.time()) + 120,
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
+
+
+def _headers(project_id: Any, token: str | None) -> dict[str, str]:
+    headers = {
+        "Content-Type": "application/json",
+        "X-Project-Id": str(project_id),
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _client(project_id: Any) -> httpx.Client:
+    token = _token_for_project(project_id)
+    return httpx.Client(
+        base_url=_base_url(),
+        headers=_headers(project_id, token),
+        timeout=_TIMEOUT_SECONDS,
+        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+    )
+
+
+def _rpc(
+    client: httpx.Client,
+    path: str,
+    body: dict[str, Any],
+    *,
+    project_id: Any,
+    allow_not_found: bool = False,
+) -> dict[str, Any] | None:
+    try:
+        response = client.post(path, json=body)
+    except httpx.HTTPError as exc:
+        logger.error("Collector request %s failed for project %s", path, project_id)
+        raise CollectorError("Trace collector is unreachable.") from exc
+    if allow_not_found and response.status_code == 404:
+        return None
+    if response.status_code >= 400:
+        logger.error(
+            "Collector request %s returned %s for project %s",
+            path,
+            response.status_code,
+            project_id,
+        )
+        raise CollectorError(f"Trace collector returned HTTP {response.status_code}.")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        logger.error("Collector request %s returned non-JSON for project %s", path, project_id)
+        raise CollectorError("Trace collector returned an invalid response.") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def _span_from_collector(
+    project: Project,
+    raw: Mapping[str, Any],
+    capabilities: Mapping[str, Capability],
+) -> Span:
+    record: dict[str, Any] = {
+        "span_id": str(raw.get("spanId") or ""),
+        "trace_id": str(raw.get("traceId") or ""),
+        "parent_span_id": raw.get("parentSpanId") or None,
+        "name": str(raw.get("name") or ""),
+        "kind": int(raw.get("kind") or 0),
+        "start_time_ns": int(raw.get("startTimeNs") or 0),
+        "end_time_ns": int(raw.get("endTimeNs") or 0),
+        "status_code": int(raw.get("statusCode") or 0),
+        "status_message": str(raw.get("statusMessage") or ""),
+        "service_name": str(raw.get("serviceName") or ""),
+        "resource_attrs": dict(raw.get("resourceAttributes") or {}),
+        "scope_name": str(raw.get("scopeName") or ""),
+        "scope_version": str(raw.get("scopeVersion") or ""),
+        "attributes": dict(raw.get("attributes") or {}),
+        "events": list(raw.get("events") or []),
+        "links": list(raw.get("links") or []),
+    }
+    if raw.get("durationNs") is not None:
+        record["duration_ns"] = int(raw["durationNs"])
+    span = span_from_record(project, record)
+    cap_id = span.attributes.get(oc_attrs.CAPABILITY_ID) or span.resource_attrs.get(
+        oc_attrs.CAPABILITY_ID
+    )
+    if cap_id and str(cap_id) in capabilities:
+        span.capability = capabilities[str(cap_id)]
+    return span
+
+
+def has_traces(project_id: Any) -> bool:
+    with _client(project_id) as client:
+        data = _rpc(client, _RPC_LIST_TRACES, {"pageSize": 1}, project_id=project_id) or {}
+    return int(data.get("totalCount") or 0) > 0
+
+
+def existing_trace_ids(project_id: Any, trace_ids: Iterable[str]) -> set[str]:
+    ids = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
+    if not ids:
+        return set()
+    with _client(project_id) as client:
+
+        def probe(tid: str) -> str | None:
+            data = _rpc(
+                client,
+                _RPC_GET_TRACE,
+                {"traceId": tid},
+                project_id=project_id,
+                allow_not_found=True,
+            )
+            return tid if data and data.get("spans") else None
+
+        if len(ids) == 1:
+            hit = probe(ids[0])
+            return {hit} if hit else set()
+        with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(ids))) as pool:
+            return {hit for hit in pool.map(probe, ids) if hit}
+
+
+def fetch_traces(project_id: Any, trace_ids: Iterable[str]) -> dict[str, list[Span]]:
+    ids = list(dict.fromkeys(str(tid) for tid in trace_ids if tid))
+    if not ids:
+        return {}
+    project = Project(id=project_id)
+    capabilities = {
+        str(cap.id): cap for cap in Capability.objects.filter(project_id=project_id).current()
+    }
+    with _client(project_id) as client:
+
+        def load(tid: str) -> tuple[str, list[dict[str, Any]]]:
+            data = _rpc(
+                client,
+                _RPC_GET_TRACE,
+                {"traceId": tid},
+                project_id=project_id,
+                allow_not_found=True,
+            )
+            return tid, list((data or {}).get("spans") or [])
+
+        if len(ids) == 1:
+            raw_by_trace = [load(ids[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(ids))) as pool:
+                raw_by_trace = list(pool.map(load, ids))
+
+    by_trace: dict[str, list[Span]] = {}
+    for tid, raw_spans in raw_by_trace:
+        if not raw_spans:
+            continue
+        spans = [_span_from_collector(project, item, capabilities) for item in raw_spans]
+        spans.sort(key=lambda s: s.start_time_ns or 0)
+        by_trace[tid] = spans
+    return by_trace
+
+
+def _parse_bool(value: Any, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes"):
+        return True
+    if text in ("false", "0", "no"):
+        return False
+    raise ValueError(f"Invalid boolean for {name}: {value!r}.")
+
+
+def _parse_int(value: Any, name: str) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid integer for {name}: {value!r}.") from exc
+
+
+def _parse_float(value: Any, name: str) -> float:
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid number for {name}: {value!r}.") from exc
+
+
+def _parse_uuid(value: Any, name: str) -> str:
+    try:
+        return str(UUID(str(value).strip()))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid UUID for {name}: {value!r}.") from exc
+
+
+def _parse_iso_ns(value: Any, name: str) -> int:
+    parsed = parse_datetime(str(value).strip())
+    if parsed is None:
+        raise ValueError(f"Invalid datetime for {name}: {value!r}.")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return int(parsed.timestamp() * 1_000_000_000)
+
+
+@dataclass(frozen=True)
+class _TranslatedQuery:
+    request: dict[str, Any]
+    empty: bool = False
+    capability_id: str | None = None
+    unbound: bool | None = None
+    conversation_external_id: str | None = None
+    signal_trace_ids: tuple[str, ...] | None = None
+    kind: int | None = None
+
+    @property
+    def needs_row_filter(self) -> bool:
+        return any(
+            v is not None
+            for v in (
+                self.capability_id,
+                self.unbound,
+                self.conversation_external_id,
+                self.kind,
+            )
+        )
+
+
+def _translate_selection(
+    project_id: Any,
+    filters: Mapping[str, Any],
+    search: str = "",
+    ordering: str = "",
+) -> _TranslatedQuery:
+    clean = {str(k): v for k, v in (filters or {}).items() if v not in (None, "")}
+    order = (ordering or "-start_time_ns").strip()
+    ascending = not order.startswith("-")
+    order_field = order.lstrip("-")
+    req: dict[str, Any] = {
+        "allSpans": False,
+        "ascending": ascending,
+        "orderBy": _ORDER_FIELDS.get(order_field, "ORDER_FIELD_START_TIME"),
+    }
+
+    if "project" in clean:
+        wanted_project = _parse_uuid(clean["project"], "project")
+        if wanted_project != str(project_id):
+            return _TranslatedQuery(request=req, empty=True)
+
+    if "trace_id" in clean:
+        req["traceId"] = str(clean["trace_id"]).strip()
+    name_contains = str(clean.get("name") or search or clean.get("operation") or "").strip()
+    if name_contains:
+        req["nameContains"] = name_contains
+    if "service_name__in" in clean:
+        services = [s.strip() for s in str(clean["service_name__in"]).split(",") if s.strip()]
+        if services:
+            req["serviceNames"] = services
+    elif "service_name" in clean:
+        req["serviceNames"] = [str(clean["service_name"]).strip()]
+
+    if "status_code" in clean:
+        req["statusCode"] = _parse_int(clean["status_code"], "status_code")
+    if "has_error" in clean:
+        req["hasError"] = _parse_bool(clean["has_error"], "has_error")
+
+    duration_gte = None
+    if "duration_ns__gte" in clean:
+        duration_gte = _parse_int(clean["duration_ns__gte"], "duration_ns__gte")
+    elif "min_duration_ms" in clean:
+        duration_gte = int(_parse_float(clean["min_duration_ms"], "min_duration_ms") * 1_000_000)
+    if duration_gte is not None:
+        req["durationNsGte"] = str(duration_gte)
+
+    duration_lte = None
+    if "duration_ns__lte" in clean:
+        duration_lte = _parse_int(clean["duration_ns__lte"], "duration_ns__lte")
+    elif "max_duration_ms" in clean:
+        duration_lte = int(_parse_float(clean["max_duration_ms"], "max_duration_ms") * 1_000_000)
+    if duration_lte is not None:
+        req["durationNsLte"] = str(duration_lte)
+
+    start_gte = None
+    if "start_time_ns__gte" in clean:
+        start_gte = _parse_int(clean["start_time_ns__gte"], "start_time_ns__gte")
+    elif "received_at__gte" in clean:
+        start_gte = _parse_iso_ns(clean["received_at__gte"], "received_at__gte")
+    if start_gte is not None:
+        req["startTimeNsGte"] = str(start_gte)
+
+    start_lte = None
+    if "start_time_ns__lte" in clean:
+        start_lte = _parse_int(clean["start_time_ns__lte"], "start_time_ns__lte")
+    elif "received_at__lte" in clean:
+        start_lte = _parse_iso_ns(clean["received_at__lte"], "received_at__lte")
+    if start_lte is not None:
+        req["startTimeNsLte"] = str(start_lte)
+
+    if "model" in clean:
+        req["model"] = str(clean["model"]).strip()
+    if "has_model" in clean:
+        req["hasModel"] = _parse_bool(clean["has_model"], "has_model")
+    elif clean.get("span_type") == Span.SpanType.LLM_CALL:
+        req["hasModel"] = True
+
+    if "total_tokens__gte" in clean:
+        req["totalTokensGte"] = str(_parse_int(clean["total_tokens__gte"], "total_tokens__gte"))
+    if "total_tokens__lte" in clean:
+        req["totalTokensLte"] = str(_parse_int(clean["total_tokens__lte"], "total_tokens__lte"))
+    if "total_cost__gte" in clean:
+        req["totalCostGte"] = _parse_float(clean["total_cost__gte"], "total_cost__gte")
+    if "total_cost__lte" in clean:
+        req["totalCostLte"] = _parse_float(clean["total_cost__lte"], "total_cost__lte")
+
+    capability_id = (
+        _parse_uuid(clean["capability"], "capability") if "capability" in clean else None
+    )
+    unbound = _parse_bool(clean["unbound"], "unbound") if "unbound" in clean else None
+    kind = _parse_int(clean["kind"], "kind") if "kind" in clean else None
+
+    conversation_external_id = None
+    session_key = clean.get("session") or clean.get("conversation")
+    if session_key:
+        session_uuid = _parse_uuid(session_key, "session")
+        ext = (
+            Conversation.objects.filter(pk=session_uuid, project_id=project_id)
+            .values_list("external_id", flat=True)
+            .first()
+        )
+        if not ext:
+            return _TranslatedQuery(request=req, empty=True)
+        conversation_external_id = ext
+
+    signal_trace_ids: tuple[str, ...] | None = None
+    if "signal_event" in clean:
+        event_uuid = _parse_uuid(clean["signal_event"], "signal_event")
+        event = SignalEvent.objects.filter(pk=event_uuid, project_id=project_id).first()
+        if event is None:
+            return _TranslatedQuery(request=req, empty=True)
+        raw_ids = event.details.get("trace_ids") or ([event.trace_id] if event.trace_id else [])
+        signal_trace_ids = tuple(str(tid) for tid in raw_ids if tid)
+        if not signal_trace_ids:
+            return _TranslatedQuery(request=req, empty=True)
+
+    return _TranslatedQuery(
+        request=req,
+        capability_id=capability_id,
+        unbound=unbound,
+        conversation_external_id=conversation_external_id,
+        signal_trace_ids=signal_trace_ids,
+        kind=kind,
+    )
+
+
+def _row_matches(row: Mapping[str, Any], query: _TranslatedQuery) -> bool:
+    span = row.get("span") or {}
+    attrs = span.get("attributes") or {}
+    res_attrs = span.get("resourceAttributes") or {}
+    cap = attrs.get(oc_attrs.CAPABILITY_ID) or res_attrs.get(oc_attrs.CAPABILITY_ID)
+    if query.capability_id is not None and str(cap or "") != query.capability_id:
+        return False
+    if query.unbound is not None and bool(cap) == query.unbound:
+        return False
+    if query.kind is not None and int(span.get("kind") or 0) != query.kind:
+        return False
+    if query.conversation_external_id is not None:
+        conv = next(
+            (
+                attrs.get(k) or res_attrs.get(k)
+                for k in _CONVERSATION_KEYS
+                if attrs.get(k) or res_attrs.get(k)
+            ),
+            None,
+        )
+        if str(conv or "") != query.conversation_external_id:
+            return False
+    return True
+
+
+def count_selection(
+    project_id: Any,
+    *,
+    filters: Mapping[str, Any],
+    search: str = "",
+    ordering: str = "",
+    exclude_trace_ids: Iterable[str] = (),
+    limit: int | None = None,
+) -> int:
+    query = _translate_selection(project_id, filters, search, ordering)
+    if query.empty:
+        return 0
+    excluded = {str(t) for t in exclude_trace_ids if t}
+
+    if query.signal_trace_ids is not None:
+        candidates = [tid for tid in query.signal_trace_ids if tid not in excluded]
+        matched = len(existing_trace_ids(project_id, candidates))
+        return min(matched, limit) if limit else matched
+
+    if not query.needs_row_filter and len(excluded) <= _EXACT_EXCLUDE_CAP:
+        with _client(project_id) as client:
+            data = (
+                _rpc(
+                    client,
+                    _RPC_LIST_TRACES,
+                    {**query.request, "pageSize": 1},
+                    project_id=project_id,
+                )
+                or {}
+            )
+            total = int(data.get("totalCount") or 0)
+            if total == 0:
+                return 0
+            if excluded:
+                excluded_hits = 0
+                for tid in excluded:
+                    probe = (
+                        _rpc(
+                            client,
+                            _RPC_LIST_TRACES,
+                            {**query.request, "traceId": tid, "pageSize": 1},
+                            project_id=project_id,
+                        )
+                        or {}
+                    )
+                    if int(probe.get("totalCount") or 0) > 0:
+                        excluded_hits += 1
+                total = max(0, total - excluded_hits)
+            return min(total, limit) if limit else total
+
+    count = 0
+    for _ in iter_selection_trace_ids(
+        project_id,
+        filters=filters,
+        search=search,
+        ordering=ordering,
+        exclude_trace_ids=excluded,
+        limit=limit,
+    ):
+        count += 1
+    return count
+
+
+def iter_selection_trace_ids(
+    project_id: Any,
+    *,
+    filters: Mapping[str, Any],
+    search: str = "",
+    ordering: str = "",
+    exclude_trace_ids: Iterable[str] = (),
+    limit: int | None = None,
+) -> Iterator[str]:
+    query = _translate_selection(project_id, filters, search, ordering)
+    if query.empty:
+        return
+    seen: set[str] = {str(t) for t in exclude_trace_ids if t}
+    yielded = 0
+
+    if query.signal_trace_ids is not None:
+        found = existing_trace_ids(project_id, query.signal_trace_ids)
+        for tid in query.signal_trace_ids:
+            if tid in seen or tid not in found:
+                continue
+            seen.add(tid)
+            yield tid
+            yielded += 1
+            if limit and yielded >= limit:
+                return
+        return
+
+    with _client(project_id) as client:
+        page_token = ""
+        while True:
+            body: dict[str, Any] = {
+                **query.request,
+                "pageSize": _LIST_PAGE_SIZE,
+            }
+            if page_token:
+                body["pageToken"] = page_token
+            data = _rpc(client, _RPC_LIST_TRACES, body, project_id=project_id) or {}
+            rows = data.get("rows") or []
+            for row in rows:
+                if query.needs_row_filter and not _row_matches(row, query):
+                    continue
+                tid = str((row.get("span") or {}).get("traceId") or "")
+                if not tid or tid in seen:
+                    continue
+                seen.add(tid)
+                yield tid
+                yielded += 1
+                if limit and yielded >= limit:
+                    return
+            next_token = str(data.get("nextPageToken") or "")
+            if not next_token or not rows:
+                return
+            page_token = next_token

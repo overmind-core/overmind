@@ -74,7 +74,7 @@ export const tracesSearchSchema = z.object({
   trace_group__icontains: z.string().optional(),
   trace_id: z.string().optional(),
   unseen: z.boolean().optional().catch(undefined),
-  view: z.enum(["roots", "sessions", "signals"]).optional().catch("roots").default("roots"),
+  view: z.enum(["roots", "signals"]).optional().catch("roots").default("roots"),
 });
 
 export const evaluationsSearchSchema = projectIdSearchSchema.extend({

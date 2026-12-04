@@ -16,16 +16,22 @@ import { Route as AuthRouteImport } from './routes/_auth'
 import { Route as AuthIndexRouteImport } from './routes/_auth/index'
 import { Route as OauthAuthorizeRouteImport } from './routes/oauth.authorize'
 import { Route as AuthTrainingRouteImport } from './routes/_auth/training'
+import { Route as AuthTelemetryRouteImport } from './routes/_auth/telemetry'
 import { Route as AuthSettingsRouteImport } from './routes/_auth/settings'
 import { Route as AuthObservabilityRouteImport } from './routes/_auth/observability'
 import { Route as AuthIntegrationsRouteImport } from './routes/_auth/integrations'
 import { Route as AuthInferenceRouteImport } from './routes/_auth/inference'
 import { Route as AuthAgentRouteImport } from './routes/_auth/agent'
+import { Route as AuthTelemetryIndexRouteImport } from './routes/_auth/telemetry.index'
 import { Route as AuthProjectsIndexRouteImport } from './routes/_auth/projects.index'
 import { Route as AuthExperimentsIndexRouteImport } from './routes/_auth/experiments.index'
 import { Route as AuthEvaluationsIndexRouteImport } from './routes/_auth/evaluations.index'
 import { Route as AuthDatasetsIndexRouteImport } from './routes/_auth/datasets.index'
 import { Route as AuthCapabilitiesIndexRouteImport } from './routes/_auth/capabilities.index'
+import { Route as AuthTelemetrySignalsRouteImport } from './routes/_auth/telemetry.signals'
+import { Route as AuthTelemetryMetricsRouteImport } from './routes/_auth/telemetry.metrics'
+import { Route as AuthTelemetryGraphRouteImport } from './routes/_auth/telemetry.graph'
+import { Route as AuthTelemetryTraceIdRouteImport } from './routes/_auth/telemetry.$traceId'
 import { Route as AuthObservabilityTraceIdRouteImport } from './routes/_auth/observability.$traceId'
 import { Route as AuthInferenceModelIdRouteImport } from './routes/_auth/inference_.$modelId'
 import { Route as AuthExperimentsExperimentIdRouteImport } from './routes/_auth/experiments.$experimentId'
@@ -68,6 +74,11 @@ const AuthTrainingRoute = AuthTrainingRouteImport.update({
   path: '/training',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthTelemetryRoute = AuthTelemetryRouteImport.update({
+  id: '/telemetry',
+  path: '/telemetry',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthSettingsRoute = AuthSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -93,6 +104,11 @@ const AuthAgentRoute = AuthAgentRouteImport.update({
   path: '/agent',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthTelemetryIndexRoute = AuthTelemetryIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AuthTelemetryRoute,
+} as any)
 const AuthProjectsIndexRoute = AuthProjectsIndexRouteImport.update({
   id: '/projects/',
   path: '/projects/',
@@ -117,6 +133,26 @@ const AuthCapabilitiesIndexRoute = AuthCapabilitiesIndexRouteImport.update({
   id: '/capabilities/',
   path: '/capabilities/',
   getParentRoute: () => AuthRoute,
+} as any)
+const AuthTelemetrySignalsRoute = AuthTelemetrySignalsRouteImport.update({
+  id: '/signals',
+  path: '/signals',
+  getParentRoute: () => AuthTelemetryRoute,
+} as any)
+const AuthTelemetryMetricsRoute = AuthTelemetryMetricsRouteImport.update({
+  id: '/metrics',
+  path: '/metrics',
+  getParentRoute: () => AuthTelemetryRoute,
+} as any)
+const AuthTelemetryGraphRoute = AuthTelemetryGraphRouteImport.update({
+  id: '/graph',
+  path: '/graph',
+  getParentRoute: () => AuthTelemetryRoute,
+} as any)
+const AuthTelemetryTraceIdRoute = AuthTelemetryTraceIdRouteImport.update({
+  id: '/$traceId',
+  path: '/$traceId',
+  getParentRoute: () => AuthTelemetryRoute,
 } as any)
 const AuthObservabilityTraceIdRoute =
   AuthObservabilityTraceIdRouteImport.update({
@@ -170,17 +206,23 @@ export interface FileRoutesByFullPath {
   '/integrations': typeof AuthIntegrationsRoute
   '/observability': typeof AuthObservabilityRouteWithChildren
   '/settings': typeof AuthSettingsRoute
+  '/telemetry': typeof AuthTelemetryRouteWithChildren
   '/training': typeof AuthTrainingRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/capabilities/$capabilityId': typeof AuthCapabilitiesCapabilityIdRoute
   '/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
   '/observability/$traceId': typeof AuthObservabilityTraceIdRoute
+  '/telemetry/$traceId': typeof AuthTelemetryTraceIdRoute
+  '/telemetry/graph': typeof AuthTelemetryGraphRoute
+  '/telemetry/metrics': typeof AuthTelemetryMetricsRoute
+  '/telemetry/signals': typeof AuthTelemetrySignalsRoute
   '/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/datasets/': typeof AuthDatasetsIndexRoute
   '/evaluations/': typeof AuthEvaluationsIndexRoute
   '/experiments/': typeof AuthExperimentsIndexRoute
   '/projects/': typeof AuthProjectsIndexRoute
+  '/telemetry/': typeof AuthTelemetryIndexRoute
   '/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
   '/datasets/$datasetId/': typeof AuthDatasetsDatasetIdIndexRoute
   '/projects/$projectId/': typeof AuthProjectsProjectIdIndexRoute
@@ -201,11 +243,16 @@ export interface FileRoutesByTo {
   '/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/inference/$modelId': typeof AuthInferenceModelIdRoute
   '/observability/$traceId': typeof AuthObservabilityTraceIdRoute
+  '/telemetry/$traceId': typeof AuthTelemetryTraceIdRoute
+  '/telemetry/graph': typeof AuthTelemetryGraphRoute
+  '/telemetry/metrics': typeof AuthTelemetryMetricsRoute
+  '/telemetry/signals': typeof AuthTelemetrySignalsRoute
   '/capabilities': typeof AuthCapabilitiesIndexRoute
   '/datasets': typeof AuthDatasetsIndexRoute
   '/evaluations': typeof AuthEvaluationsIndexRoute
   '/experiments': typeof AuthExperimentsIndexRoute
   '/projects': typeof AuthProjectsIndexRoute
+  '/telemetry': typeof AuthTelemetryIndexRoute
   '/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
   '/datasets/$datasetId': typeof AuthDatasetsDatasetIdIndexRoute
   '/projects/$projectId': typeof AuthProjectsProjectIdIndexRoute
@@ -221,6 +268,7 @@ export interface FileRoutesById {
   '/_auth/integrations': typeof AuthIntegrationsRoute
   '/_auth/observability': typeof AuthObservabilityRouteWithChildren
   '/_auth/settings': typeof AuthSettingsRoute
+  '/_auth/telemetry': typeof AuthTelemetryRouteWithChildren
   '/_auth/training': typeof AuthTrainingRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/_auth/': typeof AuthIndexRoute
@@ -228,11 +276,16 @@ export interface FileRoutesById {
   '/_auth/experiments/$experimentId': typeof AuthExperimentsExperimentIdRoute
   '/_auth/inference_/$modelId': typeof AuthInferenceModelIdRoute
   '/_auth/observability/$traceId': typeof AuthObservabilityTraceIdRoute
+  '/_auth/telemetry/$traceId': typeof AuthTelemetryTraceIdRoute
+  '/_auth/telemetry/graph': typeof AuthTelemetryGraphRoute
+  '/_auth/telemetry/metrics': typeof AuthTelemetryMetricsRoute
+  '/_auth/telemetry/signals': typeof AuthTelemetrySignalsRoute
   '/_auth/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/_auth/datasets/': typeof AuthDatasetsIndexRoute
   '/_auth/evaluations/': typeof AuthEvaluationsIndexRoute
   '/_auth/experiments/': typeof AuthExperimentsIndexRoute
   '/_auth/projects/': typeof AuthProjectsIndexRoute
+  '/_auth/telemetry/': typeof AuthTelemetryIndexRoute
   '/_auth/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
   '/_auth/datasets/$datasetId/': typeof AuthDatasetsDatasetIdIndexRoute
   '/_auth/projects/$projectId/': typeof AuthProjectsProjectIdIndexRoute
@@ -249,17 +302,23 @@ export interface FileRouteTypes {
     | '/integrations'
     | '/observability'
     | '/settings'
+    | '/telemetry'
     | '/training'
     | '/oauth/authorize'
     | '/capabilities/$capabilityId'
     | '/experiments/$experimentId'
     | '/inference/$modelId'
     | '/observability/$traceId'
+    | '/telemetry/$traceId'
+    | '/telemetry/graph'
+    | '/telemetry/metrics'
+    | '/telemetry/signals'
     | '/capabilities/'
     | '/datasets/'
     | '/evaluations/'
     | '/experiments/'
     | '/projects/'
+    | '/telemetry/'
     | '/evaluations/runs/$runId'
     | '/datasets/$datasetId/'
     | '/projects/$projectId/'
@@ -280,11 +339,16 @@ export interface FileRouteTypes {
     | '/experiments/$experimentId'
     | '/inference/$modelId'
     | '/observability/$traceId'
+    | '/telemetry/$traceId'
+    | '/telemetry/graph'
+    | '/telemetry/metrics'
+    | '/telemetry/signals'
     | '/capabilities'
     | '/datasets'
     | '/evaluations'
     | '/experiments'
     | '/projects'
+    | '/telemetry'
     | '/evaluations/runs/$runId'
     | '/datasets/$datasetId'
     | '/projects/$projectId'
@@ -299,6 +363,7 @@ export interface FileRouteTypes {
     | '/_auth/integrations'
     | '/_auth/observability'
     | '/_auth/settings'
+    | '/_auth/telemetry'
     | '/_auth/training'
     | '/oauth/authorize'
     | '/_auth/'
@@ -306,11 +371,16 @@ export interface FileRouteTypes {
     | '/_auth/experiments/$experimentId'
     | '/_auth/inference_/$modelId'
     | '/_auth/observability/$traceId'
+    | '/_auth/telemetry/$traceId'
+    | '/_auth/telemetry/graph'
+    | '/_auth/telemetry/metrics'
+    | '/_auth/telemetry/signals'
     | '/_auth/capabilities/'
     | '/_auth/datasets/'
     | '/_auth/evaluations/'
     | '/_auth/experiments/'
     | '/_auth/projects/'
+    | '/_auth/telemetry/'
     | '/_auth/evaluations/runs/$runId'
     | '/_auth/datasets/$datasetId/'
     | '/_auth/projects/$projectId/'
@@ -375,6 +445,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthTrainingRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/telemetry': {
+      id: '/_auth/telemetry'
+      path: '/telemetry'
+      fullPath: '/telemetry'
+      preLoaderRoute: typeof AuthTelemetryRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/_auth/settings': {
       id: '/_auth/settings'
       path: '/settings'
@@ -410,6 +487,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthAgentRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/telemetry/': {
+      id: '/_auth/telemetry/'
+      path: '/'
+      fullPath: '/telemetry/'
+      preLoaderRoute: typeof AuthTelemetryIndexRouteImport
+      parentRoute: typeof AuthTelemetryRoute
+    }
     '/_auth/projects/': {
       id: '/_auth/projects/'
       path: '/projects'
@@ -444,6 +528,34 @@ declare module '@tanstack/react-router' {
       fullPath: '/capabilities/'
       preLoaderRoute: typeof AuthCapabilitiesIndexRouteImport
       parentRoute: typeof AuthRoute
+    }
+    '/_auth/telemetry/signals': {
+      id: '/_auth/telemetry/signals'
+      path: '/signals'
+      fullPath: '/telemetry/signals'
+      preLoaderRoute: typeof AuthTelemetrySignalsRouteImport
+      parentRoute: typeof AuthTelemetryRoute
+    }
+    '/_auth/telemetry/metrics': {
+      id: '/_auth/telemetry/metrics'
+      path: '/metrics'
+      fullPath: '/telemetry/metrics'
+      preLoaderRoute: typeof AuthTelemetryMetricsRouteImport
+      parentRoute: typeof AuthTelemetryRoute
+    }
+    '/_auth/telemetry/graph': {
+      id: '/_auth/telemetry/graph'
+      path: '/graph'
+      fullPath: '/telemetry/graph'
+      preLoaderRoute: typeof AuthTelemetryGraphRouteImport
+      parentRoute: typeof AuthTelemetryRoute
+    }
+    '/_auth/telemetry/$traceId': {
+      id: '/_auth/telemetry/$traceId'
+      path: '/$traceId'
+      fullPath: '/telemetry/$traceId'
+      preLoaderRoute: typeof AuthTelemetryTraceIdRouteImport
+      parentRoute: typeof AuthTelemetryRoute
     }
     '/_auth/observability/$traceId': {
       id: '/_auth/observability/$traceId'
@@ -508,12 +620,33 @@ const AuthObservabilityRouteChildren: AuthObservabilityRouteChildren = {
 const AuthObservabilityRouteWithChildren =
   AuthObservabilityRoute._addFileChildren(AuthObservabilityRouteChildren)
 
+interface AuthTelemetryRouteChildren {
+  AuthTelemetryTraceIdRoute: typeof AuthTelemetryTraceIdRoute
+  AuthTelemetryGraphRoute: typeof AuthTelemetryGraphRoute
+  AuthTelemetryMetricsRoute: typeof AuthTelemetryMetricsRoute
+  AuthTelemetrySignalsRoute: typeof AuthTelemetrySignalsRoute
+  AuthTelemetryIndexRoute: typeof AuthTelemetryIndexRoute
+}
+
+const AuthTelemetryRouteChildren: AuthTelemetryRouteChildren = {
+  AuthTelemetryTraceIdRoute: AuthTelemetryTraceIdRoute,
+  AuthTelemetryGraphRoute: AuthTelemetryGraphRoute,
+  AuthTelemetryMetricsRoute: AuthTelemetryMetricsRoute,
+  AuthTelemetrySignalsRoute: AuthTelemetrySignalsRoute,
+  AuthTelemetryIndexRoute: AuthTelemetryIndexRoute,
+}
+
+const AuthTelemetryRouteWithChildren = AuthTelemetryRoute._addFileChildren(
+  AuthTelemetryRouteChildren,
+)
+
 interface AuthRouteChildren {
   AuthAgentRoute: typeof AuthAgentRoute
   AuthInferenceRoute: typeof AuthInferenceRoute
   AuthIntegrationsRoute: typeof AuthIntegrationsRoute
   AuthObservabilityRoute: typeof AuthObservabilityRouteWithChildren
   AuthSettingsRoute: typeof AuthSettingsRoute
+  AuthTelemetryRoute: typeof AuthTelemetryRouteWithChildren
   AuthTrainingRoute: typeof AuthTrainingRoute
   AuthIndexRoute: typeof AuthIndexRoute
   AuthCapabilitiesCapabilityIdRoute: typeof AuthCapabilitiesCapabilityIdRoute
@@ -535,6 +668,7 @@ const AuthRouteChildren: AuthRouteChildren = {
   AuthIntegrationsRoute: AuthIntegrationsRoute,
   AuthObservabilityRoute: AuthObservabilityRouteWithChildren,
   AuthSettingsRoute: AuthSettingsRoute,
+  AuthTelemetryRoute: AuthTelemetryRouteWithChildren,
   AuthTrainingRoute: AuthTrainingRoute,
   AuthIndexRoute: AuthIndexRoute,
   AuthCapabilitiesCapabilityIdRoute: AuthCapabilitiesCapabilityIdRoute,

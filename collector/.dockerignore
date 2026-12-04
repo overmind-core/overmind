@@ -1,0 +1,11 @@
+target/
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+projects/
+.git/
+benchmarks/
+docs/

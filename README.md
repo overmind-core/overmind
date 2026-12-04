@@ -60,7 +60,7 @@ Self-hosting keeps traces and training data inside your own network. The hosted 
 ```bash
 git clone https://github.com/overmind-core/overmind.git && cd overmind
 cp .env.example .env    # set the required keys below
-docker compose up -d    # Postgres, Redis, API on :8000, Console on :5173, Celery workers, beat, Workshop sandbox, Grafana on :3001
+make up               # Postgres, Redis, API on :8000, Console on :5173, collector on :4318, Celery workers, beat, Workshop sandbox, Grafana on :3001
 ```
 
 Document uploads include local English OCR for scanned PDFs, embedded images and direct PNG/JPEG/WebP uploads. Direct images are capped at 100 MB and 64 megapixels; animated images are not supported. The Docker image includes Tesseract and its English/orientation data. For workers or backend tests outside Docker, install `tesseract-ocr`, `tesseract-ocr-eng` and `tesseract-ocr-osd` on Debian/Ubuntu, or `brew install tesseract` on macOS. No external OCR service is required.

@@ -54,6 +54,7 @@ from overbae.api.inference_requests import (
 )
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
+from overbae.api.otel_projection import ProjectSpansView
 from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.project_setup import ProjectSetupView
@@ -227,8 +228,11 @@ urlpatterns += [
     path(settings.ADMIN_URL_PATH, admin.site.urls),
     path("health", health_check, name="health"),
     path("robots.txt", robots_txt, name="robots-txt"),
+    # Public OTLP stays until the Fly collector is the Postgres build. The
+    # collector projects into Span through the internal route below.
     path("api/v1/traces", otlp_traces, name="otlp-traces"),
     path("v1/traces", otlp_traces, name="otlp-traces-compat"),
+    path("api/internal/otel/spans", ProjectSpansView.as_view(), name="otel-project-spans"),
     # OpenAI-compatible inference API
     path("api/v1/systemone", SystemOneView.as_view(), name="v1-systemone"),
     path("api/v1/chat/completions", chat_completions, name="v1-chat-completions"),

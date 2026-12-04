@@ -16,8 +16,7 @@ export function TracePanelNavigationHeader() {
   const { spans, traceStatus, usage } = useTraceData();
   const navigate = traceRouteApi.useNavigate();
   const { traceId } = traceRouteApi.useParams();
-  const { detailExpanded, session, view } = traceRouteApi.useSearch();
-  const close = view === "sessions" && session ? "Back to run" : "Close trace";
+  const { detailExpanded } = traceRouteApi.useSearch();
   const timing = useMemo(() => traceWindow(spans), [spans]);
   const modelCalls = spans.filter((span) => span.spanType === "llm_call").length;
   const toolCalls = spans.filter((span) => span.spanType === "tool_call").length;
@@ -27,16 +26,16 @@ export function TracePanelNavigationHeader() {
         <TooltipTrigger asChild>
           <Button asChild size="icon-sm" variant="ghost">
             <Link
-              aria-label={close}
+              aria-label="Close trace"
               resetScroll={false}
               search={(prev) => ({ ...prev, detailExpanded: false })}
               to=".."
             >
-              {session && view === "sessions" ? <Icon.back /> : <Icon.close />}
+              <Icon.close />
             </Link>
           </Button>
         </TooltipTrigger>
-        <TooltipContent>{close}</TooltipContent>
+        <TooltipContent>Close trace</TooltipContent>
       </Tooltip>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex min-w-0 items-center gap-2">

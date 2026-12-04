@@ -11,7 +11,7 @@ import { TraceRunReceipt } from "@/components/traces/trace-run-receipt";
 import { Button } from "@/components/ui/button";
 import { useProjectsList } from "@/hooks/use-projects";
 import type { SpanRow } from "@/hooks/use-traces";
-import { useTraceDetail } from "@/hooks/use-traces";
+import { useCollectorTraceDetail } from "@/lib/otel-rpc/observability-traces";
 import { tracesSearchSchema } from "@/lib/schemas";
 
 export const Route = createFileRoute("/_auth/observability/$traceId")({
@@ -28,7 +28,11 @@ function TraceDetailPage() {
   const firstProjectId = projectsData?.projects?.[0]?.projectId;
   const selectedProject = projectId ?? firstProjectId ?? "";
 
-  const { data: traceQueryData, isLoading, error } = useTraceDetail(traceId, selectedProject);
+  const {
+    data: traceQueryData,
+    isLoading,
+    error,
+  } = useCollectorTraceDetail(traceId, selectedProject);
   const spanList = (traceQueryData?.transformedSpans ?? []) as SpanRow[];
 
   if (error && !traceQueryData) {
@@ -38,7 +42,7 @@ function TraceDetailPage() {
           action={
             <Button asChild size="sm" variant="secondary">
               <Link search={{ ...search, detailExpanded: false }} to="/observability">
-                {search.view === "sessions" && search.session ? "Back to run" : "Back to traces"}
+                Back to traces
               </Link>
             </Button>
           }
