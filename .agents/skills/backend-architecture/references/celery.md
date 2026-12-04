@@ -7,7 +7,7 @@ Seven workers over seven queues. Workers are resource profiles; queues are fairn
 | `control`     | threads | 8    | orchestration, chord callbacks, FSM advances, reconcilers                           |
 | `io`          | threads | 24   | preparation, eval launch, serving, connector polling                                |
 | `assistant`   | threads | 24   | assistant turns, kernel stops, workspace cleanup and billing                        |
-| `io_traces`   | prefork | 4    | live span and trajectory scoring, signals                                           |
+| `io_traces`   | prefork | 4    | remaining live-scoring tasks until the collector eval worker is the only scorer     |
 | `batch`       | prefork | 6    | pipeline bindings, evaluation generation and scoring, partitions, native evaluation |
 | `landing`     | prefork | 1    | source imports                                                                      |
 | `interactive` | prefork | 4    | retained-package Workshop pipelines, runtime health                                 |
