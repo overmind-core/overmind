@@ -1427,3 +1427,50 @@ def test_your_system_answers_where_it_runs_and_its_outputs_are_scored_as_recorde
     # A dataset's own output column keeps its meaning.
     plain = {"input": "hi", "expected_output": "hello", "output": "ciao"}
     assert generation.recorded_output(row_from_record(0, plain)) == "hello"
+
+
+def test_version_history_names_each_change_and_restore_saves_an_earlier_flow(setup):
+    from factories import auth_client
+
+    context, cell = setup
+    experiment = records.create(context.project, context.user, document=flow(cell.pk))
+    edit = {"experiment": str(experiment.pk), "expected_version": 1, "request_key": "schema"}
+    stricter = {"type": "object", "required": ["input", "expected_output"]}
+    saved = call_tool(
+        "revise_experiment",
+        {
+            **edit,
+            "note": "Require an expected output",
+            "changes": [{"set": {"id": "check", "settings": {"schema": stricter}}}],
+        },
+        context,
+    )
+    assert not saved.isError, saved.structuredContent
+
+    client = auth_client(context.user)
+    url = f"/api/experiments/{experiment.pk}"
+    newest, first = client.get(f"{url}/revisions/").data
+    assert (newest["number"], newest["note"]) == (2, "Require an expected output")
+    assert newest["changes"] == [{"label": "Check data", "detail": "Updated Settings"}]
+    assert {change["detail"] for change in first["changes"]} == {
+        "Step added",
+        "Connection added (data → data)",
+        "Outputs updated",
+    }
+
+    # A restore over a newer revision is refused, like any save.
+    body = {"revision": 1, "expected_version": 1, "request_key": "back"}
+    assert client.post(f"{url}/restore/", body, format="json").status_code == 400
+    restored = client.post(f"{url}/restore/", {**body, "expected_version": 2}, format="json")
+    assert restored.status_code == 200, restored.data
+    assert restored.data["document"] == experiment.revisions.get(number=1).document
+    live = client.get(f"{url}/revisions/").data[0]
+    assert (live["number"], live["restored_from"], live["note"]) == (3, 1, "Restored version 1")
+    again = client.post(
+        f"{url}/restore/", {"revision": 3, "expected_version": 3, "request_key": "x"}, format="json"
+    )
+    assert again.status_code == 400
+
+    # The coding agent reads the same history.
+    inspected = call_tool("inspect_experiment", {"experiment": str(experiment.pk)}, context)
+    assert [item["number"] for item in inspected.structuredContent["history"]] == [3, 2, 1]

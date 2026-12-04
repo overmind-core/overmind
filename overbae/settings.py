@@ -441,6 +441,10 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
     "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
     "overbae.tasks.training_experiments.prepare_experiment": {"queue": "batch"},
+    "overbae.tasks.training_agent.send_controls": {"queue": "io"},
+    "overbae.tasks.training_agent.review_check": {"queue": "interactive"},
+    "overbae.tasks.training_campaigns.reconcile": {"queue": "io"},
+    "overbae.tasks.training_campaigns.advance": {"queue": "batch"},
     "overbae.tasks.data_exploration.run": {"queue": "batch"},
     "overbae.tasks.data_partitions.build_plan": {"queue": "batch"},
     "overbae.tasks.decision_performance.measure": {"queue": "batch"},
@@ -538,6 +542,12 @@ CELERY_BEAT_SCHEDULE = {
     "training-preparation": {
         "task": "overbae.tasks.training_preparation.reconcile",
         "schedule": 15.0,
+    },
+    # Plans the next run of a training campaign once its newest run has ended.
+    "reconcile-training-campaigns": {
+        "task": "overbae.tasks.training_campaigns.reconcile",
+        "schedule": 60.0,
+        "options": {"expires": 55.0},
     },
     # Observe remote training independently of its submitting worker.
     "reconcile-finetuning-jobs": {

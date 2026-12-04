@@ -26,12 +26,14 @@ from overbae.models import (
     InferenceRequest,
     ModelActivation,
     Span,
+    TrainingCampaign,
     TrainingPreparation,
 )
 from overbae.services import (
     inference_requests,
     model_workflows,
     operational_progress,
+    training_campaigns,
     training_monitoring,
 )
 from overbae.services.connectors.progress import sync_progress
@@ -442,6 +444,24 @@ def get_job_sync(payload: GetJobInput, context: MCPContext) -> GetJobOutput:
             details["decision_job"] = str(identity.id)
             underlying.append(_link("jobs", f"decision_job/{identity.id}", "Decision job"))
         primary = _link("finetunes", str(job.id), label)
+    elif kind == "training_campaign":
+        job = (
+            TrainingCampaign.objects.filter(project=context.project, pk=normalized_id).first()
+            if normalized_id
+            else None
+        )
+        if job is None:
+            raise MCPError("resource_not_found", "The training campaign was not found.")
+        created_at, updated_at, completed_at = job.created_at, job.created_at, job.completed_at
+        label = job.arguments.get("name") or "Training campaign"
+        # A finished campaign reads as a finished job; its model is the selected run's.
+        status = {"completed": "succeeded"}.get(job.state, job.state)
+        job_error = job.summary if job.state == "failed" else None
+        details = safe_json(training_campaigns.describe(job))
+        primary = _link("jobs", f"training_campaign/{job.id}", label)
+        underlying.extend(
+            _link("finetunes", trial["job"], f"Run {trial['index']}") for trial in details["trials"]
+        )
     elif kind == "decision_job":
         job = (
             DecisionJob.objects.select_related("finetuning_job")

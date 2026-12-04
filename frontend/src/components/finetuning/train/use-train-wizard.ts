@@ -122,6 +122,8 @@ export function useTrainWizard({
   const [drafts, setDrafts] = useState<ModelDraft[]>([]);
   const [deselected, setDeselected] = useState<Set<string>>(new Set());
   const [runName, setRunName] = useState("");
+  const [executionBudget, setExecutionBudget] = useState("25");
+  const [executionHours, setExecutionHours] = useState("24");
   const [runNameDirty, setRunNameDirty] = useState(false);
   const [seededFor, setSeededFor] = useState("");
   const [launching, setLaunching] = useState(false);
@@ -648,6 +650,14 @@ export function useTrainWizard({
             ...(nativeDecision
               ? { objective: decisionObjective, pre_training_baseline: preTrainingBaseline }
               : {}),
+            ...(catalog.backend === "modal" && !nativeDecision
+              ? {
+                  execution_limits: {
+                    max_cost_usd: Number(executionBudget),
+                    max_seconds: Math.round(Number(executionHours) * 3600),
+                  },
+                }
+              : {}),
           },
           modelTier: fixed.tier as FinetuningJobRequestModelTierEnum,
           // Job names are `base · dataset · capability`: the run name is
@@ -673,6 +683,9 @@ export function useTrainWizard({
     }
   }, [
     canLaunch,
+    catalog.backend,
+    executionBudget,
+    executionHours,
     preTrainingBaseline,
     decisionObjective,
     evaluationEnabled,
@@ -745,6 +758,8 @@ export function useTrainWizard({
     evaluationEnabled,
     evaluationPlan,
     excluded,
+    executionBudget,
+    executionHours,
     hasIncumbent,
     judgeModel,
     launch,
@@ -767,6 +782,8 @@ export function useTrainWizard({
     setEvalDatasetId,
     setEvalSetId,
     setEvaluationEnabled,
+    setExecutionBudget,
+    setExecutionHours,
     setJudgeModel,
     setPreTrainingBaseline,
     setRunName: (value: string) => {

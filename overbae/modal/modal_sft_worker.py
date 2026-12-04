@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -43,6 +44,8 @@ from modal_shared.decision_artifact import read_artifact, seal_artifact
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.preparation import run_preparation_process
 from modal_shared.serving.artifacts import atomic_json
+from modal_shared.training_control import STORE as CONTROL_STORE
+from modal_shared.training_control import write_inbox
 from modal_shared.training_data import materialize_files
 from modal_shared.training_failure import failure_receipt
 from modal_shared.training_monitoring_runtime import freeze_run_files
@@ -106,6 +109,23 @@ def _write_meta(run_dir: Path, **fields) -> None:
             meta = {}
     meta.update(fields)
     meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+
+
+def _relay_controls(run_id: str, inbox: Path, stop: threading.Event) -> None:
+    """Copy the platform's requested changes for this run into the training process's
+    inbox. The training process reads a local file at each step; only this thread talks
+    to Modal."""
+    store = modal.Dict.from_name(CONTROL_STORE, create_if_missing=True)
+    written = None
+    while not stop.wait(10):
+        try:
+            commands = store.get(run_id, None) or []
+        except Exception:  # noqa: BLE001 — a missed read is retried on the next tick
+            logging.getLogger(__name__).warning("Training controls unavailable", exc_info=True)
+            continue
+        if commands != written:
+            write_inbox(inbox, commands)
+            written = commands
 
 
 def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_count=1) -> dict:
@@ -174,6 +194,13 @@ def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_coun
     if hf_token:
         child_env["HF_TOKEN"] = hf_token
         child_env["HUGGING_FACE_HUB_TOKEN"] = hf_token
+    child_env["TRAINING_CONTROL_FILE"] = str(work_dir / "training-controls.json")
+    relay_stop = threading.Event()
+    threading.Thread(
+        target=_relay_controls,
+        args=(run_id, work_dir / "training-controls.json", relay_stop),
+        daemon=True,
+    ).start()
 
     # A timer commit stacks a layer per job every few seconds, and Modal then
     # rejects new writers. Step files publish through Modal's background commit.
@@ -236,6 +263,7 @@ def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_coun
         sft_vol.commit()
         raise
     finally:
+        relay_stop.set()
         atomic_json(usage_path, [*previous_usage, meter.snapshot()])
         sft_vol.commit()
 

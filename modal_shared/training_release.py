@@ -1,6 +1,7 @@
 import hashlib
 from pathlib import Path
 
+from modal_shared import training_control
 from modal_shared.preparation import processor_fingerprint, training_fingerprint
 
 
@@ -32,6 +33,7 @@ def identity(root):
         "processor": processor_fingerprint(assets),
         "training": training_fingerprint(assets),
         "data_format": data_format,
+        "controls": training_control.VERSION,
     }
 
 

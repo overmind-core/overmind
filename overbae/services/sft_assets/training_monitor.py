@@ -15,6 +15,7 @@ from peft.utils.save_and_load import load_peft_weights
 from safetensors.torch import load_file, load_model
 from transformers import TrainerCallback
 
+from modal_shared.training_control import Inbox
 from modal_shared.training_monitoring import (
     fingerprint,
     first_tool_call,
@@ -95,6 +96,7 @@ class TrainingMonitorCallback(TrainerCallback):
         self.step_started = None
         self.datasets = {}
         self.eval_progress = None
+        self.inbox = Inbox()
 
     def on_train_begin(self, args, state, control, **kwargs):
         if self.policy["mode"] == "off":
@@ -136,6 +138,8 @@ class TrainingMonitorCallback(TrainerCallback):
         if self.monitor is None:
             return control
         self.monitor.observe_step(time.monotonic() - self.step_started)
+        for command in self.inbox.take():
+            self.apply(command, state.global_step)
         if self.monitor.schedule.due(state.global_step):
             self.run_check(state.global_step)
         if self.monitor.data["stop_reason"]:
@@ -153,6 +157,72 @@ class TrainingMonitorCallback(TrainerCallback):
             if self.monitor.data["stop_reason"]:
                 control.should_training_stop = True
         return control
+
+    def apply(self, command, step):
+        """One requested change, at the step boundary it arrived by. The receipt goes out
+        with the monitoring file, which the platform already reads."""
+        receipt = {
+            "id": command["id"],
+            "operation": command["operation"],
+            "arguments": command["arguments"],
+            "step": step,
+            "at": time.time(),
+        }
+        try:
+            receipt.update(self.change(command["operation"], command["arguments"], step) or {})
+            receipt["state"] = "applied"
+        except Exception as exc:  # noqa: BLE001 — a change that fails is reported, not fatal
+            receipt.update(state="rejected", error=str(exc))
+        self.monitor.data.setdefault("controls", []).append(receipt)
+        self.monitor.publish()
+
+    def change(self, operation, arguments, step):
+        if operation == "set_learning_rate":
+            # Scaling the scheduler's base rates sets the new peak and keeps the schedule's
+            # warmup and decay shape; the current rate moves by the same factor.
+            scheduler = getattr(self.trainer.lr_scheduler, "scheduler", self.trainer.lr_scheduler)
+            base = getattr(scheduler, "base_lrs", None) or [
+                group["lr"] for group in self.trainer.optimizer.param_groups
+            ]
+            factor = arguments["value"] / base[0]
+            for group in self.trainer.optimizer.param_groups:
+                group["lr"] *= factor
+                if "initial_lr" in group:
+                    group["initial_lr"] *= factor
+            if hasattr(scheduler, "base_lrs"):
+                scheduler.base_lrs = [rate * factor for rate in scheduler.base_lrs]
+            return {"previous": base[0]}
+        if operation == "set_clip_norm":
+            previous = self.trainer.args.max_grad_norm
+            # TrainingArguments can be a frozen dataclass; the loop reads it every step.
+            object.__setattr__(self.trainer.args, "max_grad_norm", arguments["value"])
+            return {"previous": previous}
+        if operation == "checkpoint":
+            if step == 0:
+                raise ValueError("A checkpoint needs at least one trained step")
+            check = self.run_check(step)
+            if check["state"] != "completed":
+                raise ValueError(check.get("error", {}).get("message", "The check failed"))
+            return {"check": check["key"]}
+        if operation == "restore_checkpoint":
+            retained = next(
+                (
+                    item
+                    for item in self.monitor.data["checkpoints"]
+                    if item["step"] == arguments["step"]
+                    and item["attempt"] == self.monitor.attempt
+                    and item["state"] == "available"
+                ),
+                None,
+            )
+            if retained is None:
+                raise ValueError(f"No retained checkpoint at step {arguments['step']} in this run")
+            self.reload_checkpoint(self.run_dir / retained["manifest"]["path"])
+            return {"checkpoint": retained["key"], "restored": "weights; optimizer state continues"}
+        if operation == "finish":
+            self.monitor.data["stop_reason"] = {"code": "finish_requested", "step": step}
+            return None
+        raise ValueError(f"The trainer does not apply {operation}")
 
     def run_check(self, step, *, final=False):
         started = time.monotonic()

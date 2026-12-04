@@ -57,6 +57,7 @@ MAX_STEPS = int(os.getenv("MAX_STEPS", "0"))
 LEARNING_RATE = float(os.getenv("LEARNING_RATE", "1e-4"))
 WARMUP_RATIO = float(os.getenv("WARMUP_RATIO", "0.05"))
 WEIGHT_DECAY = float(os.getenv("WEIGHT_DECAY", "0.01"))
+MAX_GRAD_NORM = float(os.getenv("MAX_GRAD_NORM", "1.0"))
 SEED = int(os.getenv("SEED", "42"))
 
 # transformers reads a float <1 as a FRACTION of total steps, so this logs every

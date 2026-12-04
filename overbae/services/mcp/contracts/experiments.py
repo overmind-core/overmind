@@ -65,6 +65,10 @@ class InspectExperimentOutput(MCPModel):
         "its project but not to one experiment."
     )
     proposals: list[dict[str, Any]] = Field(description="Changes awaiting a person.")
+    history: list[dict[str, Any]] = Field(
+        description="The newest 20 revisions, newest first: number, note, author, the "
+        "revision it restored and its changes against the one before."
+    )
     catalog: list[dict[str, Any]] | None = None
     resource_links: list[ResourceLinkContract]
 
@@ -94,14 +98,30 @@ class ReviseExperimentInput(MCPModel):
     )
     flow: dict[str, Any] | None = Field(default=None, description=FLOW)
     changes: list[StageChange] | None = Field(default=None, max_length=50)
+    restore: int | None = Field(
+        default=None,
+        ge=1,
+        description="Save this earlier revision's flow as the new live revision.",
+    )
+    note: str = Field(
+        default="",
+        max_length=500,
+        description="What this save changes, in one line; version history shows it.",
+    )
     request_key: str = Field(min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def one_form(self):
-        if self.flow is not None and self.changes is not None:
-            raise ValueError("Give the whole flow or a list of changes, not both.")
-        if self.flow is None and self.changes is None and self.name is None and self.notes is None:
-            raise ValueError("Give a name, notes, the whole flow or a list of changes.")
+        if sum(value is not None for value in (self.flow, self.changes, self.restore)) > 1:
+            raise ValueError("Give the whole flow, a list of changes or a revision to restore.")
+        if (
+            self.flow is None
+            and self.changes is None
+            and self.restore is None
+            and self.name is None
+            and self.notes is None
+        ):
+            raise ValueError("Give a name, notes, the whole flow, a list of changes or a restore.")
         return self
 
 

@@ -67,6 +67,49 @@ class CancelFinetuneOutput(MCPModel):
     resource: ResourceLinkContract
 
 
+class ControlTrainingInput(MCPModel):
+    job: UUID
+    operation: Literal[
+        "set_learning_rate",
+        "set_clip_norm",
+        "checkpoint",
+        "restore_checkpoint",
+        "finish",
+        "stop",
+    ]
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        description="{value} for set_learning_rate and set_clip_norm; {step} for restore_checkpoint.",
+    )
+    reason: str = Field(default="", max_length=1200)
+    request_key: str = Field(min_length=1, max_length=128)
+
+
+class ControlTrainingOutput(MCPModel):
+    summary: str
+    control: dict[str, Any]
+    resource: ResourceLinkContract
+
+
+class StartTrainingCampaignInput(MCPModel):
+    run: dict[str, Any] = Field(
+        description="The start_finetune arguments every run shares, without request_key. "
+        "Each run after the first gets the learning rate and epochs the agent plans."
+    )
+    trials: int = Field(ge=1, le=5, description="The most runs the campaign starts.")
+    request_key: str = Field(min_length=1, max_length=128)
+
+
+class TrainingCampaignOutput(MCPModel):
+    summary: str
+    campaign: dict[str, Any]
+    resource: ResourceLinkContract
+
+
+class CancelTrainingCampaignInput(MCPModel):
+    campaign: UUID
+
+
 class CheckFinetuneReadinessInput(FinetuneSelectionInput):
     dataset: str = Field(min_length=1, max_length=255)
     capability: str | None = Field(
@@ -212,6 +255,12 @@ class PrepareTrainingOutput(MCPModel):
 
 class StartFinetuneInput(MCPModel):
     monitoring: TrainingMonitoringPolicy | None = None
+    execution_limits: dict[str, Any] | None = Field(
+        default=None,
+        description="Give the run to the training agent within these limits: max_cost_usd, "
+        "max_seconds, max_reviews, max_interventions, learning_rate [low, high], clip_norm "
+        "[low, high]. Omitted fields take the defaults. Modal only; not for decision training.",
+    )
     request_key: str | None = Field(
         default=None,
         min_length=1,

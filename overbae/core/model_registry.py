@@ -367,6 +367,7 @@ class TaskType(StrEnum):
     EVAL_RECOMMENDATION = "eval_recommendation"
     EVAL_EXPLANATION = "eval_explanation"
     ASSISTANT = "assistant"
+    TRAINING_REVIEW = "training_review"
     DEFAULT = "default"
 
 
@@ -376,6 +377,7 @@ TASK_ROLES: dict[TaskType, Role] = {
     TaskType.EVAL_RECOMMENDATION: Role.FAST,
     TaskType.EVAL_EXPLANATION: Role.EXPLAIN,
     TaskType.ASSISTANT: Role.AGENT,
+    TaskType.TRAINING_REVIEW: Role.AGENT,
     TaskType.DEFAULT: Role.FAST,
 }
 

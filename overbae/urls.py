@@ -62,6 +62,7 @@ from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelL
 from overbae.api.robots import robots_txt
 from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
 from overbae.api.sync import SyncView
+from overbae.api.training_agent import TrainingCampaignViewSet
 from overbae.api.training_experiments import TrainingExperimentViewSet
 from overbae.api.training_plans import TrainingPlanViewSet
 from overbae.api.training_preparation import TrainingPreparationViewSet
@@ -99,6 +100,7 @@ router.register(
 # Must precede ``projects`` so ``…/memberships`` is not captured as a project id.
 router.register("data-explorations", DataExplorationViewSet, basename="data-exploration")
 router.register(r"training-experiments", TrainingExperimentViewSet, basename="training-experiment")
+router.register(r"training-campaigns", TrainingCampaignViewSet, basename="training-campaign")
 router.register(r"decision-jobs", DecisionJobViewSet, basename="decision-job")
 router.register("training-plans", TrainingPlanViewSet, basename="training-plan")
 router.register(

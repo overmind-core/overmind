@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useBlocker } from "@tanstack/react-router";
 import z from "zod";
 
@@ -26,9 +26,11 @@ import { StageCard, StageReport } from "@/components/experiments/stage-card";
 import { StageResults } from "@/components/experiments/stage-results";
 import { StageSettings } from "@/components/experiments/stage-settings";
 import { ExperimentTriggers } from "@/components/experiments/triggers";
+import { VersionHistory } from "@/components/experiments/version-history";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -186,6 +188,33 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
     onSuccess: () => setError(""),
   });
   const runAction = useRunActionMutation(detail.id);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<{ number: number; key: string } | null>(null);
+  const revisions = useQuery({
+    queryFn: () => apiClient.experiments.experimentsRevisionsList({ id: detail.id }),
+    queryKey: ["experiment-revisions", detail.id, detail.version],
+  });
+  const restore = useMutation({
+    mutationFn: (target: { number: number; key: string }) =>
+      apiClient.experiments.experimentsRestoreCreate({
+        experimentRestoreRequest: {
+          expectedVersion: detail.version,
+          requestKey: target.key,
+          revision: target.number,
+        },
+        id: detail.id,
+      }),
+    onSuccess: (saved) => {
+      const savedFlow = asFlow(saved.document);
+      shownFlow.current = savedFlow;
+      setDraft(savedFlow);
+      setHistory(null);
+      setHistoryDatasets([]);
+      setBase(saved.version);
+      setExperiment(qc, saved);
+      setRestoreTarget(null);
+    },
+  });
 
   const load = (flow: FlowDocument, revision: number | null, datasets: PinnedDataset[] = []) => {
     shownFlow.current = flow;
@@ -301,6 +330,43 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
     setFocus(id);
   };
   const groups = [...new Set((catalogQuery.data ?? []).map((kind) => kind.group))];
+  // Attached data joins the flow as Data stages, saved before the message goes.
+  const attach = async (attached: { cell: string; name: string }[]) => {
+    const present = new Set(
+      draft.nodes.filter((node) => node.kind === "data").map((node) => node.settings.cell)
+    );
+    const added = attached.filter((item) => !present.has(item.cell));
+    if (!added.length) return;
+    let next = draft;
+    for (const item of added)
+      next = {
+        ...next,
+        nodes: [
+          ...next.nodes,
+          {
+            id: newNodeId(next, "data"),
+            inputs: {},
+            kind: "data",
+            notes: "",
+            settings: { cell: item.cell },
+            title: item.name,
+          },
+        ],
+      };
+    const saved = await apiClient.experiments.experimentsReviseCreate({
+      experimentReviseRequest: {
+        document: next,
+        expectedVersion: base,
+        requestKey: crypto.randomUUID(),
+      },
+      id: detail.id,
+    });
+    const savedFlow = asFlow(saved.document);
+    shownFlow.current = savedFlow;
+    setDraft(savedFlow);
+    setBase(saved.version);
+    setExperiment(qc, saved);
+  };
 
   return (
     <div className="absolute inset-0 flex overflow-clip">
@@ -312,7 +378,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
         )}
         {dirty && detail.version !== base && (
           <Alert className="m-3 mb-0" variant="warning">
-            Revision {detail.version} was saved after this draft's revision {base}.
+            A newer revision is available. Your edits are retained.
             <Button onClick={() => setReplacing(true)} size="sm" variant="secondary">
               Load latest
             </Button>
@@ -342,8 +408,77 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
             />
           )}
         </div>
-        <div className="absolute top-3 right-12 z-10 flex gap-1.5" hidden={!!focusedNode}>
+        <div
+          className="absolute top-3 right-12 z-10 flex items-center gap-2"
+          hidden={!!focusedNode}
+        >
           <NotesAndSpend detail={detail} />
+          <ButtonGroup aria-label="Experiment canvas actions">
+            <RunFlow
+              disabled={save.isPending || invalid || !draft.nodes.length}
+              experimentId={detail.id}
+              flow={draft}
+              onStarted={(started) => {
+                invalidateExperiment(qc, detail.id);
+                void navigate({
+                  search: (previous) => ({ ...previous, focus: undefined, run: started.id }),
+                });
+              }}
+              previous={detail.runList.find(
+                (item) => item.state === "completed" || item.state === "unmet"
+              )}
+              save={async () =>
+                selectedRun ? selectedRun.revision : (history ?? (await save.mutateAsync()))
+              }
+            />
+            {shownRun && isActive(shownRun) && (
+              <Button
+                disabled={runAction.isPending || shownRun.state === "stopping"}
+                onClick={() => runAction.mutate({ action: "stop", run: shownRun.id })}
+                size="sm"
+                variant="outline"
+              >
+                <Icon.stop />
+                {shownRun.state === "stopping" ? "Stopping…" : "Stop run"}
+              </Button>
+            )}
+            <ExperimentTriggers
+              disabled={history !== null}
+              experimentId={detail.id}
+              projectId={detail.project}
+              triggers={detail.triggers}
+            />
+            <Popover onOpenChange={setHistoryOpen} open={historyOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  aria-label={`Version history, viewing version ${history ?? detail.version}`}
+                  size="sm"
+                  variant="outline"
+                >
+                  <Icon.history />v{history ?? detail.version}
+                  <Icon.chevronDown />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="flex max-h-(--radix-popover-content-available-height) w-[580px] max-w-[calc(100vw-1.5rem)] flex-col overflow-y-auto p-4"
+              >
+                <VersionHistory
+                  disabled={dirty || invalid || save.isPending || !!selectedRun}
+                  live={detail.version}
+                  onRestore={(number) => {
+                    restore.reset();
+                    setRestoreTarget({ key: crypto.randomUUID(), number });
+                  }}
+                  onSelect={(number) =>
+                    void loadRevision(number === detail.version ? null : number)
+                  }
+                  revisions={revisions.data ?? []}
+                  selected={history}
+                />
+              </PopoverContent>
+            </Popover>
+          </ButtonGroup>
           <Popover>
             <PopoverTrigger asChild>
               <Button aria-label="Experiment options" size="icon-sm" variant="outline">
@@ -360,23 +495,6 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
-                <RunFlow
-                  disabled={save.isPending || invalid || !draft.nodes.length}
-                  experimentId={detail.id}
-                  flow={draft}
-                  onStarted={(started) => {
-                    invalidateExperiment(qc, detail.id);
-                    void navigate({
-                      search: (previous) => ({ ...previous, focus: undefined, run: started.id }),
-                    });
-                  }}
-                  previous={detail.runList.find(
-                    (item) => item.state === "completed" || item.state === "unmet"
-                  )}
-                  save={async () =>
-                    selectedRun ? selectedRun.revision : (history ?? (await save.mutateAsync()))
-                  }
-                />
                 <Button
                   disabled={locked || !dirty || save.isPending}
                   onClick={() => save.mutate()}
@@ -385,17 +503,6 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                 >
                   {save.isPending ? "Saving…" : "Save"}
                 </Button>
-                {shownRun && isActive(shownRun) && (
-                  <Button
-                    disabled={runAction.isPending || shownRun.state === "stopping"}
-                    onClick={() => runAction.mutate({ action: "stop", run: shownRun.id })}
-                    size="sm"
-                    variant="outline"
-                  >
-                    <Icon.stop />
-                    {shownRun.state === "stopping" ? "Stopping…" : "Stop run"}
-                  </Button>
-                )}
                 {shownRun && ["unmet", "stopped"].includes(shownRun.state) && (
                   <Button
                     disabled={runAction.isPending}
@@ -436,27 +543,6 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                 ))}
               </select>
               <select
-                aria-label="Experiment revision"
-                className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
-                disabled={dirty || !!selectedRun || save.isPending}
-                onChange={(event) =>
-                  void loadRevision(
-                    event.target.value === "latest" ? null : Number(event.target.value)
-                  )
-                }
-                value={history ?? "latest"}
-              >
-                <option value="latest">r{detail.version} · Latest</option>
-                {Array.from(
-                  { length: Math.max(0, detail.version - 1) },
-                  (_, index) => detail.version - 1 - index
-                ).map((number) => (
-                  <option key={number} value={number}>
-                    r{number}
-                  </option>
-                ))}
-              </select>
-              <select
                 aria-label="Add a stage"
                 className="h-8 rounded-sm border border-border bg-card px-2 text-xs"
                 disabled={locked}
@@ -485,12 +571,6 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                   disabled={locked}
                   flow={() => draft}
                   onChange={setDraft}
-                />
-                <ExperimentTriggers
-                  disabled={history !== null}
-                  experimentId={detail.id}
-                  projectId={detail.project}
-                  triggers={detail.triggers}
                 />
               </div>
             </PopoverContent>
@@ -563,6 +643,7 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
                 label: node.title,
               };
             })}
+            onAttach={invalid ? undefined : attach}
             onNode={select}
             projectId={detail.project}
             readOnly={locked ? "Return to the latest revision to send a message" : undefined}
@@ -570,6 +651,23 @@ function ExperimentEditor({ detail }: { detail: ExperimentDetail }) {
           />
         </ChatPanel>
       </div>
+      {restoreTarget && (
+        <ConfirmDialog
+          confirmLabel="Restore version"
+          description="This saves the selected flow as a new live version."
+          error={restore.error}
+          isPending={restore.isPending}
+          keepOpenOnError
+          onConfirm={async () => {
+            await restore.mutateAsync(restoreTarget);
+          }}
+          onOpenChange={(open) => {
+            if (!open) setRestoreTarget(null);
+          }}
+          open
+          title={`Restore version ${restoreTarget.number}?`}
+        />
+      )}
       <ConfirmDialog
         confirmLabel="Load latest"
         description={`Revision ${detail.version} replaces this draft.`}

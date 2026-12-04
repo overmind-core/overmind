@@ -1,21 +1,32 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 
 import apiClient from "@/client";
+import { UploadReview } from "@/components/datasets/upload-review";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useAssistantThread } from "@/hooks/use-assistant-thread";
+import { invalidateDataset } from "@/hooks/use-datasets";
 import { useGuestGate } from "@/hooks/use-guest-gate";
+import { useDatasetUploads } from "@/hooks/use-uploads";
 import { type MentionRange, serializeMentions } from "@/lib/entity-mentions";
 import { errorMessage, notify } from "@/lib/notify";
-import type { Cell } from "@/openapi";
+import type { Cell, Dataset } from "@/openapi";
 import { AssistantQueue } from "./assistant-queue";
 import { answerKey, type ResultActions } from "./assistant-result";
 import { AssistantTranscript, runningLabel } from "./assistant-transcript";
+import {
+  ATTACH_ACCEPT,
+  AttachedData,
+  AttachMenu,
+  attachedCells,
+  stripExtension,
+} from "./attachments";
 import { useGhostCompletion } from "./ghost-completion";
 import { type LocalMention, MentionTextarea } from "./mention-textarea";
 import { MessageLimit } from "./message-limit";
@@ -80,6 +91,7 @@ export function AssistantChat({
   label = "Chat",
   placeholder = "Ask about the experiment or describe a change…",
   readOnly,
+  onAttach,
 }: {
   assistant: ReturnType<typeof useAssistantThread>;
   projectId: string;
@@ -94,6 +106,8 @@ export function AssistantChat({
   placeholder?: string;
   /** Why the conversation takes no message now. */
   readOnly?: string;
+  /** Puts attached data into the record before the message goes; absent, nothing attaches. */
+  onAttach?: (attached: { cell: string; name: string }[]) => Promise<void>;
 }) {
   const navigate = useNavigate();
   const guard = useGuestGate();
@@ -101,6 +115,43 @@ export function AssistantChat({
   const [text, setText] = useState("");
   const [references, setReferences] = useState<MentionRange[]>([]);
   const [sent, setSent] = useState(0);
+  const qc = useQueryClient();
+  const upload = useDatasetUploads();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [landing, setLanding] = useState("");
+  // One dataset per set of attached files, kept across a retried send.
+  const uploaded = useRef<{ files: string; dataset: string } | null>(null);
+  const uploading = upload.files.some((file) => file.status !== "ready" && file.status !== "error");
+  const unreviewed = upload.files.some((file) => file.status !== "ready" || file.reviewed !== true);
+  const ready = upload.files.filter((file) => file.status === "ready" && file.reviewed === true);
+  const attaching = useMutation({
+    mutationFn: async () => {
+      const uploads = ready.map((file) => file.uploadId!);
+      const key = uploads.join(",");
+      if (uploads.length && uploaded.current?.files !== key) {
+        const dataset = await apiClient.datasets.datasetsCreate({
+          datasetCreateRequest: {
+            name: stripExtension(ready[0].file.name) || "Untitled dataset",
+            project: projectId,
+            source: { uploads },
+          },
+        });
+        uploaded.current = { dataset: dataset.id, files: key };
+        invalidateDataset(qc);
+      }
+      const found = await attachedCells({
+        datasets,
+        onLanding: setLanding,
+        signal: new AbortController().signal,
+        uploaded: uploads.length ? uploaded.current?.dataset : undefined,
+      });
+      await onAttach?.(found);
+      return found.map((item) => item.cell);
+    },
+    onSettled: () => setLanding(""),
+  });
+  const attached = datasets.length > 0 || upload.files.length > 0;
   // A retry of the same message is the same request; a changed message is a new one.
   const request = useRef<{ key: string; body: string } | null>(null);
 
@@ -131,10 +182,11 @@ export function AssistantChat({
     message: string,
     interaction?: Interaction,
     restore = false,
-    onSent?: () => void
+    onSent?: () => void,
+    cells: string[] = []
   ) => {
     if (readOnly) return;
-    const body = { cells: [], interaction, text: message };
+    const body = { cells, interaction, text: message };
     const signature = JSON.stringify(body);
     if (request.current?.body !== signature)
       request.current = { body: signature, key: crypto.randomUUID() };
@@ -154,6 +206,21 @@ export function AssistantChat({
   const submit = guard(() => {
     const message = serializeMentions(text, references).trim();
     if (!message || send.isPending || stopping || readOnly) return;
+    if (attached) {
+      if (uploading || unreviewed || attaching.isPending) return;
+      // The attachments join the record first; the message names their versions.
+      attaching.mutate(undefined, {
+        onSuccess: (cells) => {
+          setText("");
+          setReferences([]);
+          setDatasets([]);
+          upload.reset();
+          uploaded.current = null;
+          deliver(message, undefined, true, undefined, cells);
+        },
+      });
+      return;
+    }
     setText("");
     setReferences([]);
     const field = question?.node.fields[0].name;
@@ -214,7 +281,19 @@ export function AssistantChat({
   );
   const sendHint =
     readOnly ??
-    (stopping ? "Wait for the run to stop" : active ? "Queue a follow-up" : "Send message");
+    (stopping
+      ? "Wait for the run to stop"
+      : attaching.isPending
+        ? landing
+          ? `Waiting for ${landing} to land`
+          : "Attaching"
+        : uploading
+          ? "Uploading"
+          : unreviewed
+            ? "Review the attached files"
+            : active
+              ? "Queue a follow-up"
+              : "Send message");
 
   return (
     <section aria-label={label} className="chat-surface flex min-h-0 flex-1 flex-col">
@@ -235,6 +314,10 @@ export function AssistantChat({
         <Alert className="mx-3 w-auto text-xs">
           {errorMessage(assistant.error, "The conversation is not available.")}
         </Alert>
+      )}
+      {onAttach && <UploadReview busy={attaching.isPending} upload={upload} />}
+      {attaching.error && (
+        <Alert className="mx-3 w-auto text-xs">{errorMessage(attaching.error)}</Alert>
       )}
       <div className="chat-composer-stack flex min-w-0 shrink-0 flex-col">
         {sending && (
@@ -260,6 +343,14 @@ export function AssistantChat({
             submit();
           }}
         >
+          {onAttach && (
+            <AttachedData
+              datasets={datasets}
+              locked={attaching.isPending}
+              onRemoveDataset={(id) => setDatasets(datasets.filter((item) => item.id !== id))}
+              upload={upload}
+            />
+          )}
           <div className="chat-composer-field relative min-h-0">
             {ghost.hint}
             <MentionTextarea
@@ -292,6 +383,35 @@ export function AssistantChat({
             {text.length >= MESSAGE_CHARS && <MessageLimit />}
           </div>
           <div className="chat-composer-footer flex min-w-0 items-center">
+            {onAttach && !readOnly && (
+              <>
+                <input
+                  accept={ATTACH_ACCEPT}
+                  aria-label="Attach files to experiment"
+                  className="hidden"
+                  multiple
+                  onChange={(event) => {
+                    upload.add(Array.from(event.target.files ?? []));
+                    event.target.value = "";
+                  }}
+                  ref={fileInput}
+                  type="file"
+                />
+                <AttachMenu
+                  disabled={stopping || attaching.isPending}
+                  onFiles={guard(() => fileInput.current?.click())}
+                  onToggle={(dataset) =>
+                    setDatasets((held) =>
+                      held.some((item) => item.id === dataset.id)
+                        ? held.filter((item) => item.id !== dataset.id)
+                        : [...held, dataset]
+                    )
+                  }
+                  projectId={projectId}
+                  selected={datasets}
+                />
+              </>
+            )}
             {active && thread && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -314,7 +434,13 @@ export function AssistantChat({
                 <span>
                   <Button
                     aria-label={active ? "Queue" : "Send"}
-                    disabled={sending || stopping || !!readOnly || !text.trim()}
+                    disabled={
+                      sending ||
+                      stopping ||
+                      !!readOnly ||
+                      !text.trim() ||
+                      (attached && (uploading || unreviewed || attaching.isPending))
+                    }
                     size="icon-sm"
                     type="submit"
                     variant="send"

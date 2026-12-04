@@ -427,3 +427,55 @@ def apply(document: dict, changes: list[dict]) -> dict:
         elif change.get("outputs") is not None:
             out["outputs"] = change["outputs"]
     return normalize(out)
+
+
+_COMPARED = {"kind": "Type", "title": "Title", "settings": "Settings", "notes": "Notes"}
+
+
+def _connections(document: dict) -> dict[tuple, dict]:
+    titles = {node["id"]: node["title"] for node in document.get("nodes") or []}
+    found = {}
+    for node in document.get("nodes") or []:
+        for port, sources in (node.get("inputs") or {}).items():
+            for source in sources:
+                origin, _, output = str(source).partition(".")
+                found[(origin, output, node["id"], port)] = {
+                    "label": f"{titles.get(origin, origin)} → {node['title']}",
+                    "ports": f"{output} → {port}",
+                }
+    return found
+
+
+def differences(current: dict, previous: dict | None) -> list[dict]:
+    """What a revision changed against the one before it, step by step: each change has the
+    thing it touched (``label``) and what happened to it (``detail``)."""
+    previous = previous or EMPTY
+    before = {node["id"]: node for node in previous.get("nodes") or []}
+    after = {node["id"] for node in current.get("nodes") or []}
+    changes = []
+    for node in current.get("nodes") or []:
+        old = before.get(node["id"])
+        if old is None:
+            changes.append({"label": node["title"], "detail": "Step added"})
+            continue
+        fields = [name for key, name in _COMPARED.items() if old.get(key) != node.get(key)]
+        if fields:
+            changes.append({"label": node["title"], "detail": f"Updated {', '.join(fields)}"})
+    for node in previous.get("nodes") or []:
+        if node["id"] not in after:
+            changes.append({"label": node["title"], "detail": "Step removed"})
+    old_links, new_links = _connections(previous), _connections(current)
+    for key, link in new_links.items():
+        if key not in old_links:
+            changes.append(
+                {"label": link["label"], "detail": f"Connection added ({link['ports']})"}
+            )
+    for key, link in old_links.items():
+        if key not in new_links:
+            changes.append(
+                {"label": link["label"], "detail": f"Connection removed ({link['ports']})"}
+            )
+    for key, label in (("parameters", "Parameters"), ("outputs", "Outputs")):
+        if (current.get(key) or []) != (previous.get(key) or []):
+            changes.append({"label": label, "detail": f"{label} updated"})
+    return changes

@@ -801,6 +801,14 @@ class ModalRunner(BaseFinetuningRunner):
             model_id=job.base_model,
             hidden_size=int(model_cfg.get("hidden_size") or 0),
         )
+        # Cyclic: the agent stops runs through training_cancellation, which imports this module.
+        from overbae.services import training_agent  # noqa: PLC0415
+
+        # The agent fills the settings the person left to it, inside their limits.
+        chosen = training_agent.setup(job, plan)
+        if "learning_rate" in chosen:
+            plan.learning_rate = chosen["learning_rate"]
+        clip_norm = chosen.get("clip_norm", (job.hyperparameters or {}).get("max_grad_norm"))
         for note in plan.notes:
             logger.info("ModalRunner plan (job %s): %s", job.id, note)
 
@@ -815,6 +823,7 @@ class ModalRunner(BaseFinetuningRunner):
                 "learning_rate": plan.learning_rate,
                 "warmup_ratio": plan.warmup_ratio,
                 "packing": plan.packing,
+                **({"max_grad_norm": clip_norm} if clip_norm is not None else {}),
             }
         )
 
@@ -832,6 +841,8 @@ class ModalRunner(BaseFinetuningRunner):
             env["RUNTIME_PROFILE"] = json.dumps(job.hyperparameters["runtime_profile"])
         if (job.hyperparameters or {}).get("monitoring") is not None:
             env["TRAINING_MONITORING"] = json.dumps(job.hyperparameters["monitoring"])
+        if clip_norm is not None:
+            env["MAX_GRAD_NORM"] = str(clip_norm)
         hidden = int(model_cfg.get("hidden_size") or 0)
         if hidden > 0:
             env["HIDDEN_SIZE"] = str(hidden)

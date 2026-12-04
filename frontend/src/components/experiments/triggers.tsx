@@ -71,15 +71,15 @@ export function ExperimentTriggers({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="secondary">
+        <Button size="sm" variant="outline">
+          <Icon.zap />
           Triggers
           {triggers.length > 0 && <span className="text-muted-foreground">{triggers.length}</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        align="start"
+        align="end"
         className="flex max-h-[70vh] w-96 flex-col gap-3 overflow-y-auto p-3 text-xs"
-        side="left"
       >
         {triggers.length ? (
           <ul className="space-y-2">

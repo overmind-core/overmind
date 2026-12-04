@@ -160,6 +160,7 @@ def _record_check(job, check):
 @transaction.atomic
 def ingest(job, payload):
     FinetuningJob.objects.select_for_update().get(pk=job.pk)
+    reviewable = []
     for record in payload.get("checks", []):
         state = record["state"]
         if state not in TERMINAL | {"running", "queued"}:
@@ -221,6 +222,13 @@ def ingest(job, payload):
         check, _ = TrainingValidationRun.objects.update_or_create(
             job=job, key=record["key"], defaults=values
         )
+        if (
+            state == "completed"
+            and previous_state != "completed"
+            and record["stream"] == "development"
+            and record["step"] > 0
+        ):
+            reviewable.append(str(check.pk))
         _record_check(job, check)
         training_experience.check_received(
             job, check, previous_state, previous_delivery, timing=payload
@@ -261,6 +269,13 @@ def ingest(job, payload):
                 verification=record.get("verification", {}),
                 selected=record.get("selected", False),
             )
+    # Cyclic: the agent stops runs through training_cancellation, which imports this module.
+    from overbae.services import training_agent  # noqa: PLC0415
+    from overbae.tasks.training_agent import review_check  # noqa: PLC0415
+
+    training_agent.receive(job, payload.get("controls", []))
+    for check_id in reviewable:
+        transaction.on_commit(lambda check_id=check_id: review_check.delay(check_id), robust=True)
 
 
 @transaction.atomic

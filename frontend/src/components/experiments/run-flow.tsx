@@ -109,15 +109,14 @@ export function RunFlow({
       open={open}
     >
       <PopoverTrigger asChild>
-        <Button disabled={disabled} size="sm" variant="secondary">
+        <Button disabled={disabled} size="sm" variant="outline">
           <Icon.play />
           {start.isPending ? "Starting…" : "Run"}
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        align="start"
+        align="end"
         className="flex max-h-[70vh] w-96 flex-col gap-3 overflow-y-auto p-3"
-        side="left"
       >
         {error && <Alert variant="destructive">{error}</Alert>}
         {plan ? (

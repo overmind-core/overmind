@@ -261,6 +261,8 @@ def revise(
     expected_version: int,
     request_key="",
     agent=False,
+    note="",
+    restored_from=None,
 ) -> ExperimentRevision:
     """Save the document as the next revision. ``expected_version`` is the revision the
     editor started from: a save over a newer one is refused, so neither the user nor the
@@ -290,6 +292,8 @@ def revise(
                 document=normalized,
                 created_by=user,
                 request_key=request_key,
+                note=note[:500],
+                restored_from=restored_from,
             )
             Experiment.objects.filter(pk=held.pk).update(version=revision.number)
             log(held, "revision", {"number": revision.number, "user": getattr(user, "pk", None)})
@@ -429,6 +433,51 @@ def resolve_proposal(experiment: Experiment, user, sequence: int, *, apply: bool
             expected_version=event.payload["base"],
         )
     log(experiment, "proposal_resolved", {"proposal": sequence, "applied": apply})
+
+
+def history(experiment: Experiment, *, limit=100) -> list[dict]:
+    """The newest revisions first, each with its note and what it changed against the one
+    before it."""
+    newest = list(
+        experiment.revisions.select_related("created_by").order_by("-number")[: limit + 1]
+    )
+    listed = []
+    for index, saved in enumerate(newest[:limit]):
+        before = newest[index + 1] if index + 1 < len(newest) else None
+        if before is None and saved.number > 1:
+            before = experiment.revisions.filter(number=saved.number - 1).first()
+        listed.append(
+            {
+                "number": saved.number,
+                "note": saved.note,
+                "created_at": saved.created_at,
+                "created_by": getattr(saved.created_by, "email", None),
+                "restored_from": saved.restored_from,
+                "changes": flow.differences(saved.document, before.document if before else None),
+            }
+        )
+    return listed
+
+
+def restore(
+    experiment: Experiment, user, *, number: int, expected_version: int, request_key="", agent=False
+):
+    """Save an earlier revision's document as the new live revision."""
+    earlier = revision(experiment, number)
+    if earlier is None:
+        raise InputValidationError(f"The experiment has no revision {number}.")
+    if number == experiment.version:
+        raise InputValidationError(f"Revision {number} is already the live revision.")
+    return revise(
+        experiment,
+        user,
+        document=_unmarked(earlier.document),
+        expected_version=expected_version,
+        request_key=request_key,
+        agent=agent,
+        note=f"Restored version {number}",
+        restored_from=number,
+    )
 
 
 def revision(experiment: Experiment, number: int | None = None) -> ExperimentRevision | None:
