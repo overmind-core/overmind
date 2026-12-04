@@ -31,6 +31,13 @@ x-env-common: &env-common
   MODAL_TOKEN_ID: ${MODAL_TOKEN_ID:-}
   MODAL_TOKEN_SECRET: ${MODAL_TOKEN_SECRET:-}
   MODAL_ENVIRONMENT: ${MODAL_ENVIRONMENT:-overmind-dev}
+  # Research and Workshop agents run as Temporal workflows on the local dev server.
+  TEMPORAL_ADDRESS: temporal:7233
+  TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+  # Research executors run as containers of the local engine, on this project's network.
+  RESEARCH_EXECUTOR: docker
+  RESEARCH_DOCKER_NETWORK: overmind-dev_default
+  RESEARCH_CALLBACK_URL: http://api:8000/api/internal/research
   # Fine-tuning checkpoint S3 archive — AWS_BUCKET_NAME / AWS_ACCESS_KEY_ID /
   # AWS_SECRET_ACCESS_KEY / AWS_REGION come from env_file (.env).
   # FileField storage is local unless AWS_STORAGE_BUCKET_NAME is set.
@@ -49,11 +56,33 @@ x-build-common: &build-common
     - ./overbae:/code/overbae
     - ./modal_shared:/code/modal_shared
     - ./sandbox:/code/sandbox:ro
+    - ./agent_runtime:/code/agent_runtime:ro
+    - ./workflows:/code/workflows:ro
+    - ./docker/research:/code/docker/research:ro
     - ./manage.py:/code/manage.py
     - app_data:/data
     - ${HOME}/.aws:/data/tmp/.aws:ro
 
 services:
+  temporal:
+    restart: unless-stopped
+    image: temporalio/temporal@sha256:003508da05989e7cf0d583cfce521c4bb2732e733574e3040db8f1284783baa2
+    user: "0:0"
+    command: >-
+      server start-dev --ip 0.0.0.0 --db-filename /var/lib/temporal/development.db
+      --dynamic-config-value limit.historyCount.suggestContinueAsNew=1000
+    ports:
+      - "127.0.0.1:7233:7233"
+      - "127.0.0.1:8233:8233"
+    volumes:
+      - temporal_data:/var/lib/temporal
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   postgres:
     # pgvector-enabled Postgres 16: migration 0001 still creates the `vector`
     # extension for a column 0142 drops, so replay from zero needs it. Prod (RDS)
@@ -282,6 +311,42 @@ services:
       redis:
         condition: service_healthy
 
+  research-agent:
+    <<: *build-common
+    volumes:
+      - ./overbae:/code/overbae
+      - ./modal_shared:/code/modal_shared
+      - ./sandbox:/code/sandbox:ro
+      - ./agent_runtime:/code/agent_runtime:ro
+      - ./workflows:/code/workflows:ro
+      - ./docker/research:/code/docker/research:ro
+      - ./manage.py:/code/manage.py
+      - app_data:/data
+      - ${HOME}/.aws:/data/tmp/.aws:ro
+      # The engine that runs research executors.
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --directory=/code/workflows --pattern='**/*.py' --recursive --signal SIGTERM -- python manage.py research_agent_worker
+    restart: unless-stopped
+    environment:
+      <<: *env-common
+    depends_on:
+      temporal:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  workshop-agent:
+    <<: *build-common
+    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/workflows --pattern='**/*.py' --recursive --signal SIGTERM -- python manage.py workshop_agent_worker
+    restart: unless-stopped
+    environment:
+      <<: *env-common
+    depends_on:
+      temporal:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
   # Runs packages and document parsing without network egress, app secrets or media mounts.
   sandbox:
     image: overmind-dev
@@ -358,6 +423,7 @@ volumes:
   pg_data:
     name: overclaw_pg_data
   grafana_data:
+  temporal_data:
   frontend_node_modules:
   workspaces:
   collector_data:

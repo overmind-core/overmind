@@ -818,6 +818,22 @@ WORKSPACE_PROVIDER = os.environ.get("WORKSPACE_PROVIDER", "modal")
 # A Modal region name such as "eu": workspaces start there and fall back to any region
 # when it has no room. Empty lets Modal place them.
 MODAL_WORKSPACE_REGION = os.environ.get("MODAL_WORKSPACE_REGION", "")
+# Research and Workshop agents run as Temporal workflows. TEMPORAL_API_KEY is set for
+# Temporal Cloud, which also turns TLS on; a local dev server takes neither.
+TEMPORAL_ADDRESS = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
+TEMPORAL_NAMESPACE = os.environ.get("TEMPORAL_NAMESPACE", "default")
+TEMPORAL_API_KEY = os.environ.get("TEMPORAL_API_KEY", "")
+# Where a research agent's executor runs: modal (a Modal Sandbox), or docker (the local
+# engine at RESEARCH_DOCKER_SOCKET) for development.
+RESEARCH_EXECUTOR = os.environ.get("RESEARCH_EXECUTOR", "modal")
+RESEARCH_DOCKER_SOCKET = os.environ.get("RESEARCH_DOCKER_SOCKET", "/var/run/docker.sock")
+# A docker executor's network, and its image: `make research-image` tags the local build.
+RESEARCH_DOCKER_NETWORK = os.environ.get("RESEARCH_DOCKER_NETWORK", "host")
+RESEARCH_DOCKER_IMAGE = os.environ.get("RESEARCH_DOCKER_IMAGE", "overmind-research:local")
+# The internal research API as the executor reaches it, ending in /api/internal/research.
+RESEARCH_CALLBACK_URL = os.environ.get("RESEARCH_CALLBACK_URL", "").rstrip("/")
+if RESEARCH_EXECUTOR not in {"modal", "docker"}:
+    raise ImproperlyConfigured("RESEARCH_EXECUTOR must be modal or docker.")
 # Prompt tokens of one assistant reply above which the older conversation is summarized.
 ASSISTANT_COMPACT_TOKENS = int(os.environ.get("ASSISTANT_COMPACT_TOKENS", "120000"))
 

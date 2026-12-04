@@ -33,8 +33,8 @@ COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_SYSTEM_PYTHON=1
 
 COPY pyproject.toml uv.lock README.md ./
-RUN mkdir -p overbae modal_shared sandbox \
-    && touch overbae/__init__.py modal_shared/__init__.py sandbox/__init__.py
+RUN mkdir -p overbae modal_shared sandbox agent_runtime workflows \
+    && touch overbae/__init__.py modal_shared/__init__.py sandbox/__init__.py agent_runtime/__init__.py workflows/__init__.py
 
 RUN uv sync --frozen --no-dev --no-editable
 
@@ -78,6 +78,9 @@ COPY pyproject.toml uv.lock README.md ./
 COPY overbae ./overbae/
 COPY modal_shared ./modal_shared/
 COPY sandbox ./sandbox/
+COPY agent_runtime ./agent_runtime/
+COPY workflows ./workflows/
+COPY docker/research ./docker/research/
 COPY manage.py ./
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY docker/worker_entrypoint.sh /usr/local/bin/worker-entrypoint.sh

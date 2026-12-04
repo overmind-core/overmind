@@ -76,6 +76,10 @@ dependencies = [
     "matplotlib>=3.11.2",
     "orjson>=3.13.0",
     "openpyxl>=3.1.5",
+    "temporalio==1.35.0",
+    "langgraph>=1.2.22",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary]>=3.3.9",
 ]
 description = "Overbae — unified Django API for the Overclaw / Overmind platform"
 license = { text = "AGPL-3.0" }
@@ -92,7 +96,7 @@ requires      = ["hatchling"]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["overbae", "modal_shared", "sandbox"]
+packages = ["overbae", "modal_shared", "sandbox", "agent_runtime", "workflows"]
 
 [dependency-groups]
 dev = [

@@ -207,6 +207,8 @@ jobs:
           - celery-assistant-worker
           - celery-batch-worker
           - celery-interactive-worker
+          - research-agent
+          - workshop-agent
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
