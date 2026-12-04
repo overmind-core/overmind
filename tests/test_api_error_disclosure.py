@@ -24,7 +24,7 @@ PRIVATE_DIAGNOSTIC = "Traceback: /srv/private/worker.py provider_token=do-not-ex
 @pytest.fixture
 def request_context(db, monkeypatch):
     user = User.objects.create_user(email="errors@test.com", password="pw", clerk_user_id="errors")
-    project = Project.objects.create(name="Errors", slug="errors")
+    project = Project.objects.create(name="Errors", slug="errors", owner=user)
     ProjectMembership.objects.create(user=user, project=project)
     dataset = Dataset.objects.create(project=project, name="Training", intent="train")
     cell = Cell.objects.create(dataset=dataset, position=0, state="ok", fingerprint="fixture")

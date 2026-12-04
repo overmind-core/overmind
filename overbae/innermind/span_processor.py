@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from dataclasses import replace
 from datetime import timedelta
 
 from asgiref.sync import sync_to_async
@@ -13,7 +14,8 @@ from django.utils import timezone
 from overbae.innermind import evidence
 from overbae.innermind.evals import evaluator_factory, expectation_rows, matches
 from overbae.innermind.metrics import Metric, answers_for_capability, mean_of
-from overbae.models import EvalMatrix, EvalScore, Span
+from overbae.models import BillingService, EvalMatrix, EvalScore, Span
+from overbae.services import billing_ledger, model_meter
 
 logger = logging.getLogger(__name__)
 
@@ -293,7 +295,10 @@ def persist(span: Span) -> bool:
 
 async def score_project_spans(project_id, spans: list[Span]) -> list[Span]:
     """Scores and stores each span as it finishes; returns the spans that gained a final
-    score."""
+    score. A project out of credits waits: its spans stay unscored until a top-up."""
+    if not await sync_to_async(billing_ledger.can_spend)(project_id):
+        return []
+    base = await sync_to_async(billing_ledger.cause)(project_id, BillingService.SCORING, "span", "")
     matrix = await enabled_matrix(project_id)
     traces = await load_traces(
         project_id,
@@ -318,14 +323,15 @@ async def score_project_spans(project_id, spans: list[Span]) -> list[Span]:
                 if not await record_attempt(span):
                     return None
             try:
-                await processor.evaluate(
-                    span,
-                    matrix,
-                    trace,
-                    fallback_intent=fallback,
-                    judge=not spent,
-                    last_attempt=attempts >= MAX_ATTEMPTS,
-                )
+                with model_meter.billed(replace(base, id=span.span_id)):
+                    await processor.evaluate(
+                        span,
+                        matrix,
+                        trace,
+                        fallback_intent=fallback,
+                        judge=not spent,
+                        last_attempt=attempts >= MAX_ATTEMPTS,
+                    )
             except Exception as exc:  # noqa: BLE001 — still no "score", so the sweep retries it
                 logger.warning("Scoring span %s failed: %s", span.span_id, exc)
                 span.eval_attributes = {

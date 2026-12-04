@@ -6,11 +6,12 @@ from datetime import timedelta
 from itertools import pairwise
 
 from django.db.models import Aggregate, Avg, Count, F, FloatField, Max, Q, Sum
-from django.db.models.functions import Cast, NullIf, Substr, Trunc
+from django.db.models.functions import Cast, NullIf, Trunc
 from django.utils import timezone
 
 from overbae.core.errors import InputValidationError
 from overbae.models import BillingTelemetry, DeployedModel
+from overbae.services import billing_ledger
 from overbae.services.model_catalog import estimate_cost
 
 # Cap the per-model sample pulled into Python for percentile math. Bounds memory
@@ -106,12 +107,9 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
     cold = Q(is_cold=True, outcome="succeeded")
     agg = calls.aggregate(
         last_request_at=Max("created_at"),
-        cost_recorded_request_count=Count("cost"),
         request_count=Count("id"),
         prompt_tokens=Sum("prompt_tokens"),
         completion_tokens=Sum("completion_tokens"),
-        cost_total=Sum("cost"),
-        cost_this_month=Sum("cost", filter=Q(created_at__gte=month_start)),
         cold_start_ms=Avg("latency_ms", filter=cold),
         cold_request_count=Count("id", filter=cold),
         failed_request_count=Count("id", filter=Q(outcome="failed")),
@@ -124,7 +122,24 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
     (p50_tps,) = _warm_percentiles(calls, "tokens_per_second", (0.5,))
     prompt = agg["prompt_tokens"] or 0
     completion = agg["completion_tokens"] or 0
-    our_cost = agg["cost_total"]
+    # The serving containers' charges, shared and dedicated: a shared container's time is
+    # divided among its requests, so no single call, and no traffic source, has a cost of its
+    # own.
+    dedicated = [str(pk) for pk in deployed.dedicated_deployments.values_list("pk", flat=True)]
+    charges = BillingTelemetry.objects.filter(
+        Q(cause_kind="deployed_model", cause_id=str(deployed.pk))
+        | Q(cause_kind="dedicated_deployment", cause_id__in=dedicated)
+    )
+    duration = MONITORING_PERIODS[period]
+    if source != "all":
+        our_cost = None
+    elif duration:
+        our_cost = billing_ledger.window_spend(charges, timezone.now() - duration)
+    else:
+        spent = charges.aggregate(total=Sum("amount"))["total"]
+        our_cost = -spent if spent is not None else None
+    our_cost = float(our_cost) if our_cost is not None else None
+    month_cost = billing_ledger.window_spend(charges, month_start) if source == "all" else None
     # Savings vs the capability's original (frontier) model — price the same
     # tokens at that model's OpenRouter rate and subtract our GPU-time cost.
     job = deployed.finetuning_job if deployed.finetuning_job_id else None
@@ -148,7 +163,6 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
     return {
         "dedicated_usage": dedicated_usage(deployed, period),
         "last_request_at": agg["last_request_at"],
-        "cost_recorded_request_count": agg["cost_recorded_request_count"],
         "failed_request_count": agg["failed_request_count"],
         "cold_request_count": agg["cold_request_count"],
         "end_to_end_p50_ms": percentile(end_to_end, 0.5),
@@ -159,8 +173,8 @@ def model_metrics(deployed: DeployedModel, *, period="all", source="all") -> dic
         "completion_tokens": completion,
         "total_tokens": prompt + completion,
         "cost": our_cost,
-        "cost_this_month": agg["cost_this_month"],
-        "cost_is_estimate": our_cost is not None,
+        "cost_this_month": float(month_cost) if month_cost is not None else None,
+        "cost_is_estimate": False,
         "avg_tokens_per_second": p50_tps,
         "avg_latency_ms": p50_latency,
         "latency_p95_ms": p95_latency,
@@ -266,20 +280,16 @@ def dedicated_usage(deployed, period):
     end = timezone.now()
     duration = MONITORING_PERIODS[period]
     ids = [str(pk) for pk in deployed.dedicated_deployments.values_list("pk", flat=True)]
-    entries = (
-        BillingTelemetry.objects.filter(
-            project_id=deployed.project_id,
-            service="dedicated-inference",
-            timestamp__lte=end,
-        )
-        .annotate(deployment_ref=Substr("idempotency_key", 11, 36))
-        .filter(deployment_ref__in=ids)
+    entries = BillingTelemetry.objects.filter(
+        project_id=deployed.project_id,
+        cause_kind="dedicated_deployment",
+        cause_id__in=ids,
+        timestamp__lte=end,
     )
     if duration:
         entries = entries.filter(timestamp__gte=end - duration)
     entries = entries.annotate(
-        gpu_minutes=Cast("metadata__minutes", FloatField())
-        * Cast("metadata__replicas", FloatField()),
+        gpu_minutes=Cast("metadata__gpu_seconds", FloatField()) / 60,
     )
     totals = entries.aggregate(
         amount=Sum("amount"),
@@ -295,7 +305,7 @@ def dedicated_usage(deployed, period):
         .order_by("bucket")
     )
     breakdown = list(
-        entries.values(gpu_type=F("metadata__gpu_type"))
+        entries.values(gpu_type=F("resource"))
         .annotate(credits=-Sum("amount") * 100)
         .order_by("gpu_type")
     )

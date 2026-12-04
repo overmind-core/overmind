@@ -16,6 +16,7 @@
 import * as runtime from '../runtime';
 import type {
   BillingAccount,
+  BillingExperiment,
   CheckoutSessionResponse,
   CreditTopUpConfirmRequestRequest,
   CreditTopUpConfirmation,
@@ -25,6 +26,8 @@ import type {
 import {
     BillingAccountFromJSON,
     BillingAccountToJSON,
+    BillingExperimentFromJSON,
+    BillingExperimentToJSON,
     CheckoutSessionResponseFromJSON,
     CheckoutSessionResponseToJSON,
     CreditTopUpConfirmRequestRequestFromJSON,
@@ -37,10 +40,23 @@ import {
     PaginatedBillingTelemetryListToJSON,
 } from '../models/index';
 
+export interface BillingExperimentsListRequest {
+    project: string;
+    ordering?: string;
+    search?: string;
+}
+
 export interface BillingLedgerListRequest {
+    causeId?: string;
+    causeKind?: string;
+    experiment?: string;
     ordering?: string;
     page?: number;
     pageSize?: number;
+    project?: string;
+    run?: string;
+    service?: string;
+    usage?: boolean;
 }
 
 export interface BillingTopupConfirmCreateRequest {
@@ -106,10 +122,88 @@ export class BillingApi extends runtime.BaseAPI {
     }
 
     /**
+     */
+    async billingExperimentsListRaw(requestParameters: BillingExperimentsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<BillingExperiment>>> {
+        if (requestParameters['project'] == null) {
+            throw new runtime.RequiredError(
+                'project',
+                'Required parameter "project" was null or undefined when calling billingExperimentsList().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['ordering'] != null) {
+            queryParameters['ordering'] = requestParameters['ordering'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
+        }
+
+        if (requestParameters['search'] != null) {
+            queryParameters['search'] = requestParameters['search'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/billing/experiments/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(BillingExperimentFromJSON));
+    }
+
+    /**
+     */
+    async billingExperimentsList(requestParameters: BillingExperimentsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<BillingExperiment>> {
+        const response = await this.billingExperimentsListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
      * List billing ledger entries
      */
     async billingLedgerListRaw(requestParameters: BillingLedgerListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PaginatedBillingTelemetryList>> {
         const queryParameters: any = {};
+
+        if (requestParameters['causeId'] != null) {
+            queryParameters['cause_id'] = requestParameters['causeId'];
+        }
+
+        if (requestParameters['causeKind'] != null) {
+            queryParameters['cause_kind'] = requestParameters['causeKind'];
+        }
+
+        if (requestParameters['experiment'] != null) {
+            queryParameters['experiment'] = requestParameters['experiment'];
+        }
 
         if (requestParameters['ordering'] != null) {
             queryParameters['ordering'] = requestParameters['ordering'];
@@ -121,6 +215,22 @@ export class BillingApi extends runtime.BaseAPI {
 
         if (requestParameters['pageSize'] != null) {
             queryParameters['page_size'] = requestParameters['pageSize'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
+        }
+
+        if (requestParameters['run'] != null) {
+            queryParameters['run'] = requestParameters['run'];
+        }
+
+        if (requestParameters['service'] != null) {
+            queryParameters['service'] = requestParameters['service'];
+        }
+
+        if (requestParameters['usage'] != null) {
+            queryParameters['usage'] = requestParameters['usage'];
         }
 
         const headerParameters: runtime.HTTPHeaders = {};

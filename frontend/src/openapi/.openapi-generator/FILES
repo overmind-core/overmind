@@ -78,6 +78,7 @@ models/AuthorityEnum.ts
 models/BackendEnum.ts
 models/BeginUploadRequest.ts
 models/BillingAccount.ts
+models/BillingExperiment.ts
 models/BillingTelemetry.ts
 models/Binding.ts
 models/BindingStateRequest.ts

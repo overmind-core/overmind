@@ -397,13 +397,11 @@ def finalize(request_id):
                 request.result.get("usage"),
                 request.result.get("latency_ms"),
                 request.is_cold,
-                user=request.user,
                 request_id=request.pk,
                 outcome=request.state,
                 error_code=request.error_code,
                 source=request.payload.get("source", "mcp"),
                 requested_model=request.payload.get("model_id") or "",
-                bill=not request.payload.get("dedicated_id"),
             )
 
 

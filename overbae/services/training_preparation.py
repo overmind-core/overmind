@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import math
 import tempfile
 import uuid
@@ -28,10 +29,11 @@ from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.modelfam import resolve
 from modal_shared.preparation import processor_fingerprint as asset_fingerprint
 from modal_shared.preparation import validate_preparation_report
-from modal_shared.stacks import train_function_name
+from modal_shared.stacks import TRAIN_DECISION, TRAIN_KEV, train_function_name
 from modal_shared.training_data import file_digest
 from overbae.core.errors import InputValidationError
 from overbae.modal.decision_catalog import get as decision_catalog_model
+from overbae.modal.decision_catalog import training_refusal
 from overbae.modal.model_registry import (
     get_hf_base,
     get_model_config_any_backend,
@@ -64,9 +66,27 @@ from overbae.services.finetuning_validator import row_to_finetuning_line
 from overbae.services.training_contract import dataset_objective
 from overbae.services.training_execution import reported_total_steps
 
+logger = logging.getLogger(__name__)
+
+FINISHED_JOBS = (
+    FinetuningJob.Status.SUCCEEDED,
+    FinetuningJob.Status.FAILED,
+    FinetuningJob.Status.CANCELLED,
+)
+
 
 def processor_fingerprint():
     return asset_fingerprint(Path(__file__).parent / "sft_assets")
+
+
+def training_stack(model: str, objective: str) -> str:
+    """The image a job prepares and trains on. A decision objective needs the qualified
+    decision encoder, so it runs on the decision runtime unless its family brings its own
+    (Kev); a foundation's chat image does not carry that encoder."""
+    if objective not in DECISION_OBJECTIVES:
+        return get_unsloth_image(model)
+    family = resolve(get_hf_base(model) or model).train_image
+    return family if family in {TRAIN_DECISION, TRAIN_KEV} else TRAIN_DECISION
 
 
 def request_preparation(
@@ -87,9 +107,7 @@ def request_preparation(
         raise InputValidationError("Choose a catalog training model.")
     decision_model = decision_catalog_model(model)
     if decision_model and not decision_model["training_available"]:
-        raise InputValidationError(
-            "This decision family does not yet have exact preparation and verified deployment."
-        )
+        raise InputValidationError(training_refusal(decision_model))
     if training_type not in {"lora", "full"} or not training_enabled(model_config, training_type):
         raise InputValidationError("This model does not support the selected training type.")
     maximum = training_context_length(model_config, training_type)
@@ -125,11 +143,7 @@ def request_preparation(
         "validation_fingerprint": validation_cell.fingerprint if validation_cell else None,
         "processor": runtime["processor"] if runtime else processor_fingerprint(),
         "data_format": runtime["data_format"],
-        "stack": (
-            resolve(get_hf_base(model) or model).train_image
-            if objective in DECISION_OBJECTIVES
-            else get_unsloth_image(model)
-        ),
+        "stack": training_stack(model, objective),
     }
     signature = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     preparation, _ = TrainingPreparation.objects.get_or_create(
@@ -449,8 +463,6 @@ def _adopt_measured_context(prep):
         get_model_config_any_backend(prep.config["model"]), prep.config["training_type"]
     )
     if maximum is not None and exact > maximum:
-        return prep
-    if not _matches_estimate(context, _estimated_tokens(prep.cell, prep.validation_cell), maximum):
         return prep
     raised = snap_context_length(model_max=maximum, requested=exact)
     if raised == context:
@@ -950,7 +962,7 @@ def for_job(job):
         or {}
     ).get("context_length")
     pinned = int(explicit_context) if explicit_context else None
-    # Matching the estimate keeps the measured-length raise; any other request stays fixed.
+    # A pin that is not the estimate still starts there. Measured rows that do not fit raise it.
     frozen = pinned is not None and not _matches_estimate(pinned, estimated_tokens, maximum)
     context = (
         pinned
@@ -972,7 +984,6 @@ def for_job(job):
     exact_tokens = int(prep.report.get("max_tokens") or 0)
     if (
         prep.state == "incompatible"
-        and not frozen
         and exact_tokens > context
         and (maximum is None or exact_tokens <= maximum)
     ):

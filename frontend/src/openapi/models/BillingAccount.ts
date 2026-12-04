@@ -43,6 +43,24 @@ export interface BillingAccount {
      * @memberof BillingAccount
      */
     creditsSpentUsd: string;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingAccount
+     */
+    balanceCredits: string;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingAccount
+     */
+    spentCredits: string;
+    /**
+     *
+     * @type {boolean}
+     * @memberof BillingAccount
+     */
+    backgroundPaused: boolean;
 }
 
 /**
@@ -53,6 +71,9 @@ export function instanceOfBillingAccount(value: object): value is BillingAccount
     if (!('creditsUsd' in value) || value['creditsUsd'] === undefined) return false;
     if (!('creditsGrantedUsd' in value) || value['creditsGrantedUsd'] === undefined) return false;
     if (!('creditsSpentUsd' in value) || value['creditsSpentUsd'] === undefined) return false;
+    if (!('balanceCredits' in value) || value['balanceCredits'] === undefined) return false;
+    if (!('spentCredits' in value) || value['spentCredits'] === undefined) return false;
+    if (!('backgroundPaused' in value) || value['backgroundPaused'] === undefined) return false;
     return true;
 }
 
@@ -70,6 +91,9 @@ export function BillingAccountFromJSONTyped(json: any, ignoreDiscriminator: bool
         'creditsUsd': json['credits_usd'],
         'creditsGrantedUsd': json['credits_granted_usd'],
         'creditsSpentUsd': json['credits_spent_usd'],
+        'balanceCredits': json['balance_credits'],
+        'spentCredits': json['spent_credits'],
+        'backgroundPaused': json['background_paused'],
     };
 }
 
@@ -88,5 +112,8 @@ export function BillingAccountToJSONTyped(value?: BillingAccount | null, ignoreD
         'credits_usd': value['creditsUsd'],
         'credits_granted_usd': value['creditsGrantedUsd'],
         'credits_spent_usd': value['creditsSpentUsd'],
+        'balance_credits': value['balanceCredits'],
+        'spent_credits': value['spentCredits'],
+        'background_paused': value['backgroundPaused'],
     };
 }

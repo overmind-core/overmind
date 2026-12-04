@@ -1,11 +1,13 @@
-import { GlobalWorkerOptions, getDocument } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
-GlobalWorkerOptions.workerSrc = workerUrl;
-
 export async function pdfThumbnail(file: File, signal: AbortSignal): Promise<Blob> {
-  const loading = getDocument({
-    data: new Uint8Array(await file.arrayBuffer()),
+  const pdfjs = await import("pdfjs-dist");
+  signal.throwIfAborted();
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  const data = new Uint8Array(await file.arrayBuffer());
+  signal.throwIfAborted();
+  const loading = pdfjs.getDocument({
+    data,
     useSystemFonts: true,
   });
   const cancel = () => void loading.destroy();

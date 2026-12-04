@@ -98,7 +98,7 @@ def _ft_job_payload(project: Project, dataset: Dataset, **overrides) -> dict:
 
 def _setup() -> tuple[User, Project, Capability]:
     u = make_user()
-    p = make_project()
+    p = make_project(owner=u)
     ProjectMembership.objects.create(user=u, project=p)
     a = make_capability(p)
     return u, p, a

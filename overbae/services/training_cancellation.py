@@ -6,6 +6,7 @@ from django.utils import timezone
 from overbae.celery import app as celery_app
 from overbae.models import FinetuningJob, FinetuningJobEvent
 from overbae.services import (
+    deployment,
     training_execution,
     training_monitoring,
     training_preparation,
@@ -100,6 +101,7 @@ def cancel(job):
             error_message=f"Cancelled (remote cancel warning: {remote_error})"
         )
     job.refresh_from_db()
+    deployment.stop_for_cancelled_job(job.pk)
     training_monitoring.interrupt(job, reason="cancelled")
     if job.remote_job_id:
         # Import after service initialization: the task imports the shared training lifecycle.

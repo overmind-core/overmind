@@ -11,6 +11,7 @@ from pathlib import Path
 
 import modal
 
+from modal_shared import container_meter
 from modal_shared.chat_checkpoint import read_checkpoint
 from modal_shared.compute_usage import ComputeMeter
 from modal_shared.decision_artifact import read_artifact
@@ -70,6 +71,9 @@ def fetch_foundation(directory, foundation):
     memory=8192,
     timeout=23 * 3600,
     volumes={"/data": volume, "/weights": weights},
+)
+@container_meter.metered(
+    lambda evaluation_id, **_: f"native_evaluation:{evaluation_id[:36]}", cpu=8, memory_gib=8
 )
 def prepare(evaluation_id, model_run, input_sha256, *, foundation=None, inference=None):
     meter = ComputeMeter(cpu=8, memory_gib=8)
@@ -210,6 +214,7 @@ def publish_progress(directory, label, work, report, cursor):
     timeout=24 * 3600,
     volumes={"/data": volume, "/weights": weights},
 )
+@container_meter.metered(lambda evaluation_id, **_: f"native_evaluation:{evaluation_id[:36]}")
 def predict(evaluation_id, model_run, *, base_only=False, inference=None):
     meter = ComputeMeter(gpu_type="H100", gpu_count=1)
     volume.reload()
@@ -423,6 +428,9 @@ class DecisionPerformanceEndpoint:
 
     @modal.enter()
     def load(self):
+        container_meter.METER.configure(
+            "DecisionPerformanceEndpoint", ref=f"decision_performance:{self.measurement_id}"
+        )
         self.meter = ComputeMeter(gpu_type="H100", gpu_count=1)
         volume.reload()
         weights.reload()

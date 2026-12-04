@@ -8,23 +8,15 @@ def optimizer_feedback_to_other(apps, schema_editor):
 
 def delete_optimizer_eval_runs(apps, schema_editor):
     # Baseline and candidate runs were optimiser internals; without their experiment
-    # they would read as manual runs. The optimiser posted "provided" outputs; so does
-    # an experiment's prediction evaluation, which keeps its run.
+    # they would read as manual runs. Only the optimiser posted "provided" outputs.
     EvalRun = apps.get_model("overbae", "EvalRun")
-    provided = models.Q(mode="provided")
-    try:
-        apps.get_model("overbae", "PredictionEvaluation")
-    except LookupError:
-        pass
-    else:
-        provided &= models.Q(predictionevaluation__isnull=True)
     Candidate = apps.get_model("overbae", "OptimizerCandidate")
     Iteration = apps.get_model("overbae", "OptimizerIteration")
     run_ids = {
         *Candidate.objects.exclude(eval_run=None).values_list("eval_run_id", flat=True),
         *Iteration.objects.exclude(eval_run=None).values_list("eval_run_id", flat=True),
     }
-    EvalRun.objects.filter(models.Q(pk__in=run_ids) | provided).delete()
+    EvalRun.objects.filter(models.Q(pk__in=run_ids) | models.Q(mode="provided")).delete()
 
 
 def retire_optimizer_reconciler(apps, schema_editor):

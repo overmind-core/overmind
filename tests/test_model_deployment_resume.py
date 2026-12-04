@@ -184,6 +184,24 @@ def test_one_claim_launches_one_operation(deployed, fake_modal):
     assert deployed.deployment_claim is None
 
 
+def test_missing_serving_app_leaves_a_retryable_failure(deployed, monkeypatch):
+    from modal.exception import NotFoundError
+
+    def missing(_deployed):
+        raise NotFoundError("app not found")
+
+    monkeypatch.setattr(deployment, "spawn_operation", missing)
+    advance(deployed)
+    assert deployed.status == "failed"
+    assert deployed.deployment_dispatching is False
+    assert deployed.deployment_call_id == ""
+    assert deployed.error_message == "Serving app for this training release is not deployed."
+    deployment.retry_deployment(deployed.pk)
+    deployed.refresh_from_db()
+    assert deployed.status == "queued"
+    assert deployed.error_message == ""
+
+
 def test_unacknowledged_submission_never_blindly_relaunches(deployed, fake_modal):
     DeployedModel.objects.filter(pk=deployed.pk).update(deployment_dispatching=True)
     advance(deployed)
@@ -227,7 +245,7 @@ def test_cancellation_during_poll_cannot_publish_ready(deployed, fake_modal):
 
     warming(deployed, fake_modal, state="done", on_get=cancel_job)
     advance(deployed)
-    assert deployed.status == "failed"
+    assert deployed.status == "cancelled"
     assert deployed.deployed_at is None
     deployed.finetuning_job.refresh_from_db()
     assert deployed.finetuning_job.status == "cancelled"

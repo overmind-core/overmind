@@ -233,9 +233,8 @@ class EvalRunViewSet(
     def create(self, request):
         serializer = EvalRunCreateSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        require_credits(request.user)
         try:
-            created = serializer.save(triggered_by=request.user)
+            created = serializer.save(gate=require_credits, triggered_by=request.user)
         except runs.RunError as exc:
             raise ValidationError({"detail": str(exc)}) from exc
         return Response(
@@ -327,7 +326,7 @@ class EvalRunViewSet(
     @action(detail=True, methods=["post"])
     def run(self, request, id=None):
         run = self.get_object()
-        require_credits(request.user)
+        require_credits(run.project_id)
         try:
             launched = runs.relaunch(run)
         except runs.RunError as exc:

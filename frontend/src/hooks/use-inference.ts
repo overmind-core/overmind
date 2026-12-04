@@ -41,8 +41,13 @@ export const useDeployedModelsQuery = ({
 }: DeployedModelsQueryParams = {}) =>
   useQuery({
     enabled: !!projectId,
+    // A new page, filter or sort keeps the previous page on screen until it arrives.
     placeholderData: (previous, query) =>
-      retainPreviousPage && query?.queryKey[3] === projectId ? previous : undefined,
+      retainPreviousPage &&
+      query?.queryKey[3] === (projectId || null) &&
+      query?.queryKey[4] === (capability || null)
+        ? previous
+        : undefined,
     queryFn: () =>
       apiClient.deployedModels.deployedModelsList({
         capability: capability || undefined,
@@ -91,6 +96,7 @@ export const useModelMetricsQuery = (
 ) =>
   useQuery({
     enabled: !!id,
+    placeholderData: (previous, query) => (query?.queryKey[1] === id ? previous : undefined),
     queryFn: () =>
       apiClient.deployedModels.deployedModelsMetricsRetrieve({ id: id!, period, source }),
     queryKey: ["model-metrics", id, period, source],
@@ -105,6 +111,7 @@ export const useModelActivityQuery = (
 ) =>
   useQuery({
     enabled: !!id,
+    placeholderData: (previous, query) => (query?.queryKey[1] === id ? previous : undefined),
     queryFn: () =>
       apiClient.deployedModels.deployedModelsActivityRetrieve({
         granularity,

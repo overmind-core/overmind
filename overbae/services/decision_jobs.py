@@ -4,6 +4,7 @@ import uuid
 
 from overbae.core.errors import InputValidationError
 from overbae.modal.decision_catalog import get as catalog_model
+from overbae.modal.decision_catalog import training_refusal
 from overbae.models import DecisionJob
 from overbae.services.datasets import versions
 from overbae.services.finetuning_mcp import launch_finetune
@@ -34,9 +35,7 @@ def create(
     if spec is None:
         raise InputValidationError(f"Unknown decision model {model_id}.")
     if not spec["training_available"]:
-        raise InputValidationError(
-            "This decision family does not yet have exact preparation and verified deployment."
-        )
+        raise InputValidationError(training_refusal(spec))
     if not request_key or len(request_key) > 128:
         raise InputValidationError("Supply a stable request_key of at most 128 characters.")
     if hyperparameters is not None and not isinstance(hyperparameters, dict):

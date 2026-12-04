@@ -18,6 +18,7 @@ from django.core.cache import cache
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from overbae.core.model_registry import PROVIDERS, decision_model, decision_models
+from overbae.services import model_meter
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +196,7 @@ def response_usage(payload: dict, elapsed: float) -> dict[str, Any]:
 
     def tokens(name):
         value = usage.get(name)
-        return value if type(value) is int and value >= 0 else 0
+        return value if type(value) is int and value >= 0 else None
 
     return {
         "response_cost": cost,
@@ -210,12 +211,26 @@ def response_usage(payload: dict, elapsed: float) -> dict[str, Any]:
 
 def post_request(body, *, remaining, endpoint="systemone"):
     provider = PROVIDERS["openrouter"]
-    return httpx.post(
+    response = httpx.post(
         f"{provider.base_url}/{endpoint}",
         headers={"Authorization": f"Bearer {provider.key()}", **provider.headers},
         json=body,
         timeout=httpx.Timeout(min(remaining, _TIMEOUT), connect=min(remaining, 5)),
     )
+    if response.is_success:
+        # Every answered attempt is billed, retried or not.
+        with suppress(ValueError):
+            payload = response.json()
+            if isinstance(payload, dict):
+                usage = response_usage(payload, 0)
+                model_meter.settle(
+                    usage["request_id"],
+                    usage["response_cost"],
+                    model=usage["served_model"] or str(body.get("model", "")),
+                    prompt_tokens=usage["prompt_tokens"],
+                    completion_tokens=usage["completion_tokens"],
+                )
+    return response
 
 
 def request_once(body, *, endpoint="systemone"):

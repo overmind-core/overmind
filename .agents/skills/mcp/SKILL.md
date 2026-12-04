@@ -91,7 +91,7 @@ Tools call the domain layer directly. They may share serializers or entity-resol
 1. For background work, return a `JobReceipt` with `kind`, `id`, `status` and an `overmind://jobs/{kind}/{id}` resource, and teach `get_job` and the resource reader that kind.
 1. Operations that start paid or long work take a stable `request_key`; an identical retry returns the original receipt and a changed payload conflicts. The catalog adds an optional `request_key` to other project mutations (`services/mcp/mutations.py`): it stores the response, a retryable `MCPError` releases the key, and an unexpected failure leaves the receipt `unknown`.
 1. Bump `CONTRACT_VERSION` in `services/mcp/__init__.py` with every contract change. `overmind://interface/current` publishes it with the catalog fingerprint.
-1. Keep `tools/list` within `MAX_MANIFEST_BYTES` (`tests/mcp_fixtures.py`); output schemas and secrets stay out of discovery.
+1. Keep `tools/list` within `MAX_MANIFEST_BYTES` (`tests/mcp_fixtures.py`); output schemas and secrets stay out of discovery. `ToolDefinition.as_mcp_tool` inlines single-use `$defs`, folds nullable pairs and leaves out annotation hints equal to the specification's defaults; tool titles stay, since removing them is a major contract change.
 
 Keep handlers thin. Never copy a Console view's business logic into `tools_*.py`.
 

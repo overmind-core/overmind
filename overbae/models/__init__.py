@@ -4,7 +4,7 @@ from .assistant import (
     AssistantInput,
     AssistantThread,
 )
-from .billing import BillingService, BillingTelemetry, WorkspaceSandbox
+from .billing import BillingService, BillingTelemetry, MeteredContainer, WorkspaceSandbox
 from .capabilities import Capability, IdentityAlias, Prompt
 from .connectors import ConnectorCredential, ConnectorSyncConfig, ConnectorSyncRun
 from .context_graph import ContextEdge, ContextGraph, ContextNode, ContextSnapshot
@@ -120,6 +120,12 @@ from .training_plan import TrainingPlan
 from .workshop_agent import WorkshopAction, WorkshopChatEvent, WorkshopTask
 
 __all__ = [
+    "Experiment",
+    "ExperimentEvent",
+    "ExperimentRevision",
+    "ExperimentRun",
+    "ExperimentStep",
+    "ExperimentTrigger",
     "McpAuthorization",
     "McpConnection",
     "SlackAuthorization",
@@ -205,6 +211,7 @@ __all__ = [
     "IdentityAlias",
     "BillingService",
     "BillingTelemetry",
+    "MeteredContainer",
     "WorkspaceSandbox",
     "ConnectorCredential",
     "ConnectorSyncConfig",
@@ -248,3 +255,13 @@ __all__ = [
     "SignalSubscription",
     "SignalEvent",
 ]
+
+# Retained production records remain addressable by the billing ledger.
+from .experiments import (
+    Experiment,
+    ExperimentEvent,
+    ExperimentRevision,
+    ExperimentRun,
+    ExperimentStep,
+    ExperimentTrigger,
+)

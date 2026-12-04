@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 
 import pytest
@@ -6,11 +7,14 @@ from modal_shared.modelfam import resolve
 from modal_shared.serving.decision_http import decision_sglang_command
 from modal_shared.serving.speculative import draft_for, mtp_for
 from modal_shared.stacks import SERVE_SGLANG_KEV, TRAIN_KEV
+from modal_shared.training_monitoring import resolve_policy
 from overbae.services.sft_assets.kev_engine import (
+    DevelopmentChecks,
     admit_kev_row,
     kev_label,
     kev_record,
     kev_record_from_prepared,
+    kev_target,
 )
 from overbae.services.sft_assets.preprocess import preprocess_rows
 
@@ -53,6 +57,8 @@ def test_kev_record_keeps_a_one_hot_choice() -> None:
         }
     )
     assert row["questions"]["decision"]["label"] == "heads"
+    assert row["questions"]["decision"]["src"] == "decision"
+    assert row["questions"]["decision"]["target"] == {"heads": 1.0, "tails": 0.0}
     assert kev_label(
         {
             "kind": "noul",
@@ -60,6 +66,42 @@ def test_kev_record_keeps_a_one_hot_choice() -> None:
             "target_probabilities": [0.0, 1.0],
         }
     )
+
+
+def test_kev_development_check_records_probability_loss(tmp_path) -> None:
+    row = {
+        "key": "coin",
+        "record": {"state": "A coin landed tails."},
+        "question": "Which side?",
+        "kind": "choice",
+        "options": ["heads", "tails"],
+        "target_probabilities": [0.0, 1.0],
+    }
+    train = tmp_path / "data.jsonl"
+    validation = tmp_path / "val.jsonl"
+    train.write_text(json.dumps(row) + "\n")
+    validation.write_text(json.dumps(row) + "\n")
+    checks = DevelopmentChecks(
+        tmp_path,
+        train,
+        validation,
+        resolve_policy(
+            {"mode": "adaptive", "initial": True, "final": True, "selection": "last"},
+            has_development=True,
+            provider="modal",
+        ),
+        total_steps=2,
+    )
+    checks.score = lambda _record: {"heads": 0.4, "tails": 0.6}
+    checks.check(0)
+    checks.score = lambda _record: {"heads": 0.05, "tails": 0.95}
+    checks.check(2, final=True)
+    saved = json.loads((tmp_path / "monitoring.json").read_text())
+    completed = [item for item in saved["checks"] if item["state"] == "completed"]
+    assert [item["step"] for item in completed] == [0, 2]
+    assert completed[1]["metrics"]["decisions"] == 1
+    assert completed[1]["metrics"]["eval_loss"] < completed[0]["metrics"]["eval_loss"]
+    assert completed[1]["metrics"]["brier"] < completed[0]["metrics"]["brier"]
 
 
 def test_kev_record_reads_a_prepared_row() -> None:
@@ -123,23 +165,25 @@ def test_kev_preparation_rejects_rows_the_trainer_cannot_use() -> None:
             "target_semantics": "ordinal_mean",
         }
     }
+    report = prepare(soft)
+    assert report["ready"] is True
+    assert kev_target(soft["decision"]) == {"heads": 0.7, "tails": 0.3}
+    assert kev_label(soft["decision"]) == "heads"
     for row, reason in (
-        (soft, "one-hot"),
         (weighted, "weight 1"),
-        (mean_only, "one-hot"),
+        (mean_only, "probability target"),
     ):
         report = prepare(row)
         assert report["ready"] is False
         assert reason in report["issues"][0]["reason"]
     assert prepare(_choice())["ready"] is True
-
-
-def test_kev_record_refuses_a_soft_target() -> None:
-    with pytest.raises(ValueError, match="one-hot"):
-        kev_label(
-            {
-                "kind": "choice",
-                "options": ["heads", "tails"],
-                "target_probabilities": [0.7, 0.3],
-            }
-        )
+    score = {
+        "kind": "score",
+        "options": ["low", "high"],
+        "target_probabilities": [0.25, 0.75],
+    }
+    assert kev_label(score) == 1
+    assert kev_target(score) == {"0": 0.25, "1": 0.75}
+    noul = {"kind": "noul", "options": ["no", "yes"], "target_probabilities": [0.2, 0.8]}
+    assert kev_label(noul) is True
+    assert kev_target(noul) == {"false": 0.2, "true": 0.8}

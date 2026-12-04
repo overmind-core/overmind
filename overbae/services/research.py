@@ -10,10 +10,10 @@ from django.db import transaction
 from django.db.models import Max, Sum
 from django.utils import timezone
 
+from overbae.api.credit_gate import require_credits
 from overbae.core.errors import InputValidationError
 from overbae.core.model_registry import TaskType, resolve_model
 from overbae.models import (
-    BillingService,
     Capability,
     Cell,
     ComponentExecution,
@@ -37,7 +37,6 @@ from overbae.services import (
     research_team,
     research_telemetry,
 )
-from overbae.services.billing_ledger import charge_llm_usage, ensure_credits
 from overbae.services.research_contract import TOOLS, Delegate, ResearchBudget, ResearchRequest
 
 TERMINAL = {"completed", "unmet", "blocked", "cancelled", "exhausted"}
@@ -135,7 +134,7 @@ def initialize(project, *, user, **values):
     if request.execution_mandate is None:
         raise InputValidationError("New research requires an explicit execution mandate")
     mandate = execution_mandates.normalize(request.execution_mandate)
-    ensure_credits(user)
+    require_credits(project)
     capability = None
     roots = list(request.context_roots)
     if request.capability:
@@ -464,15 +463,6 @@ def complete(
     if usage is not None:
         action.usage = json.loads(context_graph.canonical(usage))
     action.save(update_fields=["state", "result", "completed_at", "cost_usd", "usage"])
-    if action.tool in {"model", "prediction_model"} and usage:
-        charge_llm_usage(
-            action.agent.assignment.created_by,
-            usage,
-            service=BillingService.RESEARCH,
-            project_id=action.agent.assignment.project_id,
-            idempotency_key=f"research-model:{action.pk}",
-            metadata={"assignment": str(action.agent.assignment_id), "agent": str(action.agent_id)},
-        )
     event(
         action.agent.assignment,
         "action",
@@ -801,7 +791,7 @@ def resume(assignment, *, request_key, instructions, max_model_calls=None, renew
     if renewal is not None:
         if max_model_calls is not None:
             raise InputValidationError("Choose a renewed execution window or a call ceiling")
-        ensure_credits(assignment.created_by)
+        require_credits(assignment.project_id)
         limit = max(previous_limit, count + renewal.max_model_calls)
         assignment.specification = {
             **assignment.specification,

@@ -77,6 +77,13 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
         "name": "Coin decision trial",
         "use_case": "Binary choice from a short state",
     }
+    refused = client.post(
+        "/api/decision-jobs/",
+        {**payload, "model": "jaredpalmer/kev-27b", "request_key": "kev-27b-refusal"},
+        format="json",
+    )
+    assert refused.status_code == 400
+    assert "full weights" in str(refused.data)
     first = client.post("/api/decision-jobs/", payload, format="json")
     second = client.post("/api/decision-jobs/", payload, format="json")
 
@@ -284,3 +291,47 @@ def test_existing_native_training_run_receives_decision_identity():
     migration.attach_existing_decision_runs(apps, SimpleNamespace(connection=connection))
     identity = DecisionJob.objects.get(finetuning_job=run)
     assert identity.created_at == run.created_at
+
+
+@pytest.mark.django_db
+def test_name_resolution_before_a_provider_call_is_replayed(monkeypatch):
+    user = make_user()
+    project = make_project(member=user)
+    dataset = decision_dataset(project)
+    job = FinetuningJob.objects.create(
+        project=project,
+        dataset=dataset,
+        cell=dataset.active_cell,
+        base_model="jaredpalmer/kev-0.8b",
+        status=FinetuningJob.Status.PREPARING,
+        max_retries=0,
+    )
+    calls = []
+    monkeypatch.setattr(finetuning, "run_finetuning", lambda **kwargs: calls.append(kwargs))
+    reason = "[Errno -3] Temporary failure in name resolution"
+    finetuning._handle_failure(job, reason)
+    job.refresh_from_db()
+    assert job.status == FinetuningJob.Status.QUEUED
+    assert job.retry_count == 1
+    assert calls == [{"job_id": str(job.id)}]
+
+    job.retry_count = 2
+    job.status = FinetuningJob.Status.PREPARING
+    job.save(update_fields=["retry_count", "status"])
+    finetuning._handle_failure(job, reason)
+    job.refresh_from_db()
+    assert job.status == FinetuningJob.Status.FAILED
+
+    acknowledged = FinetuningJob.objects.create(
+        project=project,
+        dataset=dataset,
+        cell=dataset.active_cell,
+        base_model="jaredpalmer/kev-0.8b",
+        status=FinetuningJob.Status.PREPARING,
+        max_retries=0,
+        remote_job_id="call-1",
+    )
+    finetuning._handle_failure(acknowledged, reason)
+    acknowledged.refresh_from_db()
+    assert acknowledged.status == FinetuningJob.Status.FAILED
+    assert calls == [{"job_id": str(job.id)}]

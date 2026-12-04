@@ -72,6 +72,8 @@ USAGE_ATTR_KEYS = (
     "genai.response.model",
     "llm.model",
     "model",
+    # Two instrumentors reporting one call carry the same provider response ID.
+    "gen_ai.response.id",
 )
 
 

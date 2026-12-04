@@ -70,6 +70,8 @@ class TransferServer:
                     ]
                 }
             })
+        if method == "GET" and url.endswith("/api/datasets/dataset-1/"):
+            return Response({"state": "error", "error": "Source landing stopped; retained bytes are available."})
         if "/readiness/" in url:
             return Response({
                 "protocol_version": 1,

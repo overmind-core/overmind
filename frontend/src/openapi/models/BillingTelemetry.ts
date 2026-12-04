@@ -14,7 +14,8 @@
 
 import { mapValues } from '../runtime';
 /**
- * One credits ledger row for the authenticated user.
+ * One credits ledger row for the authenticated user: a provider cost at its price, with
+ * what caused it and who started it.
  * @export
  * @interface BillingTelemetry
  */
@@ -31,6 +32,12 @@ export interface BillingTelemetry {
      * @memberof BillingTelemetry
      */
     amount: string;
+    /**
+     *
+     * @type {number}
+     * @memberof BillingTelemetry
+     */
+    readonly credits: number;
     /**
      *
      * @type {Date}
@@ -61,6 +68,78 @@ export interface BillingTelemetry {
      * @memberof BillingTelemetry
      */
     readonly projectName: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    causeKind?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    causeId?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    readonly experimentId: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    readonly runId: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    readonly actorEmail: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    resource?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    quantity?: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    unit?: string;
+    /**
+     *
+     * @type {number}
+     * @memberof BillingTelemetry
+     */
+    readonly unitCredits: number | null;
+    /**
+     *
+     * @type {string}
+     * @memberof BillingTelemetry
+     */
+    providerRef?: string;
+    /**
+     *
+     * @type {Date}
+     * @memberof BillingTelemetry
+     */
+    startedAt?: Date | null;
+    /**
+     *
+     * @type {Date}
+     * @memberof BillingTelemetry
+     */
+    endedAt?: Date | null;
 }
 
 /**
@@ -69,11 +148,16 @@ export interface BillingTelemetry {
 export function instanceOfBillingTelemetry(value: object): value is BillingTelemetry {
     if (!('id' in value) || value['id'] === undefined) return false;
     if (!('amount' in value) || value['amount'] === undefined) return false;
+    if (!('credits' in value) || value['credits'] === undefined) return false;
     if (!('timestamp' in value) || value['timestamp'] === undefined) return false;
     if (!('service' in value) || value['service'] === undefined) return false;
     if (!('serviceLabel' in value) || value['serviceLabel'] === undefined) return false;
     if (!('projectId' in value) || value['projectId'] === undefined) return false;
     if (!('projectName' in value) || value['projectName'] === undefined) return false;
+    if (!('experimentId' in value) || value['experimentId'] === undefined) return false;
+    if (!('runId' in value) || value['runId'] === undefined) return false;
+    if (!('actorEmail' in value) || value['actorEmail'] === undefined) return false;
+    if (!('unitCredits' in value) || value['unitCredits'] === undefined) return false;
     return true;
 }
 
@@ -89,11 +173,24 @@ export function BillingTelemetryFromJSONTyped(json: any, ignoreDiscriminator: bo
 
         'id': json['id'],
         'amount': json['amount'],
+        'credits': json['credits'],
         'timestamp': (new Date(json['timestamp'])),
         'service': json['service'],
         'serviceLabel': json['service_label'],
         'projectId': json['project_id'],
         'projectName': json['project_name'],
+        'causeKind': json['cause_kind'] == null ? undefined : json['cause_kind'],
+        'causeId': json['cause_id'] == null ? undefined : json['cause_id'],
+        'experimentId': json['experiment_id'],
+        'runId': json['run_id'],
+        'actorEmail': json['actor_email'],
+        'resource': json['resource'] == null ? undefined : json['resource'],
+        'quantity': json['quantity'] == null ? undefined : json['quantity'],
+        'unit': json['unit'] == null ? undefined : json['unit'],
+        'unitCredits': json['unit_credits'],
+        'providerRef': json['provider_ref'] == null ? undefined : json['provider_ref'],
+        'startedAt': json['started_at'] == null ? undefined : (new Date(json['started_at'])),
+        'endedAt': json['ended_at'] == null ? undefined : (new Date(json['ended_at'])),
     };
 }
 
@@ -101,7 +198,7 @@ export function BillingTelemetryToJSON(json: any): BillingTelemetry {
     return BillingTelemetryToJSONTyped(json, false);
 }
 
-export function BillingTelemetryToJSONTyped(value?: Omit<BillingTelemetry, 'id'|'timestamp'|'service'|'service_label'|'project_id'|'project_name'> | null, ignoreDiscriminator: boolean = false): any {
+export function BillingTelemetryToJSONTyped(value?: Omit<BillingTelemetry, 'id'|'credits'|'timestamp'|'service'|'service_label'|'project_id'|'project_name'|'experiment_id'|'run_id'|'actor_email'|'unit_credits'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
@@ -109,5 +206,13 @@ export function BillingTelemetryToJSONTyped(value?: Omit<BillingTelemetry, 'id'|
     return {
 
         'amount': value['amount'],
+        'cause_kind': value['causeKind'],
+        'cause_id': value['causeId'],
+        'resource': value['resource'],
+        'quantity': value['quantity'],
+        'unit': value['unit'],
+        'provider_ref': value['providerRef'],
+        'started_at': value['startedAt'] == null ? value['startedAt'] : value['startedAt'].toISOString(),
+        'ended_at': value['endedAt'] == null ? value['endedAt'] : value['endedAt'].toISOString(),
     };
 }

@@ -22,6 +22,7 @@ import time
 import tomllib
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 from functools import cache
 from pathlib import Path
 from typing import BinaryIO
@@ -34,7 +35,7 @@ from modal.exception import AlreadyExistsError, NotFoundError
 from modal.volume import FileEntryType
 
 from overbae.models import BillingService, Project, WorkspaceSandbox
-from overbae.services.billing_ledger import charge_credits
+from overbae.services.billing_ledger import Cause, charge
 from overbae.services.workspaces import (
     MAX_FILE_BYTES,
     DataTooLargeError,
@@ -321,17 +322,28 @@ class ModalProvider:
                 # Another run charged this window since it was measured.
                 if row.billed_until != since:
                     continue
-                if usage.cost and row.user_id is not None:
-                    charge_credits(
-                        row.user,
-                        usage.cost,
-                        BillingService.WORKSPACE,
-                        project_id=row.project_id,
-                        idempotency_key=f"modal-sandbox:{row.sandbox_id}:{row.billed_until.isoformat()}",
+                if usage.cost and row.project_id is not None:
+                    seconds = Decimal(str((until - row.billed_until).total_seconds()))
+                    cost = Decimal(str(usage.cost))
+                    charge(
+                        Cause(
+                            project_id=str(row.project_id),
+                            service=BillingService.WORKSPACE,
+                            kind="workspace_sandbox",
+                            id=row.sandbox_id,
+                            payer_id=row.user_id,
+                            resolved=True,
+                        ),
+                        cost,
+                        key=f"modal-sandbox:{row.sandbox_id}:{row.billed_until.isoformat()}",
+                        resource="modal sandbox",
+                        quantity=seconds,
+                        unit="second",
+                        unit_usd=cost / seconds if seconds else None,
+                        provider_ref=row.sandbox_id,
+                        started_at=row.billed_until,
+                        ended_at=until,
                         metadata={
-                            "sandbox": row.sandbox_id,
-                            "since": row.billed_until.isoformat(),
-                            "until": until.isoformat(),
                             "cpu_core_seconds": usage.billed_cpu_core_seconds,
                             "memory_gib_seconds": usage.billed_memory_gib_seconds,
                             "cost_by_resource": {

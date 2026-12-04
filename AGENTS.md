@@ -1,6 +1,6 @@
 # Overmind Platform
 
-Monorepo for the Overmind Console (`frontend/`, React), API (`overbae/`, Django + DRF + Celery) and SDK/CLI (`overmind/`). Agent improvement platform: observability → data workshop → evals → training and inference. The platform is AGPL-3.0; `overmind/` is MIT. No JavaScript SDK: a JavaScript app sends OpenTelemetry to `/api/v1/traces`, and `overmind chassis` scans TypeScript as well as Python.
+Monorepo for the Overmind Console (`frontend/`, React), API (`overbae/`, Django + DRF + Celery) and SDK/CLI (`overmind/`). Agent improvement platform: observability → data workshop → evals → training and inference. The platform is AGPL-3.0; `overmind/` is MIT. The TypeScript SDK is `overmind-js/`. The collector workspace is the root `Cargo.toml` and `packages/`. The Python SDK still posts to `/api/v1/traces`, and `overmind chassis` scans TypeScript as well as Python.
 
 Agent rules live here; subsystem procedures live in `.agents/skills/`. Limit: 16 KiB.
 

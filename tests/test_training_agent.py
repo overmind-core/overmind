@@ -47,6 +47,8 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 def owner(job):
     job.triggered_by = User.objects.create_user(email="training-agent@example.test")
     job.save(update_fields=["triggered_by"])
+    job.project.owner = job.triggered_by
+    job.project.save(update_fields=["owner"])
     ProjectMembership.objects.create(project=job.project, user=job.triggered_by)
 
 

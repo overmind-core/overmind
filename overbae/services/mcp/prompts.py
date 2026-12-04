@@ -288,6 +288,7 @@ PROMPTS = (
             "Choose one monitoring policy for readiness, estimate, preparation and launch. "
             "Declare task-specific generation labels, schema or json_fields JSON Pointers from evidence; the platform does not invent a rubric. "
             "json_fields compares only the declared fields against retained JSON references; missing references are unscorable, not model failures. "
+            "For tool-use data, tool_calls scores the first tool call's name and argument validity; selection=generation keeps the checkpoint with the best probe pass rate. "
             "Use inspect_training_progress for passive check, coverage, failure and checkpoint inspection. "
             "Page native per-question collections using their field JSON Pointers; append escaped keys or indices for nested retained values. "
             "get_job retains latest_generation_check independently of newer loss-only checks. "

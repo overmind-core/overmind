@@ -157,3 +157,39 @@ it("keeps the attachment removable without a reservation notice", () => {
   expect(remove).toHaveBeenCalledWith("dataset");
   client.clear();
 });
+
+it("blocks a message with more than thirty attached datasets", () => {
+  stubLayout();
+  api.create.mockClear();
+  const datasets = Array.from({ length: 31 }, (_, index) =>
+    DatasetFromJSON({
+      active: `cell-${index}`,
+      cells: [{ fingerprint: "pinned", id: `cell-${index}`, state: "ok" }],
+      id: `dataset-${index}`,
+      name: `Cases ${index}`,
+      roles: ["source"],
+      rows: 1,
+      state: "idle",
+    })
+  );
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <AssistantComposer
+          datasets={datasets}
+          onAddDataset={() => {}}
+          onRemoveDataset={() => {}}
+          onStarted={api.navigate}
+          projectId="project"
+        />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+  fireEvent.change(screen.getByRole("combobox", { name: "What do you want to work on?" }), {
+    target: { value: "Compare these datasets" },
+  });
+  expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+  expect(api.create).not.toHaveBeenCalled();
+  client.clear();
+});

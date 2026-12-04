@@ -131,14 +131,7 @@ export function useRunningJobs(projectId: string | undefined) {
     pushUnseenCompletions(completed);
 
     showJobCompletionToast(completed, (job) => navigateToJob(navigate, job, projectId));
-  }, [
-    projectId,
-    ftResults,
-    evalResults,
-    ftQuery.isFetched,
-    evalQuery.isFetched,
-    navigate,
-  ]);
+  }, [projectId, ftResults, evalResults, ftQuery.isFetched, evalQuery.isFetched, navigate]);
 
   return {
     clearUnseenCompletions,

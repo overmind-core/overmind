@@ -19,7 +19,8 @@ from typing import Any, ClassVar
 
 from django.conf import settings
 
-from overbae.services import native_training, training_provider
+from modal_shared.container_meter import REF_ENV
+from overbae.services import container_meter, native_training, training_provider
 from overbae.services.finetuning_policy import (
     TrainingPlan,
     derive_training_plan,
@@ -904,13 +905,18 @@ class ModalRunner(BaseFinetuningRunner):
             "preparing_base_model",
             "Checking base model weights and downloading missing files",
         )
+        container_meter.note_base_fetch(env["MODEL_ID"], f"finetune_job:{job.pk}")
         self._await_base_model(env["MODEL_ID"])
         training_submission.record_pre_dispatch_stage(
             job, "starting_training_worker", "Base model weights ready; starting training worker"
         )
 
         remote_id = native_training.submit(
-            job, run_id=run_id, environment=env, gpu_type=gpu_type, gpu_count=gpu_count
+            job,
+            run_id=run_id,
+            environment={**env, REF_ENV: f"finetune_job:{job.pk}"},
+            gpu_type=gpu_type,
+            gpu_count=gpu_count,
         )
         return SubmissionResult(
             remote_id=remote_id,

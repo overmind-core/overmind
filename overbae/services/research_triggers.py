@@ -10,6 +10,7 @@ from django.db.models.functions import Cast
 from django.utils import timezone
 from pydantic import ValidationError
 
+from overbae.api.credit_gate import PaymentRequired
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     Capability,
@@ -45,7 +46,6 @@ from overbae.services import (
     research_trigger_scans,
     research_wakes,
 )
-from overbae.services.billing_ledger import InsufficientCredits
 from overbae.services.research_trigger_contract import (
     ExternalEvent,
     TriggerMutation,
@@ -1062,7 +1062,7 @@ def admit_locked(identifier, comparison):
                     "settled_at",
                 ]
             )
-    except InsufficientCredits:
+    except PaymentRequired:
         return defer(fire, "insufficient_credits")
     except (InputValidationError, ValidationError) as error:
         return finish_fire(fire, "failed", getattr(error, "code", "input_unavailable"))

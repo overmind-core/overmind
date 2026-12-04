@@ -145,7 +145,7 @@ class TrainingExperimentViewSet(
     )
     @action(detail=True, methods=["post"])
     def launch(self, request, pk=None):
-        require_credits(request.user)
+        require_credits(self.get_object().project_id)
         body = ExperimentLaunchSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         try:
@@ -164,8 +164,10 @@ class TrainingExperimentViewSet(
     @extend_schema(request=None, responses=TrainingExperimentSerializer)
     @action(detail=True, methods=["post"])
     def prepare(self, request, pk=None):
+        found = self.get_object()
+        require_credits(found.project_id)
         try:
-            experiment = training_experiments.request_preparation(self.get_object())
+            experiment = training_experiments.request_preparation(found)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from None
         except ValueError:

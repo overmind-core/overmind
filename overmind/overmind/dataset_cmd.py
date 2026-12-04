@@ -20,6 +20,7 @@ from requests.structures import CaseInsensitiveDict
 from rich.console import Console
 
 from overmind.config import DEFAULT_PATH, load
+from overmind.rest import Api, ApiKey, ApiUrl, AsJson, CommandError, ConfigPath, ProjectId, emit, fail
 from overmind.transfer_connection import TransferError, check_connection, request_json, resolve_transfer_connection
 
 TRANSFER_PATH = "/api/dataset-transfers/"
@@ -266,6 +267,7 @@ def wait_until_ready(
     deadline = time.monotonic() + timeout
     try:
         while True:
+            # Redirects are refused: the session's key would follow them to another host.
             dataset = request_json(
                 client, "GET", f"{api_url.rstrip('/')}/api/datasets/{dataset_id}/", stage="read_dataset"
             )
@@ -739,3 +741,53 @@ def export(
     meta = " ".join(f"{key}={result[key]}" for key, _header in EXPORT_HEADERS if result.get(key))
     if meta:
         console.print(meta)
+
+
+@dataset_app.command("list")
+def list_datasets(
+    search: Annotated[str, typer.Option("--search", help="Text the name contains")] = "",
+    intent: Annotated[str, typer.Option("--intent", help="train, eval or pending")] = "",
+    page: Annotated[int, typer.Option("--page", min=1, help="100 datasets a page, newest change first")] = 1,
+    project_id: ProjectId = "",
+    api_key: ApiKey = "",
+    api_url: ApiUrl = "",
+    path: ConfigPath = DEFAULT_PATH,
+    as_json: AsJson = False,
+) -> None:
+    """List the project's datasets with their active version."""
+    try:
+        api = Api(api_key, api_url, path)
+        params = {"project": api.project(project_id), "page": page, "page_size": 100}
+        params |= {key: value for key, value in (("search", search), ("intent", intent)) if value}
+        found = api.call("GET", "/api/datasets/", params=params)
+    except (CommandError, OSError, ValueError) as exc:
+        fail(exc, as_json)
+    rows = [
+        f"{item['id']}  {item['name']}  {item['intent']}  {item['state']}  "
+        f"v{item['active_version'] or '-'}  {item['rows']} rows"
+        for item in found["results"]
+    ]
+    more = f"\nMore on --page {page + 1}." if found.get("next") else ""
+    emit(found, ("\n".join(rows) or "No datasets.") + more, as_json)
+
+
+@dataset_app.command("show")
+def show_dataset(
+    dataset: Annotated[str, typer.Argument(help="Dataset id")],
+    api_key: ApiKey = "",
+    api_url: ApiUrl = "",
+    path: ConfigPath = DEFAULT_PATH,
+    as_json: AsJson = False,
+) -> None:
+    """Show a dataset and each of its versions."""
+    try:
+        found = Api(api_key, api_url, path).call("GET", f"/api/datasets/{dataset}/")
+    except (CommandError, OSError, ValueError) as exc:
+        fail(exc, as_json)
+    lines = [f"{found['name']} ({found['id']}): {found['intent']}, {found['state']}"]
+    lines += [
+        f"  v{cell.get('version') or '-'}  {cell['id']}  {cell['state']}  {cell['rows']} rows"
+        + ("  active" if cell["id"] == found["active_cell"] else "")
+        for cell in found["cells"]
+    ]
+    emit(found, "\n".join(lines), as_json)

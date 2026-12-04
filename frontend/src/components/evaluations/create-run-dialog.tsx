@@ -148,6 +148,8 @@ function CreateRunForm({
     retry: false,
     staleTime: 30_000,
   });
+  // One key per dialog: a retry after a lost response returns the runs it already started.
+  const [requestKey] = useState(() => crypto.randomUUID());
   const create = useMutation({
     mutationFn: () =>
       api.evalRuns.evalRunsCreate({
@@ -159,6 +161,7 @@ function CreateRunForm({
           maxItems,
           name: name.trim(),
           project: projectId,
+          requestKey,
           sampling: 1,
           targets,
         },

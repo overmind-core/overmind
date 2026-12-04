@@ -50,6 +50,15 @@ Each works directly with the configured MCP connection and can be used on its ow
 | [Integrations](../overmind-integrations/SKILL.md)                    | Provider connectors, boundary mapping and trace import        |
 | [Model training engineering](../model-training-engineering/SKILL.md) | Cross-stage data-to-training methodology                      |
 
+## Experiment CLI
+
+`overmind experiment` calls the Research API: `list --project-id ID --page N`,
+`show ID`, `create --flow flow.json`, `revise ID --flow flow.json`, `plan ID`,
+`start ID --plan FINGERPRINT --request-key KEY`, `status RUN --watch`, `stop RUN`,
+and `message ID TEXT`. Use the flow document returned by `show` as the revision
+format. Review the plan before starting provider work; repeat the same request
+key to recover a lost acknowledgement. `--max-hours` sets the run deadline.
+
 ## Native prompts
 
 Route guided work to these exact prompt names:
@@ -210,7 +219,7 @@ group's owning skill carries its workflow.
 
 - Signals: `list_signals`, `set_signal_subscription`.
 
-- Credits: `get_credit_usage` pages account-owned posted project charges by service and recorded training job; experiment filters cover linked training charges only. Null attribution and unposted charges remain unknown. `get_credit_balance` reports account balance and usage by service, with `since` for task budgets. Read the `credit_reporting` field of `overmind://interface/current` for scope and budget limits.
+- Credits: `get_credit_usage` pages the project's charges by service, cause (such as `eval_run` and its id), experiment and run; the project's owner pays for every charge, at the provider's price. `get_credit_balance` reports account balance, which can be negative, usage by service and `background_paused`, with `since` for task budgets. `overmind credits balance` and `overmind credits usage` read the same from a shell. Read the `credit_reporting` field of `overmind://interface/current` for scope and budget limits.
 
 - Instrumentation: `get_instrumentation_plan`, `verify_instrumentation`.
 

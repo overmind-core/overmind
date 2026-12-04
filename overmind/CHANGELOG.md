@@ -6,23 +6,51 @@ entries here cover the SDK surface.
 
 ## Unreleased
 
+### Added
+
+- `overmind credits balance` prints the account's credit balance, which can be negative, and
+  the credits spent. `overmind credits usage` lists each charge with its cause, quantity times
+  unit price and credits, filtered by `--project-id`, `--experiment` and `--service`.
+- `overmind experiment` drives experiments from scripts over the REST API: `list`, `show`,
+  `create --flow FILE`, `revise`, `plan`, `start`, `status`, `stop` and `message`, with
+  `--json` on every command. `start --watch` and `status --watch` wait for the run and exit 1 unless it
+  completed; a refused save prints the platform's reason, naming the stage and setting.
+- `overmind dataset list` and `overmind dataset show DATASET` read the project's datasets
+  and a dataset's versions.
+
 ### Fixed
+
+- `overmind dataset upload --wait` refuses a redirect instead of sending the API key on to
+  another host.
+
+- Refuse `overmind chassis --root` on a missing directory with a usage error, not
+  a traceback.
 
 - Bind saved SDK credentials to their API endpoint. `init()` disables tracing
   with a warning when they meet another endpoint, and raises in strict mode.
+
 - Preserve tool calls in SDK chat responses. `CompletionMessage.content` is
   `None` when the model returns only tool calls.
+
 - Restore SDK compatibility with Python 3.10.
+
 - Exclude freeform CLI arguments from analytics.
+
 - Redact secret fields in traced dataclass values.
+
 - Restore the outer conversation after an SDK run.
+
 - Scope turn reuse to capability identity.
+
 - Preserve captured tool call identity and arguments.
+
 - Preserve constructor aliases in OpenRouter rewrites.
+
 - `convert_json_to_toml` keeps the scan's `modes` and `llm_utilities` (in the
   capability card, utilities under their `called_by` parent) and its
   `decision_logic` and `policy_markdown`; `overmind sync` sends and round-trips
   them.
+
 - The dataset skills cancel a script run with `run`, call a stopped import
   `stopped`, and poll `get_job(kind=dataset_run)`. Skills version 1.5.1.
 

@@ -3248,6 +3248,13 @@ def test_run_phase_tracks_drafting_execution_and_verification_from_owned_flow():
     client.force_authenticate(user)
     path = f"/api/research-experiments/{experiment.pk}/"
     assert client.get(path).data["state"] == "running"
+    status = client.get(f"/api/research-assignments/{child.pk}/")
+    assert status.status_code == 200
+    assert status.data["record"]["flow"]["id"] == str(child.pk)
+    assert {node["node"] for node in status.data["record"]["flow"]["nodes"]} == {"data_0", "split"}
+    client.force_authenticate(make_user())
+    assert client.get(f"/api/research-assignments/{child.pk}/").status_code == 404
+    client.force_authenticate(user)
     run.state = "unmet"
     run.save(update_fields=["state"])
     assert client.get(path).data["state"] == "unmet"

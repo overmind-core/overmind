@@ -28,8 +28,12 @@ class AssistantThread(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
     objects = ThreadQuerySet.as_manager()
+    # Main's retained conversations may belong to historical experiments.
+    experiment = models.OneToOneField(
+        "overbae.Experiment", on_delete=models.CASCADE, related_name="assistant_thread", null=True
+    )
     dataset = models.OneToOneField(
-        "overbae.Dataset", on_delete=models.CASCADE, related_name="assistant_thread"
+        "overbae.Dataset", on_delete=models.CASCADE, related_name="assistant_thread", null=True
     )
     state = models.CharField(max_length=16, choices=State, default=State.IDLE)
     # Counts turns. A turn writes only while it is the newest, so a turn that was taken
@@ -75,6 +79,12 @@ class AssistantEvent(models.Model):
 class AssistantInput(models.Model):
     """A message the user sent. It stays editable in the queue until a turn reads it."""
 
+    class Origin(models.TextChoices):
+        USER = "user"
+        RUN = "run"
+        TRIGGER = "trigger"
+        CONTINUE = "continue"
+
     class State(models.TextChoices):
         QUEUED = "queued"
         DELIVERED = "delivered"
@@ -94,6 +104,7 @@ class AssistantInput(models.Model):
     # The answer to a Question or Choices: {"call", "id", "values"}, where ``call`` is the
     # tool call that showed it.
     interaction = models.JSONField(null=True)
+    origin = models.CharField(max_length=16, choices=Origin, default=Origin.USER)
     state = models.CharField(max_length=16, choices=State, default=State.QUEUED)
     # Read at the running turn's next model call instead of after the turn.
     urgent = models.BooleanField(default=False)

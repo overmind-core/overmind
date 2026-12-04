@@ -7,6 +7,7 @@ from overbae.core.errors import InputValidationError
 from overbae.core.llms import effective_max_tokens
 from overbae.innermind import generation, replay
 from overbae.models import (
+    BillingService,
     PredictionAttempt,
     PredictionRow,
     PredictionSet,
@@ -14,11 +15,13 @@ from overbae.models import (
     ResearchAssignment,
 )
 from overbae.services import (
+    billing_ledger,
     context_graph,
     execution_mandates,
     experiment_assets,
     experiment_components,
     model_catalog,
+    model_meter,
     research,
     research_context_authorship,
     research_continuity,
@@ -340,16 +343,25 @@ def execute(attempt_id):
             provider = replay.ReplayToolProvider(
                 tool_defs=row.input["tools"], recorded_calls=row.input["recorded_calls"]
             )
-            result = (
-                replay.generate_decision(tool_provider=provider, **common)
-                if definition["strategy"] == "single_completion"
-                else replay.run_capability(
-                    tool_provider=provider,
-                    max_steps=definition["max_steps"],
-                    check_active=lambda: ensure_active(attempt),
-                    **common,
+            with model_meter.billed(
+                billing_ledger.cause(
+                    predictions.project_id,
+                    BillingService.RESEARCH,
+                    "prediction_attempt",
+                    attempt.pk,
+                    actor=predictions.assignment.created_by_id,
                 )
-            )
+            ):
+                result = (
+                    replay.generate_decision(tool_provider=provider, **common)
+                    if definition["strategy"] == "single_completion"
+                    else replay.run_capability(
+                        tool_provider=provider,
+                        max_steps=definition["max_steps"],
+                        check_active=lambda: ensure_active(attempt),
+                        **common,
+                    )
+                )
             output = generation.output_of(result.output_messages)
             trace = {
                 "messages": result.output_messages,

@@ -30,7 +30,7 @@ from overbae.models import (
     TrainingCampaign,
     TrainingExecution,
 )
-from overbae.services import operational_progress, provider_progress, serving_lease
+from overbae.services import container_meter, operational_progress, provider_progress, serving_lease
 from overbae.services.decision_serving import current_runtime
 from overbae.services.finetuning_runner import MAX_ACTIVITY_LINES
 from overbae.services.model_catalog import resolve_training_openrouter_slug
@@ -333,6 +333,14 @@ def retry_baseline_deployments(job: FinetuningJob) -> None:
             _reset(row)
 
 
+def stop_for_cancelled_job(job_id) -> None:
+    """The controller stops the deployment and its remote call on its next tick, not after a
+    backoff."""
+    DeployedModel.objects.filter(finetuning_job_id=job_id, status__in=ACTIVE_STATUSES).update(
+        deployment_next_poll_at=timezone.now()
+    )
+
+
 def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> DeployedModel:
     from overbae.services import training_campaigns  # Campaign serializers import deployment.
 
@@ -463,46 +471,6 @@ def _launch_archive(deployed: DeployedModel) -> None:
         cancel_operation(call_id)
 
 
-def start_serving_snapshot(job, *, base: dict, rank: int) -> None:
-    """Boot the shared-base pool while training runs.
-
-    The snapshot holds the base engine only. A pool that already matches this
-    base, GPU, context and rank is reused; a failure leaves the post-training
-    boot to capture it.
-    """
-    if not serves_as_adapter(job) or not isinstance(base, dict):
-        return
-    try:
-        from modal_shared.modelfam import serve_image_key
-        from modal_shared.shared import base_pool_name
-        from modal_shared.stacks import worker_cls_name
-
-        length = int(job_serving_plan(job)["max_model_len"])
-        snapped = snap_lora_rank(int(rank or 16))
-        cfg = dict(get_model_config_any_backend(job.base_model) or {})
-        cfg["fp8_supported"] = False
-        gpu, _ = select_gpu(cfg, length)
-        rel = str(base.get("base_model_path") or "").removeprefix("/weights/").lstrip("/")
-        identity = str(base.get("base_identity") or "")
-        image = serve_image_key(job.base_model)
-        if not rel or not identity or image != "vllm":
-            return
-        modal.Cls.from_name(
-            "overmind-inference",
-            worker_cls_name(gpu, image, enable_lora=True),
-            environment_name=modal_environment(),
-        )(
-            model_path=rel,
-            model_name=base_pool_name(rel),
-            max_model_len=length,
-            enable_lora=True,
-            max_lora_rank=snapped,
-            base_identity=identity,
-        ).startup_info.spawn()
-    except Exception:
-        logger.exception("Serving snapshot did not start for job %s", job.pk)
-
-
 def _remote_operation(deployed: DeployedModel):
     env = (
         deployed.serving_runtime["environment"]
@@ -514,6 +482,8 @@ def _remote_operation(deployed: DeployedModel):
     cfg = get_model_config_any_backend(deployed.base_model_id) or {}
     stage = deployed.deployment_stage
     if stage == "base":
+        if job is not None:
+            container_meter.note_base_fetch(base, f"finetune_job:{job.pk}")
         return modal.Function.from_name(
             "overmind-register", "fetch_base_model", environment_name=env
         ), {"base_model": base}
@@ -782,11 +752,13 @@ def _save(deployed: DeployedModel, **values) -> bool:
 
 def _finish(deployed: DeployedModel, *, error: str = "") -> None:
     now = timezone.now()
+    status = "failed" if error else "ready"
     with transaction.atomic():
         if deployed.finetuning_job_id:
             job = FinetuningJob.objects.select_for_update().get(pk=deployed.finetuning_job_id)
             if job.status in ("failed", "cancelled"):
                 error = "Deployment stopped: training job is " + job.status + "."
+                status = job.status
         leased = {}
         if not error and serving_lease.policy(deployed):
             # A stop may have closed the lease since this row was read.
@@ -799,7 +771,7 @@ def _finish(deployed: DeployedModel, *, error: str = "") -> None:
             }
         _save(
             deployed,
-            status="failed" if error else "ready",
+            status=status,
             status_changed_at=now,
             error_message=error,
             deployment_dispatching=deployed.deployment_dispatching or not deployed.deployment_stage,
@@ -1114,6 +1086,12 @@ def advance_deployment(deployment_id) -> None:
             _save(deployed, deployment_dispatching=False)
             _finish(deployed, error=str(exc))
             return
+        except modal.exception.NotFoundError:
+            # Lookup fails before a call exists, so a later retry is not a second launch.
+            logger.exception("Deployment function missing for %s", deployed.pk)
+            deployed.deployment_dispatching = False
+            _finish(deployed, error="Serving app for this training release is not deployed.")
+            return
         except Exception:
             logger.exception("Deployment submission unresolved for %s", deployed.pk)
             _finish(
@@ -1131,7 +1109,7 @@ def advance_deployment(deployment_id) -> None:
         ).update(
             deployment_call_id=call_id,
             deployment_dispatching=False,
-            deployment_cancel_pending=Q(status__in=("failed", "deleting", "deleted")),
+            deployment_cancel_pending=Q(status__in=("failed", "cancelled", "deleting", "deleted")),
         )
     except Exception:
         logger.exception(

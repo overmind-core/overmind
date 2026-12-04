@@ -10,8 +10,9 @@ import {
 
 describe("schemas", () => {
   describe("tracesSearchSchema", () => {
-    it("opens old reporting links in Traces", () => {
+    it("retains session links and opens old reporting links in Traces", () => {
       expect(tracesSearchSchema.parse({ view: "overview" }).view).toBe("roots");
+      expect(tracesSearchSchema.parse({ view: "sessions" }).view).toBe("sessions");
     });
 
     it("parses DRF-style filter lookups", () => {

@@ -81,7 +81,9 @@ def decision(role, index):
 def campaign_setup(settings, tmp_path, *, with_final=False):
     settings.MEDIA_ROOT = tmp_path
     user = User.objects.create_user(email="campaign@example.test")
-    project = Project.objects.create(name="Campaign")
+    payer = User.objects.create_user(email="campaign-owner@example.test")
+    project = Project.objects.create(name="Campaign", owner=payer)
+    ProjectMembership.objects.create(user=payer, project=project)
     ProjectMembership.objects.create(user=user, project=project)
     cells = []
     for role in ("train", "development", "final") if with_final else ("train", "development"):

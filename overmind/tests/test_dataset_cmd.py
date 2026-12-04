@@ -428,10 +428,8 @@ def test_wait_until_ready_polls_past_busy_states_and_raises_the_dataset_error(mo
     from overmind import dataset_cmd
 
     class _Response:
-        status_code = 200
-
-        def __init__(self, body):
-            self._body = body
+        def __init__(self, body, status_code=200):
+            self._body, self.status_code = body, status_code
 
         def json(self):
             return self._body
@@ -441,8 +439,10 @@ def test_wait_until_ready_polls_past_busy_states_and_raises_the_dataset_error(mo
             self.states = list(states)
             self.headers = {}
 
-        def request(self, *_args, **_kwargs):
-            return _Response(self.states.pop(0))
+        def request(self, *_args, allow_redirects=True, **_kwargs):
+            assert allow_redirects is False
+            state = self.states.pop(0)
+            return state if isinstance(state, _Response) else _Response(state)
 
     monkeypatch.setattr(dataset_cmd.time, "sleep", lambda _s: None)
     done = dataset_cmd.wait_until_ready(
@@ -459,6 +459,10 @@ def test_wait_until_ready_polls_past_busy_states_and_raises_the_dataset_error(mo
             api_url="http://x",
             session=_Session([{"state": "error", "error": "Row 2 has 3 cells; the header has 2."}]),
         )
+    # The key would follow a redirect to another host.
+    with pytest.raises(dataset_cmd.TransferError) as refused:
+        dataset_cmd.wait_until_ready("d1", api_key="k", api_url="http://x", session=_Session([_Response({}, 302)]))
+    assert refused.value.code == "redirect_refused"
 
 
 def test_wait_refuses_redirects_without_forwarding_account_credentials():

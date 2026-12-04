@@ -341,6 +341,9 @@ given, and refuses overwrite. To export traces, call `create_dataset_from_traces
 wait for landing, author any requested transformations, then export. There is no
 `export_trace` MCP tool.
 
+A script without MCP lists datasets with `overmind dataset list --json` (`--search`,
+`--intent`, `--page`) and reads one with its versions with `overmind dataset show DATASET --json`.
+
 ## Preparation execution and corrections
 
 Upload original source bytes once and pin upstream revisions. Register retained

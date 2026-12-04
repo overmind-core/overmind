@@ -19,8 +19,7 @@ from overbae.models import (
     FinetuningJob,
     Project,
 )
-from overbae.services import native_evaluation
-from overbae.services.billing_ledger import charge_llm_usage
+from overbae.services import billing_ledger, model_meter, native_evaluation
 from overbae.services.compute_costs import estimate_usage
 from overbae.services.datasets import heartbeat
 from overbae.services.decision_benchmark_scoring import records
@@ -297,6 +296,13 @@ def advance(run_id):
     totals = dict(run.results.get("active_seconds", {}))
     try:
         prepare_workload(run)
+        found = billing_ledger.cause(
+            run.project_id,
+            BillingService.EVALUATION,
+            "decision_performance",
+            run.pk,
+            actor=run.evaluation.triggered_by_id,
+        )
         inputs = run.workload["inputs"] * settings["repetitions"]
         for original in native_evaluation.participants(run.evaluation):
             participant = dict(original)
@@ -355,14 +361,6 @@ def advance(run_id):
                             except (ValueError, KeyError, TypeError) as exc:
                                 request.state, request.error = "failed", type(exc).__name__
                             request.save()
-                            charge_llm_usage(
-                                run.evaluation.triggered_by,
-                                request.usage,
-                                service=BillingService.EVALUATION,
-                                project_id=run.project_id,
-                                idempotency_key=f"decision-performance:{request.pk}",
-                                metadata={"performance_run": str(run.pk)},
-                            )
                         if request.state == "submitting" and not request.call_id:
                             request.state, request.error = (
                                 "submission_unknown",
@@ -388,7 +386,9 @@ def advance(run_id):
                             future = executor.submit(native_result, call, clock)
                         else:
                             future = executor.submit(
-                                external_request, participant, inputs[position]
+                                model_meter.carried(external_request, found),
+                                participant,
+                                inputs[position],
                             )
                         futures[future] = request
                         launched += 1
@@ -429,14 +429,6 @@ def advance(run_id):
                             if isinstance(exc, decisions.DecisionError):
                                 request.usage = exc.stats
                         request.save()
-                        charge_llm_usage(
-                            run.evaluation.triggered_by,
-                            request.usage,
-                            service=BillingService.EVALUATION,
-                            project_id=run.project_id,
-                            idempotency_key=f"decision-performance:{request.pk}",
-                            metadata={"performance_run": str(run.pk)},
-                        )
                 if launched:
                     totals[participant["key"]] = (
                         totals.get(participant["key"], 0) + time.perf_counter() - started_window

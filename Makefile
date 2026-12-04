@@ -1,4 +1,4 @@
-.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker sandbox check-migrations
+.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker sandbox check-migrations collector collector-migrate collector-test up
 
 install-hooks:
 	uv run pre-commit install
@@ -26,6 +26,26 @@ lint-frontend:
 
 psql:
 	docker compose exec postgres psql -U overbae -d overbae
+
+# Collector on the host, 0.0.0.0:4318. Compose Postgres must already be up.
+collector:
+	DATABASE_URL=$${DATABASE_URL:-postgresql://overbae:overbae@127.0.0.1:5432/overbae} \
+	DJANGO_SECRET_KEY=$${DJANGO_SECRET_KEY:-change-me-in-production} \
+	OTEL_LISTEN_ADDR=$${OTEL_LISTEN_ADDR:-0.0.0.0:4318} \
+	cargo run -p server
+
+# Migrate existing Postgres spans and signal data into per-project DuckDB files.
+collector-migrate:
+	DATABASE_URL=$${DATABASE_URL:-postgresql://overbae:overbae@127.0.0.1:5432/overbae} \
+	DATA_DIR=$${DATA_DIR:-.} \
+	cargo run -p server -- migrate-from-postgres $(ARGS)
+
+collector-test:
+	cargo test --workspace
+
+# API, Console, workers, sandbox, Grafana, and the collector.
+up:
+	docker compose up -d --build
 
 # CI passes MIGRATIONS_BASE=HEAD^1 (the merge commit's base); locally, origin/main.
 MIGRATIONS_BASE ?= origin/main

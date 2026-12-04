@@ -70,6 +70,27 @@ describe("useDeployedModelsQuery", () => {
 
     expect(result.current.data).toEqual(page);
   });
+
+  it("keeps the previous page while the next loads, but never another project's", async () => {
+    const first = { count: 30, results: [{ id: "m-1", status: "ready" }] };
+    mocks.deployedModelsList.mockResolvedValueOnce(first);
+    mocks.deployedModelsList.mockReturnValue(new Promise(() => {}));
+    const { result, rerender } = renderHook(
+      (params: Parameters<typeof useDeployedModelsQuery>[0]) =>
+        useDeployedModelsQuery({ ...params, retainPreviousPage: true }),
+      { initialProps: { page: 1, projectId: "proj-1" }, wrapper }
+    );
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+
+    rerender({ page: 2, projectId: "proj-1" });
+    expect(result.current.data).toEqual(first);
+    expect(result.current.isPlaceholderData).toBe(true);
+
+    rerender({ page: 2, projectId: "proj-2" });
+    expect(result.current.data).toBeUndefined();
+  });
 });
 
 describe("deployedModelsPollInterval", () => {

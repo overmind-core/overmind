@@ -21,6 +21,8 @@ class DeployedModel(models.Model):
         WARMING = "warming", "Warming"
         READY = "ready", "Ready"
         FAILED = "failed", "Failed"
+        # Its training job was cancelled while the model was being published.
+        CANCELLED = "cancelled", "Cancelled"
         DELETING = "deleting", "Deleting"
         DELETED = "deleted", "Deleted"
 

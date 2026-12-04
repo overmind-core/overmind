@@ -39,6 +39,13 @@ def _app_container(definition, service):
     return containers[0]
 
 
+# Sidecars that ship in the same image as the service container. Terraform owns
+# their command, env, and volumes; a release only moves the image tag.
+IMAGE_SIDECARS = {"collector": ("caddy",)}
+# Services whose command is the task definition Terraform registered.
+TERRAFORM_COMMANDS = {"api", "collector"}
+
+
 def render_task_definition(document, *, service, image):
     """Terraform (cloud-platform) owns every other field; a release changes only what
     ships with the code."""
@@ -47,11 +54,13 @@ def render_task_definition(document, *, service, image):
         result.pop(field, None)
     app = _app_container(result, service)
     app["image"] = image
+    for sidecar in IMAGE_SIDECARS.get(service, ()):
+        _app_container(result, sidecar)["image"] = image
     topology = json.loads((ROOT / "docker/worker-topology.json").read_text())
     if service in topology:
         app["command"] = topology[service]
         app["entryPoint"] = ["/usr/local/bin/worker-entrypoint.sh"]
-    elif service != "api":
+    elif service not in TERRAFORM_COMMANDS:
         raise ValueError(f"No reviewed command for service {service!r}")
     return result
 

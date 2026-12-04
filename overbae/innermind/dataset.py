@@ -13,6 +13,7 @@ from overbae.core.decisions import DecisionError
 from overbae.innermind import generation, scoring
 from overbae.innermind.span_processor import SpanProcessor
 from overbae.models import EvalMatrix, EvalRun, EvalRunRow, Span
+from overbae.services import model_meter
 from overbae.services.datasets import rows as row_store
 
 MAX_CONCURRENT_ROWS = 64
@@ -127,7 +128,8 @@ async def score_rows(run: EvalRun) -> int:
             await asyncio.sleep(30)
             await sync_to_async(scoring.heartbeat)(run.pk, run.scoring_task_id)
 
-    work = asyncio.gather(*(score(row, run_row) for row, run_row in pairs))
+    with model_meter.billed(await sync_to_async(generation.run_cause)(run)):
+        work = asyncio.gather(*(score(row, run_row) for row, run_row in pairs))
     pulse = asyncio.create_task(heartbeat())
     try:
         await asyncio.wait([work, pulse], return_when=asyncio.FIRST_COMPLETED)

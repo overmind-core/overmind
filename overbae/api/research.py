@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from overbae.api.scoping import project_ids_for
 from overbae.core.errors import InputValidationError
 from overbae.models import Project, ResearchAssignment
-from overbae.services import research, research_qualification
+from overbae.services import research, research_experiments, research_qualification
 from overbae.services.research_contract import ResearchRequest
 from overbae.tasks.research import advance, qualify
 
@@ -58,7 +58,10 @@ class ResearchSerializer(serializers.ModelSerializer):
     record = serializers.SerializerMethodField()
 
     def get_record(self, obj) -> dict:
-        return research.describe(obj)
+        record = research.describe(obj)
+        if hasattr(obj, "execution"):
+            record["flow"] = research_experiments.run_record(obj)
+        return record
 
     class Meta:
         model = ResearchAssignment
@@ -77,7 +80,7 @@ class ResearchViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
             ResearchAssignment.objects.filter(
                 project_id__in=project_ids_for(self.request.user, self.request.auth)
             )
-            .select_related("context")
+            .select_related("context", "execution__revision")
             .order_by("-created_at")
         )
 

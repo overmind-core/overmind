@@ -61,7 +61,7 @@ def _job_payload(*, project_id: str, dataset_id: str, **overrides) -> dict:
 
 def _setup_project_with_dataset() -> tuple[User, Project, Capability, Dataset]:
     u = make_user(f"u-{uuid.uuid4().hex[:6]}@example.com")
-    p = make_project()
+    p = make_project(owner=u)
     ProjectMembership.objects.create(user=u, project=p)
     a = make_capability(p)
     ds = _dataset(a)

@@ -35,7 +35,7 @@ dependencies = [
     "python-json-logger>=3.3.0",
     "redis>=5.0.0",
     "django-storages>=1.14.6",
-    "watchdog>=4.0.0",
+    "watchdog>=7.1.1",
     "modal>=1.6.4",
     # Only migration 0001 imports it, to replay the extension 0142 drops.
     "pgvector>=0.4.2",

@@ -1,6 +1,10 @@
+import type { JsonObject, JsonValue } from "@bufbuild/protobuf";
+import type { ListValue } from "@bufbuild/protobuf/wkt";
 import { useQuery } from "@tanstack/react-query";
 
 import apiClient from "@/client";
+import { listJson, structJson } from "@/lib/otel-rpc/format";
+import { INPUT_KEYS, OUTPUT_KEYS } from "@/lib/otel-rpc/genai";
 import { backoffPolling } from "@/lib/poll";
 import type { Span, TraceDetail, TraceErrorDetails, TracesListRequest } from "@/openapi";
 
@@ -35,6 +39,7 @@ export interface SpanRow {
   startTimeUnixNano: number;
   endTimeUnixNano: number;
   spanAttributes: Record<string, unknown>;
+  resourceAttributes?: Record<string, unknown>;
   inputAttribute: string | null;
   outputAttribute: string | null;
   inputs: unknown | null;
@@ -195,6 +200,7 @@ const transformSpan = (span: Span): SpanRow => {
     outputs: span.outputAttribute ? (attrs[span.outputAttribute] ?? null) : null,
     parentSpanId: span.parentSpanId || null,
     policyOutcome: (attrs.policy_outcome as string) ?? null,
+    resourceAttributes: resourceAttrs,
     scopeName,
     spanAttributes: attrs,
     spanId: span.spanId,
@@ -220,6 +226,74 @@ const transformSpan = (span: Span): SpanRow => {
     trajectoryScore: extractTrajectoryScore(span.evalAttributes),
   };
 };
+
+function firstAttribute(attrs: Record<string, unknown>, keys: string[]): string | null {
+  return keys.find((key) => attrs[key] != null && attrs[key] !== "") ?? null;
+}
+
+function collectorEvents(events: ListValue | undefined): SpanEvent[] {
+  return listJson(events).flatMap((item): SpanEvent[] => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const record = item as Record<string, JsonValue>;
+    const time = record.time_unix_nano;
+    const timeUnixNano =
+      typeof time === "number"
+        ? time
+        : typeof time === "string" && /^\d+$/.test(time)
+          ? Number(time)
+          : undefined;
+    const attributes =
+      record.attributes &&
+      typeof record.attributes === "object" &&
+      !Array.isArray(record.attributes)
+        ? (record.attributes as Record<string, unknown>)
+        : undefined;
+    return [
+      {
+        attributes,
+        name: typeof record.name === "string" ? record.name : "event",
+        timeUnixNano,
+      },
+    ];
+  });
+}
+
+export function spanRowFromCollector(span: {
+  spanId: string;
+  traceId: string;
+  parentSpanId?: string;
+  name: string;
+  startTimeNs: bigint;
+  endTimeNs: bigint;
+  durationNs: bigint;
+  statusCode: number;
+  statusMessage: string;
+  scopeName: string;
+  attributes?: JsonObject;
+  resourceAttributes?: JsonObject;
+  events?: ListValue;
+}): SpanRow {
+  const attrs = structJson(span.attributes) as Record<string, unknown>;
+  const capability = attrs["overmind.capability.id"];
+  return transformSpan({
+    attributes: attrs,
+    capability: typeof capability === "string" ? capability : null,
+    durationNs: Number(span.durationNs),
+    endTimeNs: Number(span.endTimeNs),
+    events: collectorEvents(span.events),
+    inputAttribute: firstAttribute(attrs, INPUT_KEYS),
+    name: span.name,
+    outputAttribute: firstAttribute(attrs, OUTPUT_KEYS),
+    parentSpanId: span.parentSpanId ?? null,
+    resourceAttrs: structJson(span.resourceAttributes),
+    scopeName: span.scopeName,
+    spanId: span.spanId,
+    startTimeNs: Number(span.startTimeNs),
+    statusCode: span.statusCode,
+    statusMessage: span.statusMessage,
+    traceId: span.traceId,
+  } as Span);
+}
 
 export type TraceStatus = "completed" | "live" | "interrupted";
 

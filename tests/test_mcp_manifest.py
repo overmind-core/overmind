@@ -7,6 +7,7 @@ from jsonschema import Draft202012Validator
 from mcp_fixtures import EXPECTED_TOOL_NAMES, MAX_MANIFEST_BYTES
 from pydantic import Field
 
+from overbae.services.mcp.annotations import SPEC_DEFAULTS
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.contracts.common import MCPModel
 
@@ -148,11 +149,16 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
             definition.async_mode,
         ) == (read_only, idempotent, open_world, cost_class, async_mode)
 
-        tool = definition.as_mcp_tool()
-        assert tool.annotations.readOnlyHint is read_only
-        assert tool.annotations.destructiveHint is False
-        assert tool.annotations.idempotentHint is idempotent
-        assert tool.annotations.openWorldHint is open_world
+        hints = {
+            **SPEC_DEFAULTS,
+            **definition.as_mcp_tool().annotations.model_dump(exclude_none=True),
+        }
+        assert hints == {
+            "readOnlyHint": read_only,
+            "destructiveHint": False,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        }
 
 
 class CompactionLeaf(MCPModel):

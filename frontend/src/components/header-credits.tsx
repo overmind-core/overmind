@@ -33,7 +33,7 @@ export function HeaderCredits() {
   if (!ready || !data) return null;
 
   if (!commercial) {
-    const spent = Math.max(0, Number(data.creditsSpentUsd) || 0);
+    const spent = Number(data.creditsSpentUsd) || 0;
     return (
       <TooltipProvider delayDuration={150}>
         <Tooltip>
@@ -55,12 +55,12 @@ export function HeaderCredits() {
     );
   }
 
-  const balance = Math.max(0, Number(data.creditsUsd) || 0);
+  const balance = Number(data.creditsUsd) || 0;
   const out = balance <= 0;
   const low = !out && balance < LOW_BALANCE_USD;
 
   const detail = out
-    ? "You're out of credits. Add credits in Settings."
+    ? "Paused: credits needed. Scoring, signals and scheduled work resume after a top-up in Settings."
     : low
       ? "Credits are low. Add credits in Settings."
       : "Credits pay for training, inference and analysis.";

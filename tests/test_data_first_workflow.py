@@ -48,8 +48,8 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
 
 
 def workspace():
-    project = Project.objects.create(name="Data-first", slug="data-first")
     user = User.objects.create_user(email="data-first@example.com", password="fixture")
+    project = Project.objects.create(name="Data-first", slug="data-first", owner=user)
     ProjectMembership.objects.create(project=project, user=user)
     client = APIClient()
     client.force_authenticate(user)

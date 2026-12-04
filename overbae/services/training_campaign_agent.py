@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from modal_shared.training_monitoring import DEFAULT_POLICY
+from overbae.api.credit_gate import require_credits
 from overbae.core.errors import InputValidationError
 from overbae.core.llms import call_llm
 from overbae.core.model_registry import TaskType, resolve_model
@@ -21,7 +22,9 @@ from overbae.models import (
     TrainingControl,
 )
 from overbae.services import (
+    billing_ledger,
     model_catalog,
+    model_meter,
     research_evidence,
     research_training_evidence,
     training_agent,
@@ -33,7 +36,6 @@ from overbae.services import (
     training_provider,
     training_sources,
 )
-from overbae.services.billing_ledger import charge_llm_usage, ensure_credits
 from overbae.services.context_graph import canonical, fingerprint
 from overbae.services.datasets import rows
 from overbae.services.training_campaign_contract import (
@@ -974,7 +976,7 @@ def run(campaign, *, episode=None):
         return None
     output, stats = None, {}
     try:
-        ensure_credits(episode.campaign.created_by)
+        require_credits(episode.campaign.project_id)
         if not authorize_model(episode):
             return None
         parent = episode.campaign.research_assignment
@@ -991,19 +993,28 @@ def run(campaign, *, episode=None):
         if not research_training_evidence.retain_model_sources(episode, campaign.project, packet):
             return None
         prompt = decision_prompt(packet)
-        output, stats = call_llm(
-            prompt,
-            system_prompt=SYSTEM,
-            model=episode.model,
-            response_format=ResearchCampaignDecision
-            if campaign.research_assignment_id
-            else CampaignDecision,
-            max_tokens=episode.input["max_output_tokens"],
-            request_kwargs={"max_tokens": episode.input["max_output_tokens"]},
-            reasoning_effort="medium",
-            max_attempts=1,
-            retry_deadline=240,
-        )
+        with model_meter.billed(
+            billing_ledger.cause(
+                episode.campaign.project_id,
+                BillingService.FINETUNING_JOB,
+                "training_campaign",
+                episode.campaign_id,
+                actor=episode.campaign.created_by_id,
+            )
+        ):
+            output, stats = call_llm(
+                prompt,
+                system_prompt=SYSTEM,
+                model=episode.model,
+                response_format=ResearchCampaignDecision
+                if campaign.research_assignment_id
+                else CampaignDecision,
+                max_tokens=episode.input["max_output_tokens"],
+                request_kwargs={"max_tokens": episode.input["max_output_tokens"]},
+                reasoning_effort="medium",
+                max_attempts=1,
+                retry_deadline=240,
+            )
         stats = {key: value for key, value in stats.items() if key != "reasoning_content"}
         return accept(episode, CampaignDecision.model_validate_json(output), stats)
     except training_sources.InputAccessChangedError as exc:
@@ -1042,12 +1053,4 @@ def run(campaign, *, episode=None):
             # A cancelled lease still incurred usage even though its answer cannot act.
             TrainingCampaignDecision.objects.filter(pk=episode.pk, lease=episode.lease).update(
                 usage=stats
-            )
-            charge_llm_usage(
-                episode.campaign.created_by,
-                stats,
-                service=BillingService.FINETUNING_JOB,
-                project_id=episode.campaign.project_id,
-                idempotency_key=f"training-campaign-decision:{episode.pk}",
-                metadata={"campaign": str(episode.campaign_id), "decision": str(episode.pk)},
             )

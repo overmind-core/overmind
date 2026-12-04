@@ -4,10 +4,12 @@ import logging
 
 import stripe
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Case, F, Value, When
 from django.db.models.functions import Concat, Replace, Substr, Upper
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
+from rest_framework import serializers as drf_serializers
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -22,7 +24,7 @@ from overbae.api.serializers import (
     CreditTopUpConfirmRequestSerializer,
     CreditTopUpRequestSerializer,
 )
-from overbae.models import APIToken, BillingService, BillingTelemetry
+from overbae.models import APIToken, BillingService, BillingTelemetry, Experiment
 from overbae.services.billing_ledger import account_payload
 from overbae.services.credit_purchases import (
     WEBHOOK_EVENTS,
@@ -63,6 +65,11 @@ class BillingLedgerView(generics.ListAPIView):
 
     @extend_schema(
         summary="List billing ledger entries",
+        parameters=[
+            OpenApiParameter(name, str, required=False)
+            for name in ("project", "experiment", "run", "service", "cause_kind", "cause_id")
+        ]
+        + [OpenApiParameter("usage", bool, required=False, description="Only charges")],
         responses={200: BillingTelemetrySerializer(many=True)},
     )
     def get(self, request, *args, **kwargs):
@@ -70,12 +77,26 @@ class BillingLedgerView(generics.ListAPIView):
 
     def get_queryset(self):
         rows = BillingTelemetry.objects.filter(user=self.request.user)
-        auth = self.request.auth
-        if isinstance(auth, APIToken) and not auth.is_account_scoped:
-            # A project key reads its own project's entries, not the account's.
-            rows = rows.filter(project_id__in=auth.allowed_project_ids())
+        if isinstance(self.request.auth, APIToken) and not self.request.auth.is_account_scoped:
+            # A project key reads its project's entries, not the whole account's.
+            rows = rows.filter(project_id__in=self.request.auth.allowed_project_ids())
+        query = self.request.query_params
+        filters = {
+            "project_id": query.get("project"),
+            "experiment_id": query.get("experiment"),
+            "run_id": query.get("run"),
+            "service": query.get("service"),
+            "cause_kind": query.get("cause_kind"),
+            "cause_id": query.get("cause_id"),
+        }
+        try:
+            rows = rows.filter(**{key: value for key, value in filters.items() if value})
+        except DjangoValidationError:
+            raise drf_serializers.ValidationError("A filter names no valid id.") from None
+        if query.get("usage") in ("true", "1"):
+            rows = rows.filter(amount__lt=0)
         return (
-            rows.select_related("project")
+            rows.select_related("project", "actor")
             .annotate(
                 service_name=Case(
                     *[
@@ -90,6 +111,42 @@ class BillingLedgerView(generics.ListAPIView):
             )
             .order_by("-timestamp")
         )
+
+
+class BillingExperimentQuerySerializer(drf_serializers.Serializer):
+    project = drf_serializers.UUIDField()
+
+
+class BillingExperimentSerializer(drf_serializers.ModelSerializer):
+    class Meta:
+        model = Experiment
+        fields = ["id", "name"]
+        read_only_fields = fields
+
+
+class BillingExperimentsView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = BillingExperimentSerializer
+    pagination_class = None
+
+    @extend_schema(
+        parameters=[BillingExperimentQuerySerializer],
+        responses=BillingExperimentSerializer(many=True),
+    )
+    def get(self, request, *args, **kwargs):
+        return self.list(request, *args, **kwargs)
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Experiment.objects.none()
+        query = BillingExperimentQuerySerializer(data=self.request.query_params)
+        query.is_valid(raise_exception=True)
+        rows = BillingTelemetry.objects.filter(
+            user=self.request.user, project=query.validated_data["project"]
+        )
+        if isinstance(self.request.auth, APIToken) and not self.request.auth.is_account_scoped:
+            rows = rows.filter(project_id__in=self.request.auth.allowed_project_ids())
+        return Experiment.objects.filter(pk__in=rows.values("experiment_id")).order_by("name", "id")
 
 
 class CreditTopUpView(APIView):

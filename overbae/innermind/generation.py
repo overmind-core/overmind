@@ -18,7 +18,8 @@ from django.utils import timezone
 
 from overbae.core.llms import ModelSpec, call_llm
 from overbae.innermind import replay, scoring
-from overbae.models import EvalGenerationScheduler, EvalRun, EvalRunRow, Span
+from overbae.models import BillingService, EvalGenerationScheduler, EvalRun, EvalRunRow, Span
+from overbae.services import billing_ledger, model_meter
 from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets.examples import matches_reference
@@ -237,6 +238,16 @@ def model_of(run: EvalRun) -> tuple[str | None, ModelSpec | None]:
     )
 
 
+def run_cause(run: EvalRun) -> billing_ledger.Cause:
+    return billing_ledger.cause(
+        run.project_id,
+        BillingService.EVALUATION,
+        "eval_run",
+        run.pk,
+        actor=run.triggered_by_id,
+    )
+
+
 def warm(run: EvalRun) -> None:
     """A freshly deployed fine-tuned model cold-starts for minutes on its first request;
     paying that on the untimed run task keeps it off every row's clock."""
@@ -244,7 +255,8 @@ def warm(run: EvalRun) -> None:
     if spec is None:
         return
     try:
-        call_llm("ping", model=model_name, model_spec=spec, max_tokens=1)
+        with model_meter.billed(run_cause(run)):
+            call_llm("ping", model=model_name, model_spec=spec, max_tokens=1)
     except Exception as exc:  # noqa: BLE001 — warmup is best-effort
         logger.warning("model warmup failed for %s: %s", spec.model_id, exc)
 
@@ -490,20 +502,21 @@ def generate(run_row: EvalRunRow, task_id: str) -> None:
         "project_id": str(run.project_id),
     }
     strategy = params.get("generation_strategy") or "replay"
-    if strategy == "single_completion":
-        result = replay.generate_decision(
-            tool_provider=replay.ReplayToolProvider(tool_defs=seed.tool_defs), **common
-        )
-    else:
-        result = replay.run_capability(
-            tool_provider=seed.provider,
-            max_steps=replay.resolve_max_steps(
-                recorded_tool_calls=len(seed.provider.recorded_calls),
-                override=params.get("max_steps"),
-            ),
-            check_active=lambda: ensure_attempt_active(run_row.pk, task_id),
-            **common,
-        )
+    with model_meter.billed(run_cause(run)):
+        if strategy == "single_completion":
+            result = replay.generate_decision(
+                tool_provider=replay.ReplayToolProvider(tool_defs=seed.tool_defs), **common
+            )
+        else:
+            result = replay.run_capability(
+                tool_provider=seed.provider,
+                max_steps=replay.resolve_max_steps(
+                    recorded_tool_calls=len(seed.provider.recorded_calls),
+                    override=params.get("max_steps"),
+                ),
+                check_active=lambda: ensure_attempt_active(run_row.pk, task_id),
+                **common,
+            )
     if result.error and not result.output_messages:
         raise RuntimeError(f"generation failed: {result.error}")
 

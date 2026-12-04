@@ -265,7 +265,8 @@ def create_plan(
             config["authorization"] = existing.config["authorization"]
         if existing.config.get("reuse"):
             config["reuse"] = existing.config["reuse"]
-        if existing.config != config or existing.name != name:
+        # A plan saved before purpose was recorded is a final measurement.
+        if {"purpose": "final", **existing.config} != config or existing.name != name:
             raise InputValidationError(
                 "This request key already identifies a different frozen comparison"
             )
@@ -883,11 +884,13 @@ def collect(plan, stage, receipt):
         if digest_file(partial) != checksum:
             raise InputValidationError("Native prediction artifact checksum differs.")
     if preparing:
+        groups = preparation_groups(plan)
+        reused = plan.config.get("reuse", {})
         for arm in participants(plan):
             if (
                 arm["kind"] != "external"
-                and arm["key"] not in plan.config.get("reuse", {})
-                and preparation_groups(plan)[preparation_identity(arm)][0] == group
+                and arm["key"] not in reused
+                and groups[preparation_identity(arm)][0] == group
             ):
                 with replacing(directory(plan, role) / f"{arm['key']}.failures.jsonl") as copy:
                     shutil.copyfile(target, copy)

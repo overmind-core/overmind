@@ -26,6 +26,7 @@ export * from './AuthorityEnum';
 export * from './BackendEnum';
 export * from './BeginUploadRequest';
 export * from './BillingAccount';
+export * from './BillingExperiment';
 export * from './BillingTelemetry';
 export * from './Binding';
 export * from './BindingStateRequest';

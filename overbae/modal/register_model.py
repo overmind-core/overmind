@@ -47,6 +47,7 @@ from pathlib import Path
 
 import modal
 
+from modal_shared import container_meter
 from modal_shared.kev_bases import BASES
 from modal_shared.serving.artifacts import BASE_MANIFEST, seal_base
 
@@ -561,6 +562,7 @@ class RegisterAPIServer:
         )
         return fn.remote(
             job_id=cache_key,
+            billing_ref=f"finetune_job:{job_id}" if job_id else f"served_model:{model_id}",
             model_id=model_id,
             is_lora=is_lora,
             base_model_path=base_model_path,
@@ -614,6 +616,7 @@ class RegisterAPIServer:
         print(f"[RegisterAPI] Dispatching base {model_id} to {tier} worker")
         return fn.remote(
             job_id=model_id,
+            billing_ref=f"served_model:{model_id}",
             model_id=model_id,
             is_lora=False,
             base_model_path=None,
@@ -697,6 +700,7 @@ def _s3_checkpoint_exists(user_id: str, job_id: str) -> bool:
     secrets=[inference_secret, aws_secret],
 )
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda job_id, **_: f"finetune_job:{job_id}")
 def sync_modal_checkpoint_to_s3(
     *, remote_id: str, user_id: str, job_id: str, job_result: dict | None = None
 ) -> dict:
@@ -803,6 +807,7 @@ def _ensure_draft(base_model: str) -> None:
     max_containers=1,  # global mutex: never let two callers write one base dir
 )
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda base_model, **_: f"base_model:{base_model}", cpu=8.0)
 def fetch_base_model(*, base_model: str) -> dict:
     """The single choke point for base downloads: ``max_containers=1`` plus ``max_inputs=1`` make
     it a global mutex, so concurrent callers cannot corrupt a shared
@@ -862,6 +867,7 @@ def fetch_base_model(*, base_model: str) -> dict:
     secrets=[inference_secret],
 )
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda remote_id, **_: f"training_run:{remote_id.split(':', 1)[0]}")
 def stage_modal_checkpoint(
     *,
     remote_id: str,
@@ -957,6 +963,11 @@ def _restore_adapter_from_s3(
     secrets=[inference_secret],
 )
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(
+    lambda remote_id, job_id="", **_: (
+        f"finetune_job:{job_id}" if job_id else f"training_run:{remote_id.split(':', 1)[0]}"
+    )
+)
 def publish_adapter(
     *, remote_id: str, cache_key: str, base_model: str, user_id: str = "", job_id: str = ""
 ) -> dict:
@@ -1028,6 +1039,7 @@ def publish_adapter(
     secrets=[inference_secret, aws_secret],
 )
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda job_id, **_: f"finetune_job:{job_id}")
 def download_checkpoint_from_s3(
     *,
     user_id: str,
@@ -1097,6 +1109,7 @@ def prune_spent_staging(*, max_age_s: float = _STAGING_ORPHAN_S) -> dict:
     secrets=[inference_secret],
 )
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda model_id, **_: f"served_model:{model_id}")
 def download_nebius_checkpoint(*, nebius_job_id: str, model_id: str) -> dict:
     """Download the final Nebius checkpoint into /weights/.staging/{job_id}/."""
     from openai import OpenAI, PermissionDeniedError  # noqa: PLC0415
@@ -1290,6 +1303,7 @@ _FP8_WORKER_KWARGS = {
 
 @app.function(gpu="L40S", cpu=8.0, memory=65536, **_FP8_WORKER_KWARGS)
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda billing_ref="", **_: billing_ref, cpu=8.0, memory_gib=64)
 def prepare_fp8(
     *,
     job_id: str,
@@ -1299,6 +1313,7 @@ def prepare_fp8(
     base_model: str = "",
     quantize: bool = True,
     source_dir: str = "",
+    billing_ref: str = "",
 ) -> dict:
     """Merge+FP8 for models up to ~34B."""
     return _prepare_fp8_body(
@@ -1314,6 +1329,7 @@ def prepare_fp8(
 
 @app.function(gpu="H200", cpu=16.0, memory=196608, **_FP8_WORKER_KWARGS)
 @modal.concurrent(max_inputs=1)
+@container_meter.metered(lambda billing_ref="", **_: billing_ref, cpu=16.0, memory_gib=192)
 def prepare_fp8_large(
     *,
     job_id: str,
@@ -1323,6 +1339,7 @@ def prepare_fp8_large(
     base_model: str = "",
     quantize: bool = True,
     source_dir: str = "",
+    billing_ref: str = "",
 ) -> dict:
     """Merge+FP8 for >34B models — 141 GB VRAM keeps llmcompressor off the CPU."""
     return _prepare_fp8_body(

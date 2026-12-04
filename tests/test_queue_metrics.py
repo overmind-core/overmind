@@ -324,13 +324,15 @@ def test_eval_demand_counts_only_rows_admission_can_start(settings):
 
 @pytest.mark.django_db
 def test_assistant_demand_counts_replies_waiting_and_running():
-    from overbae.models import AssistantInput, AssistantThread, Dataset, Project, User
+    from overbae.models import AssistantInput, AssistantThread, Experiment, Project, User
 
     project = Project.objects.create(name="Assistant queues", slug="assistant-queues")
     user = User.objects.create_user(email="assistant-queues@example.test")
     asked, replying, quiet = (
         AssistantThread.objects.create(
-            project=project, dataset=Dataset.objects.create(project=project, name=name), state=state
+            project=project,
+            experiment=Experiment.objects.create(project=project, name=name, created_by=user),
+            state=state,
         )
         for name, state in (("asked", "idle"), ("replying", "running"), ("quiet", "idle"))
     )

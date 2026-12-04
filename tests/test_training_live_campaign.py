@@ -38,11 +38,13 @@ from overbae.models import (
     User,
 )
 from overbae.services import (
+    billing_ledger,
     deployment,
     execution_mandates,
     experiment_checkpoints,
     experiment_dispatch,
     experiment_engine,
+    model_meter,
     native_training,
     research,
     research_agent,
@@ -61,7 +63,6 @@ from overbae.services import (
     training_submission,
     training_supervisor,
 )
-from overbae.services.billing_ledger import charge_llm_usage
 from overbae.services.context_graph import fingerprint
 from overbae.services.datasets import land
 from overbae.services.research_contract import Campaign
@@ -1347,16 +1348,21 @@ def test_expired_planner_cannot_overwrite_successor_but_retains_late_usage(
     assert not execution.controls.exists() and not campaign.investigations.exists()
     assert campaign.trials.count() == 1
     for episode in (first, second):
-        key = f"training-campaign-decision:{episode.pk}"
+        key = f"openrouter:{episode.usage['provider_request_id']}"
         before = list(BillingTelemetry.objects.filter(idempotency_key=key).values("id", "amount"))
         assert len(before) == 1 and before[0]["amount"] < Decimal("0")
-        charge_llm_usage(
-            campaign.created_by,
-            episode.usage,
-            service="finetuning-job",
-            project_id=campaign.project_id,
-            idempotency_key=key,
-            metadata={"campaign": str(campaign.pk), "decision": str(episode.pk)},
+        model_meter.charge_generation(
+            billing_ledger.cause(
+                campaign.project_id,
+                "finetuning-job",
+                "training_campaign",
+                campaign.pk,
+                actor=campaign.created_by_id,
+            ),
+            episode.usage["provider_request_id"],
+            Decimal(str(episode.usage["response_cost"])),
+            episode.usage.get("model", ""),
+            {},
         )
         assert (
             list(BillingTelemetry.objects.filter(idempotency_key=key).values("id", "amount"))
@@ -2331,18 +2337,23 @@ def test_completed_trial_finish_racing_cancel_retains_unknown_diagnostic_until_o
         finish.refresh_from_db()
         assert finish.state == "cancelled"
         assert finish.usage["response_cost"] == pytest.approx(0.03)
-        ledger_key = f"training-campaign-decision:{finish.pk}"
+        ledger_key = f"openrouter:{finish.usage['provider_request_id']}"
         retained_charge = list(
             BillingTelemetry.objects.filter(idempotency_key=ledger_key).values("id", "amount")
         )
         assert len(retained_charge) == 1
-        charge_llm_usage(
-            campaign.created_by,
-            finish.usage,
-            service="finetuning-job",
-            project_id=campaign.project_id,
-            idempotency_key=ledger_key,
-            metadata={"campaign": str(campaign.pk), "decision": str(finish.pk)},
+        model_meter.charge_generation(
+            billing_ledger.cause(
+                campaign.project_id,
+                "finetuning-job",
+                "training_campaign",
+                campaign.pk,
+                actor=campaign.created_by_id,
+            ),
+            finish.usage["provider_request_id"],
+            Decimal(str(finish.usage["response_cost"])),
+            finish.usage.get("model", ""),
+            {},
         )
         assert (
             list(BillingTelemetry.objects.filter(idempotency_key=ledger_key).values("id", "amount"))
@@ -4543,16 +4554,21 @@ def test_terminal_settlement_fences_late_planner_effect_and_keeps_original_usage
     assert episode.usage["response_cost"] == pytest.approx(0.03)
     assert campaign.state == "selected" and campaign.selected_trial_id == trial.pk
     assert campaign.result == retained and campaign.decisions.count() == 1
-    key = f"training-campaign-decision:{episode.pk}"
+    key = f"openrouter:{episode.usage['provider_request_id']}"
     charged = list(BillingTelemetry.objects.filter(idempotency_key=key).values("id", "amount"))
     assert len(charged) == 1 and charged[0]["amount"] < Decimal("0")
-    charge_llm_usage(
-        campaign.created_by,
-        episode.usage,
-        service="finetuning-job",
-        project_id=campaign.project_id,
-        idempotency_key=key,
-        metadata={"campaign": str(campaign.pk), "decision": str(episode.pk)},
+    model_meter.charge_generation(
+        billing_ledger.cause(
+            campaign.project_id,
+            "finetuning-job",
+            "training_campaign",
+            campaign.pk,
+            actor=campaign.created_by_id,
+        ),
+        episode.usage["provider_request_id"],
+        Decimal(str(episode.usage["response_cost"])),
+        episode.usage.get("model", ""),
+        {},
     )
     assert (
         list(BillingTelemetry.objects.filter(idempotency_key=key).values("id", "amount")) == charged
@@ -4620,7 +4636,7 @@ def test_claimed_campaign_decision_rechecks_authority_before_model_send(
         assert not execution.controls.exists()
         assert not campaign.investigations.exists()
         assert not BillingTelemetry.objects.filter(
-            idempotency_key=f"training-campaign-decision:{episode.pk}"
+            cause_kind="training_campaign", cause_id=str(campaign.pk)
         ).exists()
     assert episode.lease == retained_lease and episode.reservation_usd == reservation
     assert campaign.trials.count() == 1 and campaign.decisions.count() == 1

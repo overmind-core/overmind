@@ -1,0 +1,114 @@
+name: Deploy collector
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_only:
+        description: Build the immutable image for a controlled rollout without deploying the service
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "api/**"
+      - "packages/**"
+      - "collector/**"
+      - "scripts/connect_rust.rs"
+      - "scripts/deploy_ecs.py"
+      - ".github/workflows/deploy-collector.yml"
+  release:
+    types: [published]
+
+concurrency:
+  # Staging (main) and prod (published release) must not block each other.
+  group: deploy-collector-${{ github.event_name == 'release' && 'prod' || 'staging' }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-west-1
+  # Build always pushes to the shared prod ECR repo; deploys use the role scoped
+  # to the target environment's cluster.
+  AWS_BUILD_ROLE_ARN: arn:aws:iam::318651457362:role/overmind-prod-github-deploy
+  AWS_DEPLOY_ROLE_ARN: ${{ github.event_name == 'release' && 'arn:aws:iam::318651457362:role/overmind-prod-github-deploy' || 'arn:aws:iam::318651457362:role/overmind-staging-github-deploy' }}
+  ECR_REPOSITORY: overmind-prod-collector
+  # main / workflow_dispatch → staging; published release → production
+  ECS_CLUSTER: ${{ github.event_name == 'release' && 'overmind-prod-cluster' || 'overmind-staging-cluster' }}
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    outputs:
+      image_uri: ${{ steps.image-uri.outputs.uri }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-${{ github.run_id }}-build
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ECR repo is immutable: never reuse a tag. main uses sha-…; published
+      # releases use the release tag so a later prod cut of the same commit can still push.
+      - name: Set image tag
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            echo "IMAGE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "IMAGE_TAG=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Compose image URI
+        id: image-uri
+        run: echo "uri=${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          tags: ${{ steps.image-uri.outputs.uri }}
+          labels: |
+            org.opencontainers.image.title=Overmind Collector
+            org.opencontainers.image.description=Overmind OTEL collector and Caddy edge
+            org.opencontainers.image.vendor=Overmind Platform
+          context: .
+          file: collector/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # A published release deploys production. That service exists only after
+  # enable_collector_edge is applied in the production workspace.
+  deploy:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-${{ github.run_id }}-collector
+      - name: Deploy the collector
+        env:
+          IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
+          SERVICE: collector
+        run: python scripts/deploy_ecs.py deploy

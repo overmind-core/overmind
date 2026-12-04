@@ -25,6 +25,7 @@ from django.utils import timezone
 
 from overbae.models import Cell, Dataset
 from overbae.models.traces import Span
+from overbae.services import otel_collector
 from overbae.services.activity import source_ready
 from overbae.services.datasets import (
     alignment,
@@ -632,6 +633,23 @@ def _error(root: Span, spans: list[Span]) -> str | None:
     return None
 
 
+_CONVERSATION_KEYS = ("conversation.id", "overmind.conversation.id", "gen_ai.conversation.id")
+
+
+def _conversation_id(root: Span, spans: list[Span]) -> str | None:
+    for span in (root, *spans):
+        if span.conversation_id:
+            return span.conversation.external_id or None
+    for span in (root, *spans):
+        attrs = span.attributes or {}
+        res_attrs = span.resource_attrs or {}
+        for key in _CONVERSATION_KEYS:
+            value = attrs.get(key) or res_attrs.get(key)
+            if value:
+                return str(value)
+    return None
+
+
 def trace_row(
     spans: list[Span], *, score: float | None, capability_id: str | None = None
 ) -> dict[str, Any]:
@@ -655,9 +673,7 @@ def trace_row(
         if len(capabilities) == 1
         else None
     )
-    conversation = next(
-        (s.conversation.external_id for s in (root, *spans) if s.conversation_id), None
-    )
+    conversation = _conversation_id(root, spans)
     failed = any(s.status_code == STATUS_ERROR for s in spans)
     return {
         "trace_id": root.trace_id,
@@ -731,6 +747,26 @@ def _preferred_spans(spans: list[Span], capability_id: str | None) -> list[Span]
     )
 
 
+def _spans_by_trace(project_id: Any, chunk: list[str]) -> dict[str, list[Span]]:
+    by_trace: dict[str, list[Span]] = {}
+    remaining = chunk
+    if otel_collector.enabled():
+        try:
+            by_trace = otel_collector.fetch_traces(project_id, chunk)
+        except otel_collector.CollectorError as exc:
+            raise LandError(str(exc)) from exc
+        remaining = [tid for tid in chunk if tid not in by_trace]
+    if remaining:
+        spans = (
+            Span.objects.filter(project_id=project_id, trace_id__in=remaining)
+            .select_related("capability", "conversation")
+            .order_by("start_time_ns")
+        )
+        for span in spans:
+            by_trace.setdefault(span.trace_id, []).append(span)
+    return by_trace
+
+
 def iter_trace_rows(
     project_id: Any,
     trace_ids: Iterable[str],
@@ -742,14 +778,7 @@ def iter_trace_rows(
     are gone is skipped."""
     done = 0
     for chunk in _chunks(trace_ids, TRACE_CHUNK):
-        spans = (
-            Span.objects.filter(project_id=project_id, trace_id__in=chunk)
-            .select_related("capability", "conversation")
-            .order_by("start_time_ns")
-        )
-        by_trace: dict[str, list[Span]] = {}
-        for span in spans:
-            by_trace.setdefault(span.trace_id, []).append(span)
+        by_trace = _spans_by_trace(project_id, chunk)
         for trace_id in chunk:
             trace_spans = by_trace.get(trace_id)
             if not trace_spans:

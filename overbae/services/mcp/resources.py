@@ -304,10 +304,12 @@ def _dataset_upload_resource(uri: str) -> dict:
             "Read the receipt or repeat reservation with the identical key to resume. Publication is separate from landing."
         ),
         "multiple_files": (
-            "Use overmind dataset upload FILE1 FILE2 ... --project-id PROJECT --json to publish "
-            "one combined source version. Up to 100 ordered files and 2 GiB combined bytes "
-            "share one durable transfer receipt; per-file type limits still apply. With --dataset, "
-            "one attachment cell combines the whole batch with the preceding version. Original "
+            "Use overmind dataset upload FILE1 FILE2 ... --project-id PROJECT --json. Up to 100 "
+            "ordered files and 2 GiB combined bytes share one durable transfer receipt; per-file "
+            "type limits still apply. A new dataset lands one dataset per set of column names "
+            "(case and order ignored) and per workbook sheet, each with one source cell, listed in "
+            "source_spec.column_groups. With --dataset, the batch needs one set of columns and one "
+            "attachment cell combines it with the preceding version. Original "
             "bytes and file-row evidence remain retained. Repeat the identical command after "
             "interruption; changed file order, content or recipe conflicts under the same request key. "
             "No dataset is published until every file is verified. --json-rows-field requires a single file. "
@@ -1304,14 +1306,16 @@ def interface_resource():
         "credit_reporting": {
             "tool": "get_credit_balance",
             "units": "100 credits = 1 USD; decimal values are exact JSON strings.",
-            "scope": "Account and project credentials expose the connection owner's account balance, lifetime grants/spending and account-wide usage by service. No project_id is required; since filters usage, not lifetime totals.",
-            "task_budget": "Save observed_at before work, reuse it as since, and compare usage.spent_credits with the agreed budget before further paid work. Concurrent spending in the reported scope is included; unposted charges and external coding-agent costs are excluded. No reservation or hard spending cap is created. A zero recorded total does not prove pending work is free. With billing_enabled=false, metering is uncapped.",
+            "scope": "Account and project credentials expose the connection owner's account balance, lifetime grants/spending and account-wide usage by service. No project_id is required; since filters usage, not lifetime totals. get_credit_usage pages one project's charges by service, cause, experiment and run.",
+            "payer": "A project's owner pays for all its work at the provider's price, with no markup; each charge names its cause and who started it. Storage and compute on Overmind's own servers are included.",
+            "task_budget": "For work in a project, read get_credit_usage without since before the work and again before further paid work, and compare the growth of spent_credits with the agreed budget: the project's owner pays, so the connection's own account usage can miss it, and a running container's charge grows on its existing row, which since (a filter on when a row was created) does not count. Compare get_credit_balance spent_credits the same way only for a budget of the connection owner's account. A running container's charge grows each minute, and a model call the provider prices later posts then. No reservation or hard spending cap is created. With billing_enabled=false, metering is uncapped.",
+            "gate": "Paid work a person or agent starts needs the owner's balance above zero; the balance can go negative while work runs. With billing enabled, at zero background_paused is true: scoring, signals and scheduled work wait until a top-up. Without billing nothing pauses.",
         },
         "training_measurements": {
             "campaigns": "start_training_campaign plans before preparation and manages immutable candidate jobs under one shared allocation. Defaults are editable; fixed_recipe holds explicit constraints. inspect_training_campaign retains decisions, development evidence and usage; stop_training_campaign stops admission and active training. parent_weights or parent_encoder transfers compatible verified artifacts with new optimizer/scheduler/RNG state; exact recovery stays within a trial. Candidates do not deploy automatically. Optional final_cell is withheld from planner context and scored only after selection is frozen. Reservations and resource leases are not a provider invoice; unknown usage is never zero.",
             "planning": "save_training_plan retains immutable source/task, prepared versions, partition and attributed audit/baseline/sanity evidence. Full training requires no pilot; bind create_training_experiment with stage full directly. Stage pilot and measured pilot selection are optional. Primary metric is a JSON Pointer into check metrics; optional pilot selection requires finite task metrics and a verified checkpoint from matching data, and limits full recipes to declared budget-field changes. Hardware profiles are not quality pilots. New upstream identities require new matching evidence; old snapshots stay reproducible.",
             "monitoring": "A frozen monitoring policy controls bounded development checks, generation scoring, checkpoint selection and optional early stopping. inspect_training_progress pages durable checks and exact evidence without invoking workers. cancel_finetune preserves completed evidence and records remote acknowledgement separately. Development metrics are not final benchmarks. Native target distributions and mean-only denominators remain distinct.",
-            "billing": "New Modal training charges use deduplicated worker GPU-time receipts and recorded hardware, never local completion-observation delay. Missing usage remains unmeasured. recorded_basis identifies the retained charge calculation; historical charges without that receipt are not retrospectively relabelled.",
+            "billing": "Training, preparation and publication containers are charged by their reported container seconds at Modal's rates for GPU, CPU and memory, also when the job fails or is cancelled. Read them with get_credit_usage(cause_kind='finetune_job').",
             "forecast": "Matching duration evidence comes from worker usage receipts, excluding collector delay; estimates and recorded charges are not all-in invoices or spend caps.",
             "recovery": "The training collector renews a short lease while alive. Reconciliation closes missed terminal operational events from local receipts without another provider call; worker heartbeat timestamps are preserved.",
         },

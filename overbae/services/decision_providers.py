@@ -20,8 +20,7 @@ from overbae.modal.model_registry import (
     get_unsloth_image,
 )
 from overbae.models import BillingService, DecisionProviderRequest, FinetuningJob
-from overbae.services import evaluation_inputs, model_catalog
-from overbae.services.billing_ledger import charge_llm_usage
+from overbae.services import billing_ledger, evaluation_inputs, model_catalog, model_meter
 from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS, PromptParticipant
 
 
@@ -377,23 +376,12 @@ def complete_response(record, request, participant):
     record.save()
 
 
-def meter_attempts(record):
-    for index, attempt in enumerate(record.attempts):
-        charge_llm_usage(
-            record.plan.triggered_by,
-            attempt.get("usage"),
-            service=BillingService.EVALUATION,
-            project_id=record.plan.project_id,
-            idempotency_key=f"decision-evaluation:{record.pk}:{index}",
-            metadata={"plan": str(record.plan_id), "participant": record.participant},
-        )
-
-
 def usage(plan, participant, role):
     entries = DecisionProviderRequest.objects.filter(plan=plan, participant=participant, role=role)
     counts = dict(entries.values("state").annotate(count=Count("id")).values_list("state", "count"))
     measured = 0.0
-    unknown = tokens = 0
+    unknown = 0
+    tokens = 0
     for entry in entries.only("usage", "attempts").iterator():
         attempts = entry.attempts or [{"usage": entry.usage}]
         for attempt in attempts:
@@ -401,7 +389,9 @@ def usage(plan, participant, role):
             cost = stats.get("response_cost")
             measured += cost or 0
             unknown += cost is None
-            tokens += (stats.get("prompt_tokens") or 0) + (stats.get("completion_tokens") or 0)
+            pair = (stats.get("prompt_tokens"), stats.get("completion_tokens"))
+            # One attempt without a reported count makes the total unknown, not smaller.
+            tokens = None if tokens is None or None in pair else tokens + sum(pair)
     return {
         "requests": counts,
         "recorded_cost_usd": measured,
@@ -458,7 +448,6 @@ def external_step(plan, role, participant):
             record.save()
             continue
         if record.state == "received":
-            meter_attempts(record)
             complete_response(record, row["decision"], participant)
         elif record.state not in {"completed", "failed", "incompatible"}:
             try:
@@ -471,6 +460,13 @@ def external_step(plan, role, participant):
                 record.save()
                 continue
             pending[record.pk] = (record, row["decision"])
+    found = billing_ledger.cause(
+        plan.project_id,
+        BillingService.EVALUATION,
+        "native_evaluation",
+        plan.pk,
+        actor=plan.triggered_by_id,
+    )
     with ThreadPoolExecutor(max_workers=plan.config["inference"]["concurrency"]) as executor:
         futures, errors = {}, []
         queue = iter(pending.values())
@@ -506,13 +502,13 @@ def external_step(plan, role, participant):
             if chat:
                 # OpenRouter routes by catalogue id; the dated identity is what it reports back.
                 submission = executor.submit(
-                    decisions.request_once,
+                    model_meter.carried(decisions.request_once, found),
                     chat_request(participant["model"], request),
                     endpoint="chat/completions",
                 )
             else:
                 submission = executor.submit(
-                    decisions.request_once,
+                    model_meter.carried(decisions.request_once, found),
                     {
                         "model": model,
                         "state": request["state"],
@@ -538,7 +534,6 @@ def external_step(plan, role, participant):
                     outcome="received",
                 )
                 record.save()
-                meter_attempts(record)
                 complete_response(record, request, participant)
             except decisions.DecisionError as exc:
                 code = exc.stats.get("status_code")
@@ -574,7 +569,6 @@ def external_step(plan, role, participant):
                 )
                 record.error = exc.reason
                 record.save()
-                meter_attempts(record)
                 if record.state == "retryable":
                     errors.append(RetryableEvaluationError(exc.reason))
             except Exception as exc:

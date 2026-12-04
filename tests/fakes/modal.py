@@ -89,6 +89,8 @@ class FakeCall:
         return self.result
 
     def _cancel(self, *args, **kwargs) -> None:
+        if self.unreachable is not None:
+            raise self.unreachable
         self.cloud.cancelled.append((self.object_id, kwargs))
         if self.state == "pending" and not self.cancel_deferred:
             self.state = "cancelled"
@@ -364,6 +366,9 @@ class FakeModal:
     sandbox_expire_after_poll: bool = False
     app_logs: list[Any] = field(default_factory=list)
     worker_stats: dict[str, Any] | BaseException | None = None
+    sandboxes: dict[str, FakeSandbox] = field(default_factory=dict)
+    # Items of Workspace.billing.report: cost and environment_name each.
+    billing_items: list[Any] = field(default_factory=list)
     # Files of each workspace Volume, by path in the Volume.
     volumes: dict[str, dict[str, bytes]] = field(default_factory=dict)
     full_regions: set[str] = field(default_factory=set)
@@ -444,13 +449,19 @@ class FakeModal:
             @staticmethod
             def from_name(name, *, environment_name="", **_):
                 values = cloud.dictionaries.setdefault((environment_name, name), {})
-                return SimpleNamespace(get=_Method(values.get), put=_Method(values.__setitem__))
+                return SimpleNamespace(
+                    get=_Method(values.get),
+                    put=_Method(values.__setitem__),
+                    items=_Method(lambda: list(values.items())),
+                    pop=_Method(values.pop),
+                )
 
         class Workspace:
             @staticmethod
             def from_context():
                 return SimpleNamespace(
                     billing=SimpleNamespace(
+                        report=_Method(lambda **_: list(cloud.billing_items)),
                         rates=_Method(
                             lambda: {
                                 "gpu_hour_cost_h100": 3.95,
@@ -460,7 +471,7 @@ class FakeModal:
                                 "cpu_hour_cost_sandbox": 0.1419,
                                 "mem_gib_hour_cost_sandbox": 0.024,
                             }
-                        )
+                        ),
                     )
                 )
 

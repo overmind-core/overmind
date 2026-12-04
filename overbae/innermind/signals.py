@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from statistics import mean, median
 from typing import ClassVar
 
+from asgiref.sync import sync_to_async
 from django.db.models import Func, IntegerField, Sum, TextField, Window
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
@@ -29,7 +30,8 @@ from overbae.innermind.metrics import (
     scores_of,
 )
 from overbae.innermind.span_processor import MAX_ATTEMPTS
-from overbae.models import SignalEvent, SignalSubscription, Span
+from overbae.models import BillingService, SignalEvent, SignalSubscription, Span
+from overbae.services import billing_ledger, model_meter
 
 logger = logging.getLogger(__name__)
 
@@ -711,6 +713,16 @@ class SignalRunner:
             )
 
     async def run(self) -> int:
+        """A project out of credits waits: its signals run again after a top-up."""
+        if not await sync_to_async(billing_ledger.can_spend)(self.project_id):
+            return 0
+        found = await sync_to_async(billing_ledger.cause)(
+            self.project_id, BillingService.SCORING, "signals", self.project_id
+        )
+        with model_meter.billed(found):
+            return await self._run()
+
+    async def _run(self) -> int:
         configured = [
             s async for s in SignalSubscription.objects.filter(project_id=self.project_id)
         ]

@@ -38,6 +38,14 @@ const config = defineConfig({
     },
     tsconfigPaths: true,
   },
+  server: {
+    proxy: {
+      "/api.v1.": {
+        changeOrigin: true,
+        target: process.env.OTEL_URL ?? "http://127.0.0.1:4318",
+      },
+    },
+  },
   test: {
     // Unbounded workers starve DOM tests on shared development and CI hosts.
     maxWorkers: 2,

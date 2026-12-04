@@ -42,6 +42,16 @@ def test_every_family_train_image_is_a_known_stack() -> None:
         assert fam.serve_image in SERVE_STACKS, fam.key
 
 
+def test_qwen35_lora_canary_loads_the_unsloth_checkpoint() -> None:
+    lora = [
+        c
+        for c in TRAIN_CANARIES
+        if c.stack == "u2026_10_7" and c.training_type == "Lora" and c.gate == "pr"
+    ]
+    assert [c.hf_model_id for c in lora] == ["unsloth/Qwen3.5-0.8B"]
+    assert resolve("unsloth/Qwen3.5-0.8B").train_image == "u2026_10_7"
+
+
 def test_canaries_cover_unsloth_stacks() -> None:
     from modal_shared.stacks import TRAIN_STACK_PINS
 

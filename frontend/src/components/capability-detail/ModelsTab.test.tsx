@@ -144,12 +144,13 @@ describe("ModelsTab alias routing", () => {
    *  control out of the tab order and `title` never fires on focus. */
   it("exposes every blocked row's reason as a focusable control's name", () => {
     renderTab({
-      count: 2,
-      results: [model("m-2", "failed"), model("m-3", "deploying")],
+      count: 3,
+      results: [model("m-2", "failed"), model("m-3", "deploying"), model("m-4", "cancelled")],
     });
 
     for (const reason of [
       "This deployment failed, so it can't serve the alias.",
+      "This deployment was cancelled, so it can't serve the alias.",
       "Still deploying — it can serve the alias once it is ready.",
       "The alias only routes to deployed fine-tunes.",
     ]) {

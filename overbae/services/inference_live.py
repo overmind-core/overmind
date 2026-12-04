@@ -33,6 +33,7 @@ def worker_status(deployed: DeployedModel) -> dict:
     stats = live_worker_stats(deployed)
     state = "unknown"
     if deployed.status == "ready":
+        # Measured runners outrank recent requests: the pool may have scaled down since.
         if stats["available"] and stats["num_total_runners"] is not None:
             state = "warm" if stats["num_total_runners"] > 0 else "asleep"
         elif stats["warming"]:

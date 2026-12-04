@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import asdict, replace
 from datetime import timedelta
 
+from asgiref.sync import sync_to_async
 from django.utils import timezone
 
 from overbae.innermind import evidence
@@ -23,7 +24,8 @@ from overbae.innermind.metrics import (
     score_of,
 )
 from overbae.innermind.span_processor import MAX_ATTEMPTS
-from overbae.models import EvalScore, Span
+from overbae.models import BillingService, EvalScore, Span
+from overbae.services import billing_ledger, model_meter
 
 logger = logging.getLogger(__name__)
 
@@ -307,10 +309,17 @@ async def score_trace(project_id, trace_id: str) -> bool:
 
 
 async def score_traces(project_id, trace_ids: list[str]) -> int:
+    """A project out of credits waits: its trajectories stay unscored until a top-up."""
+    if not await sync_to_async(billing_ledger.can_spend)(project_id):
+        return 0
+    base = await sync_to_async(billing_ledger.cause)(
+        project_id, BillingService.SCORING, "trace", ""
+    )
     scored = 0
     for trace_id in trace_ids:
         try:
-            scored += await score_trace(project_id, trace_id)
+            with model_meter.billed(replace(base, id=trace_id)):
+                scored += await score_trace(project_id, trace_id)
         except Exception as exc:  # noqa: BLE001 — the sweep retries an unscored trajectory
             logger.warning("Scoring trajectory %s failed: %s", trace_id, exc)
     return scored

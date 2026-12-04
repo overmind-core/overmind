@@ -21,6 +21,7 @@ from agent_runtime.tool_contract import ToolError, ToolResponse
 from overbae.core.errors import InputValidationError
 from overbae.core.llms import call_llm_tools, completion_failure, effective_max_tokens
 from overbae.models import (
+    BillingService,
     ProjectMembership,
     ResearchAction,
     ResearchAgent,
@@ -30,6 +31,7 @@ from overbae.models import (
 )
 from overbae.services import (
     agent_mcp,
+    billing_ledger,
     context_graph,
     execution_mandates,
     experiment_conversation,
@@ -37,6 +39,7 @@ from overbae.services import (
     experiment_operator,
     experiment_stages,
     model_catalog,
+    model_meter,
     research,
     research_benchmarks,
     research_context_authorship,
@@ -1224,16 +1227,25 @@ def think(agent, turn):
                 raise StoppedError
 
     try:
-        text, calls, usage = call_llm_tools(
-            history,
-            tools,
-            model=agent.model,
-            max_tokens=output,
-            retry_deadline=150,
-            max_attempts=1,
-            tool_choice="required",
-            on_progress=progress if agent.parent_id is None else None,
-        )
+        with model_meter.billed(
+            billing_ledger.cause(
+                agent.assignment.project_id,
+                BillingService.RESEARCH,
+                "research_action",
+                action.pk,
+                actor=agent.assignment.created_by_id,
+            )
+        ):
+            text, calls, usage = call_llm_tools(
+                history,
+                tools,
+                model=agent.model,
+                max_tokens=output,
+                retry_deadline=150,
+                max_attempts=1,
+                tool_choice="required",
+                on_progress=progress if agent.parent_id is None else None,
+            )
     except StoppedError:
         # Its usage was never reported: the outcome is unknown, and what it wrote is kept.
         if ResearchAction.objects.filter(pk=action.pk, state="running").update(

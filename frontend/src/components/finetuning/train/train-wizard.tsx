@@ -215,8 +215,17 @@ function TrainWizardForm({
                 {selectedDrafts.length} {selectedDrafts.length === 1 ? "model" : "models"} ·
               </span>
               <span className="font-mono tabular-nums text-foreground">
-                {totals.pricedCount > 0 ? <CreditsAmount usd={totals.usd} /> : "No published price"}
+                {totals.pricedCount > 0 ? (
+                  <>
+                    Est. <CreditsAmount usd={totals.usd} />
+                  </>
+                ) : (
+                  "No estimate"
+                )}
               </span>
+              {totals.pricedCount > 0 && totals.unpriced.length > 0 && (
+                <span>· excludes {totals.unpriced.join(", ")}</span>
+              )}
               {totals.longest && <span>· ~{totals.longest}</span>}
             </>
           )}

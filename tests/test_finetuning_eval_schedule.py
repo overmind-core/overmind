@@ -54,6 +54,8 @@ def job(monkeypatch, sft):
     user = User.objects.create_user(
         email="schedule@example.test", password="test", clerk_user_id="schedule"
     )
+    project.owner = user
+    project.save(update_fields=["owner"])
     ProjectMembership.objects.create(project=project, user=user)
     capability = Capability.objects.create(
         project=project, name="Support", slug="support", model="openai/gpt-5.6-sol"

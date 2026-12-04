@@ -167,9 +167,9 @@ def _scope_data(payload: EvaluationScopeInput, context: MCPContext, dataset: Dat
     return data
 
 
-def _credits_available(user) -> bool:
+def _credits_available(project) -> bool:
     try:
-        require_credits(user)
+        require_credits(project)
     except PaymentRequired:
         return False
     return True
@@ -295,7 +295,7 @@ def _readiness_sync(
         if reason := evaluation_generation_error(cell.intent_report):
             dataset_data.cell.fits = False
             dataset_data.cell.reason = reason
-    credits = CreditReadinessContract(required=True, available=_credits_available(context.user))
+    credits = CreditReadinessContract(required=True, available=_credits_available(context.project))
     ready = bool(matrix and credits.available and dataset_data.cell and dataset_data.cell.fits)
     links = [resource_link("datasets", str(dataset.id), dataset.name or "Dataset")]
     if eval_set is not None:
@@ -329,7 +329,7 @@ def _run_sync(payload: RunEvaluationInput, context: MCPContext) -> RunEvaluation
             "evaluation_not_ready", "The evaluation request is invalid.", error
         ) from None
     try:
-        require_credits(context.user)
+        require_credits(context.project)
     except PaymentRequired as error:
         raise MCPError(
             "insufficient_credits", "Evaluation runs require available credits."

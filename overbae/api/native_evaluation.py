@@ -353,8 +353,9 @@ class NativeEvaluationViewSet(
     @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
     @action(detail=True, methods=["post"], url_path="launch")
     def launch_evaluation(self, request, pk=None):
-        require_credits(request.user)
-        plan = launch(self.get_object(), user=request.user)
+        plan = self.get_object()
+        require_credits(plan.project_id)
+        plan = launch(plan, user=request.user)
         return Response(NativeEvaluationSerializer(plan).data, status=202)
 
     @extend_schema(request=None, responses=NativeEvaluationSerializer)
@@ -372,7 +373,9 @@ class NativeEvaluationViewSet(
     @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
     @action(detail=True, methods=["post"])
     def prepare(self, request, pk=None):
-        return Response(NativeEvaluationSerializer(prepare(self.get_object())).data, status=202)
+        plan = self.get_object()
+        require_credits(plan.project_id)
+        return Response(NativeEvaluationSerializer(prepare(plan)).data, status=202)
 
     @extend_schema(request=EvaluationReuseSerializer, responses=NativeEvaluationSerializer)
     @action(detail=True, methods=["post"], url_path="reuse")
@@ -400,8 +403,10 @@ class NativeEvaluationViewSet(
     def resume_evaluation(self, request, pk=None):
         body = EvaluationResumeSerializer(data=request.data)
         body.is_valid(raise_exception=True)
+        plan = self.get_object()
+        require_credits(plan.project_id)
         try:
-            plan = resume(self.get_object(), user=request.user, **body.validated_data)
+            plan = resume(plan, user=request.user, **body.validated_data)
         except InputValidationError as exc:
             raise ValidationError(exc.detail) from None
         except ValueError:

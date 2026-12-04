@@ -17,6 +17,7 @@ from overbae.api.auth_registration import LocalSessionView, OnboardingView, User
 from overbae.api.auth_token_views import PublicTokenObtainPairView, PublicTokenRefreshView
 from overbae.api.billing import (
     BillingAccountView,
+    BillingExperimentsView,
     BillingLedgerView,
     CreditTopUpConfirmView,
     CreditTopUpView,
@@ -56,6 +57,7 @@ from overbae.api.inference_requests import (
 from overbae.api.mcp_connections import McpCallbackView, McpConnectionViewSet
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
+from overbae.api.otel_projection import ProjectSpansView
 from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
@@ -257,8 +259,11 @@ urlpatterns += [
     path(settings.ADMIN_URL_PATH, admin.site.urls),
     path("health", health_check, name="health"),
     path("robots.txt", robots_txt, name="robots-txt"),
+    # Public OTLP stays until the Fly collector is the Postgres build. The
+    # collector projects into Span through the internal route below.
     path("api/v1/traces", otlp_traces, name="otlp-traces"),
     path("v1/traces", otlp_traces, name="otlp-traces-compat"),
+    path("api/internal/otel/spans", ProjectSpansView.as_view(), name="otel-project-spans"),
     # OpenAI-compatible inference API
     path("api/v1/systemone", SystemOneView.as_view(), name="v1-systemone"),
     path("api/v1/chat/completions", chat_completions, name="v1-chat-completions"),
@@ -291,6 +296,7 @@ urlpatterns += [
     path("api/auth/token/refresh/", PublicTokenRefreshView.as_view(), name="token_refresh"),
     path("api/billing/account/", BillingAccountView.as_view(), name="billing-account"),
     path("api/billing/ledger/", BillingLedgerView.as_view(), name="billing-ledger"),
+    path("api/billing/experiments/", BillingExperimentsView.as_view(), name="billing-experiments"),
     path("api/billing/topup/", CreditTopUpView.as_view(), name="billing-topup"),
     path(
         "api/billing/topup/confirm/",

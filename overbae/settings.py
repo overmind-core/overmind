@@ -308,6 +308,10 @@ STRIPE_CREDIT_PRICE_ID = os.environ.get("STRIPE_CREDIT_PRICE_ID")
 
 # Existing bearer token for /api/internal/overwatch/* (legacy name); blank disables endpoints.
 SALES_DASHBOARD_TOKEN = os.environ.get("SALES_DASHBOARD_TOKEN", "")
+# Bearer token for the collector's span projection. Blank disables the route.
+OTEL_PROJECTION_TOKEN = os.environ.get("OTEL_PROJECTION_TOKEN", "")
+# Base URL of the OTel collector ConnectRPC server. Blank uses Postgres Span rows only.
+OTEL_URL = os.environ.get("OTEL_URL", "").strip().rstrip("/")
 
 AUTH_USER_MODEL = "overbae.User"
 
@@ -472,8 +476,10 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.training_agent.run_episode": {"queue": "interactive"},
     "overbae.tasks.training_campaigns.advance": {"queue": "io"},
     "overbae.tasks.training_campaigns.decide": {"queue": "interactive"},
-    "overbae.tasks.assistant.charge_generation": {"queue": "assistant"},
     "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
+    "overbae.tasks.billing.price_generation": {"queue": "io"},
+    "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
+    "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
     "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
@@ -606,6 +612,17 @@ CELERY_BEAT_SCHEDULE = {
     },
     "sweep-guest-workspaces": {
         "task": "overbae.tasks.guest_cleanup.sweep_guest_workspaces",
+        "schedule": 86400.0,
+    },
+    # Modal containers report every minute; each collection charges what they reported.
+    "collect-container-meters": {
+        "task": "overbae.tasks.billing.collect_container_meters",
+        "schedule": 60.0,
+        "options": {"expires": 55.0},
+    },
+    # Read-only: alerts when the ledger and the providers' bills differ by more than 2%.
+    "check-provider-bills": {
+        "task": "overbae.tasks.billing.check_provider_bills",
         "schedule": 86400.0,
     },
     "bill-workspaces": {

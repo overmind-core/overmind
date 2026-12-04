@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from overbae.api.credit_gate import require_credits
 from overbae.core.errors import InputValidationError
 from overbae.core.llms import call_llm
 from overbae.core.model_registry import TaskType, resolve_model
@@ -22,14 +23,15 @@ from overbae.models import (
     TrainingTrial,
 )
 from overbae.services import (
+    billing_ledger,
     context_graph,
     model_catalog,
+    model_meter,
     research_training_evidence,
     training_execution,
     training_sources,
     training_submission,
 )
-from overbae.services.billing_ledger import charge_llm_usage, ensure_credits
 
 SYSTEM = """You are the native Training agent. Your entrypoint is a training job, not chat.
 Workshop owns data preparation. Use its exact frozen training/development inputs; never alter targets,
@@ -776,7 +778,7 @@ def run(episode):
             raise InputValidationError(
                 "Training agent work requires the training job's billing owner"
             )
-        ensure_credits(user)
+        require_credits(episode.job.project_id)
         result_type = {
             "setup": ProgramProposal,
             "repair": ProgramProposal,
@@ -949,17 +951,26 @@ def run(episode):
         ):
             return None
         text = context_graph.canonical(packet)
-        output, stats = call_llm(
-            text,
-            system_prompt=system,
-            model=episode.model,
-            response_format=schema,
-            max_tokens=maximum,
-            request_kwargs={"max_tokens": maximum},
-            reasoning_effort="medium",
-            max_attempts=1,
-            retry_deadline=240,
-        )
+        with model_meter.billed(
+            billing_ledger.cause(
+                episode.job.project_id,
+                BillingService.FINETUNING_JOB,
+                "finetune_job",
+                episode.job_id,
+                actor=episode.job.triggered_by_id,
+            )
+        ):
+            output, stats = call_llm(
+                text,
+                system_prompt=system,
+                model=episode.model,
+                response_format=schema,
+                max_tokens=maximum,
+                request_kwargs={"max_tokens": maximum},
+                reasoning_effort="medium",
+                max_attempts=1,
+                retry_deadline=240,
+            )
         stats = {key: value for key, value in stats.items() if key != "reasoning_content"}
         return accept(episode, schema.model_validate_json(output), stats)
     except Exception as exc:
@@ -980,11 +991,3 @@ def run(episode):
         if stats:
             # A revoked or expired turn still owns its reported provider usage.
             TrainingAgentRun.objects.filter(pk=episode.pk, lease=episode.lease).update(usage=stats)
-            charge_llm_usage(
-                episode.job.triggered_by,
-                stats,
-                service=BillingService.FINETUNING_JOB,
-                project_id=episode.job.project_id,
-                idempotency_key=f"training-agent:{episode.pk}",
-                metadata={"training_job": str(episode.job_id), "agent_episode": str(episode.pk)},
-            )

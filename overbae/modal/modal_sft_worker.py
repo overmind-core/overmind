@@ -37,6 +37,7 @@ from pathlib import Path
 
 import modal
 
+from modal_shared import container_meter
 from modal_shared.chat_checkpoint import read_checkpoint, seal_checkpoint
 from modal_shared.compute_usage import ComputeMeter
 from modal_shared.decision_artifact import read_artifact, seal_artifact
@@ -300,13 +301,22 @@ def _register_train(fn_name: str, image: modal.Image) -> None:
         gpu_type: str = "H100",
         gpu_count: int = 1,
     ) -> dict:
-        return _run_training(run_id, env, gpu_type=gpu_type, gpu_count=gpu_count)
+        with container_meter.serving(env.get(container_meter.REF_ENV), function=fn_name):
+            return _run_training(run_id, env, gpu_type=gpu_type, gpu_count=gpu_count)
 
     _sft.__name__ = fn_name
     _sft.__qualname__ = fn_name
     globals()[fn_name] = app.function(image=image, name=fn_name, **_TRAIN_FN_KWARGS)(_sft)
 
+    name = "prepare_" + fn_name
+
     def prepare(preparation_id: str, request: dict) -> dict:
+        with container_meter.serving(
+            f"training_preparation:{preparation_id}", function=name, cpu=8, memory_gib=8
+        ):
+            return _prepare(preparation_id, request)
+
+    def _prepare(preparation_id: str, request: dict) -> dict:
         meter = ComputeMeter(cpu=8, memory_gib=8)
         sft_vol.reload()
         destination = Path(DATA_MOUNT) / "preparations" / preparation_id
@@ -323,7 +333,6 @@ def _register_train(fn_name: str, image: modal.Image) -> None:
         finally:
             sft_vol.commit()
 
-    name = "prepare_" + fn_name
     prepare.__name__ = name
     prepare.__qualname__ = name
     globals()[name] = app.function(

@@ -25,7 +25,6 @@ from overbae.services import (
     training_provider,
     training_submission,
 )
-from overbae.services.compute_costs import record_training_charge
 from overbae.services.finetuning_runner import get_runner
 from overbae.services.training_preparation import for_job, preparation_error
 from overbae.tasks.training_preparation import inspect_preparation
@@ -207,13 +206,6 @@ def _record_event(job, event_type: str, message: str = "", data: dict | None = N
     research_wakes.training(job.pk)
 
 
-def _charge_modal_finetuning(job) -> None:
-    try:
-        record_training_charge(job)
-    except Exception:  # noqa: BLE001 — billing must not change training outcome
-        logger.exception("Failed to charge Modal finetuning job %s", job.pk)
-
-
 def _transition(job, status: str, *, message: str = "", error: str = "") -> None:
     from overbae.models import FinetuningJob
     from overbae.services.finetuning_runner import sanitize_job_error
@@ -241,12 +233,6 @@ def _transition(job, status: str, *, message: str = "", error: str = "") -> None
         message=message or f"→ {status}",
         data={"status": status, **({"error": error} if error else {})},
     )
-    if status in {
-        FinetuningJob.Status.SUCCEEDED,
-        FinetuningJob.Status.FAILED,
-        FinetuningJob.Status.CANCELLED,
-    }:
-        _charge_modal_finetuning(job)
 
 
 def _remote_id(job) -> str:
@@ -463,7 +449,6 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
         message="Training checkpoint ready" if checkpoint_ready else "Queued for deployment",
         data={"status": next_status},
     )
-    _charge_modal_finetuning(job)
     if checkpoint_ready:
         return {"status": "succeeded", "job_id": remote}
     try:
@@ -839,14 +824,25 @@ def observe_finetuning_job(job) -> dict[str, Any]:
     return {"status": "running", "job_id": remote}
 
 
+def _transient_name_resolution(job, error: str) -> bool:
+    # A lookup failure before any provider call id exists can be replayed.
+    # An unknown acknowledgement cannot: that path reconciles the saved call.
+    return (
+        not job.remote_job_id
+        and job.retry_count < 2
+        and "Temporary failure in name resolution" in error
+    )
+
+
 def _handle_failure(job, error: str) -> None:
     from overbae.models import FinetuningJob
     from overbae.services.finetuning_runner import sanitize_job_error
 
     # Keep the raw reason in logs/events for ops; persist only the scrubbed form.
     logger.error("Finetuning job %s failed: %s", job.pk, error)
+    replay = _transient_name_resolution(job, error)
     error = sanitize_job_error(error)
-    if job.retry_count + 1 <= job.max_retries:
+    if job.retry_count + 1 <= job.max_retries or replay:
         FinetuningJob.objects.filter(pk=job.pk).update(
             retry_count=job.retry_count + 1,
             status=FinetuningJob.Status.QUEUED,

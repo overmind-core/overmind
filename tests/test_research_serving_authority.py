@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -345,7 +346,7 @@ def test_preparing_inference_does_not_retain_stale_dispatch_authority(fake_modal
 
 
 @pytest.mark.parametrize("boundary", ["archive", "publish"])
-def test_deployment_rechecks_authority_after_provider_options(fake_modal, boundary):
+def test_deployment_rechecks_authority_after_provider_options(fake_modal, boundary, caplog):
     work = owner()
     model = leased_model(work, fake_modal, ready=False)
 
@@ -361,6 +362,11 @@ def test_deployment_rechecks_authority_after_provider_options(fake_modal, bounda
     assert not model.deployment_call_id
     assert not model.serving_runtime.get("archive_dispatching")
     assert fake_modal.spawns() == ([] if boundary == "archive" else ["sync_modal_checkpoint_to_s3"])
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == deployment.__name__ and record.levelno >= logging.ERROR
+    ]
 
 
 @pytest.mark.covers("recovery")
