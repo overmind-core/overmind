@@ -967,6 +967,42 @@ body:has(
     font-variant-numeric: tabular-nums;
   }
 
+  /* Chat replies: 15px body, 1.6 line height, 12px between blocks, headings at 1.3em and
+     1.15em, code and tables at 0.86em. Element rules out-rank the renderer's spacing utilities. */
+  .chat-prose {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 15px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .chat-prose :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, hr) {
+    margin: 0;
+  }
+  .chat-prose :is(h1, h2, h3, h4, h5, h6) {
+    border: 0;
+    padding: 0;
+    font-weight: 600;
+    line-height: 1.35;
+    text-wrap: balance;
+  }
+  .chat-prose h1 {
+    font-size: 1.3em;
+  }
+  .chat-prose h2 {
+    font-size: 1.15em;
+  }
+  .chat-prose :is(h3, h4, h5, h6) {
+    font-size: 1em;
+  }
+  .chat-prose :is(code, table) {
+    font-size: 0.86em;
+  }
+  .chat-prose table {
+    line-height: 1.45;
+  }
+
   .assistant-result {
     font-size: 0.8125rem;
   }

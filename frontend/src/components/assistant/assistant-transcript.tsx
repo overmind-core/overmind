@@ -430,7 +430,9 @@ export function AssistantTranscript({
             <article aria-label="Overmind response" className="assistant-message min-w-0">
               <div className="flex min-w-0 flex-col gap-4">
                 {draft.text && (
-                  <MarkdownContent className="break-words">{draft.text}</MarkdownContent>
+                  <MarkdownContent chat className="break-words">
+                    {draft.text}
+                  </MarkdownContent>
                 )}
                 {draft.steps.length > 0 && (
                   <p className="flex items-center gap-2 py-1.5 text-xs text-muted-foreground">
@@ -491,7 +493,7 @@ function RunTurn({
       <div className="flex min-w-0 flex-col gap-4">
         {segments.map((segment) =>
           segment.kind === "text" ? (
-            <MarkdownContent className="break-words" key={segment.key}>
+            <MarkdownContent chat className="break-words" key={segment.key}>
               {segment.text}
             </MarkdownContent>
           ) : segment.kind === "tools" ? (
