@@ -8,10 +8,10 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Cell, Dataset
 from overbae.services.datasets import rows
 from overbae.services.datasets.contract import public_intent
-from overbae.services.datasets.lifecycle import DatasetError
 
 logger = logging.getLogger(__name__)
 
@@ -89,3 +89,48 @@ def describe(cell: Cell | None, *, chain: list[Cell] | None = None) -> dict[str,
         "fingerprint": cell.fingerprint,
         "dataset_id": str(cell.dataset_id),
     }
+
+
+def check_content(
+    dataset: Dataset, intent: str, *, cell: Cell | None = None, verify: bool = True
+) -> Cell:
+    if cell is not None and cell.dataset_id != dataset.id:
+        raise DatasetError("That version belongs to another dataset.", code="cell_mismatch")
+    if cell is None:
+        cell = dataset.active_cell
+    else:
+        cell.refresh_from_db()
+    if cell is None:
+        if dataset.state == Dataset.State.ERROR:
+            raise DatasetError(
+                f"The last run of {dataset.name} failed. Run it again in the data workshop.",
+                code="run_failed",
+            )
+        if dataset.state == Dataset.State.RUNNING:
+            raise DatasetError(f"{dataset.name} is running. Wait for it to finish.", code="running")
+        raise DatasetError(f"{dataset.name} has no version that ran.", code="no_version")
+    ok, reason = cell.fits(intent)
+    if not ok:
+        raise DatasetError(f"{dataset.name} · {label(dataset, cell)}: {reason}", code="contract")
+    try:
+        if verify:
+            rows.verify(cell)
+    except (ValueError, rows.RowStoreError) as exc:
+        logger.exception("Could not verify dataset cell %s", cell.pk)
+        raise DatasetError(
+            f"{dataset.name}: this version is unreadable or has changed. Run it again in the data workshop.",
+            code="workshop_validation",
+        ) from exc
+    return cell
+
+
+def check_held_out(train: Cell, final: Cell) -> None:
+    """A model's final evaluation says nothing once it has trained on the rows it is
+    evaluated on. Rows match on their content and on every row they were derived from."""
+    overlap = rows.contamination(train, final)["overlap_count"]
+    if overlap:
+        raise DatasetError(
+            f"{overlap} of {train.rows} rows of {train.dataset.name} are also in "
+            f"{final.dataset.name}, the data held out for final evaluation.",
+            code="held_out",
+        )

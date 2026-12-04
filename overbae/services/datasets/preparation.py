@@ -1,16 +1,18 @@
+from graphlib import CycleError, TopologicalSorter
 from uuid import UUID
 
+from overbae.core.errors import DatasetError
 from overbae.models import (
     Cell,
     DataExploration,
     DataPartitionMember,
     DataPartitionPlan,
     DatasetPipelineRun,
+    WorkshopTask,
 )
-from overbae.services.datasets.lifecycle import DatasetError
 
 
-def describe(dataset, *, cell=None):
+def describe(dataset, *, cell=None, include_siblings=True):
     selected = cell or dataset.active_cell
     nodes, edges, visited_plans, visited_runs = {}, {}, set(), set()
 
@@ -53,7 +55,8 @@ def describe(dataset, *, cell=None):
                 "kind": "split",
                 "value": member.role,
             }
-            add_members(member.plan)
+            if include_siblings:
+                add_members(member.plan)
             return
         derivation = (
             DataExploration.objects.filter(
@@ -141,7 +144,11 @@ def describe(dataset, *, cell=None):
                     "kind": "condition" if step.get("condition") else "step",
                     "value": step.get("condition", ""),
                 }
-        if current.pk == run.output_id and run.pk not in visited_runs:
+            else:
+                nodes[identity]["unresolved_inputs"] = (
+                    nodes[identity].get("unresolved_inputs", 0) + 1
+                )
+        if include_siblings and current.pk == run.output_id and run.pk not in visited_runs:
             visited_runs.add(run.pk)
             fingerprints = {
                 entry["output_cell"]: entry["output_fingerprint"]
@@ -169,7 +176,7 @@ def describe(dataset, *, cell=None):
 
     if selected:
         visit(selected)
-        if not visited_plans:
+        if include_siblings and not visited_plans:
             plan = (
                 DataPartitionPlan.objects.filter(
                     project_id=dataset.project_id,
@@ -187,6 +194,64 @@ def describe(dataset, *, cell=None):
         "nodes": list(nodes.values()),
         "edges": list(edges.values()),
     }
+
+
+def with_task_cells(process, dataset):
+    nodes = {str(node["cell"].pk): node for node in process["nodes"]}
+    edges = {(edge["source"], edge["target"]): edge for edge in process["edges"]}
+    outputs = {
+        identifier
+        for published in WorkshopTask.objects.filter(dataset=dataset).values_list(
+            "result__outputs", flat=True
+        )
+        for identifier in published or []
+    }
+    for cell in Cell.objects.filter(
+        pk__in=outputs, state="ok", dataset__project_id=dataset.project_id
+    ).select_related("dataset"):
+        branch = describe(dataset, cell=cell)
+        nodes.update((str(node["cell"].pk), node) for node in branch["nodes"])
+        edges.update(((edge["source"], edge["target"]), edge) for edge in branch["edges"])
+    visited = set()
+    while frontier := set(nodes) - visited:
+        visited.update(frontier)
+        for run in DatasetPipelineRun.objects.filter(
+            source_id__in=frontier,
+            dataset__project_id=dataset.project_id,
+            mode="publish",
+            state="completed",
+            output__state="ok",
+        ).select_related("output__dataset"):
+            if str(run.output_id) in nodes:
+                continue
+            branch = describe(dataset, cell=run.output)
+            nodes.update((str(node["cell"].pk), node) for node in branch["nodes"])
+            edges.update(((edge["source"], edge["target"]), edge) for edge in branch["edges"])
+            if len(nodes) > 200:
+                raise DatasetError("This preparation exceeds 200 cells.", code="preparation_limit")
+    if len(nodes) > 200:
+        raise DatasetError("This preparation exceeds 200 cells.", code="preparation_limit")
+    process = {**process, "nodes": list(nodes.values()), "edges": list(edges.values())}
+    task = WorkshopTask.objects.filter(dataset=dataset).order_by("-created_at", "-pk").first()
+    if task is None or not task.context_sources:
+        return process
+    pins = {item["cell"]: item["fingerprint"] for item in task.context_sources}
+    shown = {str(node["cell"].pk) for node in process["nodes"]}
+    sources = [
+        {
+            "cell": cell,
+            "dataset": str(cell.dataset_id),
+            "dataset_name": cell.dataset.name,
+            "intent": cell.dataset.intent,
+            "train_format": cell.dataset.train_format,
+            "role": "",
+        }
+        for cell in Cell.objects.filter(
+            pk__in=pins, state="ok", dataset__project_id=dataset.project_id
+        ).select_related("dataset")
+        if str(cell.pk) not in shown and cell.fingerprint == pins[str(cell.pk)]
+    ]
+    return {**process, "nodes": [*process["nodes"], *sources]}
 
 
 def record(process):
@@ -209,3 +274,90 @@ def input_cells(cell):
     process = describe(cell.dataset, cell=cell)
     parents = {edge["source"] for edge in process["edges"] if edge["target"] == str(cell.pk)}
     return [node["cell"] for node in process["nodes"] if str(node["cell"].pk) in parents]
+
+
+def lineage(cell):
+    try:
+        process = describe(cell.dataset, cell=cell, include_siblings=False)
+    except DatasetError as error:
+        if error.code != "preparation_limit":
+            raise
+        return {"stage": "unknown", "status": "incomplete", "parents": [], "source_cells": []}
+    cells = {str(node["cell"].pk): node["cell"] for node in process["nodes"]}
+    incoming = {}
+    for edge in process["edges"]:
+        incoming.setdefault(edge["target"], []).append(edge)
+
+    def identity(value):
+        return {
+            "cell": str(value.pk),
+            "dataset": str(value.dataset_id),
+            "fingerprint": value.fingerprint,
+        }
+
+    stages, incomplete = {}, any(node.get("unresolved_inputs") for node in process["nodes"])
+    try:
+        tuple(
+            TopologicalSorter(
+                {
+                    identifier: [edge["source"] for edge in incoming.get(identifier, [])]
+                    for identifier in cells
+                }
+            ).static_order()
+        )
+    except CycleError:
+        incomplete = True
+    ambiguous = set()
+    for identifier, value in cells.items():
+        links = incoming.get(identifier, [])
+        if links:
+            kinds = {edge["kind"] for edge in links}
+            stages[identifier] = (
+                "partition_member"
+                if "split" in kinds
+                else "attachment"
+                if "attachment" in kinds
+                else "derived"
+                if "derived" in kinds
+                else "prepared"
+            )
+            if (
+                "attachment" in kinds
+                and value.dataset.cells.filter(
+                    position__lt=value.position, fingerprint=value.input_fingerprint, state="ok"
+                ).count()
+                != 1
+            ):
+                incomplete = True
+                ambiguous.add(identifier)
+        elif (
+            value.position == 0
+            and not value.input_fingerprint
+            and not value.review
+            and not value.dataset.source_spec.get("partition_plan")
+            and not DataPartitionMember.objects.filter(cell=value).exists()
+            and not DataExploration.objects.filter(
+                output_dataset=value.dataset, kind="derive"
+            ).exists()
+        ):
+            stages[identifier] = "source"
+        else:
+            stages[identifier] = "unknown"
+            incomplete = True
+    return {
+        "stage": stages[str(cell.pk)],
+        "status": "incomplete" if incomplete else "resolved_links",
+        "parents": [
+            {
+                **identity(cells[edge["source"]]),
+                "relationship": edge["kind"],
+                "certainty": "ambiguous" if str(cell.pk) in ambiguous else "retained",
+            }
+            for edge in incoming.get(str(cell.pk), [])
+        ],
+        "source_cells": [
+            {**identity(value), "certainty": "ambiguous" if ambiguous else "retained"}
+            for identifier, value in cells.items()
+            if stages[identifier] == "source"
+        ],
+    }

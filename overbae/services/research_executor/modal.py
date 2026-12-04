@@ -123,7 +123,7 @@ class ModalExecutor:
             code = sandbox.poll()
         except modal.exception.Error as error:
             raise ExecutorUnavailableError("Modal did not answer") from error
-        return Status(running=code is None, exit_code=code)
+        return Status("running") if code is None else Status("exited", code)
 
     def stop(self, launch):
         try:

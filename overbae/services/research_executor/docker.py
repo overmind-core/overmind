@@ -138,12 +138,14 @@ class DockerExecutor:
 
     def status(self, launch):
         container = self._inspect(launch)
-        if container is None or container["State"]["Status"] == "created":
+        if container is None:
             return None
         state = container["State"]
+        if state["Status"] == "created":
+            return Status("created")
         if state["Running"] or state.get("Restarting") or state.get("Paused"):
-            return Status(running=True, exit_code=None)
-        return Status(running=False, exit_code=state.get("ExitCode", 0))
+            return Status("running")
+        return Status("exited", state.get("ExitCode", 0))
 
     def stop(self, launch: Launch):
         current = self.status(launch)

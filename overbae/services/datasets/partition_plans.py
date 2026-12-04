@@ -9,10 +9,18 @@ from contextlib import closing
 from pathlib import Path
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
-from overbae.core.errors import InputValidationError
-from overbae.models import DataPartitionMember, DataPartitionPlan, Dataset, Project
+from overbae.core.errors import DatasetError, InputValidationError
+from overbae.models import (
+    DataPartitionMember,
+    DataPartitionPlan,
+    Dataset,
+    Project,
+    ResearchAction,
+    WorkshopTask,
+)
 from overbae.services.datasets import heartbeat, land, lineage, paths, rows, store, use
 from overbae.services.datasets.examples import field_value, native_decision, prepare_native_record
 from overbae.services.datasets.partition import GROUP_ALIASES
@@ -287,6 +295,46 @@ def prepared_member_rows(source, role):
             yield record
 
 
+def require_owner(plan):
+    """A partition that Research or a Workshop task requested is built only while that owner
+    may still prepare data from its source."""
+    if not plan.request_key.startswith(("research:", "workshop:")):
+        return
+    # Lazy: research and Workshop services admit partitions through this module.
+    from overbae.services import execution_mandates, research_tools  # noqa: PLC0415
+    from overbae.services.workshop_agent import lifecycle  # noqa: PLC0415
+
+    if plan.source_cell.fingerprint != plan.source_fingerprint:
+        raise InputValidationError("The retained partition source changed")
+    try:
+        owner = uuid.UUID(plan.request_key.split(":")[1])
+    except (ValueError, IndexError) as exc:
+        raise InputValidationError("The partition's execution owner is invalid") from exc
+    if plan.request_key.startswith("workshop:"):
+        task = WorkshopTask.objects.filter(pk=owner, project_id=plan.project_id).first()
+        if task is None:
+            raise InputValidationError("The partition's Workshop owner is unavailable")
+        lifecycle.mutation(task, continuation=True)
+        lifecycle.source(task, plan.source_cell, platform_reads=True, continuation=True)
+        return
+    action = (
+        ResearchAction.objects.select_related("agent__assignment")
+        .filter(pk=owner, agent__assignment__project_id=plan.project_id, tool="platform")
+        .first()
+    )
+    arguments = action.arguments.get("arguments", {}) if action else {}
+    if (
+        action is None
+        or action.arguments.get("name") != "create_data_partition"
+        or str(arguments.get("source_cell")) != str(plan.source_cell_id)
+        or arguments.get("name") != plan.name
+        or validate_recipe(arguments.get("recipe")) != plan.recipe
+    ):
+        raise InputValidationError("The partition differs from its admitted Research request")
+    execution_mandates.require_action_continuation(action, "prepare")
+    research_tools.source_cell(action.agent.assignment, plan.source_cell_id, platform_reads=True)
+
+
 def build(plan_id):
     with transaction.atomic():
         plan = (
@@ -294,7 +342,7 @@ def build(plan_id):
             .select_related("source_cell__dataset", "project")
             .get(pk=plan_id)
         )
-        if plan.state == "completed":
+        if plan.state in {"completed", "cancelled"}:
             return
         taken = heartbeat.take(plan, running=plan.state == "running")
         if taken == "held":
@@ -309,6 +357,9 @@ def build(plan_id):
     beat = heartbeat.hold(owned, owner=f"partition plan {plan.pk}")
 
     def progress(stage, completed, total, **extra):
+        if not DataPartitionPlan.objects.filter(pk=plan.pk, state="running").exists():
+            raise InputValidationError("Partition construction was stopped")
+        require_owner(plan)
         value = {
             "stage": stage,
             "completed": completed,
@@ -402,9 +453,15 @@ def build(plan_id):
                 "total": plan.source_cell.rows,
                 "updated_at": timezone.now().isoformat(),
             }
-        owned.update(state="completed", report=report, error="", updated_at=timezone.now())
+        require_owner(plan)
+        if not owned.filter(state="running").update(
+            state="completed", report=report, error="", updated_at=timezone.now()
+        ):
+            raise InputValidationError("Partition construction was stopped")
     except Exception as exc:
-        owned.update(state="failed", error=str(exc)[:1000], updated_at=timezone.now())
+        owned.exclude(state="cancelled").update(
+            state="failed", error=str(exc)[:1000], updated_at=timezone.now()
+        )
     finally:
         beat.set()
 
@@ -431,3 +488,59 @@ def retry(plan):
         state="queued", error=""
     ):
         raise InputValidationError("Only failed partition construction can be retried")
+
+
+def verified_plan(cell, recipe, *, exclude_partition=None):
+    candidates = (
+        DataPartitionPlan.objects.filter(
+            project_id=cell.dataset.project_id,
+            source_cell__dataset__project_id=cell.dataset.project_id,
+            source_fingerprint=cell.fingerprint,
+            source_cell__fingerprint=F("source_fingerprint"),
+            source_cell__state="ok",
+            state="completed",
+            recipe=recipe,
+        )
+        .exclude(pk=exclude_partition)
+        .select_related("source_cell__dataset")
+        .prefetch_related("members__cell__dataset")
+        .order_by("created_at")[:100]
+    )
+    for candidate in candidates:
+        members = list(candidate.members.all())
+        if (
+            {member.role for member in members} != recipe["fractions"].keys()
+            or candidate.report.get("fingerprint") != cell.fingerprint
+            or any(
+                member.cell.dataset.project_id != cell.dataset.project_id
+                or member.cell.rows != candidate.report.get("counts", {}).get(member.role)
+                for member in members
+            )
+        ):
+            continue
+        try:
+            rows.verify(candidate.source_cell)
+            for member in members:
+                rows.verify(member.cell)
+            assignment = (
+                paths.media_root() / "data-partitions" / str(candidate.pk) / "assignments.jsonl"
+            )
+            if store.file_sha256(assignment) != candidate.report.get("assignments_sha256"):
+                continue
+        except (DatasetError, OSError, ValueError, rows.RowStoreError):
+            continue
+        return candidate
+    return None
+
+
+@transaction.atomic
+def cancel(plan):
+    current = (
+        DataPartitionPlan.objects.select_for_update(of=("self",))
+        .select_related("source_cell__dataset")
+        .get(pk=plan.pk)
+    )
+    if current.state in {"queued", "running"}:
+        current.state = "cancelled"
+        current.save(update_fields=["state", "updated_at"])
+    return current

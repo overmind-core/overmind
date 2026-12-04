@@ -1,10 +1,10 @@
 import pytest
+from conftest import frozen_dataset
 from factories import auth_client, make_project, make_user
 from fakes.llm import tool_call
 
 from overbae.services import workspaces
 from overbae.services.assistant import threads, turn
-from overbae.services.experiments import records
 from overbae.tasks.assistant import run_turn
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("assistant-results")]
@@ -50,7 +50,7 @@ def test_a_result_carries_the_kernels_rows_and_image_and_refuses_a_file_that_is_
     monkeypatch.setattr(run_turn, "delay", lambda *a: None)
     user = make_user()
     project = make_project(member=user)
-    thread = records.create(project, user, name="E").assistant_thread
+    thread = threads.open_thread(frozen_dataset(project, user=user))
     fake_llm.stream_rounds(
         [
             ([tool_call("run_python", {"summary": "Computing", "code": COMPUTE})], ""),

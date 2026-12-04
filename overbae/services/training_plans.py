@@ -352,3 +352,19 @@ def describe(plan):
         if plan.partition_id
         else ["explore_dataset", "save_dataset_pipeline"],
     }
+
+
+def public_bindings(bindings):
+    if partition := bindings.get("partition"):
+        bindings = {
+            **bindings,
+            "partition": {
+                **partition,
+                "report": {
+                    key: value
+                    for key, value in partition.get("report", {}).items()
+                    if key != "strata"
+                },
+            },
+        }
+    return bindings

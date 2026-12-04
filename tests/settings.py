@@ -91,3 +91,11 @@ CACHES = {
 
 # PBKDF2 makes every create_user ~80ms; MD5 is fine for hermetic unit tests.
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+RESEARCH_TELEMETRY_API_KEY = ""
+RESEARCH_TELEMETRY_API_URL = ""
+RESEARCH_TELEMETRY_PROJECT_ID = ""
+RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = False
+RESEARCH_CALLBACK_URL = "http://api.test/api/internal/research"
+# No container engine answers here: an agent turn waits, as it does when the engine is down.
+RESEARCH_EXECUTOR = "docker"
+RESEARCH_DOCKER_SOCKET = "/nonexistent/overmind-tests/docker.sock"

@@ -6,9 +6,9 @@ import uuid
 
 import pytest
 
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, Project, User
 from overbae.services.datasets import dispatch
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.tasks.datasets import land as land_task
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("work-once")]

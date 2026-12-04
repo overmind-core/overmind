@@ -183,6 +183,7 @@ class ConnectorSyncRun(models.Model):
         DELTA = "delta", "Delta"
 
     class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
         RUNNING = "running", "Running"
         COMPLETED = "completed", "Completed"
         FAILED = "failed", "Failed"
@@ -195,6 +196,9 @@ class ConnectorSyncRun(models.Model):
         related_name="runs",
     )
     config_version = models.PositiveIntegerField(null=True, blank=True)
+    request_key = models.CharField(max_length=128, null=True, blank=True)
+    request = models.JSONField(default=dict)
+    result = models.JSONField(default=dict)
     mode = models.CharField(max_length=20, choices=Mode.choices)
     window_from = models.DateTimeField(null=True, blank=True)
     window_to = models.DateTimeField(null=True, blank=True)
@@ -208,6 +212,11 @@ class ConnectorSyncRun(models.Model):
 
     class Meta:
         ordering = ["-started_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["credential", "request_key"], name="connector_sync_request_key"
+            )
+        ]
         indexes = [
             models.Index(fields=["credential", "-started_at"], name="conn_run_cred_started_idx"),
         ]

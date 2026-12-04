@@ -1,536 +1,254 @@
-"""MCP tools for experiments: the same services the Console and the experiment's own agent
-call, so an external coding agent can create, edit, run, watch and steer an experiment."""
-
-from __future__ import annotations
-
 from asgiref.sync import sync_to_async
 from django.db import transaction
+from django.db.models import Q
 
-from overbae.core.errors import InputValidationError
-from overbae.models import Experiment, ExperimentRun
-from overbae.services import billing_ledger, workspaces
-from overbae.services.assistant import threads, tools, turn
-from overbae.services.datasets import partition_plans
-from overbae.services.entity_resolution import resolve_capability
-from overbae.services.experiments import catalog, describe, records, runs, triggers
-from overbae.services.experiments import document as flow
-from overbae.services.mcp.context import ASSISTANT, MCPContext
-from overbae.services.mcp.contracts.common import JobReceipt
+from overbae.core.errors import DatasetError, InputValidationError
+from overbae.models import ResearchAction, ResearchExperiment
+from overbae.services import (
+    experiment_engine,
+    experiment_operator,
+    experiment_plans,
+    experiment_source,
+    research_experiments,
+    research_triggers,
+)
+from overbae.services.mcp.contracts.common import JobReceipt, ResourceLinkContract
 from overbae.services.mcp.contracts.experiments import (
-    ConfigureExperimentTriggerInput,
-    ControlExperimentRunInput,
-    CreateExperimentInput,
-    DeleteExperimentInput,
-    ExperimentContract,
-    ExperimentOutput,
-    ExperimentRunOutput,
-    ExperimentTriggerOutput,
-    InspectExperimentInput,
-    InspectExperimentOutput,
-    PlanExperimentRunOutput,
-    ReviseExperimentInput,
-    ReviseExperimentOutput,
-    RunOptions,
-    RunPythonInput,
-    RunPythonOutput,
-    SendExperimentMessageInput,
-    SendExperimentMessageOutput,
-    StartExperimentRunInput,
+    AutomationReceipt,
+    ConfigureExperimentTrigger,
+    ExperimentReceipt,
+    InspectExperiment,
+    PreviewExperimentCell,
+    SaveExperimentSource,
+    StartExperimentRun,
+    SubmitExperimentEvent,
 )
 from overbae.services.mcp.errors import MCPError
-from overbae.services.mcp.resources import resource_link
 
 
-def _experiment(context: MCPContext, experiment_id) -> Experiment:
-    found = Experiment.objects.filter(
-        project=context.project, pk=experiment_id, deleted_at=None
+def invoke(name, payload, context):
+    experiment = ResearchExperiment.objects.filter(
+        project=context.project, pk=payload.experiment, deleted_at__isnull=True
     ).first()
-    if found is None:
-        raise MCPError("resource_not_found", "The experiment was not found in this project.")
-    return found
-
-
-def _run(context: MCPContext, run_id) -> ExperimentRun:
-    found = (
-        ExperimentRun.objects.select_related("experiment", "revision", "created_by")
-        .filter(experiment__project=context.project, experiment__deleted_at=None, pk=run_id)
-        .first()
-    )
-    if found is None:
-        raise MCPError("resource_not_found", "The experiment run was not found in this project.")
-    return found
-
-
-def _contract(found: Experiment) -> ExperimentContract:
-    values = describe.experiment(found)
-    return ExperimentContract.model_validate(
-        {
-            **{key: value for key, value in values.items() if key != "project"},
-            "created_at": found.created_at.isoformat(),
-            "updated_at": found.updated_at.isoformat(),
-        }
-    )
-
-
-def _links(found: Experiment) -> list[dict]:
-    return [resource_link("experiments", str(found.pk), found.name[:160] or "Experiment")]
-
-
-def _origin(context: MCPContext) -> str:
-    return ExperimentRun.Origin.ASSISTANT if context.client_name == ASSISTANT else "mcp"
-
-
-def _refused(exc: InputValidationError):
-    if isinstance(exc, records.ProtectedSettingError):
-        return MCPError("protected_setting", exc.detail)
-    return MCPError("invalid_input", exc.detail)
-
-
-def _receipt(run: ExperimentRun) -> JobReceipt:
-    return JobReceipt(
-        kind="experiment_run",
-        id=str(run.pk),
-        status=describe.job_status(run),
-        resource=resource_link("jobs", f"experiment_run/{run.pk}", f"Run {run.number}"),
-    )
-
-
-def _create_sync(payload: CreateExperimentInput, context: MCPContext) -> ExperimentOutput:
+    if experiment is None:
+        raise MCPError("experiment_not_found", "The experiment is unavailable in this project")
     try:
-        found = records.create(
-            context.project,
-            context.user,
-            name=payload.name,
-            objective=payload.objective,
-            request_key=payload.request_key,
-            document=payload.flow,
-            agent=_origin(context) == ExperimentRun.Origin.ASSISTANT,
-        )
-        if payload.message.strip():
-            with transaction.atomic():
-                threads.send(
-                    found.assistant_thread,
-                    context.user,
-                    request_key=f"create:{payload.request_key}",
-                    text=payload.message,
+        arguments = payload.model_dump(mode="json", exclude={"experiment"})
+        if name == "configure_experiment_trigger":
+            result = research_triggers.configure(
+                experiment,
+                context.user,
+                operation=payload.operation,
+                trigger_id=payload.trigger,
+                payload=arguments["payload"],
+            )
+            return AutomationReceipt(
+                trigger=result,
+                resource={
+                    "uri": f"overmind://experiments/{experiment.pk}/automation",
+                    "title": "Experiment automation",
+                },
+            )
+        if name == "submit_experiment_event":
+            result = research_triggers.receive(experiment, context.user, arguments)
+            return AutomationReceipt(
+                event=result,
+                resource={
+                    "uri": f"overmind://experiments/{experiment.pk}/automation",
+                    "title": "Experiment automation",
+                },
+            )
+        if name == "inspect_experiment" and payload.automation:
+            return ExperimentReceipt(
+                experiment=research_triggers.inspect(
+                    experiment,
+                    cursor=payload.cursor,
+                    limit=payload.page_size,
+                    evidence_fire=payload.evidence_fire,
+                    evidence_cursor=payload.evidence_cursor,
                 )
-                turn.wake(found.assistant_thread)
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    return ExperimentOutput(
-        summary=f"Experiment {found.name[:200]} created.",
-        experiment=_contract(found),
-        resource_links=_links(found),
-    )
-
-
-def _inspect_sync(payload: InspectExperimentInput, context: MCPContext) -> InspectExperimentOutput:
-    found = _experiment(context, payload.experiment)
-    revision = records.revision(found, payload.revision)
-    if payload.revision is not None and revision is None:
-        raise MCPError("resource_not_found", "The experiment has no such revision.")
-    document = revision.document if revision else flow.EMPTY
-    listed = found.runs.filter(parent=None).select_related("revision").order_by("-number")[:20]
-    selected = _run(context, payload.run) if payload.run else None
-    if selected is not None and selected.experiment_id != found.pk:
-        raise MCPError("invalid_input", "The run belongs to another experiment.")
-    return InspectExperimentOutput(
-        summary=f"{found.name[:160]}: revision {found.version}, {len(listed)} runs shown.",
-        experiment=_contract(found),
-        revision=revision.number if revision else 0,
-        flow=document,
-        problems=flow.problems(document),
-        runs=[describe.summary(item) for item in listed],
-        run=describe.run(selected) if selected else None,
-        triggers=describe.triggers(found),
-        notes=found.notes,
-        spend=describe.spend(found),
-        proposals=records.proposals(found),
-        history=records.history(found, limit=20),
-        catalog=catalog.describe() if payload.catalog else None,
-        resource_links=_links(found),
-    )
-
-
-def _revise_sync(payload: ReviseExperimentInput, context: MCPContext) -> ReviseExperimentOutput:
-    found = _experiment(context, payload.experiment)
-    try:
-        if payload.name is not None:
-            found = records.rename(found, payload.name)
-        if payload.notes is not None:
-            found = records.write_notes(found, payload.notes)
-        if payload.restore is not None:
-            saved = records.restore(
-                found,
-                context.user,
-                number=payload.restore,
-                expected_version=payload.expected_version,
-                request_key=payload.request_key,
-                agent=_origin(context) == ExperimentRun.Origin.ASSISTANT,
             )
-            found.refresh_from_db()
-            return ReviseExperimentOutput(
-                summary=f"Restored revision {payload.restore} as revision {saved.number}.",
-                experiment=_contract(found),
-                revision=saved.number,
-                problems=flow.problems(saved.document),
-                resource_links=_links(found),
+        if name == "inspect_experiment" and payload.operator:
+            return ExperimentReceipt(
+                experiment=experiment_operator.journal(
+                    experiment, after=payload.after, limit=payload.page_size
+                )
             )
-        if payload.flow is None and payload.changes is None:
-            saved = records.revision(found)
-            return ReviseExperimentOutput(
-                summary="Saved the name." if payload.notes is None else "Saved the notes.",
-                experiment=_contract(found),
-                revision=found.version,
-                problems=flow.problems(saved.document if saved else flow.EMPTY),
-                resource_links=_links(found),
+        if name == "inspect_experiment" and payload.decisions:
+            decisions = ResearchAction.objects.filter(
+                Q(agent__assignment__experiment_revision__experiment=experiment)
+                | Q(agent__assignment__execution_mandate__experiment=str(experiment.pk)),
+                agent__assignment__project_id=experiment.project_id,
+                tool="experiment_decision",
+            ).order_by("created_at", "pk")
+            if payload.cursor:
+                anchor = decisions.filter(pk=payload.cursor).first()
+                if anchor is None:
+                    raise InputValidationError("The decision cursor is unavailable")
+                decisions = decisions.filter(
+                    Q(created_at__gt=anchor.created_at)
+                    | Q(created_at=anchor.created_at, pk__gt=anchor.pk)
+                )
+            page = list(decisions[: payload.page_size + 1])
+            return ExperimentReceipt(
+                experiment={
+                    "decisions": [
+                        {"id": str(item.pk), "state": item.state, "decision": item.result}
+                        for item in page[: payload.page_size]
+                    ],
+                    "next_cursor": str(page[payload.page_size - 1].pk)
+                    if len(page) > payload.page_size
+                    else None,
+                }
             )
-        document = payload.flow
-        if payload.changes is not None:
-            base = (
-                records.revision(found, payload.expected_version)
-                if payload.expected_version
-                else None
+        if name == "start_experiment_run":
+            # Worker imports the execution domain when it receives the committed task.
+            from overbae.tasks.research import advance_flow
+
+            run = experiment_engine.start(experiment, context.user, budget={}, **arguments)
+            transaction.on_commit(lambda: advance_flow.delay(str(run.pk)))
+            return ExperimentReceipt(experiment=research_experiments.run_record(run))
+        if name == "save_experiment_source":
+            return ExperimentReceipt(
+                experiment=experiment_source.page(
+                    experiment_source.save(experiment, context.user, **arguments)
+                )
             )
-            current = base.document if base else flow.EMPTY
-            changes = [change.model_dump(exclude_none=True) for change in payload.changes]
-            document = flow.apply(current, changes)
-        saved = records.revise(
-            found,
-            context.user,
-            document=document,
-            expected_version=payload.expected_version,
-            request_key=payload.request_key,
-            agent=_origin(context) == ExperimentRun.Origin.ASSISTANT,
-            note=payload.note,
-        )
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    found.refresh_from_db()
-    return ReviseExperimentOutput(
-        summary=f"Saved revision {saved.number}.",
-        experiment=_contract(found),
-        revision=saved.number,
-        problems=flow.problems(saved.document),
-        resource_links=_links(found),
-    )
-
-
-def _delete_sync(payload: DeleteExperimentInput, context: MCPContext) -> ExperimentOutput:
-    found = _experiment(context, payload.experiment)
-    records.delete(found)
-    found.refresh_from_db()
-    return ExperimentOutput(
-        summary=f"Deleted {found.name[:200]}; its running runs were stopped.",
-        experiment=_contract(found),
-        resource_links=[],
-    )
-
-
-def _plan_sync(payload: RunOptions, context: MCPContext) -> PlanExperimentRunOutput:
-    found = _experiment(context, payload.experiment)
-    try:
-        reviewed = runs.plan(
-            found,
-            revision=payload.revision,
-            parameters=payload.parameters,
-            reuse_run=payload.reuse_run,
-            rerun_from=payload.rerun_from,
-        )
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    return PlanExperimentRunOutput(
-        summary=f"{reviewed['executions']} stages run, {reviewed['reused']} reused.",
-        plan=reviewed,
-        resource_links=_links(found),
-    )
-
-
-def _run_output(run: ExperimentRun, summary: str) -> ExperimentRunOutput:
-    receipt = _receipt(run)
-    return ExperimentRunOutput(
-        summary=summary,
-        run=describe.run(run),
-        job=receipt,
-        resource_links=[receipt.resource, *_links(run.experiment)],
-    )
-
-
-def _start_sync(payload: StartExperimentRunInput, context: MCPContext) -> ExperimentRunOutput:
-    found = _experiment(context, payload.experiment)
-    try:
-        run = runs.start(
-            found,
-            context.user,
-            origin=_origin(context),
-            revision=payload.revision,
-            parameters=payload.parameters,
-            plan_fingerprint=payload.plan,
-            reuse_run=payload.reuse_run,
-            rerun_from=payload.rerun_from,
-            request_key=payload.request_key,
-            max_hours=payload.max_hours,
-        )
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    return _run_output(run, f"Run {run.number} started. Poll get_job(kind=experiment_run).")
-
-
-def _control_sync(payload: ControlExperimentRunInput, context: MCPContext) -> ExperimentRunOutput:
-    run = _run(context, payload.run)
-    if payload.action == "stop":
-        run = runs.stop(run)
-        return _run_output(run, f"Run {run.number} is {run.get_state_display().lower()}.")
-    try:
-        run = runs.retry(run, context.user)
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    return _run_output(run, f"Run {run.number} retries its failed stages.")
-
-
-def _trigger_sync(
-    payload: ConfigureExperimentTriggerInput, context: MCPContext
-) -> ExperimentTriggerOutput:
-    found = _experiment(context, payload.experiment)
-    if not payload.enabled:
-        existing = found.triggers.filter(pk=payload.trigger, deleted_at=None).first()
-        if existing is None:
-            raise MCPError("resource_not_found", "The trigger was not found on this experiment.")
-        triggers.remove(existing)
-        return ExperimentTriggerOutput(
-            summary="Trigger ended.",
-            triggers=describe.triggers(found),
-            resource_links=_links(found),
-        )
-    capability = None
-    if payload.capability:
-        capability, error = resolve_capability(context.project, payload.capability)
-        if capability is None:
-            raise MCPError("capability_not_found", error or "The capability was not found.")
-    try:
-        triggers.create(
-            found,
-            context.user,
-            kind=payload.kind,
-            instruction=payload.instruction,
-            hours=payload.hours,
-            max_sends=payload.max_sends,
-            capability=capability.pk if capability else None,
-            threshold=payload.threshold,
-            max_spend_credits=payload.max_spend_credits,
-        )
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    return ExperimentTriggerOutput(
-        summary="Trigger added.", triggers=describe.triggers(found), resource_links=_links(found)
-    )
-
-
-def _run_python_sync(payload: RunPythonInput, context: MCPContext) -> RunPythonOutput:
-    """A coding agent explores the project's data in place: its own kernel in the
-    experiment's workspace, offline, with the versions it names copied in read-only."""
-    found = _experiment(context, payload.experiment)
-    if not billing_ledger.can_spend(context.project.pk):
-        raise MCPError("insufficient_credits", "Running code requires available credits.")
-    versions = sorted({str(version) for version in payload.versions})
-    try:
-        run = tools.run_cell(
-            context.project.pk,
-            records.kernel(found),
-            payload.code,
-            versions,
-            payload.timeout,
-            lambda: True,
-        )
-    except partition_plans.SealedHoldoutError as exc:
-        raise MCPError("holdout_sealed", exc.detail) from None
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    except workspaces.WorkspaceUnavailableError as exc:
-        raise MCPError("workspace_unavailable", str(exc)[:300], retryable=True) from None
-    return RunPythonOutput(
-        summary="The cell ran." if run.ok else "The cell failed.",
-        ok=run.ok,
-        output=run.output,
-        error=run.error or None,
-        truncated=run.truncated,
-        note=run.restarted or None,
-    )
-
-
-def _send_sync(
-    payload: SendExperimentMessageInput, context: MCPContext
-) -> SendExperimentMessageOutput:
-    found = _experiment(context, payload.experiment)
-    if not payload.text.strip() and not payload.answer:
-        raise MCPError("invalid_input", "Write a message or answer a question.")
-    thread = found.assistant_thread
-    try:
-        with transaction.atomic():
-            message = threads.send(
-                thread,
-                context.user,
-                request_key=payload.request_key,
-                text=payload.text,
-                interaction=payload.answer,
+        if name == "preview_experiment_cell":
+            run = experiment_source.preview(experiment, context.user, **arguments)
+            return JobReceipt(
+                kind="dataset_pipeline",
+                id=run["id"],
+                status=run["state"],
+                resource=ResourceLinkContract(
+                    uri=f"overmind://jobs/dataset_pipeline/{run['id']}", title="Preparation preview"
+                ),
             )
-            turn.wake(thread)
-    except InputValidationError as exc:
-        raise _refused(exc) from None
-    return SendExperimentMessageOutput(
-        summary="Message queued for the experiment's agent.",
-        message={"id": str(message.pk), "state": message.state, "position": message.position},
-        resource_links=_links(found),
-    )
+        if payload.plan:
+            return ExperimentReceipt(
+                experiment=experiment_plans.resolve(
+                    experiment,
+                    revision=payload.revision or experiment.version,
+                    parameters=payload.parameters,
+                    reuse_run=payload.reuse_run,
+                    rerun_from=payload.rerun_from,
+                )
+            )
+        if payload.node:
+            source = experiment_source.inspect(
+                experiment,
+                revision=payload.revision or experiment.version,
+                node=payload.node,
+                run=payload.run,
+            )
+            return ExperimentReceipt(
+                experiment=experiment_source.page(
+                    source, payload.file, payload.offset, payload.limit
+                )
+            )
+        revision = experiment.revisions.filter(
+            number=payload.revision or experiment.version
+        ).first()
+        if revision is None:
+            raise InputValidationError("The experiment revision is unavailable")
+        return ExperimentReceipt(
+            experiment={
+                "id": str(experiment.pk),
+                "name": experiment.name,
+                **research_experiments.flow(context.project, revision),
+            }
+        )
+    except (InputValidationError, DatasetError) as exc:
+        raise MCPError(getattr(exc, "code", "invalid_experiment"), exc.detail) from exc
 
 
-def _async_handler(function):
-    async def handler(payload, context):
-        return await sync_to_async(function, thread_sensitive=True)(payload, context)
-
-    return handler
-
-
-TOOLS = (
-    (
-        "create_experiment",
-        "Create experiment",
-        "Create an experiment: a flow of stages with its own Console agent.",
-        CreateExperimentInput,
-        ExperimentOutput,
-        _create_sync,
-        False,
-        # A message starts the experiment's agent, as send_experiment_message does.
-        "overmind:train",
-        "llm",
-    ),
-    (
-        "inspect_experiment",
-        "Inspect experiment",
-        "Read an experiment's flow, what a run needs, runs and triggers; run adds its stage "
-        "attempts; catalog adds stage kinds, ports and settings.",
-        InspectExperimentInput,
-        InspectExperimentOutput,
-        _inspect_sync,
-        True,
-        "overmind:read",
-        "free",
-    ),
-    (
-        "revise_experiment",
-        "Revise experiment",
-        "Rename the experiment, or save the flow's next revision, whole or as stage edits on "
-        "expected_version.",
-        ReviseExperimentInput,
-        ReviseExperimentOutput,
-        _revise_sync,
-        False,
-        "overmind:data:write",
-        "free",
-    ),
-    (
-        "delete_experiment",
-        "Delete experiment",
-        "Delete an experiment: its running runs stop and its triggers end.",
-        DeleteExperimentInput,
-        ExperimentOutput,
-        _delete_sync,
-        False,
-        "overmind:data:write",
-        "free",
-    ),
-    (
-        "plan_experiment_run",
-        "Plan experiment run",
-        "Review a run: each stage's action, the tools it calls and the plan fingerprint.",
-        RunOptions,
-        PlanExperimentRunOutput,
-        _plan_sync,
-        True,
-        "overmind:read",
-        "free",
-    ),
-    (
-        "start_experiment_run",
-        "Start experiment run",
-        "Run a revision; its stages start paid jobs. plan refuses a changed plan. Poll "
-        "get_job(kind=experiment_run).",
-        StartExperimentRunInput,
-        ExperimentRunOutput,
-        _start_sync,
-        False,
-        "overmind:train",
-        "gpu",
-    ),
-    (
-        "control_experiment_run",
-        "Control experiment run",
-        "Stop a run and the work it started, or retry an ended run's failed stages.",
-        ControlExperimentRunInput,
-        ExperimentRunOutput,
-        _control_sync,
-        False,
-        "overmind:train",
-        "gpu",
-    ),
-    (
-        "configure_experiment_trigger",
-        "Configure experiment trigger",
-        "Send an instruction to the experiment's agent every N hours or when failing traces "
-        "reach a threshold; enabled false ends a trigger.",
-        ConfigureExperimentTriggerInput,
-        ExperimentTriggerOutput,
-        _trigger_sync,
-        False,
-        "overmind:train",
-        "free",
-    ),
-    (
-        "run_python",
-        "Run Python",
-        "Run Python in your own kernel in the experiment's workspace: offline, state kept "
-        "between calls, named dataset versions at data/<cell id>.parquet.",
-        RunPythonInput,
-        RunPythonOutput,
-        _run_python_sync,
-        False,
-        "overmind:data:write",
-        "compute",
-    ),
-    (
-        "send_experiment_message",
-        "Send experiment message",
-        "Message the experiment's Console agent, or answer its question.",
-        SendExperimentMessageInput,
-        SendExperimentMessageOutput,
-        _send_sync,
-        False,
-        "overmind:train",
-        "llm",
-    ),
-)
-
-
-def register_experiment_tools(catalog_registry) -> None:
+def register_experiment_tools(catalog):
     from overbae.services.mcp.catalog import ToolDefinition
 
-    for name, title, text, inputs, outputs, function, read_only, scope, cost in TOOLS:
-        catalog_registry.register(
+    for name, request, response, description, read_only in (
+        (
+            "configure_experiment_trigger",
+            ConfigureExperimentTrigger,
+            AutomationReceipt,
+            "Create, update or disable a durable experiment trigger with frozen authority. Reuse mutation keys; update requires expected_version. Returns the retained synchronous configuration receipt. Integration triggers use kind=integration, target=run, every_hours, and configuration.integration={partner:openrouter,event:model_added,conditions:[{field,operator,value}],include_existing:false}. Bind a string flow parameter through event_parameters={parameter:model}. OpenRouter supports provider/is, id/is or starts_with, family/starts_with (model slug after provider/), context_length/at_least, prompt_price or completion_price/at_most (USD per million tokens), supported_parameters/includes. The initial catalogue is a baseline unless include_existing is explicit; duplicate model IDs never refire.",
+            False,
+        ),
+        (
+            "submit_experiment_event",
+            SubmitExperimentEvent,
+            AutomationReceipt,
+            "Retain an authenticated event with exact project bindings. Events supply evidence, never execution authority. Repeat the same key after unknown acknowledgement. Returns a durable receipt before background execution.",
+            False,
+        ),
+        (
+            "inspect_experiment",
+            InspectExperiment,
+            ExperimentReceipt,
+            "Inspect a saved experiment, a node source inventory, or plan=true for exact work/reuse before admission. Read source with file, offset and limit; follow next_offset without truncation. operator=true pages the operator's journal with after.",
+            True,
+        ),
+        (
+            "save_experiment_source",
+            SaveExperimentSource,
+            ExperimentReceipt,
+            "Save preparation or connected training source as a new experiment revision. Pin expected_version; concurrent edits conflict. Active and historical jobs keep their original source. Does not execute.",
+            False,
+        ),
+        (
+            "preview_experiment_cell",
+            PreviewExperimentCell,
+            JobReceipt,
+            "Preview one retained Python cell and its dependencies from exact readable inputs. Bounded to 1–1000 rows. Does not publish data or launch training. Poll the dataset_pipeline receipt.",
+            False,
+        ),
+        (
+            "start_experiment_run",
+            StartExperimentRun,
+            ExperimentReceipt,
+            "Start the exact run plan returned by inspect_experiment(plan=true). Stale plans conflict; repeat the same request key after unknown acknowledgement. Does not imply completion. operator attaches a background agent that journals findings (suggest) and may also retry or correct the run (remediate).",
+            False,
+        ),
+    ):
+
+        async def handler(payload, context, name=name):
+            return await sync_to_async(invoke, thread_sensitive=True)(name, payload, context)
+
+        catalog.register(
             ToolDefinition(
                 name=name,
-                title=title,
-                description=text,
-                input_model=inputs,
-                output_model=outputs,
+                title=name.replace("_", " ").capitalize(),
+                description=description,
+                input_model=request,
+                output_model=response,
                 read_only=read_only,
-                destructive=name == "delete_experiment",
-                idempotent=name != "run_python",
-                open_world=False,
-                required_scopes=frozenset({scope}),
-                cost_class=cost,
+                idempotent=True,
+                open_world=name
+                in {
+                    "preview_experiment_cell",
+                    "start_experiment_run",
+                    "configure_experiment_trigger",
+                    "submit_experiment_event",
+                },
+                required_scopes=frozenset(
+                    {
+                        "overmind:read"
+                        if read_only
+                        else "overmind:train"
+                        if name
+                        in {
+                            "start_experiment_run",
+                            "configure_experiment_trigger",
+                            "submit_experiment_event",
+                        }
+                        else "overmind:data:write"
+                    }
+                ),
+                cost_class="compute"
+                if name in {"preview_experiment_cell", "start_experiment_run"}
+                else "free",
                 async_mode="job"
-                if name in ("start_experiment_run", "control_experiment_run")
+                if name in {"preview_experiment_cell", "start_experiment_run"}
                 else "sync",
             ),
-            _async_handler(function),
+            handler,
         )

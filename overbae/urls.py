@@ -24,6 +24,7 @@ from overbae.api.billing import (
 )
 from overbae.api.capabilities import AgentGraphView, CapabilityViewSet
 from overbae.api.completions import chat_completions, model_detail, models_list
+from overbae.api.context_graph import ContextGraphViewSet, ContextSnapshotViewSet
 from overbae.api.data_exploration import DataExplorationViewSet
 from overbae.api.data_partitions import DataPartitionViewSet
 from overbae.api.dataset_transfers import DatasetTransferViewSet
@@ -44,7 +45,7 @@ from overbae.api.eval_views import (
     EvalSetViewSet,
     ModelCatalogView,
 )
-from overbae.api.experiments import ExperimentRunViewSet, ExperimentStepViewSet, ExperimentViewSet
+from overbae.api.experiment_assets import ExperimentAssetViewSet
 from overbae.api.guest import GuestClaimView, GuestStartView
 from overbae.api.health import health_check
 from overbae.api.inference_requests import (
@@ -59,6 +60,15 @@ from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
 from overbae.api.project_setup import ProjectSetupView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
+from overbae.api.research import ResearchViewSet
+from overbae.api.research_experiments import ResearchExperimentViewSet
+from overbae.api.research_runtime import (
+    EventProjectionView,
+    MessageAcknowledgementView,
+    NativeDispatchView,
+    RuntimeBootstrapView,
+    RuntimeHeartbeatView,
+)
 from overbae.api.robots import robots_txt
 from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
 from overbae.api.sync import SyncView
@@ -83,12 +93,16 @@ from overbae.api.workbench import (
     DatasetPipelinePackageViewSet,
     DatasetPipelineViewSet,
 )
+from overbae.api.workshop_agent import WorkshopTaskViewSet
 
 router = DefaultRouter()
 router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
-router.register("experiments", ExperimentViewSet, basename="experiment")
-router.register("experiment-runs", ExperimentRunViewSet, basename="experiment-run")
-router.register("experiment-steps", ExperimentStepViewSet, basename="experiment-step")
+router.register("research-assignments", ResearchViewSet, basename="research-assignment")
+router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
+router.register("experiment-assets", ExperimentAssetViewSet, basename="experiment-asset")
+router.register("workshop-tasks", WorkshopTaskViewSet, basename="workshop-task")
+router.register("context-graphs", ContextGraphViewSet, basename="context-graph")
+router.register("context-snapshots", ContextSnapshotViewSet, basename="context-snapshot")
 router.register("dataset-transfers", DatasetTransferViewSet, basename="dataset-transfer")
 router.register(
     "dataset-pipeline-packages", DatasetPipelinePackageViewSet, basename="dataset-pipeline-package"
@@ -146,7 +160,14 @@ router.register(r"signal-subscriptions", SignalSubscriptionViewSet, basename="si
 router.register(r"signal-events", SignalEventViewSet, basename="signalevent")
 
 
-urlpatterns = []
+urlpatterns = [
+    # The research executor calls these with its agent's signed runtime token.
+    path("api/internal/research/bootstrap/", RuntimeBootstrapView.as_view()),
+    path("api/internal/research/heartbeat/", RuntimeHeartbeatView.as_view()),
+    path("api/internal/research/messages/", MessageAcknowledgementView.as_view()),
+    path("api/internal/research/tools/", NativeDispatchView.as_view()),
+    path("api/internal/research/events/", EventProjectionView.as_view()),
+]
 # Register internal Overwatch metrics only when an admin token is configured.
 if settings.SALES_DASHBOARD_TOKEN:
     from overbae.api.overwatch_dashboard import (

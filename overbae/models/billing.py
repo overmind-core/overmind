@@ -15,6 +15,7 @@ class BillingService(models.TextChoices):
     DEDICATED_INFERENCE = "dedicated-inference", "Dedicated inference"
     # Rows written before the assistant charged as its own service.
     DATA_WORKSHOP = "data-workshop", "Data workshop"
+    RESEARCH = "research", "Research"
     EVALUATION = "evaluation", "Evaluation"
     SCORING = "scoring", "Scoring"
     ASSISTANT = "assistant", "Assistant"

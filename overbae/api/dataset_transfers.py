@@ -10,9 +10,9 @@ from rest_framework.response import Response
 from overbae.api.authentication import ip_allowed
 from overbae.api.scoping import project_ids_for
 from overbae.api.uploads import OctetStreamParser
+from overbae.core.errors import DatasetError
 from overbae.models import APIToken, Capability, Dataset, DatasetTransfer, Project
 from overbae.services.datasets import files, transfers
-from overbae.services.datasets.lifecycle import DatasetError
 
 
 class TransferFileInputSerializer(serializers.Serializer):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import itertools
 import json
 import math
@@ -10,18 +11,21 @@ import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
+import httpx
 import modal
 from asgiref.sync import sync_to_async
 from django.utils import timezone
-from modal.exception import AlreadyExistsError, NotFoundError
+from modal.exception import AlreadyExistsError, ConflictError, NotFoundError
 from modal.volume import FileEntry, FileEntryType
+from modal_proto import api_pb2
 
 from modal_shared.decisions import DECISION_OBJECTIVES
 
@@ -60,6 +64,8 @@ class FakeCall:
     children: list[FakeCall] = field(default_factory=list)
     on_get: Callable[[], Any] | None = None
     unreachable: BaseException | None = None
+    cancel_deferred: bool = False
+    graph_truncated: bool = False
 
     def run(self) -> None:
         try:
@@ -86,7 +92,7 @@ class FakeCall:
         if self.unreachable is not None:
             raise self.unreachable
         self.cloud.cancelled.append((self.object_id, kwargs))
-        if self.state == "pending":
+        if self.state == "pending" and not self.cancel_deferred:
             self.state = "cancelled"
 
     def _node(self):
@@ -102,6 +108,40 @@ class FakeCall:
         children = [child._node() for child in self.children]
         return SimpleNamespace(function_call_id=self.object_id, status=status, children=children)
 
+    async def hydrate(self):
+        return self
+
+    @property
+    def client(self):
+        async def graph(request, *, retry=None, timeout=None):
+            if self.unreachable is not None:
+                raise self.unreachable
+            inputs, calls = [], []
+
+            def visit(node, parent=""):
+                identifier = f"in-{node.function_call_id}"
+                inputs.append(
+                    api_pb2.InputCallGraphInfo(
+                        input_id=identifier,
+                        function_call_id=node.function_call_id,
+                        status=int(node.status),
+                    )
+                )
+                calls.append(
+                    api_pb2.FunctionCallCallGraphInfo(
+                        function_call_id=node.function_call_id, parent_input_id=parent
+                    )
+                )
+                for child in node.children:
+                    visit(child, identifier)
+
+            visit(self._node())
+            return api_pb2.FunctionGetCallGraphResponse(
+                inputs=inputs, function_calls=calls, truncated=self.graph_truncated
+            )
+
+        return SimpleNamespace(stub=SimpleNamespace(FunctionGetCallGraph=graph))
+
     @property
     def get(self) -> _Method:
         return _Method(self._get)
@@ -112,13 +152,22 @@ class FakeCall:
 
     @property
     def get_call_graph(self) -> _Method:
-        return _Method(lambda: [self._node()])
+        def graph():
+            if self.unreachable is not None:
+                raise self.unreachable
+            return [self._node()]
+
+        return _Method(graph)
 
 
 class FakeFunction:
     def __init__(self, cloud: FakeModal, app: str, name: str) -> None:
         self.cloud, self.app, self.name = cloud, app, name
         self.options: dict[str, Any] = {}
+
+    def info(self):
+        self._handler()
+        return SimpleNamespace(image_info=SimpleNamespace(image_id="im-training-fixture"))
 
     def _handler(self) -> tuple[Callable[..., Any], bool]:
         key = (self.app, self.name)
@@ -138,6 +187,8 @@ class FakeFunction:
         self.cloud.calls[call.object_id] = call
         if not held:
             call.run()
+        if self.cloud.function_spawn_acknowledger:
+            self.cloud.function_spawn_acknowledger(call)
         return call
 
     @property
@@ -172,6 +223,8 @@ class FakeFunction:
 
     def with_options(self, **options) -> FakeFunction:
         self.options.update(options)
+        if self.cloud.function_options_handler:
+            self.cloud.function_options_handler(self)
         return self
 
 
@@ -300,7 +353,17 @@ class FakeModal:
     log: list[tuple[str, str, tuple, dict]] = field(default_factory=list)
     cancelled: list[tuple[str, dict]] = field(default_factory=list)
     files: dict[str, bytes] = field(default_factory=dict)
+    volume_read_handler: Callable[[str], None] | None = None
     dictionaries: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    sandboxes: dict[str, Any] = field(default_factory=dict)
+    sandbox_create_error: Exception | None = None
+    function_spawn_acknowledger: Callable[[FakeCall], None] | None = None
+    function_options_handler: Callable[[FakeFunction], None] | None = None
+    sandbox_lookup_error: Exception | None = None
+    sandbox_exit_on_exec: int | None = None
+    sandbox_exec_error: Exception | None = None
+    sandbox_exec_handler: Callable[..., Any] | None = None
+    sandbox_expire_after_poll: bool = False
     app_logs: list[Any] = field(default_factory=list)
     worker_stats: dict[str, Any] | BaseException | None = None
     sandboxes: dict[str, FakeSandbox] = field(default_factory=dict)
@@ -315,7 +378,11 @@ class FakeModal:
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def running(self, name: str) -> list[FakeSandbox]:
-        return [s for s in self.sandboxes.values() if s.name == name and s.ended_at is None]
+        return [
+            s
+            for s in self.sandboxes.values()
+            if isinstance(s, FakeSandbox) and s.name == name and s.ended_at is None
+        ]
 
     def deploy(
         self, app: str, name: str, handler: Callable[..., Any], *, held: bool = False
@@ -401,6 +468,8 @@ class FakeModal:
                                 "gpu_hour_cost_h200": 4.54,
                                 "cpu_hour_cost": 0.0473,
                                 "mem_gib_hour_cost": 0.008,
+                                "cpu_hour_cost_sandbox": 0.1419,
+                                "mem_gib_hour_cost_sandbox": 0.024,
                             }
                         ),
                     )
@@ -418,28 +487,141 @@ class FakeModal:
             def from_name(app: str, cls: str, **_):
                 return _FakeCls(cloud, app, cls)
 
+        class Sandbox:
+            def __init__(self, args, options):
+                self.object_id = f"sb-fixture-{next(_ids)}"
+                self.args, self.options = args, options
+                self.exit_code = None
+                # Bytes written through the file API, by path, until an exec moves them.
+                self.files = {}
+                self.filesystem = SimpleNamespace(
+                    write_bytes=self.write_bytes, copy_to_local=self.copy_to_local
+                )
+
+            def write_bytes(self, data, path):
+                self.files[path] = data
+
+            def copy_to_local(self, remote, local):
+                Path(local).write_bytes(self.files[remote])
+
+            @staticmethod
+            def create(*args, **kwargs):
+                # The assistant's workspaces and the task sandboxes are two fakes behind one name.
+                if str(kwargs.get("name") or "").startswith(WORKSPACE_VOLUMES):
+                    return WorkspaceSandbox.create(*args, **kwargs)
+                volumes = [volume.name for volume in kwargs.get("volumes", {}).values()]
+                if len(volumes) != len(set(volumes)):
+                    raise modal.exception.InvalidError("A Volume cannot be mounted twice")
+                sandbox = Sandbox(args, kwargs)
+                cloud.sandboxes[sandbox.object_id] = sandbox
+                cloud.log.append(("sandbox", kwargs["name"], args, kwargs))
+                if cloud.sandbox_create_error:
+                    raise cloud.sandbox_create_error
+                return sandbox
+
+            @staticmethod
+            def from_id(identity):
+                return cloud.sandboxes[identity]
+
+            @staticmethod
+            def list(**kwargs):
+                return WorkspaceSandbox.list(**kwargs)
+
+            @staticmethod
+            def from_name(app, name, **kwargs):
+                if name.startswith(WORKSPACE_VOLUMES):
+                    return WorkspaceSandbox.from_name(app, name, **kwargs)
+                if cloud.sandbox_lookup_error:
+                    raise cloud.sandbox_lookup_error
+                for sandbox in cloud.sandboxes.values():
+                    if (
+                        isinstance(sandbox, Sandbox)
+                        and sandbox.options["name"] == name
+                        and sandbox.exit_code is None
+                    ):
+                        return sandbox
+                raise NotFoundError(name)
+
+            def poll(self):
+                if cloud.sandbox_expire_after_poll:
+                    cloud.sandbox_expire_after_poll = False
+                    previous, self.exit_code = self.exit_code, 137
+                    return previous
+                return self.exit_code
+
+            def terminate(self, **kwargs):
+                self.exit_code = 137
+
+            def create_connect_token(self, port):
+                if self.options.get("block_network"):
+                    raise ConflictError("Cannot connect to a Sandbox with blocked network access")
+                return SimpleNamespace(
+                    url=f"https://sandbox.test/{self.object_id}", token="fixture-connect-token"
+                )
+
+            def exec(self, *args, **kwargs):
+                cloud.log.append(("sandbox_exec", self.object_id, args, kwargs))
+                if self.exit_code is not None:
+                    raise NotFoundError("Task has already finished")
+                if cloud.sandbox_exec_handler is not None:
+                    return cloud.sandbox_exec_handler(*args, sandbox=self, **kwargs)
+                if cloud.sandbox_exec_error is not None:
+                    error, cloud.sandbox_exec_error = cloud.sandbox_exec_error, None
+                    raise error
+                if cloud.sandbox_exit_on_exec is not None:
+                    self.exit_code = cloud.sandbox_exit_on_exec
+                    cloud.sandbox_exit_on_exec = None
+                    raise NotFoundError("Task has already finished")
+                payload = json.loads(args[4])
+                response = httpx.request(
+                    "POST" if payload is not None else "GET",
+                    f"https://sandbox.test/{self.object_id}{args[3]}",
+                    json=payload,
+                )
+                return SimpleNamespace(
+                    stdout=io.StringIO(response.text),
+                    stderr=io.StringIO(),
+                    wait=lambda: 0 if response.status_code == 200 else 1,
+                )
+
         class Volume:
             objects = SimpleNamespace(
                 list=lambda **_: [SimpleNamespace(name=name) for name in cloud.volumes],
                 delete=lambda name, **_: cloud.volumes.pop(name, None),
             )
 
+            def __init__(self, name=""):
+                self.name = name
+                self.prefix = (
+                    f"{name}:"
+                    if name.startswith(("training-execution-", "training-diagnostic-"))
+                    else ""
+                )
+
             @staticmethod
             def from_name(name="", *args, create_if_missing=False, **kwargs):
                 if not name.startswith(WORKSPACE_VOLUMES):
-                    return Volume()
+                    return Volume(name)
                 if create_if_missing:
                     cloud.volumes.setdefault(name, {})
                 return WorkspaceVolume(name)
+
+            def with_mount_options(self, **options):
+                return SimpleNamespace(name=self.name, **options)
 
             @contextmanager
             def batch_upload(self, **kwargs):
                 yield self
 
             def put_file(self, local, remote):
-                cloud.files[remote] = Path(local).read_bytes()
+                cloud.files[self.prefix + remote.lstrip("/") if self.prefix else remote] = (
+                    local.read() if hasattr(local, "read") else Path(local).read_bytes()
+                )
 
             def _read_file(self, path):
+                path = self.prefix + path.lstrip("/") if self.prefix else path
+                if cloud.volume_read_handler is not None:
+                    cloud.volume_read_handler(path)
                 if path not in cloud.files:
                     raise FileNotFoundError(path)
                 yield cloud.files[path]
@@ -476,7 +658,7 @@ class FakeModal:
                 for key in [k for k in files if k == path or k.startswith(path + "/")]:
                     del files[key]
 
-        class Sandbox:
+        class WorkspaceSandbox:
             @staticmethod
             def create(*args, name=None, tags=None, region=None, volumes=None, **_):
                 with cloud._lock:
@@ -503,10 +685,18 @@ class FakeModal:
                 return [
                     s
                     for s in cloud.sandboxes.values()
-                    if s.ended_at is None and (tags or {}).items() <= s.tags.items()
+                    if isinstance(s, FakeSandbox)
+                    and s.ended_at is None
+                    and (tags or {}).items() <= s.tags.items()
                 ]
 
         monkeypatch.setattr(modal, "Sandbox", Sandbox)
+        monkeypatch.setattr(
+            modal.Secret, "from_dict", staticmethod(lambda values: SimpleNamespace(values=values))
+        )
+        monkeypatch.setattr(
+            modal.Image, "from_id", lambda identity: SimpleNamespace(object_id=identity)
+        )
         monkeypatch.setattr(modal, "Volume", Volume)
         monkeypatch.setattr(modal, "Function", Function)
         monkeypatch.setattr(modal, "Cls", Cls)
@@ -526,6 +716,133 @@ class SftBackend:
     uploads: list[str] = field(default_factory=list)
     prepared: dict[str, dict] = field(default_factory=dict)
     materialized: dict[str, dict] = field(default_factory=dict)
+    execution_events: dict[str, list[dict]] = field(default_factory=dict)
+
+    def program(self, request):
+        packet = json.loads(
+            next(m["content"] for m in reversed(request.messages) if m["role"] == "user")
+        )
+        return json.dumps(
+            {
+                "rationale": "Use the pinned engine and exact prepared inputs",
+                "evidence": packet["context"]["roots"][:1],
+                "files": [
+                    {
+                        "path": "train.py",
+                        "source": "from training_runtime.engine import train\ntrain()\n",
+                    }
+                ],
+                "entrypoint": "train.py",
+                "controls": [
+                    "stop",
+                    "checkpoint",
+                    "evaluate",
+                    "set_learning_rate",
+                    "set_clip_norm",
+                ],
+                "checks": ["Exact labels and split membership"],
+                "parameters": {},
+            }
+        )
+
+    def execution(self, sandbox):
+        volume = sandbox.options["volumes"]["/execution"].name
+        contract = json.loads(self.cloud.files[f"{volume}:execution.json"])
+        return volume, contract
+
+    def emit(self, sandbox, kind, payload, step=0):
+        from datetime import datetime
+
+        volume, _ = self.execution(sandbox)
+        events = self.execution_events.setdefault(sandbox.object_id, [])
+        events.append(
+            {
+                "sequence": len(events) + 1,
+                "kind": kind,
+                "payload": payload,
+                "step": step,
+                "observed_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        self.cloud.files[f"{volume}:events.json"] = json.dumps(events).encode()
+
+    def start(self, sandbox):
+        if sandbox.object_id in self.execution_events:
+            return
+        _, contract = self.execution(sandbox)
+        self.emit(
+            sandbox,
+            "qualification",
+            {
+                "identity": contract["qualification"]["identity"],
+                "state": "passed",
+                "evidence": {"fixture": "network provider"},
+            },
+        )
+        self.emit(sandbox, "state", {"state": "running"})
+        for step in (1, 2):
+            self.emit(sandbox, "metrics", {"loss": 1 / step, "epoch": 1.0}, step)
+
+    def release_training(self):
+        from modal_shared.training_monitoring import fingerprint
+
+        for sandbox in self.cloud.sandboxes.values():
+            if sandbox.exit_code is not None:
+                continue
+            self.start(sandbox)
+            volume, contract = self.execution(sandbox)
+            run_id = sandbox.options["volumes"]["/inputs"].sub_path.split("/")[-1]
+            self._train(run_id, contract["engine_environment"])
+            artifact = {
+                "files": {
+                    "model.safetensors": {
+                        "bytes": 7,
+                        "sha256": hashlib.sha256(b"weights").hexdigest(),
+                    }
+                }
+            }
+            self.cloud.files[f"{volume}:output/model.safetensors"] = b"weights"
+            self.emit(
+                sandbox,
+                "state",
+                {"state": "succeeded", "artifact": artifact, "identity": fingerprint(artifact)},
+                2,
+            )
+            sandbox.exit_code = 0
+
+    def handle(self, method, url, body, headers):
+        parsed = urlparse(url)
+        if parsed.netloc != "sandbox.test":
+            return None
+        identity, endpoint = parsed.path.strip("/").split("/", 1)
+        sandbox = self.cloud.sandboxes[identity]
+        _, contract = self.execution(sandbox)
+        self.start(sandbox)
+        if endpoint == "status":
+            result = {"identity": contract["identity"], "process": {"state": "running"}}
+        elif endpoint == "events":
+            cursor = int(parse_qs(parsed.query).get("after", [0])[0])
+            result = {
+                "generation": contract["generation"],
+                "events": self.execution_events[identity][cursor : cursor + 500],
+            }
+        elif endpoint == "commands":
+            commands = json.loads(body)["commands"]
+            for command in commands:
+                if command["operation"] == "stop":
+                    self.emit(sandbox, "state", {"state": "stopped"}, 2)
+                    sandbox.exit_code = 0
+            result = {"accepted": [command["id"] for command in commands]}
+        else:
+            result = {}
+        return 200, {"content-type": "application/json"}, json.dumps(result).encode()
+
+    def publish(self, *, run_id, volume_name, manifest, identity):
+        return {
+            "execution_artifact": identity,
+            "artifact_identity": identity,
+            **(self._progress(run_id).get("native_artifact") or {}),
+        }
 
     def install(self) -> SftBackend:
         from modal_shared.stacks import TRAIN_FUNCTION_NAMES
@@ -540,6 +857,7 @@ class SftBackend:
         self.cloud.deploy(app, "upload_dataset", self._upload)
         self.cloud.deploy(app, "get_progress", self._progress)
         self.cloud.deploy(app, "mark_cancelled", self._cancelled)
+        self.cloud.deploy(app, "publish_native_training", self.publish)
         self.cloud.deploy("overmind-register", "fetch_base_model", lambda **_: {"ok": True})
         return self
 
@@ -576,6 +894,10 @@ class SftBackend:
         return {"run_id": run_id, "rows": len(rows["data"])}
 
     def crash(self, message: str = "CUDA out of memory") -> None:
+        for sandbox in self.cloud.sandboxes.values():
+            self.start(sandbox)
+            self.emit(sandbox, "state", {"state": "failed", "error": message})
+            sandbox.exit_code = 1
         for run in self.runs.values():
             run["status"] = "failed"
         self.cloud.fail("sft_", RuntimeError(message))
@@ -701,9 +1023,9 @@ class DecisionBackend:
         return {
             "artifact_identity": identity,
             "input_sha256": input_sha256,
+            "instructions": (inference or {}).get("instructions", ""),
             "ready_decisions": len(rows),
             "failures_sha256": hashlib.sha256(b"").hexdigest(),
-            "instructions": (inference or {}).get("instructions", ""),
         }
 
     def _predict(self, evaluation_id, model_run, *, base_only, inference=None):

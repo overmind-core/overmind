@@ -17,11 +17,18 @@ from django.db.models import DateTimeField, Exists, ExpressionWrapper, F, Q, Val
 from django.db.models.functions import Least
 from django.utils import timezone
 
-from overbae.models import Dataset, DatasetImport, DatasetLandingWork, User
+from overbae.core.errors import DatasetError, InputValidationError
+from overbae.models import (
+    ConnectorSyncRun,
+    Dataset,
+    DatasetImport,
+    DatasetLandingWork,
+    ResearchAction,
+    User,
+)
 from overbae.services.activity import asset, record, source_ready, update_task
 from overbae.services.datasets import events, files, heartbeat, llm_calls, operations, paths
 from overbae.services.datasets import land as landing
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.progress import ProgressThrottle
 
 logger = logging.getLogger(__name__)
@@ -246,10 +253,77 @@ def _block(run, code, error):
         )
 
 
+def require_owner(run):
+    """A landing a Research flow admitted lands only while that run may still import its
+    traces and prepare data."""
+    if "research_action" not in run.inputs:
+        return
+    # Lazy: native Research admission creates landing receipts through this service.
+    from overbae.services import context_graph, execution_mandates  # noqa: PLC0415
+    from overbae.services.connectors import imports as connector_imports  # noqa: PLC0415
+
+    try:
+        identifier = uuid.UUID(str(run.inputs["research_action"]))
+        action = (
+            ResearchAction.objects.select_related("agent__assignment")
+            .filter(
+                pk=identifier,
+                agent__assignment__project_id=run.dataset.project_id,
+                tool="platform",
+            )
+            .first()
+        )
+        if (
+            action is None
+            or action.arguments.get("name") != "create_trace_dataset"
+            or action.result != {"native": "trace_dataset", "id": str(run.pk)}
+            or str(run.inputs.get("user_id")) != str(action.agent.assignment.created_by_id)
+        ):
+            raise InputValidationError("The landing's admitted Research action is unavailable")
+        owner = action.agent.assignment
+        execution_mandates.require_action_continuation(action, "prepare")
+        binding = action.experiment_inputs.get("traces", {})
+        sync_id = uuid.UUID(str(binding.get("sync")))
+        sync = (
+            ConnectorSyncRun.objects.select_related("credential__project")
+            .filter(pk=sync_id, credential__project_id=owner.project_id, status="completed")
+            .first()
+        )
+        if sync is None or not sync.request_key.startswith("research:"):
+            raise InputValidationError("The landing's retained trace import is unavailable")
+        ingest_id = uuid.UUID(sync.request_key.removeprefix("research:"))
+        source = run.inputs.get("source", {})
+        if (
+            str(action.arguments.get("arguments", {}).get("sync")) != str(sync.pk)
+            or binding.get("connector") != str(sync.credential_id)
+            or binding.get("fingerprint") != context_graph.fingerprint(sync.result.get("trace_ids"))
+            or source.get("traces") != {"trace_ids": sync.result.get("trace_ids")}
+            or set(source) - {"traces", "ocr_languages"}
+            or not ResearchAction.objects.filter(pk=ingest_id, agent__assignment=owner).exists()
+            or execution_mandates.require_import(owner, sync.credential_id, action=action)
+            != connector_imports.retained_fingerprint(sync)
+        ):
+            raise InputValidationError("The landing differs from its admitted trace source")
+        connector_imports.require_owner(sync, consumer_action=action)
+    except (InputValidationError, TypeError, ValueError) as exc:
+        raise DatasetError(
+            "The landing's Research authority is unavailable.", code="permission_denied"
+        ) from exc
+
+
 @transaction.atomic
 def claim(run_id):
-    run = DatasetImport.objects.select_for_update().get(pk=run_id)
+    run = (
+        DatasetImport.objects.select_for_update(of=("self",))
+        .select_related("dataset")
+        .get(pk=run_id)
+    )
     if run.state != DatasetImport.State.QUEUED:
+        return None
+    try:
+        require_owner(run)
+    except DatasetError as exc:
+        _block(run, exc.code, str(exc))
         return None
     now = timezone.now()
     queue_seconds = settings.DATASET_IMPORT_MAX_QUEUE_SECONDS or None
@@ -315,7 +389,11 @@ def renew(claimed):
 @contextmanager
 def publication(claimed):
     with transaction.atomic():
-        run = DatasetImport.objects.select_for_update().get(pk=claimed.run_id)
+        run = (
+            DatasetImport.objects.select_for_update(of=("self",))
+            .select_related("dataset")
+            .get(pk=claimed.run_id)
+        )
         if (
             run.state != DatasetImport.State.RUNNING
             or run.owner != claimed.owner
@@ -323,6 +401,7 @@ def publication(claimed):
             or run.lease_until <= timezone.now()
         ):
             raise DatasetError("Import ownership changed.", code="ownership_lost")
+        require_owner(run)
         targets = list(
             Dataset.objects.select_for_update().filter(pk__in=_target_ids(run)).order_by("id")
         )
@@ -442,6 +521,7 @@ def _requeue(run):
 
 
 def validate_sources(run):
+    require_owner(run)
     for source in run.source_manifest:
         try:
             stat = files.stored_stat(files.upload_data_path(source["upload_id"]))

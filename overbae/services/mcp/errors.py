@@ -8,9 +8,9 @@ from typing import Any, Literal
 from mcp import types
 from pydantic import Field
 
+from overbae.core.errors import DatasetError
 from overbae.services.datasets import review
 from overbae.services.datasets import use as dataset_use
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.contracts.common import MCPModel
 from overbae.services.mcp.result_compat import tool_result
 
@@ -224,7 +224,7 @@ def mcp_dataset(context, reference: str):
 
 def mcp_cell(dataset, ref: str | None):
     """Optional cell/version; blank means the caller should use the active cell."""
-    from overbae.services.datasets.lifecycle import DatasetError
+    from overbae.core.errors import DatasetError
     from overbae.services.datasets.versions import resolve_cell
 
     if not ref:
@@ -236,8 +236,8 @@ def mcp_cell(dataset, ref: str | None):
 
 
 def mcp_check(dataset, intent: str, ref: str | None = None):
+    from overbae.core.errors import DatasetError
     from overbae.services.datasets import use
-    from overbae.services.datasets.lifecycle import DatasetError
 
     try:
         return use.check(dataset, intent, cell=mcp_cell(dataset, ref))

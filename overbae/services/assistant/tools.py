@@ -7,7 +7,6 @@ import io
 import json
 import re
 import time
-import uuid
 import zipfile
 from collections.abc import Callable
 from copy import deepcopy
@@ -18,26 +17,16 @@ from pathlib import Path
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.db.models import Q
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from overbae.core.errors import InputValidationError
-from overbae.models import (
-    AssistantEvent,
-    AssistantInput,
-    AssistantThread,
-    Cell,
-    DatasetPipeline,
-    DatasetPipelineRun,
-    EvalSet,
-)
-from overbae.services import eval_sets, workspaces
+from overbae.models import AssistantThread, Cell, DatasetPipeline, DatasetPipelineRun
+from overbae.services import workspaces
 from overbae.services.assistant import presentation
 from overbae.services.assistant.threads import data_name
-from overbae.services.datasets import partition_plans, pipeline_packages, rows
+from overbae.services.datasets import pipeline_packages, rows
 from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import ASSISTANT, MCPContext, PlatformCredential
-from overbae.services.mcp.contracts.evaluations import EvalCriterionContract
 
 CATALOG_TOOLS = (
     "list_datasets",
@@ -46,18 +35,7 @@ CATALOG_TOOLS = (
     "inspect_dataset_workbench",
     "create_data_partition",
     "get_job",
-    "list_objects",
-    "get_model_catalog",
-    "create_experiment",
-    "inspect_experiment",
-    "revise_experiment",
-    "plan_experiment_run",
-    "start_experiment_run",
-    "control_experiment_run",
-    "configure_experiment_trigger",
 )
-# Starting or retrying a run returns at once: the run is watched, not waited for.
-DETACHED = frozenset({"start_experiment_run", "control_experiment_run"})
 # What the user reads while a call runs and in the list of steps afterwards.
 SUMMARY = {
     "type": "string",
@@ -136,25 +114,6 @@ OWN_TOOLS = {
 }
 
 
-class EvalSetDraft(BaseModel):
-    """Show a proposed eval set to the person. They edit the criteria, then save or reject
-    it, and their reply says which, with the new set's id. To change a set, pass its id as
-    `eval_set`: saving makes a new set, so earlier runs stay comparable. Draft only in reply
-    to a person's message."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(min_length=1, max_length=255)
-    description: str = Field(
-        default="",
-        max_length=2000,
-        description="What the set measures and on which data. Saved with the set as written: "
-        "leave out that it is a draft or under review.",
-    )
-    criteria: list[EvalCriterionContract] = Field(min_length=1, max_length=200)
-    eval_set: uuid.UUID | None = None
-
-
 @dataclass(frozen=True)
 class Outcome:
     ok: bool
@@ -183,9 +142,6 @@ def specifications() -> list[dict]:
         schema["required"] = [key for key in schema.get("required", []) if key not in supplied]
         specs.append(_function(name, definition.description, schema))
     specs += [_function(name, text, schema) for name, (text, schema) in OWN_TOOLS.items()]
-    specs.append(
-        _function("draft_eval_set", EvalSetDraft.__doc__, EvalSetDraft.model_json_schema())
-    )
     specs.append(
         _function(
             "present",
@@ -257,7 +213,6 @@ def _invoke(turn: Turn, name, arguments):
         token=PlatformCredential(thread.project_id),
         project=thread.project,
         client_name=ASSISTANT,
-        experiment=thread.experiment,
     )
     return async_to_sync(CATALOG.invoke)(name, arguments, context)
 
@@ -288,39 +243,26 @@ def _platform(turn: Turn, name: str, arguments: dict) -> Outcome:
     if result.isError:
         return Outcome(False, content)
     job = content.get("job")
-    if (
-        not definition.read_only
-        and name not in DETACHED
-        and isinstance(job, dict)
-        and job.get("kind")
-    ):
+    if not definition.read_only and isinstance(job, dict) and job.get("kind"):
         content = {**content, "job": _wait(turn, job)}
     return Outcome(True, content)
 
 
-def run_cell(project_id, conversation: str, code: str, versions, timeout: int, alive):
-    """Copy the named versions into the project's workspace, then run the cell in the
-    conversation's kernel. None when ``alive`` turned false first: a stop ends the kernel,
-    and a cell started after it would start another."""
+def _put_versions(turn: Turn, provider, versions) -> bool:
+    """False when the user stopped the turn before every version was copied."""
     if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
         raise InputValidationError("versions lists dataset version ids.")
-    cells = Cell.objects.filter(dataset__project=project_id, pk__in=versions)
+    cells = Cell.objects.filter(dataset__project=turn.thread.project_id, pk__in=versions)
     if cells.count() != len(set(versions)):
         raise InputValidationError("A listed dataset version is not in this project.")
-    partition_plans.refuse_sealed(cells)
-    provider = workspaces.provider()
     for cell in cells:
         # A deleted project takes its thread along; a turn that lost it copies nothing
         # into a workspace its removal already cleared. A stopped turn copies nothing more.
-        if not alive():
-            return None
+        if not turn.alive():
+            return False
         with open(rows.frame_path(cell), "rb") as frame:
-            provider.put_data(str(project_id), data_name(cell), frame)
-    if not alive():
-        return None
-    return provider.run(
-        str(project_id), conversation, code, max(1, min(timeout, workspaces.MAX_SECONDS))
-    )
+            provider.put_data(str(turn.thread.project_id), data_name(cell), frame)
+    return True
 
 
 def _run_python(turn: Turn, arguments) -> Outcome:
@@ -330,11 +272,16 @@ def _run_python(turn: Turn, arguments) -> Outcome:
         raise InputValidationError("code is text and timeout is a whole number of seconds.")
     if len(code) > MAX_CODE_CHARS:
         raise InputValidationError(f"code is at most {MAX_CODE_CHARS:,} characters.")
-    thread = turn.thread
-    versions = arguments.get("versions") or []
-    run = run_cell(thread.project_id, thread.pk.hex, code, versions, timeout, turn.alive)
-    if run is None:
+    provider = workspaces.provider()
+    # A stop ends the kernel; a cell started after it would start another.
+    if not _put_versions(turn, provider, arguments.get("versions") or []) or not turn.alive():
         return Outcome(False, {"error": "The user stopped the conversation."})
+    run = provider.run(
+        str(turn.thread.project_id),
+        turn.thread.pk.hex,
+        code,
+        max(1, min(timeout, workspaces.MAX_SECONDS)),
+    )
     content = {"output": run.output, "error": run.error, "truncated": run.truncated}
     if run.restarted:
         content["note"] = run.restarted
@@ -356,7 +303,7 @@ def _package(turn: Turn, files):
         for path, text in sorted(files.items()):
             archive.writestr(path, text)
     bundle.seek(0)
-    return pipeline_packages.save(turn.thread.project, turn.user, bundle)
+    return pipeline_packages.save(turn.thread.project, turn.user, bundle, author=turn)
 
 
 def _run_pipeline(turn: Turn, arguments) -> Outcome:
@@ -482,63 +429,7 @@ def _present(turn: Turn, arguments) -> Outcome:
     return Outcome(True, {"shown": True}, presentation=document, asks=asks)
 
 
-def _draft_eval_set(turn: Turn, arguments) -> Outcome:
-    thread = turn.thread
-    origin = (
-        thread.events.filter(kind=AssistantEvent.Kind.USER)
-        .order_by("-sequence")
-        .values_list("payload__origin", flat=True)
-        .first()
-    )
-    if origin != AssistantInput.Origin.USER:
-        raise InputValidationError(
-            "A person reviews a drafted eval set: draft one in reply to a person's message."
-        )
-    try:
-        draft = EvalSetDraft.model_validate(arguments)
-    except ValidationError as exc:
-        raise InputValidationError(str(exc)) from None
-    criteria = eval_sets.clean_criteria([c.model_dump(exclude_none=True) for c in draft.criteria])
-    amends = None
-    if draft.eval_set is not None:
-        amends = EvalSet.objects.filter(project=thread.project, pk=draft.eval_set).first()
-        if amends is None:
-            raise InputValidationError("The eval set to change is not in this project.")
-    capability = amends.capability_id if amends else None
-    if EvalSet.objects.filter(
-        project=thread.project, capability_id=capability, name=draft.name
-    ).exists():
-        raise InputValidationError(f"An eval set named {draft.name} exists: choose another name.")
-    document = {
-        "root": {
-            "type": "EvalSetDraft",
-            "id": "eval_set",
-            "project": str(thread.project_id),
-            "name": draft.name,
-            "description": draft.description,
-            "criteria": criteria,
-            "capability": str(capability) if capability else None,
-            "amends": {
-                "id": str(amends.pk),
-                "name": amends.name,
-                "criteria": amends.matrix_snapshot(),
-            }
-            if amends
-            else None,
-        },
-        "data": {},
-        "images": {},
-        "cells": {},
-    }
-    return Outcome(True, {"shown": True}, presentation=document, asks=True)
-
-
-_OWN = {
-    "run_python": _run_python,
-    "run_pipeline": _run_pipeline,
-    "present": _present,
-    "draft_eval_set": _draft_eval_set,
-}
+_OWN = {"run_python": _run_python, "run_pipeline": _run_pipeline, "present": _present}
 
 
 def _compact(value):

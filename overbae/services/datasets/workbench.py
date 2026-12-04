@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
     Cell,
     Dataset,
@@ -21,6 +22,9 @@ from overbae.models import (
     DatasetPipelineRun,
     DatasetPipelineRunner,
     Project,
+    ResearchAction,
+    ResearchAssignment,
+    WorkshopTask,
 )
 from overbae.services import activity, operational_progress
 from overbae.services.datasets import (
@@ -38,7 +42,6 @@ from overbae.services.datasets import (
     rows,
     store,
 )
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.pipeline_execution import Parents
 
 logger = logging.getLogger(__name__)
@@ -66,6 +69,16 @@ def require_package(pipeline):
             "(overmind://dataset-upload), then save a new revision with its package ID.",
             code="pipeline_package_required",
         )
+
+
+def execution_definition(recipe):
+    return {
+        "pipeline": str(recipe.pk),
+        "revision_fingerprint": recipe.fingerprint,
+        "package": str(recipe.package_id),
+        "package_sha256": recipe.package.sha256,
+        "manifest": recipe.package.manifest,
+    }
 
 
 def save_pipeline(
@@ -171,7 +184,10 @@ def submit(
     parameters=None,
     binding=None,
     binding_checkpoint="",
+    context=None,
 ):
+    """``context`` names the research run that submits this work, if one does: the run
+    executes only while that run may prepare data."""
     if (
         mode not in {"publish", "preview"}
         or type(preview_rows) is not int
@@ -194,6 +210,7 @@ def submit(
         "preview_rows": preview_rows,
         "parameters": parameters,
         "binding_checkpoint": binding_checkpoint,
+        **({"context": context} if context else {}),
     }
     if not pipeline and not provenance.strip():
         raise DatasetError("Describe how the external output was produced.", code="provenance")
@@ -326,11 +343,65 @@ def _enqueue(run, task):
         fail(run.pk, "The work could not be queued. Submit a new request key to retry.")
 
 
+def authorize_execution(run):
+    """A run that Research or a Workshop task started executes only while that owner may
+    still prepare data from the run's source."""
+    owners = set()
+    action = None
+    project_id = run.dataset.project_id
+    if owner := (run.specification.get("context") or {}).get("assignment"):
+        owners.add(owner)
+    if run.request_key.startswith("research:"):
+        action = (
+            ResearchAction.objects.filter(
+                pk=run.request_key.split(":", 1)[1], agent__assignment__project_id=project_id
+            )
+            .select_related("agent")
+            .first()
+        )
+        if action is None:
+            raise DatasetError("Pipeline execution owner is unavailable.", code="permission_denied")
+        owners.add(action.agent.assignment_id)
+    if not owners and not run.request_key.startswith("workshop:"):
+        return
+    # Lazy: research and Workshop services submit pipeline runs through this module.
+    from overbae.services import execution_mandates  # noqa: PLC0415
+    from overbae.services.workshop_agent import lifecycle as workshop_lifecycle  # noqa: PLC0415
+
+    if run.request_key.startswith("workshop:"):
+        task = WorkshopTask.objects.filter(
+            pk=run.request_key.split(":")[1], project_id=project_id
+        ).first()
+        if task is None:
+            raise DatasetError("Pipeline Workshop owner is unavailable.", code="permission_denied")
+        workshop_lifecycle.mutation(task, continuation=True)
+        workshop_lifecycle.source(task, run.source, continuation=True)
+    for identifier in owners:
+        owner = ResearchAssignment.objects.filter(pk=identifier, project_id=project_id).first()
+        if owner is None:
+            raise DatasetError("Pipeline execution owner is unavailable.", code="permission_denied")
+        mandate = (
+            execution_mandates.require_action_continuation(action, "prepare")
+            if action is not None and action.agent.assignment_id == owner.pk
+            else execution_mandates.require_continuation(owner, "prepare")
+        )
+        execution_mandates.require_cell(mandate, run.source, assignment=owner)
+
+
 def execute(run_id, *, script_executor=None):
     candidate = (
-        DatasetPipelineRun.objects.select_related("pipeline__package").filter(pk=run_id).first()
+        DatasetPipelineRun.objects.select_related(
+            "pipeline__package", "dataset__project", "source__dataset__project"
+        )
+        .filter(pk=run_id)
+        .first()
     )
     if candidate is None or candidate.state != "queued":
+        return
+    try:
+        authorize_execution(candidate)
+    except (DatasetError, InputValidationError) as exc:
+        fail(candidate.pk, str(exc))
         return
     if candidate.pipeline_id:
         try:
@@ -457,6 +528,11 @@ def execute(run_id, *, script_executor=None):
                     "attempt": str(run.attempt),
                 },
             )
+            try:
+                authorize_execution(run)
+            except (DatasetError, InputValidationError):
+                cancel_run(run.dataset.project, run.pk)
+                return False
         return changed
 
     reported_at = 0.0
@@ -763,6 +839,7 @@ def execute(run_id, *, script_executor=None):
                         "The dataset settings changed during publication. Run the pinned recipe again."
                     )
                 current = DatasetPipelineRun.objects.select_for_update().get(pk=run_id)
+                authorize_execution(current)
                 if current.state != "running" or current.attempt != run.attempt:
                     return
                 position = (dataset.cells.aggregate(n=Max("position"))["n"] or 0) + 1
@@ -775,6 +852,7 @@ def execute(run_id, *, script_executor=None):
                         parent["cell"] = input_cells[parent["step"]]
                     cell = Cell.objects.create(
                         id=output.stem,
+                        published_at=timezone.now(),
                         dataset=dataset,
                         position=position + index,
                         title=receipt["name"],
@@ -1273,3 +1351,28 @@ def validate_pipeline(project, pipeline, *, source_cell=None, source_fingerprint
         "runtime": runner_status(),
         "pipeline": pipeline_record(recipe),
     }
+
+
+def resolve_pipeline(project, pipeline, *, parameters):
+    recipe = (
+        DatasetPipeline.objects.select_related("package")
+        .filter(project=project, pk=pipeline)
+        .first()
+    )
+    if recipe is None:
+        raise DatasetError("Select a pipeline revision belonging to this project.", code="pipeline")
+    require_package(recipe)
+    if recipe.package.project_id != project.pk:
+        raise DatasetError("Package not found in this project.", code="pipeline_package")
+    retained = pipeline_packages.files(recipe.package)
+    pipeline_packages.validate_manifest(recipe.package.manifest, retained)
+    if recipe.steps != recipe.package.manifest["steps"]:
+        raise DatasetError("The pipeline steps differ from its retained package.", code="pipeline")
+    contract = recipe.package.manifest.get("parameters", {})
+    if set(parameters) != set(contract):
+        raise DatasetError("Supply exactly the package's declared parameters.", code="parameters")
+    try:
+        list(pipeline_packages.check_rows([parameters], contract))
+    except ValueError as exc:
+        raise DatasetError(str(exc), code="parameters") from exc
+    return recipe

@@ -21,7 +21,7 @@ from overbae.modal.model_registry import (
     get_unsloth_image,
 )
 from overbae.models import BillingService, DecisionProviderRequest, FinetuningJob
-from overbae.services import billing_ledger, evaluation_inputs, model_meter
+from overbae.services import billing_ledger, evaluation_inputs, model_catalog, model_meter
 
 MAX_INSTRUCTIONS = 8000
 
@@ -47,6 +47,16 @@ def recover_request(record):
         # intent may still have a live owner and is not evidence of a timeout.
         record.state = "retryable" if len(record.attempts) < 3 else "failed"
         record.save()
+
+
+def openrouter_models():
+    """OpenRouter chat models that report per-token probabilities, which decision scoring needs."""
+    models, _ = model_catalog.fetch_model_catalog()
+    return [
+        model
+        for model in models
+        if {"logprobs", "top_logprobs"} <= set(model["supported_parameters"])
+    ]
 
 
 def catalog(project):

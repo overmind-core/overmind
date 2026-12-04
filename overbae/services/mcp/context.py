@@ -8,11 +8,10 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from uuid import UUID
 
-from overbae.models import APIToken, Experiment, MCPOAuthToken, Project, User
+from overbae.models import APIToken, MCPOAuthToken, Project, User
 from overbae.services.mcp.errors import MCPError
 
 ASSISTANT = "overmind assistant"
-EXPERIMENT = "overmind experiment"
 
 
 @dataclass(frozen=True)
@@ -36,8 +35,6 @@ class MCPContext:
     client_ip: str | None = None
     inference_base_url: str = ""
     client_name: str = ""
-    # The experiment whose agent or run makes the call.
-    experiment: Experiment | None = None
     # Request headers the client sends on every call; reported back only in friction reports.
     user_agent: str = ""
     protocol_version: str = ""

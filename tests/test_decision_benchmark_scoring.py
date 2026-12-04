@@ -105,6 +105,7 @@ def test_missing_and_invalid_predictions_remain_in_coverage(tmp_path):
     card = result["benchmarks"]["fixture"]
     assert card["expected"] == 3 and card["scored"] == 1
     assert card["invalid_predictions"] == 1 and card["missing_predictions"] == 1
+    assert "labels" not in card
     assert card["metrics"]["cross_entropy"]["interval_95"] is None
 
 

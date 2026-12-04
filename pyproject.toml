@@ -117,6 +117,8 @@ test = [
     "responses>=0.26.3",
     "respx>=0.23.1",
     "time-machine>=3.5.1",
+    "ipykernel>=7.4.0",
+    "jupyter-client>=8.10.0",
 ]
 test-e2e = [
     "pytest>=7.4.0",

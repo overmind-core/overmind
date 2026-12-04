@@ -53,8 +53,13 @@ class Launch:
 
 @dataclass(frozen=True)
 class Status:
-    running: bool
-    exit_code: int | None
+    # created: made but never started (a crash between the two); running; exited.
+    state: str
+    exit_code: int | None = None
+
+    @property
+    def running(self) -> bool:
+        return self.state == "running"
 
 
 class Executor(Protocol):
@@ -65,10 +70,10 @@ class Executor(Protocol):
         """A digest of a release's dependencies, without the runner's own source."""
 
     def launch(self, launch: Launch, environment: dict[str, str]) -> None:
-        """Start the launch; a launch of that name already running is left as it is."""
+        """Start the launch; one of that name that already started is left as it is."""
 
     def status(self, launch: Launch) -> Status | None:
-        """The launch as it runs or ended; None when it never started or is gone."""
+        """The launch as it is or ended; None when it was never made or is gone."""
 
     def stop(self, launch: Launch) -> None:
         """Stop the launch and return once it no longer runs."""

@@ -16,7 +16,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from overbae.api.serializers import CapabilitySerializer
 from overbae.api.training_agent import TrainingAgentSerializer, TrainingControlSerializer
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.modal.decision_catalog import get as decision_catalog_model
 from overbae.modal.decision_catalog import options as decision_model_options
 from overbae.models import (
@@ -41,7 +41,6 @@ from overbae.services.capabilities import identity
 from overbae.services.datasets import review
 from overbae.services.datasets import use as dataset_use
 from overbae.services.datasets.contract import public_intent
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_mcp import FineTuneDispatchError, launch_finetune

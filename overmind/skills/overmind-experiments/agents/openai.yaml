@@ -1,7 +1,0 @@
-interface:
-  display_name: "Overmind Experiments"
-  short_description: "Build, run and steer saved flows of platform stages"
-  default_prompt: "Use $overmind-experiments to run my experiment again, reusing unchanged stages."
-  brand_color: "#ED670F"
-  icon_small: "./assets/icon.png"
-  icon_large: "./assets/icon.png"

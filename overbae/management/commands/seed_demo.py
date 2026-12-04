@@ -31,7 +31,7 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -66,6 +66,18 @@ from overbae.models import (
     NativeEvaluationPlan,
     Project,
     ProjectMembership,
+    ResearchAction,
+    ResearchAgent,
+    ResearchAssignment,
+    ResearchEvent,
+    ResearchExperiment,
+    ResearchExperimentMessage,
+    ResearchExperimentRevision,
+    ResearchExperimentTrigger,
+    ResearchTriggerEvent,
+    ResearchTriggerFire,
+    ResearchTriggerMutation,
+    ResearchTriggerScan,
     SignalEvent,
     SignalSubscription,
     Span,
@@ -74,7 +86,14 @@ from overbae.models import (
     UserOnboarding,
 )
 from overbae.models.traces import usage_slice
-from overbae.services import native_evaluation, training_plans
+from overbae.services import (
+    experiment_conversation,
+    native_evaluation,
+    research,
+    research_experiments,
+    research_tools,
+    training_plans,
+)
 from overbae.services import sync as sync_service
 from overbae.services.activity import asset, record
 from overbae.services.capabilities import identity as capability_identity
@@ -553,6 +572,96 @@ def seed_model_workflows(project):
         )
 
 
+def seed_research_experiment(project, user):
+    """One finished experiment on Home: a request the lead answered by saving a flow. Nothing
+    calls a provider, and the run is complete before it commits, so no wake starts an agent."""
+    source = Dataset.objects.create(
+        project=project,
+        name="Support requests · experiment source",
+        intent="train",
+        brief="Synthetic demo fixture: support requests with the queue that handled each.",
+    )
+    dataset_land.land_rows(
+        source,
+        [
+            {
+                "request": f"Support request {index}",
+                "queue": "Payments" if index % 2 else "Account",
+                "customer": f"customer-{index % 8}",
+            }
+            for index in range(24)
+        ],
+    )
+    source.refresh_from_db()
+    with transaction.atomic():
+        experiment = research_experiments.create(
+            project,
+            user,
+            name="Route support requests",
+            objective="Draft a flow that splits the support requests for training",
+            cells=[source.active_cell.pk],
+            request_key="demo-experiment",
+        )
+        run = experiment_conversation.send(
+            experiment, user, text=experiment.objective, request_key="demo-experiment-request"
+        )
+        lead = run.agents.get(parent__isnull=True)
+        said = research.claim(lead, "demo-reply", "model", {})
+        research.complete(said, {"text": "Splitting the 24 requests by customer."}, cost=0)
+        for key, tool, arguments in [
+            (
+                "demo-define",
+                "experiment",
+                {
+                    "operation": "define",
+                    "run": False,
+                    "flow": [
+                        {
+                            "id": "split",
+                            "kind": "split",
+                            "inputs": {"data": "data_0"},
+                            "settings": {"group_by": ["customer"]},
+                        }
+                    ],
+                },
+            ),
+            (
+                "demo-finish",
+                "finish",
+                {
+                    "delivery": "definition",
+                    "outcome": "completed",
+                    "summary": "The flow splits the 24 support requests by customer. "
+                    "It has not been run.",
+                },
+            ),
+        ]:
+            action = research.claim(lead, key, tool, arguments)
+            research.complete(action, research_tools.invoke(action), cost=0)
+    return experiment
+
+
+def reset_research_demo(slugs):
+    """Removes what ``seed_research_experiment`` wrote, in the order its PROTECT keys allow."""
+    runs = ResearchAssignment.objects.filter(project__slug__in=slugs)
+    experiments = ResearchExperiment.objects.filter(project__slug__in=slugs)
+    triggers = ResearchExperimentTrigger.objects.filter(experiment__in=experiments)
+    ResearchTriggerFire.objects.filter(trigger__in=triggers).delete()
+    ResearchTriggerScan.objects.filter(trigger__in=triggers).delete()
+    ResearchTriggerMutation.objects.filter(trigger__in=triggers).delete()
+    ResearchTriggerEvent.objects.filter(project__slug__in=slugs).delete()
+    triggers.delete()
+    # A revision the lead saved names its agent, and the agent's run names a revision.
+    ResearchExperimentRevision.objects.filter(experiment__in=experiments).update(agent=None)
+    ResearchExperimentMessage.objects.filter(experiment__in=experiments).delete()
+    ResearchEvent.objects.filter(assignment__in=runs).delete()
+    ResearchAction.objects.filter(agent__assignment__in=runs).delete()
+    ResearchAgent.objects.filter(assignment__in=runs).delete()
+    runs.delete()
+    ResearchExperimentRevision.objects.filter(experiment__in=experiments).delete()
+    experiments.delete()
+
+
 def reset_demo_billing(owner_email: str) -> None:
     # Delete before the project cascade clears the ledger's project foreign key.
     BillingTelemetry.objects.filter(
@@ -650,6 +759,7 @@ class Command(BaseCommand):
             DataPartitionPlan,
         ):
             model.objects.filter(project__slug__in=slugs).delete()
+        reset_research_demo(slugs)
         FinetuningJob.objects.filter(project__slug__in=slugs).delete()
         EvalRun.objects.filter(project__slug__in=slugs).delete()
         Project.objects.filter(slug__in=slugs).delete()
@@ -4017,6 +4127,7 @@ class Command(BaseCommand):
                 else [],
             )
             stamp(event, days_ago(1, m=30 - index), days_ago(1, m=30 - index))
+        seed_research_experiment(project, owner)
         self.stdout.write("\nSeed complete — Support Copilot.")
         for label, count in [
             ("Capabilities", Capability.objects.filter(project=project).count()),

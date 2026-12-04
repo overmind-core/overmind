@@ -3,6 +3,7 @@ import mimetypes
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.http import FileResponse
+from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, extend_schema_field
 from redis.exceptions import RedisError
@@ -11,9 +12,10 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
+from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import ProjectPipelineViewSet
 from overbae.core.errors import InputValidationError
-from overbae.models import AssistantEvent, AssistantInput, AssistantThread, Cell
+from overbae.models import AssistantEvent, AssistantInput, AssistantThread, Dataset
 from overbae.services.assistant import log, threads, tools, turn
 from overbae.services.datasets import events
 
@@ -63,7 +65,7 @@ class AssistantThreadSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "project",
-            "experiment",
+            "dataset",
             "state",
             "stop_requested",
             "queue",
@@ -80,7 +82,7 @@ class AssistantThreadSerializer(serializers.ModelSerializer):
     @extend_schema_field(ParticipantSerializer(many=True))
     def get_participants(self, thread):
         """Who wrote in the conversation, sent or queued: members share one conversation
-        about an experiment, and a reader must tell a teammate's message from their own."""
+        about a dataset, and a reader must tell a teammate's message from their own."""
         senders = set(
             thread.events.filter(kind=AssistantEvent.Kind.USER).values_list(
                 "payload__user", flat=True
@@ -126,17 +128,7 @@ class AssistantEventSerializer(serializers.ModelSerializer):
         payload = event.payload
         if event.kind == AssistantEvent.Kind.USER:
             keep = ("text", "cells", "interaction", "user")
-            shown = {key: payload.get(key) for key in keep}
-            # A run's or a trigger's notice is the platform's, not the sender's words.
-            shown["origin"] = payload.get("origin") or AssistantInput.Origin.USER
-            # The datasets a message names, for a page that does not hold their versions.
-            named = self.context.get("datasets", {})
-            shown["datasets"] = {
-                str(cell): named[str(cell)]
-                for cell in payload.get("cells") or []
-                if str(cell) in named
-            }
-            return shown
+            return {key: payload.get(key) for key in keep}
         if event.kind == AssistantEvent.Kind.ASSISTANT:
             return {
                 "text": payload["text"],
@@ -159,6 +151,14 @@ class AssistantEventSerializer(serializers.ModelSerializer):
         if event.kind == AssistantEvent.Kind.SUMMARY:
             return {}
         return payload
+
+
+class OpenThreadSerializer(serializers.Serializer):
+    dataset = serializers.UUIDField()
+
+
+class ThreadQuerySerializer(serializers.Serializer):
+    dataset = serializers.UUIDField()
 
 
 class SendMessageSerializer(serializers.Serializer):
@@ -191,14 +191,43 @@ class EventsQuerySerializer(serializers.Serializer):
 
 
 class AssistantThreadViewSet(ProjectPipelineViewSet):
-    """An experiment's conversation. Changes are announced on the experiment's event
+    """The conversation about a dataset. Changes are announced on the dataset's event
     stream; a page reads them here."""
 
     def _thread(self, pk) -> AssistantThread:
-        return turn.settle(self.resolve(AssistantThread.objects.select_related("experiment"), pk))
+        return turn.settle(self.resolve(AssistantThread.objects.select_related("dataset"), pk))
 
     def _show(self, thread):
         return AssistantThreadSerializer(thread, context={"request": self.request}).data
+
+    @extend_schema(
+        parameters=[ThreadQuerySerializer], responses=AssistantThreadSerializer(many=True)
+    )
+    def list(self, request):
+        """The dataset's conversation, if it has one."""
+        query = ThreadQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        found = AssistantThread.objects.filter(
+            project__is_active=True,
+            project__memberships__user=request.user,
+            project_id__in=project_ids_for(request.user, request.auth),
+            dataset_id=query.validated_data["dataset"],
+        )
+        return Response([self._show(turn.settle(thread)) for thread in found])
+
+    @extend_schema(request=OpenThreadSerializer, responses=AssistantThreadSerializer)
+    def create(self, request):
+        """Open the dataset's conversation."""
+        body = OpenThreadSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        dataset = get_object_or_404(
+            Dataset,
+            pk=body.validated_data["dataset"],
+            project__is_active=True,
+            project__memberships__user=request.user,
+            project_id__in=project_ids_for(request.user, request.auth),
+        )
+        return Response(self._show(threads.open_thread(dataset)))
 
     @extend_schema(responses=AssistantThreadSerializer)
     def retrieve(self, request, pk=None):
@@ -213,23 +242,8 @@ class AssistantThreadViewSet(ProjectPipelineViewSet):
         thread = self._thread(pk)
         query = EventsQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        found = list(thread.events.filter(sequence__gt=query.validated_data["after"]))
-        cells = {
-            cell
-            for event in found
-            if event.kind == AssistantEvent.Kind.USER
-            for cell in event.payload.get("cells") or []
-        }
-        datasets = {
-            str(cell): {"dataset": str(dataset), "name": name}
-            # A message's versions were checked as the project's when it was sent.
-            for cell, dataset, name in Cell.objects.filter(pk__in=cells).values_list(
-                "pk", "dataset_id", "dataset__name"
-            )
-        }
-        return Response(
-            AssistantEventSerializer(found, many=True, context={"datasets": datasets}).data
-        )
+        found = thread.events.filter(sequence__gt=query.validated_data["after"])
+        return Response(AssistantEventSerializer(found, many=True).data)
 
     @extend_schema(request=SendMessageSerializer, responses={202: AssistantInputSerializer})
     @action(detail=True, methods=["post"])

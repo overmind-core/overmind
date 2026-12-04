@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import tiktoken
 from asgiref.sync import SyncToAsync, async_to_sync
 from django.db import connections, transaction
 from django.test import TransactionTestCase
@@ -18,6 +19,17 @@ from fakes.http import ScriptedAPI
 from fakes.llm import FakeLLM, Network
 from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
+
+# tiktoken fetches its encodings on first use. Tests read them from a per-machine cache that
+# the session fills before any test fakes the network.
+os.environ.setdefault(
+    "TIKTOKEN_CACHE_DIR", str(Path.home() / ".cache" / "overmind-tests" / "tiktoken")
+)
+
+
+def pytest_sessionstart(session):
+    for name in ("cl100k_base", "o200k_base"):
+        tiktoken.get_encoding(name)
 
 
 def pytest_ignore_collect(collection_path, config):
@@ -236,8 +248,12 @@ def _offline_compute_prices(monkeypatch):
             "rates": {
                 "gpu_hour_cost_h100": 3.95,
                 "gpu_hour_cost_h200": 4.54,
+                "gpu_hour_cost_l4": 0.74,
+                "gpu_hour_cost_l40s": 1.99,
                 "cpu_hour_cost": 0.0473,
                 "mem_gib_hour_cost": 0.008,
+                "cpu_hour_cost_sandbox": 0.1419,
+                "mem_gib_hour_cost_sandbox": 0.024,
             },
         },
     )

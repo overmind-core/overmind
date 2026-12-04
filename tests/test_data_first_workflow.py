@@ -7,7 +7,12 @@ import pytest
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from overbae.management.commands.seed_demo import seed_model_workflows
+from overbae.core.errors import InputValidationError
+from overbae.management.commands.seed_demo import (
+    reset_research_demo,
+    seed_model_workflows,
+    seed_research_experiment,
+)
 from overbae.models import (
     DataPartitionPlan,
     Dataset,
@@ -15,11 +20,28 @@ from overbae.models import (
     NativeEvaluationPlan,
     Project,
     ProjectMembership,
+    ResearchAssignment,
+    ResearchExperiment,
+    ResearchTriggerEvent,
     TrainingPlan,
     User,
 )
-from overbae.services import native_evaluation
-from overbae.services.datasets import land, lifecycle, paths, rows, store, use, workbench
+from overbae.services import (
+    experiment_conversation,
+    native_evaluation,
+    research,
+    research_experiments,
+)
+from overbae.services.datasets import (
+    land,
+    lifecycle,
+    partition_assignment,
+    paths,
+    rows,
+    store,
+    use,
+    workbench,
+)
 from overbae.services.datasets.partition_plans import build
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
@@ -134,6 +156,19 @@ def test_data_first_partition_api_preserves_duplicates_lineage_and_explicit_hold
     use.use(final.dataset, "eval", cell=final)
     with pytest.raises(ValueError, match="intent is fixed"):
         lifecycle.set_intent(final.dataset, "train")
+
+
+def test_a_version_pinned_as_a_source_leaves_an_undeclared_intent_open():
+    project = Project.objects.create(name="Pinned", slug="pinned-source")
+    dataset = Dataset.objects.create(project=project, name="Upload")
+    land.land_rows(dataset, [{"value": i} for i in range(4)])
+    dataset.refresh_from_db()
+    # An experiment or a partition pins the version it reads; nothing has consumed it.
+    use.freeze(dataset.active_cell)
+    lifecycle.set_intent(dataset, "eval")
+    assert dataset.intent == "eval"
+    with pytest.raises(ValueError, match="intent is fixed"):
+        lifecycle.set_intent(dataset, "train")
 
 
 def test_standalone_comparison_runs_three_participants_without_training_or_calibration(settings):
@@ -343,6 +378,85 @@ def test_changing_an_existing_mean_publishes_a_version_and_preserves_source():
     assert next(rows.iter_rows(dataset.source)).extra["decision"]["target_mean"] == 0.4
     assert next(rows.iter_rows(dataset.active_cell)).extra["decision"]["target_mean"] == 0.9
     assert dataset.active_cell.review["execution"] == "external_attributed"
+
+
+@pytest.mark.parametrize(
+    ("groups", "held", "counts"),
+    [
+        # Held-out groups fill final past its share; the free ones still reach every role.
+        (6, 2, {"final": 24, "train": 36, "development": 12}),
+        (8, 3, {"final": 36, "train": 48, "development": 12}),
+    ],
+)
+def test_rows_held_out_before_do_not_leave_another_partition_empty(tmp_path, groups, held, counts):
+    records = [
+        {"group": f"g{group}", "label": "a" if (group + row) % 3 else "b", "held": group < held}
+        for group in range(groups)
+        for row in range(12)
+    ]
+    recipe = {
+        "seed": 42,
+        "fractions": {"train": 0.8, "development": 0.1, "final": 0.1},
+        "group_by": ["group"],
+        "stratify_by": "label",
+        "holdouts": [{"field": "held", "values": [True], "role": "final"}],
+    }
+    report = partition_assignment.assign(records, len(records), recipe, tmp_path)
+    assert report["counts"] == counts
+    assert report["groups"]["final"] == held and sum(report["groups"].values()) == groups
+
+
+def test_a_partition_with_fewer_free_groups_than_roles_is_still_refused(tmp_path):
+    records = [{"group": f"g{g}", "label": "a", "held": g == 0} for g in range(2) for _ in range(6)]
+    recipe = {
+        "seed": 42,
+        "fractions": {"train": 0.8, "development": 0.1, "final": 0.1},
+        "group_by": ["group"],
+        "stratify_by": None,
+        "holdouts": [{"field": "held", "values": [True], "role": "final"}],
+    }
+    with pytest.raises(InputValidationError, match="Too few independent"):
+        partition_assignment.assign(records, len(records), recipe, tmp_path)
+
+
+def test_the_demo_experiment_is_finished_wakes_no_agent_and_resets(
+    django_capture_on_commit_callbacks,
+):
+    project, _, _ = workspace()
+    user = project.memberships.get().user
+    with (
+        patch("overbae.tasks.research.advance.delay") as advanced,
+        patch("overbae.tasks.research.dispatch_wakes.delay") as woken,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        experiment = seed_research_experiment(project, user)
+    assert not advanced.called and not woken.called
+    run = ResearchAssignment.objects.get(project=project)
+    assert run.state == "completed"
+    assert set(run.agents.values_list("state", flat=True)) <= research.TERMINAL
+    assert not run.agents.filter(actions__state__in=["pending", "running"]).exists()
+    said = [
+        (message["role"], message["status"])
+        for message in experiment_conversation.conversation(experiment)
+    ]
+    assert said[0] == ("user", "delivered") and said[-1] == ("assistant", "completed")
+    assert "split" in [
+        node["id"] for node in research_experiments.describe(experiment)["document"]["nodes"]
+    ]
+    event = ResearchTriggerEvent.objects.create(
+        project=project,
+        source_kind="dataset",
+        source_id="demo-publication",
+        source_version="a" * 64,
+        fingerprint="b" * 64,
+        payload={"bindings": {}},
+        occurred_at=run.created_at,
+        matched_at=run.created_at,
+    )
+    reset_research_demo([project.slug])
+    assert not ResearchTriggerEvent.objects.filter(pk=event.pk).exists()
+    assert not ResearchExperiment.objects.filter(project=project).exists()
+    assert not ResearchAssignment.objects.filter(project=project).exists()
 
 
 def test_demo_model_workflows_remain_terminal_and_reset_without_provider_work():

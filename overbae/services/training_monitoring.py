@@ -14,6 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from modal_shared.decisions import DECISION_OBJECTIVES
+from modal_shared.training_monitoring import capabilities as provider_capabilities
 from modal_shared.training_monitoring import fingerprint, resolve_policy
 from overbae.models import FinetuningJob, TrainingCheckpoint, TrainingValidationRun
 from overbae.services import operational_progress, training_experience, training_quality
@@ -632,3 +633,16 @@ def examples(job, check_id, *, offset=0, limit=25):
         "next_offset": offset + limit if offset + limit < len(rows) else None,
         "sha256": check.evidence_sha256,
     }
+
+
+def capabilities(provider, objective):
+    available = provider_capabilities(provider)
+    if objective in DECISION_OBJECTIVES:
+        available["generation_checks"] = []
+    available["selection"] = ["last", "development_loss"] if available["loss_metrics"] else ["last"]
+    if available["generation_checks"]:
+        available["selection"].append("generation")
+    available["measurement"] = (
+        "native_probabilities" if objective in DECISION_OBJECTIVES else "assistant_tokens"
+    )
+    return available

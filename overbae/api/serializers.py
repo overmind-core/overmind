@@ -19,7 +19,7 @@ from modal_shared.serving.args import require_lora_alpha, require_lora_rank
 from overbae.api.model_activation import ModelActivationSerializer
 from overbae.api.native_evaluation import NativeEvaluationSerializer
 from overbae.api.scoping import project_ids_for
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import CATALOG, judge_picker_models
 from overbae.innermind import evidence
 from overbae.models import (
@@ -53,7 +53,6 @@ from overbae.services.codebase.flow import (
 )
 from overbae.services.connectors.progress import sync_progress
 from overbae.services.datasets import use as dataset_use
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.deployment import deployment_progress
 from overbae.services.model_activation import start_activation
 from overbae.services.serving_context import evaluation_budget, serving_plan

@@ -8,17 +8,9 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Capability, Cell, Dataset
 from overbae.services.datasets import measure, paths
-
-
-class DatasetError(ValueError):
-    """A rule the caller broke, phrased for the user. ``code`` names it for the API."""
-
-    def __init__(self, detail: str, *, code: str = "dataset_rule") -> None:
-        super().__init__(detail)
-        self.detail = detail
-        self.code = code
 
 
 def _refuse_while_busy(dataset: Dataset) -> None:
@@ -137,13 +129,6 @@ def delete_blocked_reason(dataset: Dataset) -> str:
         return "A transformation is running. Wait for it to finish."
     if dataset.cells.filter(pipeline_artifacts__isnull=False).exists():
         return "A version is retained as an external transformation artifact. This dataset cannot be deleted."
-    # Lazy: the experiments package imports dataset services.
-    from overbae.services.experiments import records
-
-    used_in = (records.dataset_links(dataset.project_id).get(str(dataset.pk)) or {}).get("used_in")
-    if used_in:
-        names = ", ".join(sorted(link["name"] for link in used_in)[:3])
-        return f"The experiment {names} uses this dataset, so it cannot be deleted."
     used = [c for c in dataset.cells.all() if c.used_at is not None or any(usage(c).values())]
     if used:
         versions = dataset.versions()

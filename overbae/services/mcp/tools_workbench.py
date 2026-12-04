@@ -1,7 +1,8 @@
 from asgiref.sync import sync_to_async
 
+from overbae.core.errors import DatasetError
 from overbae.models import Capability
-from overbae.services.datasets import lifecycle, partition_plans, pipeline_bindings, workbench
+from overbae.services.datasets import partition_plans, pipeline_bindings, workbench
 from overbae.services.mcp.contracts.common import ResourceLinkContract
 from overbae.services.mcp.contracts.workbench import (
     BindingInput,
@@ -67,7 +68,7 @@ def invoke(name, payload, context):
                     )
                 args["capability"] = capability
             dataset = workbench.update_dataset(dataset, **args)
-    except lifecycle.DatasetError as exc:
+    except DatasetError as exc:
         raise dataset_mcp_error(exc) from exc
     for receipt in [result["run"]] if "run" in result else result.get("runs", []):
         receipt.update(
