@@ -287,7 +287,7 @@ def _unsloth_qwen4() -> modal.Image:
             "protobuf",
             "tiktoken",
         )
-        .pip_install("transformers==5.26.0")
+        .pip_install("transformers==5.26.0", "xgrammar")
         .run_commands(
             f"pip install --no-deps git+https://github.com/unslothai/unsloth.git@{_QWEN4_UNSLOTH}",
             f"pip install --no-deps git+https://github.com/unslothai/unsloth-zoo.git@{_QWEN4_ZOO}",

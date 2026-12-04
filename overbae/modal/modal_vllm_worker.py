@@ -466,10 +466,21 @@ class _BaseVLLMWorker:
                 full_path = str(adapter_dir)
                 self._kev_checkpoint = full_path
             elif engine.startswith("sglang"):
+                from modal_shared.modelfam import resolve
                 from modal_shared.serving.merge import write_folded_checkpoint
+                from modal_shared.serving.sglang import normalize_sglang_adapter
 
+                # Unmatched LoRA leaves make the fold raise, and this server cannot load them.
+                spec = resolve(base_model or folded_repo)
+                staged_adapter = Path("/tmp/overmind-fold-adapter")
+                if staged_adapter.exists():
+                    shutil.rmtree(staged_adapter)
+                shutil.copytree(adapter_dir, staged_adapter)
+                keep = spec.sglang_adapter_targets or spec.lora_target_modules or ""
+                if keep:
+                    normalize_sglang_adapter(staged_adapter, keep_targets=keep)
                 folded = Path("/tmp/overmind-folded")
-                write_folded_checkpoint(base_path, adapter_dir, folded)
+                write_folded_checkpoint(base_path, staged_adapter, folded)
                 full_path = str(folded)
                 print(f"[serve] folded {adapter_dir} into {folded}")
             else:

@@ -460,7 +460,11 @@ def main() -> None:
     if Path("preparation.json").exists():
         emit_stage("verifying_training_tokenizer")
         prepared = json.loads(Path("preparation.json").read_text())
-        prepared_tokenizer = AutoTokenizer.from_pretrained("tokenizer", local_files_only=True)
+        prepared_tokenizer = AutoTokenizer.from_pretrained(
+            "tokenizer",
+            local_files_only=True,
+            trust_remote_code=_spec.trust_remote_code,
+        )
         vocab = prepared_tokenizer.get_vocab()
         loaded_vocab = _inner_tok.get_vocab()
         fingerprint = hashlib.sha256(json.dumps(vocab, sort_keys=True).encode()).hexdigest()

@@ -65,6 +65,8 @@ class FamilySpec:
     # Modal refuses a larger GPU count and moves the run to clamped_train_gpu.
     max_train_gpus: int | None = None
     clamped_train_gpu: str = "H200"
+    # Set when the checkpoint does not fit the params-based GPU table.
+    train_gpu: str | None = None
     # model_id substrings that force LoRA dropout to 0.
     zero_lora_dropout_tokens: tuple[str, ...] = ()
     # LoRA loads 4-bit even when the memory plan says bf16 fits.

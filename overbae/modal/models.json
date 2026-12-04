@@ -1929,6 +1929,7 @@
         "dedicated_engine": "sglang_qwen4",
         "serverless_engine": "sglang_qwen4",
         "gpu_type": "H200",
+        "lora_supported": true,
         "max_model_len": 8192,
         "min_vram_gb": 141
       },

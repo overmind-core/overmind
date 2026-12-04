@@ -27,3 +27,12 @@ def test_checkpoint_publication_requires_all_shards_and_tokenizer(tmp_path, adap
     (tmp_path / "second.safetensors").write_bytes(b"truncated")
     with pytest.raises(ValueError, match="changed"):
         read_checkpoint(tmp_path)
+
+
+def test_tiktoken_model_counts_as_the_tokenizer_vocabulary(tmp_path):
+    (tmp_path / "adapter_config.json").write_text("{}")
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    (tmp_path / "tiktoken.model").write_bytes(b"vocab")
+    (tmp_path / "adapter_model.safetensors").write_bytes(b"weights")
+    manifest = seal_checkpoint(tmp_path)
+    assert "tiktoken.model" in manifest["files"]

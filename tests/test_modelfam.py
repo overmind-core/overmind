@@ -10,6 +10,7 @@ from modal_shared.modelfam import (
     all_force_mask_pairs,
     all_pretok_headers,
     catalog_hf_id,
+    clamp_training_gpus,
     family_key,
     fixups_for_model_type,
     is_always_on_thinking_template,
@@ -422,6 +423,8 @@ def test_qwen4_resolves_before_generic_qwen() -> None:
     assert spec.sglang_args_module == "modal_shared.serving.qwen4"
     assert spec.hooks_module == "families.qwen4"
     assert spec.lora_target_modules == "o_proj"
+    assert spec.train_gpu == "H200"
+    assert clamp_training_gpus("Qwen/Qwen4-35B-A3B", "H100", 1) == ("H200", 1)
     assert spec.sglang_process_env == "modal_shared.serving.qwen4"
     assert resolve("Qwen/Qwen3-0.6B").key == "qwen"
 

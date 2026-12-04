@@ -337,6 +337,7 @@ QWEN4 = FamilySpec(
     sglang_args_module="modal_shared.serving.qwen4",
     sglang_process_env="modal_shared.serving.qwen4",
     lora_target_modules="o_proj",
+    train_gpu="H200",
     notes="Hybrid GDN and sparse attention. Full-attention LoRA only. SGLang qwen4 image.",
 )
 

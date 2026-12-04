@@ -499,3 +499,42 @@ def test_lfm3_hidden_dims_and_unsloth_target_rewrite(tmp_path: Path) -> None:
     config.write_text(json.dumps({"target_modules": "model\\.layers.*"}))
     normalize_sglang_adapter(adapter)
     assert json.loads(config.read_text())["target_modules"] == "all-linear"
+
+
+def test_folded_sglang_checkpoint_keeps_only_named_leaves(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    from modal_shared.serving.merge import write_folded_checkpoint
+    from modal_shared.serving.sglang import normalize_sglang_adapter
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text("{}")
+    save_file(
+        {"model.layers.0.self_attn.o_proj.weight": torch.zeros(4, 4)},
+        base / "model.safetensors",
+    )
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"r": 2, "lora_alpha": 2, "target_modules": ".*"})
+    )
+    save_file(
+        {
+            "base_model.model.model.layers.0.self_attn.o_proj.lora_A.weight": torch.ones(2, 4),
+            "base_model.model.model.layers.0.self_attn.o_proj.lora_B.weight": torch.ones(4, 2),
+            "base_model.model.model.layers.0.mlp.experts.base_layer.lora_A.weight": torch.ones(
+                2, 4
+            ),
+            "base_model.model.model.layers.0.mlp.experts.base_layer.lora_B.weight": torch.ones(
+                4, 2
+            ),
+        },
+        adapter / "adapter_model.safetensors",
+    )
+    normalize_sglang_adapter(adapter, keep_targets="o_proj")
+    folded = tmp_path / "folded"
+    write_folded_checkpoint(base, adapter, folded)
+    weight = load_file(folded / "model.safetensors")["model.layers.0.self_attn.o_proj.weight"]
+    assert torch.equal(weight, torch.full((4, 4), 2.0))
