@@ -10,9 +10,13 @@ from factories import make_matrix_row, prepare_training
 from rest_framework.test import APIClient
 
 from modal_shared.context_budget import DEFAULT_OUTPUT_TOKENS
+from modal_shared.modelfam import serve_image_key
 from modal_shared.preparation import preparation_failure
+from modal_shared.stacks import worker_cls_name
 from overbae.api.serializers import FinetuningJobSerializer
 from overbae.innermind import runs
+from overbae.modal.gpu_selector import select_gpu
+from overbae.modal.model_registry import get_model_config_any_backend
 from overbae.models import (
     Capability,
     DeployedModel,
@@ -40,6 +44,7 @@ from overbae.services.finetuning_eval import (
     sync_eval_scores,
     tick_job_evals,
 )
+from overbae.services.serving_context import job_serving_plan
 from overbae.tasks.finetuning import run_finetuning
 from overbae.tasks.finetuning_reconciler import reconcile_job
 from overbae.tasks.inference_controller import reconcile_deployments
@@ -253,11 +258,24 @@ def test_baseline_selection_starts_without_waiting_for_completion(job):
 
 def test_submission_starts_training_while_baseline_eval_is_running(job, fake_modal):
     prepare_training(job, fake_modal)
+    config = {**get_model_config_any_backend(job.base_model), "fp8_supported": False}
+    gpu, _ = select_gpu(config, int(job_serving_plan(job)["max_model_len"]))
+    worker = worker_cls_name(gpu, serve_image_key(job.base_model), enable_lora=True)
+    fake_modal.deploy("overmind-inference", f"{worker}.startup_info", lambda **_: {})
+    fake_modal.deploy(
+        "overmind-register",
+        "fetch_base_model",
+        lambda **_: {
+            "base_model_path": "/weights/retained-base",
+            "base_identity": "retained-identity",
+        },
+    )
     submitted = trained(job, fake_modal)
     assert submitted["status"] == job.status == "running"
     assert len(submitted["gpu"]) == 1
     assert job.remote_job_id
     assert job.job_evals.get(kind="baseline").status != FinetuningJobEval.Status.COMPLETED
+    assert not any(name.endswith(".startup_info") for name in fake_modal.spawns())
 
 
 def test_failed_baseline_eval_does_not_block_training(job, fake_modal):
