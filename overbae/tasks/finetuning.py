@@ -436,6 +436,14 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
     max_retries=0,
 )
 def run_finetuning(*, job_id: str) -> dict[str, Any]:
+    # The reconciler re-drives a submission only while nobody holds this lock.
+    with acquire_task_lock(f"training_submission:{job_id}", timeout=30, renew=True) as acquired:
+        if not acquired:
+            return {"status": "skipped", "reason": "submission_driver_active"}
+        return _drive_submission(job_id)
+
+
+def _drive_submission(job_id: str) -> dict[str, Any]:
     from django.conf import settings
 
     from overbae.models import FinetuningJob
