@@ -42,7 +42,6 @@ def test_a_campaign_plans_each_run_after_the_last_and_keeps_the_best(settings, f
         "dataset": str(train.id),
         "cell": str(train.active_cell.id),
         "base_model": "Qwen/Qwen3.5-9B",
-        "hyperparameters": {"training_type": {"type": "Lora"}, "learning_rate": 2e-4},
         "eval_model_before": False,
         "eval_model_after": False,
     }
@@ -83,7 +82,17 @@ def test_a_campaign_plans_each_run_after_the_last_and_keeps_the_best(settings, f
     with patch("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch):
         training_campaigns.advance(campaign.pk)
     second = campaign.trials.get(index=2)
-    assert second.job.hyperparameters["learning_rate"] == 1e-4
+    # The second run keeps the first run's recipe and changes only the planned values.
+    recipe = {
+        k: v
+        for k, v in first.hyperparameters.items()
+        if k not in {"monitoring", "learning_rate", "n_epochs", "epochs", "execution_limits"}
+    }
+    assert {k: second.job.hyperparameters.get(k) for k in recipe} == recipe
+    assert (
+        second.job.hyperparameters["learning_rate"],
+        second.job.hyperparameters["n_epochs"],
+    ) == (1e-4, 2)
     assert second.reason.startswith("Development loss 1.20")
     planned = json.loads(fake_llm.requests[-1].body["messages"][-1]["content"])
     assert planned["runs"][0]["best_development_loss"] == 1.2

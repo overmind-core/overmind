@@ -68,10 +68,24 @@ def _start_run(campaign, index, recipe):
     from overbae.services.mcp.catalog import CATALOG  # noqa: PLC0415 — loads every tool
 
     hyperparameters = {**(campaign.arguments.get("hyperparameters") or {})}
+    first = campaign.trials.select_related("job").order_by("index").first()
+    if first is not None:
+        # Every later run starts from the first run's recipe, as start_finetune filled it
+        # in, so runs differ only by the planned learning rate and epochs. Monitoring and
+        # limits come from the campaign's own arguments.
+        hyperparameters = {
+            **{
+                key: value
+                for key, value in (first.job.hyperparameters or {}).items()
+                if key not in {"monitoring", "execution_limits", "runtime_limit_seconds"}
+            },
+            **hyperparameters,
+        }
     if recipe.get("learning_rate") is not None:
         hyperparameters["learning_rate"] = recipe["learning_rate"]
     if recipe.get("epochs") is not None:
-        hyperparameters["epochs"] = recipe["epochs"]
+        hyperparameters.pop("epochs", None)
+        hyperparameters["n_epochs"] = recipe["epochs"]
     arguments = {
         **campaign.arguments,
         "name": f"{campaign.arguments.get('name') or 'Training'} · run {index}",
