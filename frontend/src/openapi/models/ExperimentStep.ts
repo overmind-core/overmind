@@ -82,6 +82,12 @@ export interface ExperimentStep {
      */
     error: string;
     /**
+     * Once ended: tool, action, duration_seconds and, unless it completed, failure {code, retryable, exception}.
+     * @type {any}
+     * @memberof ExperimentStep
+     */
+    report: any | null;
+    /**
      *
      * @type {string}
      * @memberof ExperimentStep
@@ -120,6 +126,7 @@ export function instanceOfExperimentStep(value: object): value is ExperimentStep
     if (!('receipts' in value) || value['receipts'] === undefined) return false;
     if (!('calls' in value) || value['calls'] === undefined) return false;
     if (!('error' in value) || value['error'] === undefined) return false;
+    if (!('report' in value) || value['report'] === undefined) return false;
     if (!('reusedFrom' in value) || value['reusedFrom'] === undefined) return false;
     if (!('startedAt' in value) || value['startedAt'] === undefined) return false;
     if (!('endedAt' in value) || value['endedAt'] === undefined) return false;
@@ -146,6 +153,7 @@ export function ExperimentStepFromJSONTyped(json: any, ignoreDiscriminator: bool
         'receipts': json['receipts'],
         'calls': json['calls'],
         'error': json['error'],
+        'report': json['report'],
         'reusedFrom': json['reused_from'],
         'startedAt': (json['started_at'] == null ? null : new Date(json['started_at'])),
         'endedAt': (json['ended_at'] == null ? null : new Date(json['ended_at'])),
@@ -173,6 +181,7 @@ export function ExperimentStepToJSONTyped(value?: ExperimentStep | null, ignoreD
         'receipts': value['receipts'],
         'calls': value['calls'],
         'error': value['error'],
+        'report': value['report'],
         'reused_from': value['reusedFrom'],
         'started_at': value['startedAt'] == null ? value['startedAt'] : value['startedAt'].toISOString(),
         'ended_at': value['endedAt'] == null ? value['endedAt'] : value['endedAt'].toISOString(),

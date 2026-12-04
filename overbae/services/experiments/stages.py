@@ -60,9 +60,13 @@ SYSTEM_OUTPUTS = "system_outputs"
 
 
 class StageFailedError(Exception):
-    def __init__(self, message: str):
+    """``failure`` classes the refusal (services/experiments/failures.py); None leaves it to
+    the caller."""
+
+    def __init__(self, message: str, failure: str | None = None):
         super().__init__(message)
         self.message = message
+        self.failure = failure
 
 
 @dataclass
@@ -232,7 +236,9 @@ def _check_data(stage: Stage):
     report = {"rows": cell.rows, "invalid_rows": invalid, "errors": errors}
     allowed = stage.settings.get("max_invalid") or 0
     if invalid > allowed:
-        raise StageFailedError(f"{invalid:,} of {cell.rows:,} rows break the schema.")
+        raise StageFailedError(
+            f"{invalid:,} of {cell.rows:,} rows break the schema.", failure="check_failed"
+        )
     return Done({"data": data_value(cell), "report": report})
 
 
