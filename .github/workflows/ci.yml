@@ -22,7 +22,7 @@ jobs:
       run:
         working-directory: sales-dashboard
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
@@ -39,12 +39,12 @@ jobs:
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           # HEAD^1 is the base this change merges into; test-seams counts against it.
           fetch-depth: 2
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.11.0"
           enable-cache: true
@@ -71,7 +71,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -79,7 +79,7 @@ jobs:
           bun-version: "1.3.5"
 
       - name: Cache bun dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             frontend/node_modules
@@ -119,7 +119,7 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           # Both parents of the merge commit: HEAD^1 is the base tip it was built on.
           fetch-depth: 2
@@ -134,7 +134,7 @@ jobs:
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         if: steps.changed.outputs.relevant == 'true'
         with:
           version: "0.11.0"
@@ -178,9 +178,9 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.11.0"
           enable-cache: true
@@ -199,7 +199,7 @@ jobs:
         run: echo "version=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
 
       - name: Cache document OCR packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/apt-tesseract
           # The debs hold only what this image lacked, so they belong to the image.
@@ -240,9 +240,9 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.11.0"
           enable-cache: true
@@ -261,7 +261,7 @@ jobs:
           bun-version: "1.3.5"
 
       - name: Cache bun dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             frontend/node_modules
@@ -275,7 +275,7 @@ jobs:
         run: echo "version=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
 
       - name: Cache document OCR packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/apt-tesseract
           # The debs hold only what this image lacked, so they belong to the image.
@@ -286,7 +286,7 @@ jobs:
         run: echo "version=$(uv run playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-chromium-headless-shell-${{ steps.playwright.outputs.version }}
