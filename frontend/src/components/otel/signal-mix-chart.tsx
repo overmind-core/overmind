@@ -6,7 +6,7 @@ import { GraphTooltip } from "@/components/ui/graph-tooltip";
 import { seriesColor } from "@/lib/colors";
 import type { SignalInsight } from "@/lib/otel-rpc/gen/v1/signals_pb";
 
-const AXIS_TICK = { fill: "var(--muted-foreground)", fontSize: 11 };
+const AXIS_TICK = { fill: "var(--foreground)", fontSize: 11 };
 
 type MixSeries = {
   key: string;
@@ -30,8 +30,7 @@ export function SignalMixChart({
 
   return (
     <div className="grid gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xs text-muted-foreground">Signals by day</h2>
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {series.map((item) => {
             const active = selectedType === item.key;
@@ -55,7 +54,7 @@ export function SignalMixChart({
           })}
         </div>
       </div>
-      <div aria-label="Daily signals by type" className="h-44" role="img">
+      <div aria-label="Daily signals by type" className="h-[230px]" role="img">
         <ResponsiveContainer height="100%" width="100%">
           <BarChart
             barCategoryGap="18%"

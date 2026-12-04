@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   Area,
   AreaChart,
@@ -15,6 +16,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { SignalMixChart } from "@/components/otel/signal-mix-chart";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import {
@@ -26,8 +28,16 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage } from "@/lib/otel-rpc/error";
+import type { SpanEvent } from "@/lib/otel-rpc/gen/v1/trace_pb";
 import type { MetricsSearch } from "@/lib/otel-rpc/page-search";
-import { modelsQuery, servicesQuery, telemetryMetricsQuery } from "@/lib/otel-rpc/queries";
+import {
+  type MetricsRange,
+  modelsQuery,
+  scoreEventsQuery,
+  servicesQuery,
+  signalInsightsQuery,
+  telemetryMetricsQuery,
+} from "@/lib/otel-rpc/queries";
 import {
   formatBucketFull,
   formatBucketStep,
@@ -205,21 +215,33 @@ export function OverviewTab({
             ))}
           </div>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {Array.from({ length: 4 }, (_, i) => (
+            {Array.from({ length: 6 }, (_, i) => (
               <Skeleton className="h-64 w-full" key={i} />
             ))}
           </div>
         </div>
       ) : telemetry.isError ? (
-        <p className="p-6 text-sm text-destructive">{errorMessage(telemetry.error)}</p>
+        <div className="grid gap-4 p-4">
+          <p className="text-sm text-destructive">{errorMessage(telemetry.error)}</p>
+          <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <ScoresChart bucketSeconds={0n} range={range} service={service} />
+            <SignalsChart projectId={search.projectId} range={range} service={service} />
+          </section>
+        </div>
       ) : !data || data.totalSpans === 0n ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center">
-          <p className="text-sm font-medium text-foreground">
-            No span telemetry in the selected range
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Try expanding the time range or clearing active service and model filters.
-          </p>
+        <div className="grid gap-4 p-4">
+          <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
+            <p className="text-sm font-medium text-foreground">
+              No span telemetry in the selected range
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Try expanding the time range or clearing active service and model filters.
+            </p>
+          </div>
+          <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <ScoresChart bucketSeconds={0n} range={range} service={service} />
+            <SignalsChart projectId={search.projectId} range={range} service={service} />
+          </section>
         </div>
       ) : (
         <div className="grid gap-4 p-4">
@@ -560,6 +582,9 @@ export function OverviewTab({
                 </ResponsiveContainer>
               )}
             </ChartPanel>
+
+            <ScoresChart bucketSeconds={data.bucketSeconds} range={range} service={service} />
+            <SignalsChart projectId={search.projectId} range={range} service={service} />
           </section>
 
           {/* Service & Model Breakdown Tables */}
@@ -753,6 +778,187 @@ function KpiCard({
       <span className={`mt-1.5 text-2xl font-semibold tracking-tight ${valueClass}`}>{value}</span>
       <span className="mt-1 truncate text-xs text-muted-foreground">{sub}</span>
     </div>
+  );
+}
+
+function insightDays(range: MetricsRange): number {
+  if (range === "7d") return 7;
+  if (range === "30d") return 30;
+  if (range === "all") return 90;
+  return 1;
+}
+
+function autoQuality(event: SpanEvent): number | null {
+  const name = event.attributes?.["score.name"];
+  if (name !== "auto_quality") return null;
+  const raw = event.attributes?.["score.value"];
+  const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
+  return Number.isFinite(value) ? value : null;
+}
+
+function bucketScores(events: SpanEvent[], bucketSeconds: bigint) {
+  const bucketMs = Number(bucketSeconds) > 0 ? Number(bucketSeconds) * 1000 : 60 * 60 * 1000;
+  const groups = new Map<number, { sum: number; count: number }>();
+  for (const event of events) {
+    const value = autoQuality(event);
+    if (value === null) continue;
+    const ms = nsToMs(event.timeNs);
+    const ts = Math.floor(ms / bucketMs) * bucketMs;
+    const row = groups.get(ts) ?? { count: 0, sum: 0 };
+    row.sum += value;
+    row.count += 1;
+    groups.set(ts, row);
+  }
+  return [...groups.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([ts, row]) => ({ avg: row.sum / row.count, count: row.count, ts }));
+}
+
+function formatScore(value: number): string {
+  return value.toFixed(2);
+}
+
+function ScoresChart({
+  service,
+  range,
+  bucketSeconds,
+}: {
+  service: string;
+  range: MetricsRange;
+  bucketSeconds: bigint;
+}) {
+  const scores = useQuery(scoreEventsQuery({ range, service: service || undefined }));
+  const points = useMemo(
+    () => bucketScores(scores.data?.events ?? [], bucketSeconds),
+    [bucketSeconds, scores.data]
+  );
+  const spanMs =
+    points.length < 2 ? 0 : (points[points.length - 1]?.ts ?? 0) - (points[0]?.ts ?? 0);
+  const scored = points.reduce((total, point) => total + point.count, 0);
+
+  return (
+    <ChartPanel
+      legend={points.length > 0 ? [{ color: "var(--foreground)", label: "auto_quality" }] : []}
+      subtitle={
+        scores.data?.truncated
+          ? `Mean auto_quality · latest ${scored.toLocaleString()} scores`
+          : scored > 0
+            ? `Mean auto_quality · ${scored.toLocaleString()} scores`
+            : "Mean auto_quality per bucket"
+      }
+      title="Scores"
+    >
+      {scores.isPending ? (
+        <Skeleton className="h-[230px] w-full" />
+      ) : scores.isError ? (
+        <p className="flex h-[230px] items-center text-xs text-destructive">
+          {errorMessage(scores.error)}
+        </p>
+      ) : points.length === 0 ? (
+        <div className="flex h-[230px] items-center justify-center rounded-sm border border-dashed border-border/60 bg-background/40">
+          <p className="text-xs text-muted-foreground">No scores in the selected range</p>
+        </div>
+      ) : (
+        <ResponsiveContainer height={230} width="100%">
+          <LineChart data={points} margin={{ bottom: 0, left: 0, right: 12, top: 8 }}>
+            <CartesianGrid stroke={GRID_STROKE} strokeDasharray="3 3" vertical={false} />
+            <XAxis
+              dataKey="ts"
+              minTickGap={32}
+              stroke="var(--foreground)"
+              tick={AXIS_TICK}
+              tickFormatter={(value: number) => formatBucketTick(value, spanMs)}
+              tickLine={false}
+            />
+            <YAxis
+              axisLine={false}
+              domain={[0, 1]}
+              stroke="var(--foreground)"
+              tick={AXIS_TICK}
+              tickFormatter={(value: number) => formatScore(value)}
+              tickLine={false}
+              width={40}
+            />
+            <Tooltip
+              content={({ active, payload, label }) => (
+                <ChartTooltip
+                  active={active}
+                  label={formatBucketFull(Number(label))}
+                  rows={
+                    payload?.map((entry) => ({
+                      color: "var(--foreground)",
+                      label: "auto_quality",
+                      value: `${formatScore(Number(entry.value ?? 0))} · ${Number(
+                        entry.payload?.count ?? 0
+                      ).toLocaleString()}`,
+                    })) ?? []
+                  }
+                />
+              )}
+            />
+            <Line
+              activeDot={{ r: 3.5 }}
+              dataKey="avg"
+              dot={false}
+              name="auto_quality"
+              stroke="var(--foreground)"
+              strokeWidth={1.75}
+              type="monotone"
+            />
+          </LineChart>
+        </ResponsiveContainer>
+      )}
+    </ChartPanel>
+  );
+}
+
+function SignalsChart({
+  projectId,
+  range,
+  service,
+}: {
+  projectId?: string;
+  range: MetricsRange;
+  service: string;
+}) {
+  const navigate = useNavigate();
+  const days = insightDays(range);
+  const insights = useQuery(signalInsightsQuery(days, service || undefined));
+  const list = insights.data?.insights ?? [];
+
+  return (
+    <ChartPanel
+      legend={[]}
+      subtitle={`Counts by day, last ${days} ${days === 1 ? "day" : "days"}`}
+      title="Signals"
+    >
+      {insights.isPending ? (
+        <Skeleton className="h-[230px] w-full" />
+      ) : insights.isError ? (
+        <p className="flex h-[230px] items-center text-xs text-destructive">
+          {errorMessage(insights.error)}
+        </p>
+      ) : list.length === 0 ? (
+        <div className="flex h-[230px] items-center justify-center rounded-sm border border-dashed border-border/60 bg-background/40">
+          <p className="text-xs text-muted-foreground">No signals in the last {days} days</p>
+        </div>
+      ) : (
+        <SignalMixChart
+          insights={list}
+          onSelect={(signal) => {
+            void navigate({
+              search: {
+                projectId,
+                service: service || undefined,
+                signal,
+              },
+              to: "/telemetry/signals",
+            });
+          }}
+          selectedType=""
+        />
+      )}
+    </ChartPanel>
   );
 }
 

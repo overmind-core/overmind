@@ -73,7 +73,7 @@ function MetricsPage() {
         </div>
         <span className="hidden text-xs text-muted-foreground md:inline">
           {tab === "overview"
-            ? "Span-derived throughput, errors, latency percentiles, tokens & cost"
+            ? "Span-derived throughput, errors, latency, tokens, cost, scores, and signals"
             : "OTLP gauges, counters, histograms & trace exemplars"}
         </span>
       </div>
