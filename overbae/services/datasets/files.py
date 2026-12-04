@@ -53,7 +53,8 @@ UNSUPPORTED = (
 # How a delimited file or a workbook is read, as the import review sets it. An option that is
 # absent keeps the default: a sniffed separator, UTF-8, a header row, every sheet.
 DELIMITERS = {"comma": ",", "tab": "\t", "semicolon": ";", "pipe": "|"}
-ENCODINGS = ("utf-8-sig", "utf-16", "windows-1252")
+ENCODING_NAMES = {"utf-8-sig": "UTF-8", "utf-16": "UTF-16", "windows-1252": "Windows-1252"}
+ENCODINGS = tuple(ENCODING_NAMES)
 PREVIEW_ROWS = 5
 PREVIEW_COLUMNS = 100
 PREVIEW_CELL_CHARS = 500
@@ -287,12 +288,14 @@ def iter_file_rows(
                 fh, filename=bare, json_rows_field=json_rows_field, options=options
             )
     except UnicodeDecodeError as exc:
-        raise FileError(NOT_DECODED) from exc
+        raise FileError(not_decoded(options)) from exc
     except (gzip.BadGzipFile, EOFError) as exc:
         raise FileError("The file is not readable gzip.") from exc
 
 
-NOT_DECODED = "The file does not read in this encoding. Choose its encoding in the file settings."
+def not_decoded(options: dict) -> str:
+    name = ENCODING_NAMES[options.get("encoding", "utf-8-sig")]
+    return f"The file is not {name}. Choose its encoding in the file settings."
 
 
 class FileRows:
@@ -409,7 +412,7 @@ def inspect_upload(
     except spreadsheets.SpreadsheetError as exc:
         raise FileError(exc.detail) from exc
     except UnicodeDecodeError as exc:
-        raise FileError(NOT_DECODED) from exc
+        raise FileError(not_decoded(options)) from exc
     except (gzip.BadGzipFile, EOFError) as exc:
         raise FileError("The file is not readable gzip.") from exc
     except (OSError, ValueError, csv.Error, pa.ArrowException) as exc:
