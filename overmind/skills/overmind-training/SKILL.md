@@ -420,3 +420,32 @@ Discover saved objectives, inputs, output requirements and state with `list_mode
 Partition construction exposes stage/count progress. Explicit train/development roles have train intent even when the source is exploratory; calibration/final roles have eval intent. Native decisions are projected into input.decision and separate expected_output without changing labels, weights or row membership. Mean-only targets remain means and invalid targets remain visible. Chat and other shapes may still require Workshop preparation. Inspect exact member cells and counts before creating comparisons.
 
 Current GPU-hour rates are separate from duration evidence. Unknown duration means unknown total, even with a current rate card; inspect estimate_blockers and rejected_measurements. Do not substitute historical charges for current rates or imply unreported components are free.
+
+## Research execution
+
+`start_research_assignment` creates a research lead and an independent evaluator under
+one shared budget. The lead assigns distinct data, training or runtime investigations
+and owns publication and paid work. `inspect_research_assignment` reports each role,
+responsibility, predecessor dependencies and handoff review. A completed specialist
+attempt is separate from an accepted deliverable; successful research completion
+requires independent evaluation of the exact candidate outputs. Reports of unmet or
+blocked objectives preserve their evidence and limitations. A `user_question` event
+means the lead is waiting for the user. Return the user's actual response through
+`answer_research_question` with the assignment, exact question ID, text and a stable
+request key; never infer an answer. A question carrying `internet_access` is an
+approval: pass `approved=true` only when the user approved opening the workspace
+network. Answering retains the existing run and deadline.
+
+`resume_research_assignment` continues a stopped investigation or follows up a
+completed result with new `instructions`; an explicit `max_model_calls` can extend a
+reached call ceiling, and the budget and deadline stay. `stop_research_assignment`
+stops the assignment with its helpers, workspaces and training; poll until provider
+exit is confirmed. `qualify_research_model` reloads a locked binary-probability
+artifact on the assignment's sealed cell in isolated compute, without labels, and
+charges the shared budget.
+
+The native team executes code in isolated persistent workspaces and calls internal
+dataset, training, monitoring and artifact services directly. MCP exposes assignment
+control to external clients; it is not the team's execution path. An evaluator can
+review repaired candidates in another round within its original budget and deadline;
+prior accepted handoffs and their exact consumer inputs remain immutable.

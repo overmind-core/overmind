@@ -45,11 +45,19 @@ Each works directly with the configured MCP connection and can be used on its ow
 | [Observability](../overmind-observability/SKILL.md)                  | Traces, failures, signals, latency and Python instrumentation |
 | [Datasets](../overmind-datasets/SKILL.md)                            | Intent and contracts, transformations, lineage, export        |
 | [Evaluations](../overmind-evaluations/SKILL.md)                      | Eval matrix, eval sets, live scoring, runs and comparisons    |
-| [Experiments](../overmind-experiments/SKILL.md)                      | Saved flows of stages, runs with reuse, triggers              |
 | [Training](../overmind-training/SKILL.md)                            | Model selection, preparation, cost, fine-tuning, data-first   |
 | [Inference](../overmind-inference/SKILL.md)                          | Deployments, serving metrics, inference and activation        |
 | [Integrations](../overmind-integrations/SKILL.md)                    | Provider connectors, boundary mapping and trace import        |
 | [Model training engineering](../model-training-engineering/SKILL.md) | Cross-stage data-to-training methodology                      |
+
+## Experiment CLI
+
+`overmind experiment` calls the Research API: `list --project-id ID --page N`,
+`show ID`, `create --flow flow.json`, `revise ID --flow flow.json`, `plan ID`,
+`start ID --plan FINGERPRINT --request-key KEY`, `status RUN --watch`, `stop RUN`,
+and `message ID TEXT`. Use the flow document returned by `show` as the revision
+format. Review the plan before starting provider work; repeat the same request
+key to recover a lost acknowledgement. `--max-hours` sets the run deadline.
 
 ## Native prompts
 
@@ -178,6 +186,19 @@ update the report when the outcome changes.
   on MCP. The server does not expose generic delete or API-proxy tools. Use the
   returned structured fields and resource links rather than guessing older
   endpoint-shaped names.
+- **Experiment automation.** Select the project and existing experiment first.
+  `configure_experiment_trigger` takes `operation=create|update|disable`, optional
+  trigger ID and `payload={request_key, expected_version?, settings?}`. Create and
+  update require complete settings; update and disable require the current version.
+  Settings contain `kind`, `target`, `instruction` and typed `configuration` with
+  a required `mandate`. Its authority, operation families, source grants and
+  constraints bound every resulting assignment. Observation permits read/author
+  only. `run` pins a numeric revision and requires acting authority; `wake` names
+  an existing running assignment. API events use UTC `occurred_at`, immutable
+  typed bindings and an unchanged request key on retry. Repeated or suppressed
+  events do not authorize new work. Follow the automation receipt and report its
+  reason code. Final qualification freezes further adaptive work across the
+  experiment; source grants never expose sealed final examples.
 
 ## Curated MCP tools
 
@@ -193,7 +214,7 @@ group's owning skill carries its workflow.
 - Datasets: `list_datasets`, `inspect_dataset`, `query_dataset`,
   `start_dataset`, `create_dataset_from_traces`, `create_dataset_from_llm_calls`,
   `inspect_dataset_workbench`, `save_dataset_pipeline`, `run_dataset_pipeline`,
-  `import_dataset_version`, `update_dataset`, `cancel_dataset`.
+  `prepare_dataset`, `import_dataset_version`, `update_dataset`, `cancel_dataset`.
 - Evaluations: `check_evaluation_readiness`, `create_eval_matrix_row`, `revise_eval_matrix_row`, `delete_eval_matrix_row`,
   `create_eval_set`, `run_evaluation`, `compare_evaluations`.
 - Training: `get_model_catalog`, `check_finetune_readiness`, `estimate_finetune`,
@@ -201,6 +222,25 @@ group's owning skill carries its workflow.
 - Serving: `retry_deployment`, `set_active_model`, `set_benchmark_model`,
   `run_inference`, `get_model_swap_prompt`.
 - Connectors: `inspect_connectors`, `configure_connector`, `sync_connector`.
+- Experiments: `inspect_experiment`, `configure_experiment_trigger`,
+  `submit_experiment_event`, `start_experiment_run`, `save_experiment_source`,
+  `preview_experiment_cell`. Read the connected schemas before mutation. Trigger
+  configuration retains an explicit execution mandate and immutable source grants;
+  an event receipt is not proof of admission. Use `automation=true` to inspect
+  trigger fires and `decisions=true` for scientific decisions, with bounded pages.
+  `inspect_experiment(plan=true)` returns the exact plan that `start_experiment_run`
+  admits.
+- Research: `start_research_assignment`, `inspect_research_assignment`,
+  `answer_research_question`, `resume_research_assignment`,
+  `stop_research_assignment`, `qualify_research_model`. See
+  [Training: research execution](../overmind-training/SKILL.md#research-execution).
+- Workshop agent: `start_workshop_task`, `inspect_workshop_task`,
+  `send_workshop_message`, `control_workshop_message`, `control_workshop_task`. See
+  [Datasets: Workshop agent](../overmind-datasets/SKILL.md#workshop-agent).
+- Context: `inspect_context_graph` pages typed project entities and their
+  upstream and downstream edges; `capture_context` pins a purpose-scoped snapshot
+  by request key; `refresh_context_graph` rebuilds the index from retained records
+  without provider work. Training and workshop views withhold evaluation results.
 
 ## How the workflows chain
 

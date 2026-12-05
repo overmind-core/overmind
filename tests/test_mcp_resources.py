@@ -139,6 +139,8 @@ def test_resource_templates_cover_the_public_resource_surface():
     }
     assert templates == {
         "overmind://capabilities/{capability}",
+        "overmind://context/snapshots/{id}",
+        "overmind://experiments/{id}/automation",
         "overmind://traces/{trace_id}",
         "overmind://sessions/{session}",
         "overmind://datasets/{dataset}",
@@ -149,7 +151,6 @@ def test_resource_templates_cover_the_public_resource_surface():
         "overmind://checkpoints/{id}",
         "overmind://eval-rows/{row}",
         "overmind://eval-runs/{eval_run}",
-        "overmind://experiments/{experiment}",
         "overmind://eval-sets/{eval_set}",
         "overmind://finetunes/{job_id}",
         "overmind://deployments/{deployment}",
