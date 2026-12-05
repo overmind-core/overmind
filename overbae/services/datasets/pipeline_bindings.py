@@ -100,7 +100,7 @@ def save(
     }
     fingerprint = workbench.digest(specification)
     with transaction.atomic():
-        Project.objects.select_for_update().get(pk=project.pk)
+        Project.objects.lock(project.pk)
         current = (
             DatasetPipelineBinding.objects.select_for_update()
             .select_related("pipeline")

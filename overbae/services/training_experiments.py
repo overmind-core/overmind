@@ -85,7 +85,7 @@ def create(
     constraints = TrainingConstraints.model_validate(constraints or {}).model_dump(
         exclude_none=True
     )
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     prior = TrainingExperiment.objects.filter(project=project, request_key=request_key).first()
     if prior:
         if (
@@ -182,8 +182,9 @@ def dispatch(job):
 
 @transaction.atomic
 def launch(experiment, *, user, quote_id=None):
+    # The join locks the project's row too: no-key mode, as in Project.objects.lock.
     experiment = (
-        TrainingExperiment.objects.select_for_update()
+        TrainingExperiment.objects.select_for_update(no_key=True)
         .select_related("project")
         .get(pk=experiment.pk)
     )
@@ -335,8 +336,9 @@ def request_preparation(experiment):
 
 def prepare(experiment):
     with transaction.atomic():
+        # The join locks the project's row too: no-key mode, as in Project.objects.lock.
         experiment = (
-            TrainingExperiment.objects.select_for_update()
+            TrainingExperiment.objects.select_for_update(no_key=True)
             .select_related("project")
             .get(pk=experiment.pk)
         )

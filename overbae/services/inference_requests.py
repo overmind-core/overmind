@@ -119,7 +119,7 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
         )
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     with transaction.atomic():
-        Project.objects.select_for_update().get(pk=deployment.project_id)
+        Project.objects.lock(deployment.project_id)
         old = recover_existing(deployment, request_key, payload)
         if old:
             return old

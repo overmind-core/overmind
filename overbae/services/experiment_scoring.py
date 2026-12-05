@@ -57,7 +57,7 @@ def describe(evaluation):
 
 @transaction.atomic
 def score_native(assignment, evaluation_id, participant, suite_id, request_key):
-    Project.objects.select_for_update().get(pk=assignment.project_id)
+    Project.objects.lock(assignment.project_id)
     assignment.refresh_from_db()
     if not experiment_predictions.authorized(assignment):
         raise InputValidationError("This assignment no longer has scoring authority")

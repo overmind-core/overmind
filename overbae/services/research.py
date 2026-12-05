@@ -117,7 +117,7 @@ def initialize(project, *, user, **values):
         or not ProjectMembership.objects.filter(project=project, user=user).exists()
     ):
         raise InputValidationError("Research requires active project membership")
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     prior = ResearchAssignment.objects.filter(
         project=project, request_key=request.request_key
     ).first()
@@ -152,9 +152,12 @@ def initialize(project, *, user, **values):
     ):
         raise InputValidationError("Select sealed cells from this project")
     roots = list(dict.fromkeys(roots)) or [f"agent:{project.pk}"]
-    context_graph.observe(project, roots=roots, additional_sealed_cells=request.sealed_cells)
     snapshot = context_graph.capture(
-        project, roots=roots, purpose="training", request_key=f"research:{request.request_key}"
+        project,
+        roots=roots,
+        purpose="training",
+        request_key=f"research:{request.request_key}",
+        additional_sealed_cells=request.sealed_cells,
     )
     assignment = ResearchAssignment.objects.create(
         project=project,

@@ -717,7 +717,7 @@ def settle(task, state, outcome, text, *, spoken=False, final=False, fenced=Fals
     """Record how the task ended and release what it held. ``None`` when a message arrived
     that the reply does not answer: the task goes on, unless this end is ``final``."""
     with transaction.atomic():
-        Project.objects.select_for_update().get(pk=task.project_id)
+        Project.objects.lock(task.project_id)
         current = WorkshopTask.objects.select_for_update().get(pk=task.pk)
         if current.state in lifecycle.TERMINAL:
             return {"state": current.state, "turn": current.result.get("turns", state["turn"])}
@@ -749,7 +749,7 @@ def settle(task, state, outcome, text, *, spoken=False, final=False, fenced=Fals
         return {"state": "running", "settlement_pending": True}
     with transaction.atomic():
         # Sending a message takes this lock too: none can arrive between this check and the end.
-        Project.objects.select_for_update().get(pk=task.project_id)
+        Project.objects.lock(task.project_id)
         current = (
             WorkshopTask.objects.select_for_update(of=("self",))
             .select_related("dataset", "preparation")

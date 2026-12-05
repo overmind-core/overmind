@@ -117,7 +117,7 @@ def request_plan(project, *, name, request_key, source_cell, recipe):
     if source_cell.dataset.project_id != project.pk:
         raise InputValidationError("The source must belong to this project")
     recipe = validate_recipe(recipe)
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     Dataset.objects.select_for_update().get(pk=source_cell.dataset_id)
     existing = DataPartitionPlan.objects.filter(project=project, request_key=request_key).first()
     if existing:
@@ -453,7 +453,7 @@ def build(plan_id):
             # plan and its project are locked: a revoked owner, a stop or a failure publishes
             # nothing, and related partitions publish one at a time.
             with transaction.atomic():
-                Project.objects.select_for_update().get(pk=plan.project_id)
+                Project.objects.lock(plan.project_id)
                 current = (
                     DataPartitionPlan.objects.select_for_update(of=("self",))
                     .select_related("source_cell__dataset")

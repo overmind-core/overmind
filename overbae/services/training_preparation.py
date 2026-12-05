@@ -209,7 +209,7 @@ def retry_preparation(preparation):
 
 @transaction.atomic
 def begin_preparation(cell, model, context_length, *, user, **kwargs):
-    Project.objects.select_for_update().get(pk=cell.dataset.project_id)
+    Project.objects.lock(cell.dataset.project_id)
     prep = request_preparation(cell, model, context_length, **kwargs)
     if not prep.training_jobs.exclude(status=FinetuningJob.Status.CANCELLED).exists():
         FinetuningJob.objects.create(

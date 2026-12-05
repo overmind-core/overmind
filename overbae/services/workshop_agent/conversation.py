@@ -16,7 +16,7 @@ from workshop_runtime import presentation
 @transaction.atomic
 def emit(task, key, message):
     # Serialize allocation and commit: a replay cursor must never skip an uncommitted event.
-    Project.objects.select_for_update().get(pk=task.project_id)
+    Project.objects.lock(task.project_id)
     event, _ = WorkshopChatEvent.objects.get_or_create(
         task=task, key=key, defaults={"message": message}
     )
@@ -164,7 +164,7 @@ def inbox(task):
 
 @transaction.atomic
 def claim_inbox(task):
-    Project.objects.select_for_update().get(pk=task.project_id)
+    Project.objects.lock(task.project_id)
     current = WorkshopTask.objects.get(pk=task.pk)
     if current.desired_state != "running" or current.state in lifecycle.TERMINAL:
         return []
@@ -179,7 +179,7 @@ def claim_inbox(task):
 
 @transaction.atomic
 def control_message(grant, payload):
-    Project.objects.select_for_update().get(pk=grant.project.pk)
+    Project.objects.lock(grant.project.pk)
     if not grant.has_permission("write"):
         raise DatasetError("Write permission is required.", code="permission_denied")
     signature = payload.model_dump(mode="json")
@@ -245,7 +245,7 @@ def control_message(grant, payload):
 
 @transaction.atomic
 def send(grant, payload):
-    Project.objects.select_for_update().get(pk=grant.project.pk)
+    Project.objects.lock(grant.project.pk)
     if not grant.has_permission("write"):
         raise DatasetError("Write permission is required.", code="permission_denied")
     existing = (

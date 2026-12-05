@@ -65,7 +65,6 @@ from overbae.services.datasets import (
 )
 from overbae.services.research_contract import TOOLS, WORKSPACE_RUNS, TrainingRequest
 from overbae.services.research_errors import ToolStateError
-from overbae.tasks.context_graph import refresh_project
 
 PLATFORM_READS = set(research_services.READS)
 PLATFORM_WRITES = set(research_services.WRITES)
@@ -1066,9 +1065,6 @@ def conclude(action, request):
             }
             assignment.completed_at = timezone.now()
             assignment.save(update_fields=["state", "result", "completed_at"])
-            transaction.on_commit(
-                lambda: refresh_project.delay(str(assignment.project_id)), robust=True
-            )
     return agent.result
 
 

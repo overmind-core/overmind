@@ -469,7 +469,6 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.research.qualify": {"queue": "batch"},
     "overbae.tasks.research.predict_row": {"queue": "batch"},
     "overbae.tasks.research.execute_component": {"queue": "batch"},
-    "overbae.tasks.context_graph.refresh_project": {"queue": "batch"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
     # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
@@ -606,10 +605,6 @@ CELERY_BEAT_SCHEDULE = {
     "reconcile-deployments": {
         "task": "overbae.tasks.inference_controller.reconcile_deployments",
         "schedule": 15.0,
-    },
-    "refresh-context-graph": {
-        "task": "overbae.tasks.context_graph.refresh_projects",
-        "schedule": 600.0,
     },
     "research-assignments": {
         "task": "overbae.tasks.research.reconcile",

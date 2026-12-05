@@ -9,7 +9,7 @@ from functools import cached_property
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import DateTimeField, F, Q
 from django.utils import timezone
 
@@ -520,17 +520,6 @@ def sealed(project, additional=()):
     )
 
 
-def hold_project(project):
-    """Every write to the graph adds rows that reference the project, and each takes a
-    key-share lock on the project's row. A work-starting operation locks that row first and
-    reads the graph after. Taken in the other order here, with the graph's lock already held,
-    the two wait on each other and one is aborted; so the project's row comes first here too."""
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f"SELECT 1 FROM {Project._meta.db_table} WHERE id = %s FOR KEY SHARE", [project.pk]
-        )
-
-
 def final_assignments(project):
     frozen = [
         str(key)
@@ -547,7 +536,6 @@ def final_assignments(project):
 
 @transaction.atomic
 def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None):
-    hold_project(project)
     ContextGraph.objects.get_or_create(project=project)
     graph = ContextGraph.objects.select_for_update().get(project=project)
     generation = graph.generation + 1
@@ -814,12 +802,13 @@ def observe(project, *, roots, depth=2, additional_sealed_cells=()):
     """Bring what a capture of these roots reads up to date without rebuilding the project.
 
     A full refresh reads every record of the project, so its cost grows with the project and
-    not with the request. The periodic refresh keeps the rest of the operational graph
-    current; telemetry is indexed when a query reads it.
+    not with the request. Nothing refreshes the graph in the background: each read brings
+    what it reads up to date.
     """
     graph = ContextGraph.objects.filter(project=project).first()
     if graph is None or not graph.completed_at:
-        return refresh_operational(project, additional_sealed_cells=additional_sealed_cells)
+        # Telemetry roots are not in the operational graph; they are refreshed below.
+        refresh_operational(project, additional_sealed_cells=additional_sealed_cells)
     # Held-out rows are hidden by a cell's exposure: that is made exact for every cell first.
     held = sealed(project, additional_sealed_cells)
     recorded = dict(
@@ -984,6 +973,12 @@ def inspect(project, *, roots=None, kind=None, query="", offset=0, limit=100, pu
         raise InputValidationError("Unknown context kind")
     if offset < 0 or not 1 <= limit <= 500:
         raise InputValidationError("Use a nonnegative offset and a limit between 1 and 500")
+    if roots:
+        observe(project, roots=roots, depth=1)
+    elif kind:
+        refresh(project, kinds=[kind])
+    else:
+        refresh_operational(project)
     nodes = ContextNode.objects.filter(project=project).order_by("kind", "object_id")
     if kind:
         nodes = nodes.filter(kind=kind)
@@ -1057,7 +1052,7 @@ def changes(snapshot):
 
 
 @transaction.atomic
-def capture(project, *, roots, purpose, request_key, depth=2):
+def capture(project, *, roots, purpose, request_key, depth=2, additional_sealed_cells=()):
     if (
         not roots
         or len(roots) > 32
@@ -1068,15 +1063,15 @@ def capture(project, *, roots, purpose, request_key, depth=2):
     if not request_key or len(request_key) > 128:
         raise InputValidationError("Supply a context request key of at most 128 characters")
     request = fingerprint({"roots": sorted(set(roots)), "purpose": purpose, "depth": depth})
-    hold_project(project)
-    graph = ContextGraph.objects.select_for_update().filter(project=project).first()
-    if not graph or not graph.completed_at:
-        raise InputValidationError("Populate the project context graph first")
+    # Seals are written under this lock, so none lands between the observation and the snapshot.
+    Project.objects.lock(project.pk)
     previous = ContextSnapshot.objects.filter(project=project, request_key=request_key).first()
     if previous:
         if previous.request_fingerprint != request:
             raise InputValidationError("This request key identifies a different context capture")
         return previous
+    observe(project, roots=roots, depth=depth, additional_sealed_cells=additional_sealed_cells)
+    graph = ContextGraph.objects.select_for_update().get(project=project)
     selected = frontier = resolve(project, roots)
     excluded = set(TELEMETRY) if purpose != "inspection" else set()
     for _ in range(depth):

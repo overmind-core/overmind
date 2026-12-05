@@ -123,7 +123,7 @@ def source(task, cell, *, platform_reads=False, continuation=False):
 
 @transaction.atomic
 def retain_source(task, identifier):
-    Project.objects.select_for_update().get(pk=task.project_id)
+    Project.objects.lock(task.project_id)
     current = WorkshopTask.objects.select_for_update().get(pk=task.pk)
     cell = (
         Cell.objects.select_related("dataset")
@@ -194,7 +194,7 @@ def context(task):
 
 @transaction.atomic
 def start(grant, payload, *, record_objective=True):
-    Project.objects.select_for_update().get(pk=grant.project.pk)
+    Project.objects.lock(grant.project.pk)
     dataset = Dataset.objects.filter(pk=payload.dataset, project=grant.project).first()
     if dataset is None:
         raise DatasetError("Dataset not found.", code="dataset_not_found")
@@ -302,7 +302,7 @@ def get(task_id):
 
 @transaction.atomic
 def control(project, task_id, command):
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     task = WorkshopTask.objects.select_for_update().get(pk=task_id, project=project)
     if command not in {"pause", "resume", "cancel"}:
         raise DatasetError("Unknown task command.", code="dataset_invalid")
@@ -333,8 +333,9 @@ def control(project, task_id, command):
 
 @transaction.atomic
 def claim(task_id, sequence, name, arguments):
+    # The join locks the project's row too: no-key mode, as in Project.objects.lock.
     task = (
-        WorkshopTask.objects.select_for_update()
+        WorkshopTask.objects.select_for_update(no_key=True)
         .select_related("project", "created_by")
         .get(pk=task_id)
     )

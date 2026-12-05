@@ -37,7 +37,7 @@ def describe(preparation):
 @transaction.atomic
 def start(dataset, context, request_key):
     # Serialize request keys across datasets and starts/finishes on this dataset.
-    Project.objects.select_for_update().get(pk=dataset.project_id)
+    Project.objects.lock(dataset.project_id)
     dataset = Dataset.objects.select_for_update().get(pk=dataset.pk)
     existing = DatasetPreparation.objects.filter(
         project_id=dataset.project_id, request_key=request_key

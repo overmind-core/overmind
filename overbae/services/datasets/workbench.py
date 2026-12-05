@@ -26,7 +26,7 @@ from overbae.models import (
     ResearchAssignment,
     WorkshopTask,
 )
-from overbae.services import activity, context_graph, operational_progress, research_wakes
+from overbae.services import activity, operational_progress, research_wakes
 from overbae.services.datasets import (
     events,
     heartbeat,
@@ -119,7 +119,7 @@ def save_pipeline(
     }
     fingerprint = digest(fields)
     with transaction.atomic():
-        Project.objects.select_for_update().get(pk=project.pk)
+        Project.objects.lock(project.pk)
         existing = DatasetPipeline.objects.filter(project=project, request_key=request_key).first()
         if existing:
             if existing.fingerprint != fingerprint:
@@ -865,10 +865,6 @@ def execute(run_id, *, script_executor=None):
             if not progress("publishing"):
                 return
             with transaction.atomic():
-                # The rows written here reference the project, checked when this commits. A
-                # work-starting operation holds the project's row and then reads datasets, so
-                # that row is taken first here too: in the other order the two deadlock.
-                context_graph.hold_project(run.dataset.project)
                 binding = None
                 if run.binding_id:
                     binding = DatasetPipelineBinding.objects.select_for_update().get(

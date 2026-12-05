@@ -381,7 +381,7 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
         with transaction.atomic():
             if key:
                 # Serializes keyed creates so two identical retries cannot both create.
-                Project.objects.select_for_update().get(pk=data["project"].pk)
+                Project.objects.lock(data["project"].pk)
                 prior = list(
                     EvalRun.objects.filter(project=data["project"], request_key=key)
                     .select_related("dataset__capability", "cell")

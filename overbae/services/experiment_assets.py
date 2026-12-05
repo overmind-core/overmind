@@ -190,7 +190,7 @@ def publish(project, user, *, kind, name, specification, request_key, parent=Non
         raise InputValidationError(
             "Provide an asset name and a request key of at most 128 characters"
         )
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     request_fingerprint = context_graph.fingerprint(
         {
             "kind": kind,
