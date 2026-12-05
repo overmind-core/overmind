@@ -72,8 +72,12 @@ def preflight(cluster):
         "celery-interactive-worker",
         "celery-traces-worker",
         "celery-assistant-worker",
+        "research-agent",
+        "workshop-agent",
     ):
         service = describe_service(cluster, name)
+        if service.get("desiredCount", 0) < 1:
+            raise ValueError(f"Required consumer {name!r} has no configured capacity")
         family = service["taskDefinition"].rsplit("/", 1)[-1].rsplit(":", 1)[0]
         definition = aws("ecs", "describe-task-definition", "--task-definition", family)[
             "taskDefinition"
