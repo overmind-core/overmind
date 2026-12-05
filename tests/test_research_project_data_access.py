@@ -194,9 +194,11 @@ def test_project_data_stays_readable_after_partitioning_except_the_final_holdout
     assert final_identity["lineage"]["status"] == "incomplete"
     assert final_identity["lineage"]["source_cells"] == []
     partitions = research_tools.input_partitions(run)
-    assert {
-        member["role"] for member in partitions[0]["members"] if member["access"] == "readable"
-    } == {"train", "development", "final"}
+    assert {member["role"]: member["access"] for member in partitions[0]["members"]} == {
+        "train": "readable",
+        "development": "readable",
+        "final": "metadata_only",
+    }
 
 
 def test_unattached_project_data_is_readable_but_another_project_is_not():

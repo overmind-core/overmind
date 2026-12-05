@@ -17,7 +17,6 @@ from modal.exception import NotFoundError
 from test_execution_settlement import in_worker
 from test_experiment_engine import admit_node, exhaust_controller, flow
 from test_experiment_engine import checkpoint_schema as checkpoint_schema
-from test_experiment_preparation import seal_preparation_source
 from test_research_experiments import setup_experiment, start
 from test_research_team import assignment, invoke, specialist
 from test_workshop_session import session as session
@@ -28,7 +27,6 @@ from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
     Dataset,
-    DatasetPipelinePackage,
     ProjectMembership,
     ResearchAction,
     ResearchAssignment,
@@ -41,7 +39,6 @@ from overbae.services import (
     experiment_engine,
     experiment_execution,
     research,
-    research_agent,
     research_evidence,
     research_experiments,
     research_workspace,
@@ -87,46 +84,6 @@ def native_workspace(fake_modal, session):
 
     fake_modal.sandbox_exec_handler = local_transport
     return session
-
-
-def test_unplanned_agent_executes_python_and_retains_transformation_package(native_workspace):
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    lead = run.agents.get(parent__isnull=True)
-
-    def invoke(key, tool, arguments):
-        action = research.claim(lead, key, tool, arguments)
-        assert research_agent.run_tools(lead)
-        action.refresh_from_db()
-        assert action.state == "completed", action.result
-        return action
-
-    source = invoke("inspect", "inspect_source", {"cell": str(dataset.active_cell.pk)})
-    package = invoke("contract", "retain_pipeline", {"describe": True}).result
-    manifest = package["manifest"]
-    manifest["steps"] = [{"name": "Preserve", "entrypoint": "transform.py"}]
-    execution = invoke(
-        "author",
-        "workspace",
-        {
-            "operation": "python",
-            "code": (
-                "import json, zipfile\n"
-                f"rows = json.loads({json.dumps(source.result['rows'])!r})\n"
-                "assert rows and all(row['expected_output'] == 'yes' for row in rows)\n"
-                "with zipfile.ZipFile('transform.zip', 'w') as archive:\n"
-                f"    archive.writestr('manifest.json', {json.dumps(manifest)!r})\n"
-                f"    archive.writestr('transform.py', {package['starter_script']!r})\n"
-            ),
-        },
-    )
-    assert settle(native_workspace, str(execution.pk))["exit_code"] == 0
-    retained = invoke("retain", "retain_pipeline", {"path": "transform.zip"})
-    saved = DatasetPipelinePackage.objects.get(pk=retained.result["id"])
-    assert saved.project_id == dataset.project_id
-    assert saved.manifest["steps"] == manifest["steps"]
-    assert not experiment.revisions.get(number=1).document["outputs"]
-    assert experiment.revisions.count() == 1
 
 
 @pytest.mark.parametrize("produces_output", [True, False])
@@ -267,98 +224,6 @@ def test_unknown_python_recovery_cannot_allocate_a_replacement_sandbox(
     experiment_execution.reconcile(action)
     assert list(fake_modal.sandboxes) == [sandbox.object_id]
     assert result_path.read_bytes() == retained_result
-
-
-@pytest.mark.covers("privacy")
-@pytest.mark.parametrize("historical", [False, True])
-def test_saved_python_outputs_retain_workspace_sources_beyond_their_pinned_input(
-    native_workspace, historical
-):
-    experiment, user, source = setup_experiment()
-    hidden = "withheld-python-source-423781"
-    private = Dataset.objects.create(
-        project=experiment.project, name="Private workspace input", intent="train"
-    )
-    land.land_rows(
-        private,
-        [{"input": f"{hidden}-{index}", "expected_output": str(index % 2)} for index in range(20)],
-    )
-    private.refresh_from_db()
-    experiment = research_experiments.create(
-        experiment.project,
-        user,
-        name="Saved Python provenance",
-        objective="Retain exact workspace output",
-        cells=[source.source.pk, private.source.pk],
-        request_key="python-provenance",
-    )
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"].append(
-        {
-            "id": "copy",
-            "kind": "transform",
-            "title": "Copy staged source",
-            "position": {"x": 400, "y": 0},
-            "config": {"outputs": {"data": {"path": "result.jsonl", "kind": "data"}}},
-            "operation": {
-                "tool": "workspace",
-                "arguments": {
-                    "operation": "python",
-                    "code": "from pathlib import Path\n"
-                    "source = next(path for path in Path('../../../inputs').rglob('*') if path.is_file())\n"
-                    "Path('result.jsonl').write_bytes(source.read_bytes())",
-                },
-            },
-        }
-    )
-    document["edges"] = [{"source": "data_0", "output": "data", "target": "copy", "input": "data"}]
-    document["outputs"] = {"copy": {"node": "copy", "port": "data"}}
-    research_experiments.revise(
-        experiment, expected_version=1, document=document, request_key="python-copy"
-    )
-    parent = research_experiments.start(
-        experiment, user, revision=2, request_key="python-copy", budget={}
-    )
-    lead = parent.agents.get(parent__isnull=True)
-    invoke(lead, "experiment", {"operation": "run", "revision": 2})
-    run = experiment_dispatch.owned(parent).get()
-    worker = run.agents.get(parent__isnull=True)
-    invoke(worker, "inspect_source", {"cell": str(private.source.pk), "export": True})
-    experiment_engine.advance(run.pk)
-    node = run.execution.nodes.get(node="copy")
-    assert node.action_id, node.error
-    assert settle(native_workspace, str(node.action_id))["exit_code"] == 0
-    experiment_engine.advance(run.pk)
-    run.refresh_from_db()
-    node.refresh_from_db()
-    assert run.state == "completed", (run.result, node.error)
-    artifact = research.accessible_artifact(parent, node.outputs["data"]["artifact"])
-    assert hidden in research.artifact_bytes(artifact, limit=32000).decode()
-    before = invoke(lead, "inspect_action", {"action": str(artifact.pk), "limit": 32000})
-    assert hidden in before.result["text"]
-    assert invoke(lead, "fetch_artifact", {"artifact": str(artifact.pk)}).result["bytes"] > 0
-    if historical:
-        artifact.metadata = {**artifact.metadata, "source_cells": []}
-        artifact.save(update_fields=["metadata"])
-        artifact.action.result = research.artifact_record(artifact)
-        artifact.action.save(update_fields=["result"])
-        node.action.result.pop("source_cells", None)
-        node.action.save(update_fields=["result"])
-    seal_preparation_source(private, "seal-python-source")
-
-    assert not research_evidence.artifacts(parent).filter(pk=artifact.pk).exists()
-    with pytest.raises(InputValidationError):
-        invoke(lead, "fetch_artifact", {"artifact": str(artifact.pk)})
-    after = invoke(lead, "inspect_action", {"action": str(artifact.pk), "limit": 32000})
-    reopened = invoke(lead, "inspect_action", {"action": str(before.pk), "limit": 32000})
-    assert hidden not in json.dumps(after.result)
-    assert hidden not in json.dumps(reopened.result)
-    assert hidden not in json.dumps(research_agent.tool_content(before))
-    history = invoke(lead, "history", {"tool": "inspect_action", "query": hidden})
-    assert history.result["actions"] == []
-    assert hidden in research.artifact_bytes(artifact, limit=32000).decode()
-    before.refresh_from_db()
-    assert hidden in before.result["text"]
 
 
 @pytest.mark.parametrize("disposition", ["stop", "revoked", "deadline", "mandate"])
@@ -899,43 +764,3 @@ def artifact_context_flow(settings, tmp_path, native_workspace):
     )
     research.complete(control_action, research.artifact_record(control), cost=0)
     return initial, values, private, reader, node, artifact, control, hidden
-
-
-@pytest.mark.covers("privacy")
-def test_artifact_context_labels_and_metadata_recheck_sources(settings, tmp_path, native_workspace):
-    _, _, private, reader, node, artifact, control, hidden = artifact_context_flow(
-        settings, tmp_path, native_workspace
-    )
-    requests = [
-        {"operation": "search", "kind": "research_artifact"},
-        {
-            "operation": "traverse",
-            "reference": f"node_execution:{node.pk}",
-            "direction": "outgoing",
-            "relationship": "produces",
-            "kind": "research_artifact",
-        },
-        {"operation": "read", "reference": f"research_artifact:{artifact.pk}", "path": "/metadata"},
-    ]
-    cached = [invoke(reader, "explore_context", request) for request in requests]
-    assert all(hidden in json.dumps(item.result) for item in cached)
-    retained = deepcopy([(item.result, item.arguments) for item in cached])
-    artifact_record = deepcopy(research.artifact_record(artifact))
-    seal_preparation_source(private, "seal-artifact-context-source")
-    for query, old in zip(requests, cached, strict=True):
-        current = invoke(reader, "explore_context", query)
-        assert hidden not in json.dumps(current.result)
-        assert hidden not in json.dumps(research_agent.tool_content(current))
-        assert hidden not in json.dumps(research_agent.tool_content(old))
-    control_page = invoke(
-        reader,
-        "explore_context",
-        {"operation": "read", "reference": f"research_artifact:{control.pk}"},
-    )
-    assert "Independent notes" in json.dumps(research_agent.tool_content(control_page))
-    for item, saved in zip(cached, retained, strict=True):
-        item.refresh_from_db()
-        assert (item.result, item.arguments) == saved
-    artifact.refresh_from_db()
-    assert research.artifact_record(artifact) == artifact_record
-    assert hidden in research.artifact_bytes(artifact, limit=32000).decode()

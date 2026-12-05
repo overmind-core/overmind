@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import os
 import secrets
@@ -19,6 +20,7 @@ from fakes.http import ScriptedAPI
 from fakes.llm import FakeLLM, Network
 from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
+from temporalio.testing import WorkflowEnvironment
 
 # tiktoken fetches its encodings on first use. Tests read them from a per-machine cache that
 # the session fills before any test fakes the network.
@@ -30,6 +32,15 @@ os.environ.setdefault(
 def pytest_sessionstart(session):
     for name in ("cl100k_base", "o200k_base"):
         tiktoken.get_encoding(name)
+    if not hasattr(session.config, "workerinput"):
+        # Workflow tests run Temporal's test server, which is downloaded on first use; inside
+        # a test the socket guard's proxy refuses that download, so the session fetches it.
+        asyncio.run(_start_workflow_test_server())
+
+
+async def _start_workflow_test_server():
+    environment = await WorkflowEnvironment.start_time_skipping()
+    await environment.shutdown()
 
 
 def pytest_ignore_collect(collection_path, config):
