@@ -296,7 +296,6 @@ untouched. Codex loads project configuration only for trusted repositories.
 | `overmind-observability` | Investigate traces, failures, latency and instrumentation gaps  |
 | `overmind-datasets`      | Prepare, verify, generate and export Data Workshop versions     |
 | `overmind-evaluations`   | Author eval matrix rows, prepare runs and compare results       |
-| `overmind-experiments`   | Build, run and steer saved flows of platform stages             |
 | `overmind-training`      | Prepare exact inputs, estimate costs and inspect fine-tuning    |
 | `overmind-inference`     | Inspect serving metrics, worker state and live routing          |
 | `overmind-integrations`  | Configure provider mappings and verify imported traces          |
@@ -379,8 +378,6 @@ overmind dataset list | show DATASET
                                     List the project's datasets; show one with its versions
 overmind experiment COMMAND         list, show, create --flow FILE, revise, plan, start,
                                     status, stop and message an experiment
-overmind run --step STEP --entry module:function
-                                    Answer a Your-system stage's rows with your own code
 overmind connector add TYPE         Add a tracing connector from env or a TTY prompt
 overmind model download-checkpoint DEPLOYMENT
                                     Download an archived fine-tuned checkpoint

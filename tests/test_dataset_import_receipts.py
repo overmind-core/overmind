@@ -19,6 +19,7 @@ import pytest
 from django.db import close_old_connections, connection
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import (
     Cell,
     Dataset,
@@ -28,7 +29,6 @@ from overbae.models import (
     Project,
 )
 from overbae.services.datasets import dispatch, files, imports, workbench
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.tasks import datasets as dataset_tasks
 from overbae.tasks.cleanup_tmp import cleanup_uploads
 

@@ -30,31 +30,31 @@ export interface ExperimentCreateRequest {
      * @type {string}
      * @memberof ExperimentCreateRequest
      */
-    name?: string;
+    name: string;
     /**
      *
      * @type {string}
      * @memberof ExperimentCreateRequest
      */
-    objective?: string;
-    /**
-     *
-     * @type {string}
-     * @memberof ExperimentCreateRequest
-     */
-    message?: string;
+    objective: string;
     /**
      *
      * @type {Array<string>}
      * @memberof ExperimentCreateRequest
      */
-    cells?: Array<string>;
+    cells: Array<string>;
     /**
      *
      * @type {string}
      * @memberof ExperimentCreateRequest
      */
     requestKey: string;
+    /**
+     *
+     * @type {any}
+     * @memberof ExperimentCreateRequest
+     */
+    document?: any | null;
 }
 
 /**
@@ -62,6 +62,9 @@ export interface ExperimentCreateRequest {
  */
 export function instanceOfExperimentCreateRequest(value: object): value is ExperimentCreateRequest {
     if (!('project' in value) || value['project'] === undefined) return false;
+    if (!('name' in value) || value['name'] === undefined) return false;
+    if (!('objective' in value) || value['objective'] === undefined) return false;
+    if (!('cells' in value) || value['cells'] === undefined) return false;
     if (!('requestKey' in value) || value['requestKey'] === undefined) return false;
     return true;
 }
@@ -77,11 +80,11 @@ export function ExperimentCreateRequestFromJSONTyped(json: any, ignoreDiscrimina
     return {
 
         'project': json['project'],
-        'name': json['name'] == null ? undefined : json['name'],
-        'objective': json['objective'] == null ? undefined : json['objective'],
-        'message': json['message'] == null ? undefined : json['message'],
-        'cells': json['cells'] == null ? undefined : json['cells'],
+        'name': json['name'],
+        'objective': json['objective'],
+        'cells': json['cells'],
         'requestKey': json['request_key'],
+        'document': json['document'] == null ? undefined : json['document'],
     };
 }
 
@@ -99,8 +102,8 @@ export function ExperimentCreateRequestToJSONTyped(value?: ExperimentCreateReque
         'project': value['project'],
         'name': value['name'],
         'objective': value['objective'],
-        'message': value['message'],
         'cells': value['cells'],
         'request_key': value['requestKey'],
+        'document': value['document'],
     };
 }

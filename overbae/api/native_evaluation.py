@@ -12,10 +12,9 @@ from rest_framework.response import Response
 
 from overbae.api.credit_gate import require_credits
 from overbae.api.scoping import project_ids_for
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, FinetuningJob, NativeEvaluationPlan, Project
 from overbae.services.datasets import use
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.decision_providers import catalog
 from overbae.services.native_evaluation import (
     create_plan,

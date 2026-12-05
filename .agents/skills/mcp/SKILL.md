@@ -50,9 +50,8 @@ and invalidates asset queries without page reloads. Task status changes
 update the original activity ID. A dataset's preparation is one row (`task_kind`
 `dataset_preparation`, `task_id` the dataset) from its first saved script or run to its
 publication; previews add no row, a failed full run marks it failed, and the next change
-after a publication opens the next row. A top-level experiment run is one row
-(`experiment_run`) that `runs.start` writes and `runs._end` closes. The platform's own
-clients (`overmind assistant`, `overmind experiment`, `overmind-transfer`) connect no agent.
+after a publication opens the next row. The platform's own clients
+(`overmind assistant`, `overmind-transfer`) connect no agent.
 Only newly observed changes trigger the brief asset highlight. Reconnects reconcile
 the durable snapshot; onboarding receipts also advance the stream revision.
 Reads and status polls never create action notifications or mark

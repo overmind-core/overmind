@@ -17,8 +17,6 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import OuterRef, Subquery
-from django.db.models.fields.json import KT
 from django.utils import timezone
 
 from overbae.core import telemetry
@@ -29,7 +27,8 @@ from overbae.models import (
     AssistantInput,
     AssistantThread,
     BillingService,
-    Project,
+    Cell,
+    Dataset,
 )
 from overbae.models.assistant import STALE
 from overbae.services import billing_ledger, model_meter, workspaces
@@ -45,11 +44,6 @@ TURN_SECONDS = 30 * 60
 # A turn whose heartbeat is this old lost its worker and may be taken over.
 LEASE = timedelta(minutes=2)
 RESUMES = 2
-# Continued turns since a person last wrote: 8 × 30 min bounds unattended work at 4 h.
-CONTINUES = 8
-# Turns a project runs at once for work no person started: run ends, triggers, continues.
-UNATTENDED_TURNS = 3
-WAITING = "waiting"
 DRAFT_INTERVAL_SECONDS = 0.1
 ABANDONED = {
     "error": "This call has no recorded result: the turn stopped or was interrupted. It may "
@@ -78,27 +72,21 @@ def wake(thread: AssistantThread) -> None:
 
 
 def ready(thread):
-    """The queued messages a turn may take."""
-    return thread.inputs.filter(state=Queued)
+    """The queued messages a turn may take. The first pass prepares landed rows: after an
+    import fails it stays queued for the landing that succeeds."""
+    queued = thread.inputs.filter(state=Queued)
+    if not Cell.objects.filter(
+        dataset_id=thread.dataset_id, position=0, state=Cell.State.OK
+    ).exists():
+        queued = queued.exclude(request_key__startswith=threads.FIRST_PASS_KEY)
+    return queued
 
 
-def waiting(project_id=None):
-    """Threads the unattended limit held back: their newest event says so. A thread whose
-    turn failed since waits for a person's message instead."""
-    newest = AssistantEvent.objects.filter(thread=OuterRef("pk")).order_by("-sequence")
-    found = (
-        AssistantThread.objects.filter(
-            state=State.IDLE,
-            experiment__deleted_at=None,
-            pk__in=AssistantInput.objects.filter(state=Queued).values("thread"),
-        )
-        .annotate(
-            last_kind=Subquery(newest.values("kind")[:1]),
-            last_state=Subquery(newest.annotate(state=KT("payload__state")).values("state")[:1]),
-        )
-        .filter(last_kind=Kind.STATUS, last_state=WAITING)
-    )
-    return found if project_id is None else found.filter(project=project_id)
+def wake_dataset(dataset_id) -> None:
+    """The dataset's source landed: a message that waited for it may start its turn."""
+    thread = AssistantThread.objects.filter(dataset_id=dataset_id).first()
+    if thread is not None and ready(thread).exists():
+        wake(thread)
 
 
 def settle(thread: AssistantThread) -> AssistantThread:
@@ -130,8 +118,7 @@ def _interrupt(held) -> None:
 
 
 def resume_lost() -> int:
-    """Wake every turn whose worker stopped beating; ``run`` takes each over. Wake threads
-    that wait for a turn slot too, for a slot a lost or interrupted turn freed."""
+    """Wake every turn whose worker stopped beating; ``run`` takes each over."""
     from overbae.tasks.assistant import run_turn  # lazy: tasks import the API serializers
 
     lost = AssistantThread.objects.filter(
@@ -139,8 +126,6 @@ def resume_lost() -> int:
     ).values_list("pk", flat=True)
     for thread_id in lost:
         telemetry.report_failure("Assistant turn lost its worker", thread_id=thread_id)
-        run_turn.delay(str(thread_id))
-    for thread_id in waiting().values_list("pk", flat=True):
         run_turn.delay(str(thread_id))
     return len(lost)
 
@@ -153,7 +138,6 @@ def run(thread_id) -> None:
     beat = heartbeat.start(
         lambda: _held(thread).update(updated_at=timezone.now()), owner=f"assistant {thread_id}"
     )
-    failed = False
     try:
         if resumed:
             _resume(thread)
@@ -166,35 +150,24 @@ def run(thread_id) -> None:
     except Exception:
         logger.exception("assistant turn failed on %s", thread_id)
         _status(thread, "failed", "The turn failed. Send a message to continue.")
-        failed = True
     finally:
         beat.set()
     if _held(thread).update(state=State.IDLE, stop_requested=False):
         log.changed(thread)
-        # After a failure the next message starts the turn: the one that failed would fail again.
-        if not failed and ready(thread).exists():
+        if ready(thread).exists():
             wake(thread)
-        # A turn slot freed: unattended work that waited for one may start.
-        for other in waiting(thread.project_id).exclude(pk=thread.pk)[:UNATTENDED_TURNS]:
-            wake(other)
 
 
 def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
     """Take the thread for a turn, when a message waits and nothing holds it, or take over
     a turn whose worker was lost. True with a take-over."""
-    thread = settle(
-        AssistantThread.objects.select_related("project", "experiment").get(pk=thread_id)
-    )
+    thread = settle(AssistantThread.objects.select_related("project", "dataset").get(pk=thread_id))
     with transaction.atomic():
         thread = (
             AssistantThread.objects.select_for_update(of=("self",))
-            .select_related("project", "experiment")
+            .select_related("project", "dataset")
             .get(pk=thread_id)
         )
-        if thread.experiment.deleted_at is not None:
-            if thread.state == State.RUNNING:
-                _interrupt(thread)
-            return None, False
         resumed = thread.state == State.RUNNING
         if resumed:
             if thread.updated_at >= timezone.now() - LEASE:
@@ -207,24 +180,10 @@ def _begin(thread_id) -> tuple[AssistantThread | None, bool]:
             thread.save(update_fields=["turn", "updated_at"])
             _status(thread, "resumed", "The reply continues after its worker stopped.")
         else:
-            queued = ready(thread)
-            if not queued.exists():
+            if not ready(thread).exists():
                 return None, False
-            # A person's message never waits; unattended work shares a few turns per project,
-            # counted under the project's lock so two admissions never both pass.
-            if not queued.filter(origin=AssistantInput.Origin.USER).exists():
-                Project.objects.select_for_update().filter(pk=thread.project_id).exists()
-            busy = AssistantThread.objects.moving().filter(project=thread.project_id)
-            if (
-                not queued.filter(origin=AssistantInput.Origin.USER).exists()
-                and busy.count() >= UNATTENDED_TURNS
-            ):
-                if not waiting(thread.project_id).filter(pk=thread.pk).exists():
-                    log.append(
-                        thread,
-                        Kind.STATUS,
-                        {"state": WAITING, "detail": "Waits for a free turn in this project."},
-                    )
+            # A first message on a new dataset waits for its source; landing wakes the thread.
+            if thread.dataset.state == Dataset.State.LANDING:
                 return None, False
             thread.state, thread.stop_requested = State.RUNNING, False
             thread.turn += 1
@@ -296,13 +255,10 @@ def _stopped(thread) -> None:
 def _turn(thread) -> None:
     deadline = time.monotonic() + TURN_SECONDS
     message = ready(thread).order_by("-urgent", "position").first()
-    # A turn takes at least its first message; past the deadline the rest stay queued and
-    # ``run`` starts the next turn for them.
-    while message is not None:
+    # Past the deadline the rest stay queued: ``run`` starts the next turn for them.
+    while message is not None and time.monotonic() < deadline:
         if _deliver(thread, message):
             _answer(thread, deadline)
-        if time.monotonic() >= deadline:
-            break
         message = ready(thread).order_by("-urgent", "position").first()
 
 
@@ -313,7 +269,9 @@ def _answer(thread, deadline: float) -> None:
         if not _alive(thread):
             raise _StoppedError
         if time.monotonic() > deadline:
-            _continue(thread)
+            _status(
+                thread, "failed", "The turn reached its time limit. Send a message to continue."
+            )
             return
         # A message sent "now" joins at the next model call.
         for urgent in ready(thread).filter(urgent=True).order_by("position"):
@@ -365,8 +323,8 @@ def _actor(thread):
 
 
 def _deliver(thread, message) -> bool:
-    # The model reads the brief with a message, once: again only when it changed, or when a
-    # summary replaced the message that carried it.
+    # The model reads what the dataset holds with a message, once: again only when it
+    # changed, or when a summary replaced the message that carried it.
     window = _window(thread)
     known = next(
         (
@@ -376,8 +334,11 @@ def _deliver(thread, message) -> bool:
         ),
         None,
     )
-    # Saving a flow revision updates the row, not the record this turn loaded.
-    thread.experiment.refresh_from_db(fields=["name", "objective", "version", "notes"])
+    # Saving a recipe updates the row, not the dataset this turn loaded.
+    # A turn's publish changes these; the brief reads them fresh.
+    thread.dataset.refresh_from_db(
+        fields=["preparation_pipeline", "intent", "train_format", "capability", "source_spec"]
+    )
     now = threads.brief(thread)
     with transaction.atomic():
         # The thread first, as every queue change locks it: a stop that came after the
@@ -402,7 +363,6 @@ def _deliver(thread, message) -> bool:
                 "text": message.text,
                 "cells": message.cells,
                 "interaction": message.interaction,
-                "origin": message.origin,
                 **({"context": now} if now != known else {}),
             },
             turn=thread.turn,
@@ -461,43 +421,8 @@ def _compact(thread) -> None:
     _record(thread, Kind.SUMMARY, {"text": text, "through": older[-1].sequence, "usage": stats})
 
 
-def _continue(thread) -> None:
-    """The turn ran out of time with work left: queue its next turn, up to a limit since
-    a person last wrote, so unattended work stays bounded."""
-    since = (
-        thread.inputs.filter(origin=AssistantInput.Origin.USER)
-        .order_by("-position")
-        .values_list("position", flat=True)
-        .first()
-    )
-    done = thread.inputs.filter(origin=AssistantInput.Origin.CONTINUE, position__gt=since or 0)
-    user = _actor(thread)
-    if done.count() >= CONTINUES or user is None:
-        _status(thread, "failed", "The work reached its time limit. Send a message to continue.")
-        return
-    _status(thread, "continued", "The work continues in a new turn.")
-    threads.send(
-        thread,
-        user,
-        request_key=f"continue:{thread.turn}:{done.count()}",
-        text="Continue where you stopped.",
-        origin=AssistantInput.Origin.CONTINUE,
-    )
-
-
-NOTICES = {
-    AssistantInput.Origin.CONTINUE: "Your previous turn reached its time limit with work left. "
-    "This is the platform's notice, not the user's words.",
-    AssistantInput.Origin.RUN: "A run of this experiment ended. This is the platform's notice, "
-    "not the user's words.",
-    AssistantInput.Origin.TRIGGER: "A trigger of this experiment fired with this instruction. "
-    "This is the platform's notice, not the user's words.",
-}
-
-
 def _user_text(payload) -> str:
-    notice = NOTICES.get(payload.get("origin"))
-    parts = [notice, payload["text"]] if notice else [payload["text"]]
+    parts = [payload["text"]]
     if payload["cells"]:
         parts.append(
             "Dataset versions the user refers to (cell ids): " + ", ".join(payload["cells"])
@@ -506,9 +431,8 @@ def _user_text(payload) -> str:
         answers = json.dumps(payload["interaction"]["values"], ensure_ascii=False)
         parts.append(f"Answers: {answers}")
     if payload.get("context"):
-        subject = "experiment" if "experiment" in payload["context"] else "dataset"
         parts.append(
-            f"The {subject} now, as the platform measured it:\n"
+            "The dataset now, as the platform measured it:\n"
             + json.dumps(payload["context"], ensure_ascii=False)
         )
     return "\n\n".join(part for part in parts if part)
@@ -662,7 +586,7 @@ def stop(thread: AssistantThread) -> None:
                 lambda: stop_kernel.delay(str(held.project_id), str(held.pk), held.turn)
             )
         elif held.inputs.filter(state=Queued).exists():
-            # Messages that wait for a turn slot.
+            # Messages that wait for the dataset's source to land.
             log.append(held, Kind.STATUS, {"state": "stopped", "detail": "Stopped."})
             held.inputs.filter(state=Queued).update(state=AssistantInput.State.REMOVED)
     log.changed(thread)

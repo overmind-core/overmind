@@ -50,6 +50,7 @@ const dialogContentVariants = cva(
     variants: {
       size: {
         full: "h-[75vh] w-[75vw]",
+        inspector: "sm:w-80",
         lg: "sm:w-[56rem]",
         md: "sm:w-[40rem]",
         sm: "sm:w-[26rem]",
@@ -64,6 +65,7 @@ const dialogContentVariants = cva(
 function DialogContent({
   className,
   overlayClassName,
+  container,
   children,
   size,
   showCloseButton = true,
@@ -72,9 +74,10 @@ function DialogContent({
   VariantProps<typeof dialogContentVariants> & {
     showCloseButton?: boolean;
     overlayClassName?: string;
+    container?: HTMLElement | null;
   }) {
   return (
-    <DialogPortal>
+    <DialogPortal container={container}>
       <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
         className={cn(dialogContentVariants({ className, size }))}

@@ -85,6 +85,7 @@ const STATES_BY_TONE: Array<[StatusTone, readonly string[]]> = [
   [
     "info",
     [
+      "accepted",
       "analysing",
       "deploying",
       "pending",
@@ -93,8 +94,10 @@ const STATES_BY_TONE: Array<[StatusTone, readonly string[]]> = [
       "queued",
       "running",
       "scheduled",
+      "submission_unknown",
       "training",
       "validating_files",
+      "waiting",
       "warming",
     ],
   ],

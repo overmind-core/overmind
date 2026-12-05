@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from conftest import frozen_dataset
 from django.utils import timezone
-from factories import make_capability, make_project, make_user
+from factories import auth_client, make_capability, make_project, make_user
 from fakes.llm import tool_call
 
 from overbae.core.llms import stream_llm_tools
@@ -20,8 +20,7 @@ from overbae.models import (
 )
 from overbae.services import workspaces
 from overbae.services.assistant import log, threads, tools, turn
-from overbae.services.datasets import lifecycle
-from overbae.services.experiments import records
+from overbae.services.datasets import land, lifecycle, list_activity
 from overbae.services.workspaces.modal_sandbox import ModalProvider
 from overbae.tasks import assistant as assistant_tasks
 
@@ -41,23 +40,10 @@ def user():
     return make_user()
 
 
-def experiment_thread(project, user, dataset):
-    """The conversation of an experiment that reads the dataset's active version."""
-    cells = [dataset.active_cell.pk] if dataset.active_cell else []
-    document = records.data_stages(project, cells) if cells else None
-    return records.create(project, user, name="Prepare", document=document).assistant_thread
-
-
-def dataset_of(thread) -> Dataset:
-    """The dataset the conversation's experiment reads."""
-    (node,) = records.current(thread.experiment)["nodes"]
-    return Dataset.objects.get(cells__pk=node["settings"]["cell"])
-
-
 @pytest.fixture
 def thread(user):
     project = make_project(member=user)
-    return experiment_thread(project, user, frozen_dataset(project, user=user))
+    return threads.open_thread(frozen_dataset(project, user=user))
 
 
 def say(thread, user, text, key=None, **extra):
@@ -89,7 +75,7 @@ def python(code, versions=(), **extra):
 def test_a_turn_runs_code_on_the_datasets_version_and_charges_each_model_call(
     fake_llm, user, thread
 ):
-    source = dataset_of(thread).source
+    source = thread.dataset.source
     count = f"import pandas\nlen(pandas.read_parquet('data/{source.pk}.parquet'))"
     fake_llm.stream_rounds(
         [([python(count, [str(source.pk)])], "Counting the rows."), ([], "It has 2 rows.")]
@@ -128,8 +114,7 @@ def test_a_turn_starts_the_modal_workspace_while_the_model_replies(fake_llm, fak
     settings.WORKSPACE_PROVIDER, settings.MODAL_WORKSPACE_REGION = "modal", ""
     ModalProvider._sandboxes.clear()
     user = make_user()
-    project = make_project(member=user)
-    thread = experiment_thread(project, user, frozen_dataset(project, user=user))
+    thread = threads.open_thread(frozen_dataset(make_project(member=user), user=user))
     fake_llm.stream_rounds([([], "Hello.")])
     say(thread, user, "Hi.")
     deadline = time.monotonic() + 5
@@ -140,7 +125,7 @@ def test_a_turn_starts_the_modal_workspace_while_the_model_replies(fake_llm, fak
 
 
 def test_the_summary_of_a_call_is_for_the_reader_and_no_tool_receives_it(fake_llm, user, thread):
-    query = {"summary": "Counting", "dataset": str(dataset_of(thread).pk), "sql": "select 1 as one"}
+    query = {"summary": "Counting", "dataset": str(thread.dataset_id), "sql": "select 1 as one"}
     fake_llm.stream_rounds([([tool_call("query_dataset", query)], ""), ([], "One.")])
     say(thread, user, "Count.")
     (counted,) = results(thread)
@@ -162,6 +147,23 @@ def test_a_question_ends_the_turn_and_the_answer_continues_it(fake_llm, user, th
     assert kinds(thread)[3:] == ["user", "assistant"]
 
 
+def test_a_message_waits_for_its_source_and_landing_starts_the_turn(
+    user, woken, django_capture_on_commit_callbacks
+):
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(project=project, name="new", state=Dataset.State.LANDING)
+    thread = threads.open_thread(dataset)
+    threads.send(thread, user, request_key="k", text="Prepare it.")
+    turn.run(thread.pk)
+    thread.refresh_from_db()
+    assert thread.state == AssistantThread.State.IDLE and not thread.events.exists()
+
+    Dataset.objects.filter(pk=dataset.pk).update(state=Dataset.State.IDLE)
+    with django_capture_on_commit_callbacks(execute=True):
+        turn.wake_dataset(dataset.pk)
+    assert woken == [str(thread.pk)]
+
+
 def test_stop_ends_the_turn_at_its_next_step_and_drops_the_queue(fake_llm, user, thread, woken):
     def reply(_request):
         # The user stops while the model writes a call, and the reply streams on past the
@@ -169,14 +171,15 @@ def test_stop_ends_the_turn_at_its_next_step_and_drops_the_queue(fake_llm, user,
         AssistantThread.objects.filter(pk=thread.pk).update(stop_requested=True)
         threads.send(thread, user, request_key="later", text="And then?")
         time.sleep(turn.DRAFT_INTERVAL_SECONDS * 2)
-        query = {"summary": "Counting", "dataset": str(dataset_of(thread).pk), "sql": "select 1"}
+        query = {"summary": "Counting", "dataset": str(thread.dataset_id), "sql": "select 1"}
         return {"content": None, "tool_calls": [tool_call("query_dataset", query)], "usage": {}}
 
     fake_llm.on(lambda request: bool(request.body.get("stream")), reply)
     say(thread, user, "Count.")
 
-    # The unfinished reply is dropped and its call never runs.
-    assert kinds(thread) == ["user", "status"]
+    # The stop is seen while the reply streams or once it has ended, by how long the stream
+    # took; the call it wrote runs in neither case.
+    assert kinds(thread) in (["user", "status"], ["user", "assistant", "status"])
     assert thread.events.last().payload["state"] == "stopped"
     assert thread.state == AssistantThread.State.IDLE and not thread.stop_requested
     assert not thread.inputs.filter(state="queued").exists()
@@ -188,8 +191,11 @@ def test_a_turn_that_stopped_moving_is_interrupted_and_writes_nothing_more(
     threads.send(thread, user, request_key="k", text="Prepare it.")
     stale = timezone.now() - turn.STALE - timedelta(minutes=1)
     AssistantThread.objects.filter(pk=thread.pk).update(state="running", turn=4)
+    assert str(thread.dataset_id) in list_activity.current_work([thread.dataset])
     AssistantThread.objects.filter(pk=thread.pk).update(updated_at=stale)
     thread.refresh_from_db()
+    # The dataset list does not show a lost turn as current work.
+    assert str(thread.dataset_id) not in list_activity.current_work([thread.dataset])
 
     with django_capture_on_commit_callbacks(execute=True):
         settled = turn.settle(thread)
@@ -301,11 +307,7 @@ def test_one_call_retains_a_pipeline_and_runs_it_and_a_correction_is_its_next_re
 ):
     manifest = {"version": 1, "steps": [{"name": "Keep", "entrypoint": "keep.py"}]}
     files = {"manifest.json": json.dumps(manifest), "keep.py": KEEP}
-    run = {
-        "summary": "Publishing",
-        "source_cell": str(dataset_of(thread).source.pk),
-        "mode": "publish",
-    }
+    run = {"summary": "Publishing", "source_cell": str(thread.dataset.source.pk), "mode": "publish"}
     first = tool_call("run_pipeline", {**run, "name": "Keep", "files": files})
     fake_llm.stream_rounds([([first], ""), ([], "Published.")])
     say(thread, user, "Prepare it.")
@@ -331,8 +333,8 @@ def test_a_publish_runs_a_sample_first_and_a_failing_sample_publishes_nothing(
 ):
     project = make_project(member=user)
     rows = [{"input": f"q{i}", "expected_output": "a"} for i in range(tools.SAMPLE_ROWS + 1)]
-    thread = experiment_thread(project, user, frozen_dataset(project, rows, user=user))
-    source = dataset_of(thread).source
+    thread = threads.open_thread(frozen_dataset(project, rows, user=user))
+    source = thread.dataset.source
     manifest = {"version": 1, "steps": [{"name": "Break", "entrypoint": "break.py"}]}
     files = {"manifest.json": json.dumps(manifest), "break.py": "raise SystemExit('broken')\n"}
     call = {"summary": "Publishing", "source_cell": str(source.pk), "mode": "publish"}
@@ -345,13 +347,11 @@ def test_a_publish_runs_a_sample_first_and_a_failing_sample_publishes_nothing(
     assert not failed["ok"] and failed["content"]["sample"] and failed["content"]["error"]
     (run,) = DatasetPipeline.objects.get().datasetpipelinerun_set.all()
     assert (run.mode, run.state) == ("preview", "failed")
-    dataset_of(thread).refresh_from_db()
-    assert dataset_of(thread).active_cell == source
+    thread.dataset.refresh_from_db()
+    assert thread.dataset.active_cell == source
 
 
-def test_each_message_carries_each_pinned_versions_fit_profile_and_the_capability_contract(
-    user,
-):
+def test_the_first_message_carries_each_versions_fit_profile_and_the_capability_contract(user):
     project = make_project(member=user)
     capability = make_capability(
         project,
@@ -363,14 +363,58 @@ def test_each_message_carries_each_pinned_versions_fit_profile_and_the_capabilit
         {"messages": reply[:1] + [{"role": "assistant", "content": "Bye"}], "queue": "tech"}
     ]
     dataset = frozen_dataset(project, rows, user=user, capability=capability)
-    (pinned,) = threads.brief(experiment_thread(project, user, dataset))["datasets"]
+    brief = threads.brief(threads.open_thread(dataset))
 
-    assert pinned["capability"]["system_prompt"] == "Answer tickets."
-    source = pinned["version"]
+    assert brief["capability"]["system_prompt"] == "Answer tickets."
+    source = brief["source"]
     assert source["fit"]["sft"]["ok"] and not source["fit"]["decision"]["ok"]
     assert source["duplicate_rows"] == 1
     queue = next(column for column in source["columns"] if column["name"] == "queue")
     assert queue["distinct"] == 2 and queue["top"][0] == {"value": "billing", "count": 2}
+
+
+def test_a_dataset_made_with_an_intent_queues_one_first_pass_and_a_split_one_for_both(user):
+    project = make_project(member=user)
+    client = auth_client(user)
+    body = {
+        "project": str(project.pk),
+        "name": "Tickets",
+        "brief": "Keep the tone.",
+        "prepare": True,
+        "source": {"rows": [{"text": f"t{i}"} for i in range(4)]},
+    }
+    made = client.post("/api/datasets/", {**body, "intent": "train"}, format="json").data
+    (message,) = AssistantInput.objects.filter(thread__dataset_id=made["id"])
+    assert message.text == f"{threads.FIRST_PASS['train']}\n\nKeep the tone."
+    assert message.state == AssistantInput.State.QUEUED
+
+    plain = client.post("/api/datasets/", {**body, "prepare": False}, format="json").data
+    assert not AssistantThread.objects.filter(dataset_id=plain["id"]).exists()
+
+    split = {**body, "name": "Pair", "eval_percent": 50, "position": "tail"}
+    pair = client.post("/api/datasets/split/", split, format="json").data
+    (first,) = AssistantInput.objects.filter(thread__dataset_id=pair["train"]["id"])
+    assert first.text.startswith(threads.SPLIT_PASS)
+    assert not AssistantThread.objects.filter(dataset_id=pair["eval"]["id"]).exists()
+
+
+def test_a_first_pass_waits_through_a_failed_import_for_a_landed_source(
+    user, woken, django_capture_on_commit_callbacks
+):
+    project = make_project(member=user)
+    dataset = Dataset.objects.create(
+        project=project, name="t", intent="train", state=Dataset.State.ERROR
+    )
+    message = threads.queue_first_pass(dataset, user)
+    thread = message.thread
+    turn.run(thread.pk)
+    message.refresh_from_db()
+    assert message.state == AssistantInput.State.QUEUED and not thread.events.exists()
+
+    land.land_rows(dataset, [{"text": "a"}])
+    with django_capture_on_commit_callbacks(execute=True):
+        turn.wake_dataset(dataset.pk)
+    assert woken == [str(thread.pk)]
 
 
 def test_a_kernel_that_restarted_is_told_to_the_model(fake_llm, user, thread):
@@ -393,7 +437,7 @@ def test_a_long_conversation_is_summarized_and_no_call_loses_its_result(
     fake_llm, user, thread, settings
 ):
     settings.ASSISTANT_COMPACT_TOKENS = 0
-    query = {"summary": "Counting", "dataset": str(dataset_of(thread).pk), "sql": "select 1"}
+    query = {"summary": "Counting", "dataset": str(thread.dataset_id), "sql": "select 1"}
     fake_llm.on_json(lambda r: not r.body.get("stream"), lambda _r: {})
     fake_llm.on(lambda r: not r.body.get("stream"), {"content": "Earlier: counted.", "usage": {}})
     rounds = []
@@ -410,7 +454,7 @@ def test_a_long_conversation_is_summarized_and_no_call_loses_its_result(
 
 
 def test_a_reply_with_tool_calls_returns_its_reasoning_to_the_model(fake_llm, user, thread):
-    query = {"summary": "Counting", "dataset": str(dataset_of(thread).pk), "sql": "select 1"}
+    query = {"summary": "Counting", "dataset": str(thread.dataset_id), "sql": "select 1"}
     fake_llm.stream_rounds(
         [([tool_call("query_dataset", query)], ""), ([], "Done.")], reasoning="why"
     )
@@ -449,56 +493,14 @@ def test_the_log_stores_what_a_kernel_prints_that_jsonb_refuses(thread):
     assert event.payload == {"content": {"output": "a�b", "n": None}}
 
 
-def test_a_pinned_dataset_stays_and_deleting_its_experiment_then_it_deletes_their_files(
+def test_deleting_a_dataset_deletes_its_copies_in_the_workspace(
     user, thread, monkeypatch, django_capture_on_commit_callbacks
 ):
     forgotten = []
     monkeypatch.setattr(
         assistant_tasks.forget_workspace_data, "delay", lambda *a: forgotten.append(a)
     )
-    dataset = dataset_of(thread)
-    source = dataset.source
-    with pytest.raises(lifecycle.DatasetError, match="Prepare"):
-        lifecycle.delete_dataset(dataset)
+    source = thread.dataset.source
     with django_capture_on_commit_callbacks(execute=True):
-        records.delete(thread.experiment)
-        lifecycle.delete_dataset(dataset)
-    project = str(thread.project_id)
-    assert forgotten == [
-        (project, [], [thread.pk.hex, records.kernel(thread.experiment)]),
-        (project, [f"{source.pk}.parquet"], []),
-    ]
-
-
-def test_a_turn_out_of_time_continues_in_the_next_until_its_limit(user, thread, woken):
-    threads.send(thread, user, request_key="k", text="Work for long.")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(turn, "TURN_SECONDS", -1)
-        for _ in range(turn.CONTINUES + 1):
-            turn.run(thread.pk)
-    continued = thread.inputs.filter(origin=AssistantInput.Origin.CONTINUE)
-    assert continued.count() == turn.CONTINUES
-    states = [e.payload["state"] for e in thread.events.filter(kind="status")]
-    assert states == ["continued"] * turn.CONTINUES + ["failed"]
-
-
-def test_unattended_work_waits_for_a_free_turn_and_a_persons_message_never_does(
-    user, thread, woken
-):
-    project = thread.project
-    busy = [
-        experiment_thread(project, user, frozen_dataset(project, user=user))
-        for _ in range(turn.UNATTENDED_TURNS)
-    ]
-    AssistantThread.objects.filter(pk__in=[t.pk for t in busy]).update(state="running")
-    notice = {"request_key": "n", "text": "A run ended.", "origin": AssistantInput.Origin.RUN}
-    threads.send(thread, user, **notice)
-    assert turn._begin(thread.pk) == (None, False)
-    assert list(turn.waiting(project.pk).values_list("pk", flat=True)) == [thread.pk]
-    # A turn that failed since waits for a person, not for another turn's end.
-    log.append(thread, "status", {"state": "failed", "detail": "The turn failed."})
-    assert not turn.waiting(project.pk).exists()
-    # A person's message queued behind the notice starts the turn at once.
-    threads.send(thread, user, request_key="p", text="Now, please.")
-    started, _ = turn._begin(thread.pk)
-    assert started is not None
+        lifecycle.delete_dataset(thread.dataset)
+    assert forgotten == [(str(thread.project_id), [f"{source.pk}.parquet"], [thread.pk.hex])]

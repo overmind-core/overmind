@@ -261,6 +261,7 @@ class RunResult:
     finish_reasons: list[str] = field(default_factory=list)
     truncated: bool = False
     context_checks: list[dict] = field(default_factory=list)
+    usage: list[dict] = field(default_factory=list)
 
 
 def generate_decision(
@@ -272,6 +273,9 @@ def generate_decision(
     system_prompt: str | None = None,
     reasoning_effort: str | None = None,
     project_id: str | None = None,
+    max_tokens: int = 5000,
+    before_call: Callable | None = None,
+    after_call: Callable | None = None,
 ) -> RunResult:
     messages = list(input_messages)
     if system_prompt and not any(m.get("role") == "system" for m in messages):
@@ -287,6 +291,8 @@ def generate_decision(
             project_id=project_id,
         )
     ]
+    if before_call:
+        before_call(0, messages, tool_defs)
     try:
         raw, stats = call_llm(
             input_text="",
@@ -295,6 +301,7 @@ def generate_decision(
             messages=messages,
             tools=tool_defs or None,
             reasoning_effort=reasoning_effort,
+            max_tokens=max_tokens,
         )
     except SoftTimeLimitExceeded:
         raise
@@ -303,6 +310,8 @@ def generate_decision(
     except Exception as exc:  # noqa: BLE001
         return RunResult([], 0, 0.0, 0, 0, error=str(exc), request=request, context_checks=checks)
 
+    if after_call:
+        after_call(0, stats)
     truncated = stats.get("finish_reason") in INCOMPLETE_FINISH_REASONS
     assistant = {"role": "assistant", "content": raw} if truncated else _parse_assistant(raw)[0]
     # Teacher forcing evaluates the decision itself; executing its tools would
@@ -320,6 +329,7 @@ def generate_decision(
         finish_reasons=[stats["finish_reason"]] if stats.get("finish_reason") else [],
         truncated=truncated,
         context_checks=checks,
+        usage=[stats],
     )
 
 
@@ -334,6 +344,9 @@ def run_capability(
     reasoning_effort: str | None = None,
     project_id: str | None = None,
     check_active: Callable[[], None] | None = None,
+    max_tokens: int = 5000,
+    before_call: Callable | None = None,
+    after_call: Callable | None = None,
 ) -> RunResult:
     """``input_messages`` seeds the conversation; ``output_messages`` carries
     only the NEW assistant/tool messages produced."""
@@ -353,6 +366,7 @@ def run_capability(
     finish_reasons = []
     truncated = False
     checks = []
+    usage = []
 
     for step in range(max_steps):
         if check_active is not None:
@@ -382,6 +396,8 @@ def run_capability(
                 project_id=project_id,
             )
         )
+        if before_call:
+            before_call(step, working, None if is_final_turn else tool_defs)
         try:
             raw, stats = call_llm(
                 input_text="",
@@ -390,6 +406,7 @@ def run_capability(
                 messages=working,
                 tools=None if is_final_turn else (tool_defs or None),
                 reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens,
             )
         except SoftTimeLimitExceeded:
             raise
@@ -411,8 +428,12 @@ def run_capability(
                 finish_reasons=finish_reasons,
                 truncated=truncated,
                 context_checks=checks,
+                usage=usage,
             )
 
+        usage.append(stats)
+        if after_call:
+            after_call(step, stats)
         total_cost += float(stats.get("response_cost", 0) or 0)
         total_latency_ms += float(stats.get("response_ms", 0) or 0)
         prompt_tokens += int(stats.get("prompt_tokens", 0) or 0)
@@ -431,6 +452,8 @@ def run_capability(
             break
 
         for tc in tool_calls:
+            if check_active is not None:
+                check_active()
             res = tool_provider.execute(tc["name"], tc.get("arguments", {}))
             if not res.matched:
                 misses += 1
@@ -461,6 +484,7 @@ def run_capability(
         finish_reasons=finish_reasons,
         truncated=truncated,
         context_checks=checks,
+        usage=usage,
     )
 
 

@@ -118,17 +118,7 @@ export function WizardMonitor({
     <TooltipProvider>
       <PageShell
         className="min-h-0"
-        header={
-          <PageHeader
-            icon={
-              <Icon.finetuning
-                aria-hidden
-                className="size-6 shrink-0 [image-rendering:pixelated] invert"
-              />
-            }
-            title="Training run"
-          />
-        }
+        header={<PageHeader title="Training run" variant="workspace" />}
         variant="full"
       >
         {isLoading ? (
@@ -138,7 +128,7 @@ export function WizardMonitor({
             {errorMessage(error, "Couldn't load this training run.")}
           </Alert>
         ) : jobs.length > 0 ? (
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="min-h-0 flex-1 overflow-auto scroll-fade-y">
             <TrainingMonitorPanel
               focusJobId={focusJob?.id ?? null}
               groupJobs={jobs}

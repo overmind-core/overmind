@@ -5,9 +5,9 @@ import pytest
 from django.utils import timezone
 from factories import make_project
 
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetLandingWork
 from overbae.services.datasets import admission
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.tasks.datasets import land
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("capacity")]

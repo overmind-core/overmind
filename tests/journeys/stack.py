@@ -157,21 +157,6 @@ def drain_scoring(ledger: TaskLedger, timeout: float = 120) -> None:
     raise TimeoutError("Live scoring work still waits after 10 admissions")
 
 
-def drain_run(ledger: TaskLedger, run_id: str, timeout: float = 120) -> None:
-    """Drain, then advance the experiment run as the reconciler would, until it ends: the
-    run reads its stages' records on that tick, which no beat runs in journeys."""
-    from overbae.celery import app
-    from overbae.models import ExperimentRun
-
-    def ended():
-        if ExperimentRun.objects.filter(pk=run_id, state__in=["running", "stopping"]).exists():
-            app.send_task("overbae.tasks.experiments.advance_run", args=[run_id])
-            return False
-        return True
-
-    settle(ledger, ended, timeout)
-
-
 def settle(ledger: TaskLedger, condition, timeout: float = 60):
     """Drain until ``condition()`` holds. A browser action returns before its request
     commits, so the work it publishes may not exist yet when a single drain runs."""

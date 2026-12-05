@@ -9,6 +9,7 @@ from rest_framework.response import Response
 
 from overbae.api.authentication import ip_allowed
 from overbae.api.scoping import project_ids_for
+from overbae.core.errors import DatasetError
 from overbae.models import (
     APIToken,
     DatasetPipeline,
@@ -17,7 +18,6 @@ from overbae.models import (
     Project,
 )
 from overbae.services.datasets import pipeline_bindings, pipeline_packages, workbench
-from overbae.services.datasets.lifecycle import DatasetError
 
 
 class PipelineSerializer(serializers.Serializer):
@@ -201,6 +201,7 @@ class WorkbenchActions:
         body = serializer(data=request.data)
         body.is_valid(raise_exception=True)
         try:
+            workbench.caller_key(body.validated_data["request_key"])
             run = workbench.submit(self.get_object(), request.user, **body.validated_data)
         except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc

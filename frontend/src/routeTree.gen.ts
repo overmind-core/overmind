@@ -24,7 +24,6 @@ import { Route as AuthInferenceRouteImport } from './routes/_auth/inference'
 import { Route as AuthAgentRouteImport } from './routes/_auth/agent'
 import { Route as AuthTelemetryIndexRouteImport } from './routes/_auth/telemetry.index'
 import { Route as AuthProjectsIndexRouteImport } from './routes/_auth/projects.index'
-import { Route as AuthExperimentsIndexRouteImport } from './routes/_auth/experiments.index'
 import { Route as AuthEvaluationsIndexRouteImport } from './routes/_auth/evaluations.index'
 import { Route as AuthDatasetsIndexRouteImport } from './routes/_auth/datasets.index'
 import { Route as AuthCapabilitiesIndexRouteImport } from './routes/_auth/capabilities.index'
@@ -112,11 +111,6 @@ const AuthTelemetryIndexRoute = AuthTelemetryIndexRouteImport.update({
 const AuthProjectsIndexRoute = AuthProjectsIndexRouteImport.update({
   id: '/projects/',
   path: '/projects/',
-  getParentRoute: () => AuthRoute,
-} as any)
-const AuthExperimentsIndexRoute = AuthExperimentsIndexRouteImport.update({
-  id: '/experiments/',
-  path: '/experiments/',
   getParentRoute: () => AuthRoute,
 } as any)
 const AuthEvaluationsIndexRoute = AuthEvaluationsIndexRouteImport.update({
@@ -220,7 +214,6 @@ export interface FileRoutesByFullPath {
   '/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/datasets/': typeof AuthDatasetsIndexRoute
   '/evaluations/': typeof AuthEvaluationsIndexRoute
-  '/experiments/': typeof AuthExperimentsIndexRoute
   '/projects/': typeof AuthProjectsIndexRoute
   '/telemetry/': typeof AuthTelemetryIndexRoute
   '/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
@@ -250,7 +243,6 @@ export interface FileRoutesByTo {
   '/capabilities': typeof AuthCapabilitiesIndexRoute
   '/datasets': typeof AuthDatasetsIndexRoute
   '/evaluations': typeof AuthEvaluationsIndexRoute
-  '/experiments': typeof AuthExperimentsIndexRoute
   '/projects': typeof AuthProjectsIndexRoute
   '/telemetry': typeof AuthTelemetryIndexRoute
   '/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
@@ -283,7 +275,6 @@ export interface FileRoutesById {
   '/_auth/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/_auth/datasets/': typeof AuthDatasetsIndexRoute
   '/_auth/evaluations/': typeof AuthEvaluationsIndexRoute
-  '/_auth/experiments/': typeof AuthExperimentsIndexRoute
   '/_auth/projects/': typeof AuthProjectsIndexRoute
   '/_auth/telemetry/': typeof AuthTelemetryIndexRoute
   '/_auth/evaluations/runs/$runId': typeof AuthEvaluationsRunsRunIdRoute
@@ -316,7 +307,6 @@ export interface FileRouteTypes {
     | '/capabilities/'
     | '/datasets/'
     | '/evaluations/'
-    | '/experiments/'
     | '/projects/'
     | '/telemetry/'
     | '/evaluations/runs/$runId'
@@ -346,7 +336,6 @@ export interface FileRouteTypes {
     | '/capabilities'
     | '/datasets'
     | '/evaluations'
-    | '/experiments'
     | '/projects'
     | '/telemetry'
     | '/evaluations/runs/$runId'
@@ -378,7 +367,6 @@ export interface FileRouteTypes {
     | '/_auth/capabilities/'
     | '/_auth/datasets/'
     | '/_auth/evaluations/'
-    | '/_auth/experiments/'
     | '/_auth/projects/'
     | '/_auth/telemetry/'
     | '/_auth/evaluations/runs/$runId'
@@ -499,13 +487,6 @@ declare module '@tanstack/react-router' {
       path: '/projects'
       fullPath: '/projects/'
       preLoaderRoute: typeof AuthProjectsIndexRouteImport
-      parentRoute: typeof AuthRoute
-    }
-    '/_auth/experiments/': {
-      id: '/_auth/experiments/'
-      path: '/experiments'
-      fullPath: '/experiments/'
-      preLoaderRoute: typeof AuthExperimentsIndexRouteImport
       parentRoute: typeof AuthRoute
     }
     '/_auth/evaluations/': {
@@ -655,7 +636,6 @@ interface AuthRouteChildren {
   AuthCapabilitiesIndexRoute: typeof AuthCapabilitiesIndexRoute
   AuthDatasetsIndexRoute: typeof AuthDatasetsIndexRoute
   AuthEvaluationsIndexRoute: typeof AuthEvaluationsIndexRoute
-  AuthExperimentsIndexRoute: typeof AuthExperimentsIndexRoute
   AuthProjectsIndexRoute: typeof AuthProjectsIndexRoute
   AuthEvaluationsRunsRunIdRoute: typeof AuthEvaluationsRunsRunIdRoute
   AuthDatasetsDatasetIdIndexRoute: typeof AuthDatasetsDatasetIdIndexRoute
@@ -677,7 +657,6 @@ const AuthRouteChildren: AuthRouteChildren = {
   AuthCapabilitiesIndexRoute: AuthCapabilitiesIndexRoute,
   AuthDatasetsIndexRoute: AuthDatasetsIndexRoute,
   AuthEvaluationsIndexRoute: AuthEvaluationsIndexRoute,
-  AuthExperimentsIndexRoute: AuthExperimentsIndexRoute,
   AuthProjectsIndexRoute: AuthProjectsIndexRoute,
   AuthEvaluationsRunsRunIdRoute: AuthEvaluationsRunsRunIdRoute,
   AuthDatasetsDatasetIdIndexRoute: AuthDatasetsDatasetIdIndexRoute,

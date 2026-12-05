@@ -27,7 +27,6 @@ FORBIDDEN_NAME_PARTS = ("delete", "remove", "cancel", "retry", "undeploy")
 ALLOWED_LIFECYCLE_TOOLS = {
     "retry_deployment",
     "delete_eval_matrix_row",
-    "delete_experiment",
     "cancel_dataset",
     "retry_data_partition",
     "cancel_dataset_pipeline_run",
@@ -35,7 +34,7 @@ ALLOWED_LIFECYCLE_TOOLS = {
     "cancel_training_campaign",
     "cancel_native_evaluation",
 }
-DESTRUCTIVE_TOOLS = {"cancel_dataset", "delete_eval_matrix_row", "delete_experiment"}
+DESTRUCTIVE_TOOLS = {"cancel_dataset", "delete_eval_matrix_row"}
 
 
 def _serialized_tools(permissions: frozenset[str]) -> bytes:
@@ -130,8 +129,8 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
         "launch_training_experiment": (False, True, True, "gpu", "job"),
         "measure_decision_performance": (False, True, True, "gpu", "job"),
         "resume_decision_performance": (False, True, True, "gpu", "job"),
-        "start_experiment_run": (False, True, False, "gpu", "job"),
-        "plan_experiment_run": (True, True, False, "free", "sync"),
+        "start_experiment_run": (False, True, True, "compute", "job"),
+        "inspect_experiment": (True, True, False, "free", "sync"),
     }
     definitions = {definition.name: definition for definition in CATALOG.definitions()}
 

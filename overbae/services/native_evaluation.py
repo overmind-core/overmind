@@ -28,6 +28,7 @@ from overbae.models import (
     FinetuningJob,
     NativeEvaluationPlan,
     Project,
+    ResearchAssignment,
     TrainingExperiment,
 )
 from overbae.services.compute_costs import estimate_usage
@@ -188,6 +189,7 @@ def create_plan(
     job=None,
     triggered_by=None,
     purpose="final",
+    pinned_runtime=None,
 ):
     if calibration_cell is not None and calibration_cell.id == final_cell.id:
         raise InputValidationError("Calibration and final suites must be separate frozen cells.")
@@ -235,7 +237,8 @@ def create_plan(
         "purpose": purpose,
         "runtime": existing.config["runtime"]
         if existing
-        else runtime()
+        # A final qualification runs on the runtime its frozen protocol names.
+        else pinned_runtime or runtime()
         if any(p["kind"] != "external" for p in selected)
         else {"adapter": "systemone", **evaluation_identity(Path(__file__).resolve().parents[2])},
         "suites": {
@@ -630,6 +633,7 @@ def fit_calibration(plan):
 
 
 def submit(plan, stage):
+    require_execution_authority(plan)
     role, participant, preparing, group = provider_stage(plan, stage)
     selected = plan.config["runtime"]
     evaluation_id = f"{plan.id}-{role}" + ("" if group == "prepare" else "-" + group)
@@ -647,6 +651,7 @@ def submit(plan, stage):
         function = modal.Function.from_name(
             selected["app"], "prepare", environment_name=selected["environment"]
         )
+        require_execution_authority(plan)
         return function.spawn(
             evaluation_id,
             model_run,
@@ -660,6 +665,7 @@ def submit(plan, stage):
     function = modal.Function.from_name(
         selected["app"], "predict", environment_name=selected["environment"]
     )
+    require_execution_authority(plan)
     return function.spawn(
         evaluation_id,
         model_run,
@@ -1315,6 +1321,17 @@ def advance(plan_id, *, stage=None):
         if plan.state == "cancelling":
             stop_calls(plan)
             return
+        try:
+            require_execution_authority(plan)
+        except NativeSubmissionRejectedError as exc:
+            plan.state = "cancelling"
+            plan.config = {
+                **plan.config,
+                "cancellation": {"requested_at": timezone.now().isoformat(), "reason": exc.detail},
+            }
+            plan.save(update_fields=["state", "config", "updated_at"])
+            stop_calls(plan)
+            return
         failed_jobs = {
             str(job.pk): job.status
             for job in FinetuningJob.objects.filter(
@@ -1541,3 +1558,156 @@ def describe(plan):
         "created_at": plan.created_at.isoformat(),
         "updated_at": plan.updated_at.isoformat(),
     }
+
+
+class NativeSubmissionRejectedError(InputValidationError):
+    pass
+
+
+def decision_rows(cell):
+    """Training and development rows of a decision dataset: each holds its request and its
+    target in one object, which a development measurement reads as the example and its
+    reference."""
+    report = (cell.intent_report or {}).get("train") or {}
+    return bool(report.get("ok")) and report.get("format") == "decision"
+
+
+def validate_suite(project, cell, *, purpose):
+    if cell.dataset.project_id != project.pk:
+        raise InputValidationError("Evaluation suites must belong to this project.")
+    if purpose == "final" and cell.dataset.intent != "eval":
+        raise InputValidationError("Final qualification requires an evaluation dataset")
+    readable, reason = cell.fits("eval")
+    if not readable and purpose == "development" and decision_rows(cell):
+        return
+    if not readable:
+        raise InputValidationError(f"Evaluation data is not readable: {reason}")
+    evaluation = (cell.intent_report or {}).get("eval", {})
+    if evaluation.get("input_type") != "decision" or any(
+        key != "decision" and value for key, value in evaluation.get("input_types", {}).items()
+    ):
+        raise InputValidationError(
+            "Evaluation suites must contain native decision inputs and separate references."
+        )
+
+
+def prediction_snapshot(plan, participant):
+    if plan.state != "completed":
+        raise InputValidationError("Select a completed native decision evaluation")
+    selected = next((item for item in participants(plan) if item["key"] == participant), None)
+    if selected is None:
+        raise InputValidationError("Select a retained evaluation participant")
+    stage = plan.calls.get(f"final_{participant}", {})
+    receipt = stage.get("receipt", {})
+    report = (
+        plan.results.get("comparisons", {}).get(participant, {}).get("raw", {}).get("candidate", {})
+    )
+    checksum = report.get("predictions_sha256")
+    if stage.get("state") != "completed" or not checksum:
+        raise InputValidationError("The participant has no completed prediction receipt")
+    seal_suite(plan, "final")
+    source = directory(plan, "final")
+    prediction_file = source / f"{participant}.jsonl"
+    if digest_file(prediction_file) != checksum:
+        raise InputValidationError("Retained native prediction bytes changed")
+    provider_checksum = receipt.get("predictions_sha256")
+    reused = plan.config.get("reuse", {}).get(participant)
+    if reused:
+        if reused["stages"]["final"]["predictions_sha256"] != checksum:
+            raise InputValidationError("Reused native prediction identity changed")
+    elif provider_checksum:
+        provider_file = (
+            prediction_file if receipt.get("partial") else source / f"{participant}-provider.jsonl"
+        )
+        if digest_file(provider_file) != provider_checksum:
+            raise InputValidationError("Retained provider prediction bytes changed")
+    if digest_file(source / "manifest.json") != report.get("suite_manifest_sha256"):
+        raise InputValidationError("Retained native population changed")
+
+    def keyed(path, field):
+        result = {}
+        for item in records(path):
+            key = str(item[field])
+            if key in result:
+                raise InputValidationError("Native evidence contains duplicate row identities")
+            result[key] = item
+        return result
+
+    inputs = keyed(source / "inputs.jsonl", "key")
+    references = keyed(source / "references.jsonl", "key")
+    invalid = keyed(source / "failures.jsonl", "source_row")
+    predictions = keyed(prediction_file, "key")
+    if (
+        inputs.keys() != references.keys()
+        or inputs.keys() & invalid.keys()
+        or predictions.keys() - inputs.keys()
+    ):
+        raise InputValidationError("Native predictions do not match the frozen source population")
+    materialized = {}
+    for key, request in inputs.items():
+        reference, prediction = references[key], predictions.get(key)
+        if reference["input_sha256"] != request["input_sha256"]:
+            raise InputValidationError("Native reference identity differs from its input")
+        error, output = "Missing retained prediction", None
+        if prediction is not None:
+            if prediction.get("input_sha256") != request["input_sha256"]:
+                raise InputValidationError("Native prediction identity differs from its input")
+            decision = request["decision"]
+            try:
+                if prediction.get("kind") != decision["kind"]:
+                    raise ValueError("Prediction kind differs from the frozen input")
+                score_decision(decision, reference["reference"], prediction)
+                output = {
+                    "kind": decision["kind"],
+                    "options": decision["options"],
+                    "probabilities": prediction["probabilities"],
+                    "log_probabilities": prediction["log_probabilities"],
+                }
+                error = ""
+            except (ValueError, TypeError, KeyError) as exc:
+                error = str(exc)
+        materialized[key] = {"output": output, "error": error}
+    for key, item in invalid.items():
+        materialized[key] = {"output": None, "error": item["error"]}
+    return {
+        "origin": {
+            "evaluation": str(plan.pk),
+            "phase": plan.config.get("purpose", "final"),
+            "participant": selected,
+            "cell": str(plan.final_cell_id),
+            "source_fingerprint": plan.config["suites"]["final"]["fingerprint"],
+            "predictions_sha256": checksum,
+            "manifest_sha256": digest_file(source / "manifest.json"),
+            "receipt": receipt,
+        },
+        "rows": materialized,
+    }
+
+
+def require_execution_authority(plan):
+    """A research run's evaluation submits provider work only while that run may still
+    evaluate. Evaluations a person started are not checked here."""
+    owner_id = (plan.config.get("research") or {}).get("assignment")
+    if not owner_id:
+        return
+    # Lazy: research tools call evaluation admission.
+    from overbae.services import execution_mandates  # noqa: PLC0415
+
+    plan.refresh_from_db(fields=["config", "state"])
+    if not Project.objects.filter(pk=plan.project_id, is_active=True).exists():
+        raise NativeSubmissionRejectedError("Evaluation project is inactive")
+    authorize = (
+        execution_mandates.require_continuation
+        if plan.config.get("authorization", {}).get("scope") == "saved_participants_and_suites"
+        else execution_mandates.require
+    )
+    deadline = plan.config["research"].get("deadline")
+    if deadline and datetime.fromisoformat(deadline) <= timezone.now():
+        raise NativeSubmissionRejectedError("Evaluation execution deadline ended")
+    owner = ResearchAssignment.objects.filter(pk=owner_id, project_id=plan.project_id).first()
+    if owner is None:
+        raise NativeSubmissionRejectedError("Evaluation execution owner is unavailable")
+    try:
+        authorize(owner, "qualify" if plan.config.get("purpose") == "final" else "evaluate")
+    except InputValidationError as exc:
+        raise NativeSubmissionRejectedError(str(exc)) from exc

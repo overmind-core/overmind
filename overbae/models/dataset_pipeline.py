@@ -47,6 +47,8 @@ class DatasetPipelinePackage(models.Model):
     bundle = models.FileField(upload_to="pipeline-packages/%Y/%m/")
     manifest = models.JSONField()
     inventory = models.JSONField(default=list)
+    # Who first retained these bytes and the source cells that author had read.
+    authorship = models.JSONField(default=dict)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     created_at = models.DateTimeField(auto_now_add=True)
 

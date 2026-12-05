@@ -1,6 +1,10 @@
 import { useRef } from "react";
 
-import { FileImport, FileImportPicker, IMPORT_ACCEPT } from "@/components/datasets/file-import";
+import {
+  FileImport,
+  FileImportPicker,
+  IMPORT_ACCEPT,
+} from "@/components/ai-components/file-import";
 import type { useDatasetUploads } from "@/hooks/use-uploads";
 
 /** Each chosen file as its review card, then "Add files"; with none, the import drop zone. */

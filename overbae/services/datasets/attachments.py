@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Cell, Dataset
 from overbae.services.datasets import lineage, measure, operations, paths, store
-from overbae.services.datasets.lifecycle import DatasetError
 
 if TYPE_CHECKING:
     from overbae.services.datasets.land import Landing

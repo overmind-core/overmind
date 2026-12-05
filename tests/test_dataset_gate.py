@@ -13,6 +13,7 @@ from factories import make_matrix_row
 from rest_framework.test import APIClient
 
 from overbae.api.serializers import FinetuningJobSerializer
+from overbae.core.errors import DatasetError
 from overbae.modal.model_registry import finetuning_catalog
 from overbae.models import (
     Capability,
@@ -23,7 +24,7 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.services.datasets import lifecycle, use
+from overbae.services.datasets import use
 from overbae.tasks import datasets as dataset_tasks
 from tests.workshop_script_fixtures import retained_package, select_script
 
@@ -77,7 +78,7 @@ def test_a_check_changes_nothing_and_a_use_freezes_once():
 
 def test_a_check_refuses_the_wrong_intent_in_words():
     _project, _capability, _user, train, _evaluation = _setup()
-    with pytest.raises(lifecycle.DatasetError, match="is a train dataset; this needs eval"):
+    with pytest.raises(DatasetError, match="is a train dataset; this needs eval"):
         use.check(train, "eval")
 
 

@@ -32,67 +32,115 @@ export interface ExperimentTrigger {
      * @type {string}
      * @memberof ExperimentTrigger
      */
-    id: string;
+    readonly id: string;
+    /**
+     *
+     * @type {number}
+     * @memberof ExperimentTrigger
+     */
+    readonly version: number;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentTrigger
+     */
+    readonly target: string;
+    /**
+     *
+     * @type {any}
+     * @memberof ExperimentTrigger
+     */
+    readonly _configuration: any | null;
+    /**
+     *
+     * @type {Date}
+     * @memberof ExperimentTrigger
+     */
+    readonly disabledAt: Date | null;
     /**
      *
      * @type {ExperimentTriggerKindEnum}
      * @memberof ExperimentTrigger
      */
-    kind: ExperimentTriggerKindEnum;
+    readonly kind: ExperimentTriggerKindEnum;
     /**
      *
      * @type {string}
      * @memberof ExperimentTrigger
      */
-    instruction: string;
+    readonly instruction: string;
     /**
      *
      * @type {number}
      * @memberof ExperimentTrigger
      */
-    hours: number;
+    readonly everyHours: number | null;
     /**
      *
      * @type {string}
      * @memberof ExperimentTrigger
      */
-    capability: string | null;
-    /**
-     *
-     * @type {number}
-     * @memberof ExperimentTrigger
-     */
-    threshold: number | null;
-    /**
-     *
-     * @type {number}
-     * @memberof ExperimentTrigger
-     */
-    sends: number;
-    /**
-     *
-     * @type {number}
-     * @memberof ExperimentTrigger
-     */
-    maxSends: number;
+    readonly capability: string | null;
     /**
      *
      * @type {string}
      * @memberof ExperimentTrigger
      */
-    maxSpendCredits: string | null;
+    readonly capabilityName: string | null;
+    /**
+     *
+     * @type {number}
+     * @memberof ExperimentTrigger
+     */
+    readonly threshold: number | null;
+    /**
+     *
+     * @type {number}
+     * @memberof ExperimentTrigger
+     */
+    readonly maxSends: number | null;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentTrigger
+     */
+    readonly maxSpendCredits: string | null;
+    /**
+     *
+     * @type {number}
+     * @memberof ExperimentTrigger
+     */
+    readonly sends: number;
+    /**
+     *
+     * @type {boolean}
+     * @memberof ExperimentTrigger
+     */
+    readonly enabled: boolean;
     /**
      *
      * @type {Date}
      * @memberof ExperimentTrigger
      */
-    nextAt: Date | null;
+    readonly nextAt: Date;
     /**
      *
      * @type {Date}
      * @memberof ExperimentTrigger
      */
-    lastSentAt: Date | null;
+    readonly lastSentAt: Date | null;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentTrigger
+     */
+    readonly note: string;
+    /**
+     *
+     * @type {Date}
+     * @memberof ExperimentTrigger
+     */
+    readonly createdAt: Date;
 }
 
 
@@ -102,16 +150,24 @@ export interface ExperimentTrigger {
  */
 export function instanceOfExperimentTrigger(value: object): value is ExperimentTrigger {
     if (!('id' in value) || value['id'] === undefined) return false;
+    if (!('version' in value) || value['version'] === undefined) return false;
+    if (!('target' in value) || value['target'] === undefined) return false;
+    if (!('_configuration' in value) || value['_configuration'] === undefined) return false;
+    if (!('disabledAt' in value) || value['disabledAt'] === undefined) return false;
     if (!('kind' in value) || value['kind'] === undefined) return false;
     if (!('instruction' in value) || value['instruction'] === undefined) return false;
-    if (!('hours' in value) || value['hours'] === undefined) return false;
+    if (!('everyHours' in value) || value['everyHours'] === undefined) return false;
     if (!('capability' in value) || value['capability'] === undefined) return false;
+    if (!('capabilityName' in value) || value['capabilityName'] === undefined) return false;
     if (!('threshold' in value) || value['threshold'] === undefined) return false;
-    if (!('sends' in value) || value['sends'] === undefined) return false;
     if (!('maxSends' in value) || value['maxSends'] === undefined) return false;
     if (!('maxSpendCredits' in value) || value['maxSpendCredits'] === undefined) return false;
+    if (!('sends' in value) || value['sends'] === undefined) return false;
+    if (!('enabled' in value) || value['enabled'] === undefined) return false;
     if (!('nextAt' in value) || value['nextAt'] === undefined) return false;
     if (!('lastSentAt' in value) || value['lastSentAt'] === undefined) return false;
+    if (!('note' in value) || value['note'] === undefined) return false;
+    if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     return true;
 }
 
@@ -126,16 +182,24 @@ export function ExperimentTriggerFromJSONTyped(json: any, ignoreDiscriminator: b
     return {
 
         'id': json['id'],
+        'version': json['version'],
+        'target': json['target'],
+        '_configuration': json['configuration'],
+        'disabledAt': (json['disabled_at'] == null ? null : new Date(json['disabled_at'])),
         'kind': ExperimentTriggerKindEnumFromJSON(json['kind']),
         'instruction': json['instruction'],
-        'hours': json['hours'],
+        'everyHours': json['every_hours'],
         'capability': json['capability'],
+        'capabilityName': json['capability_name'],
         'threshold': json['threshold'],
-        'sends': json['sends'],
         'maxSends': json['max_sends'],
         'maxSpendCredits': json['max_spend_credits'],
-        'nextAt': (json['next_at'] == null ? null : new Date(json['next_at'])),
+        'sends': json['sends'],
+        'enabled': json['enabled'],
+        'nextAt': (new Date(json['next_at'])),
         'lastSentAt': (json['last_sent_at'] == null ? null : new Date(json['last_sent_at'])),
+        'note': json['note'],
+        'createdAt': (new Date(json['created_at'])),
     };
 }
 
@@ -143,23 +207,12 @@ export function ExperimentTriggerToJSON(json: any): ExperimentTrigger {
     return ExperimentTriggerToJSONTyped(json, false);
 }
 
-export function ExperimentTriggerToJSONTyped(value?: ExperimentTrigger | null, ignoreDiscriminator: boolean = false): any {
+export function ExperimentTriggerToJSONTyped(value?: Omit<ExperimentTrigger, 'id'|'version'|'target'|'configuration'|'disabled_at'|'kind'|'instruction'|'every_hours'|'capability'|'capability_name'|'threshold'|'max_sends'|'max_spend_credits'|'sends'|'enabled'|'next_at'|'last_sent_at'|'note'|'created_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
 
     return {
 
-        'id': value['id'],
-        'kind': ExperimentTriggerKindEnumToJSON(value['kind']),
-        'instruction': value['instruction'],
-        'hours': value['hours'],
-        'capability': value['capability'],
-        'threshold': value['threshold'],
-        'sends': value['sends'],
-        'max_sends': value['maxSends'],
-        'max_spend_credits': value['maxSpendCredits'],
-        'next_at': value['nextAt'] == null ? value['nextAt'] : value['nextAt'].toISOString(),
-        'last_sent_at': value['lastSentAt'] == null ? value['lastSentAt'] : value['lastSentAt'].toISOString(),
     };
 }

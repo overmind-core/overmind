@@ -21,7 +21,7 @@ function PageShell({
         className={cn("flex h-full min-h-0 flex-1 flex-col gap-4", className)}
         data-slot="page-shell"
       >
-        {header}
+        {header ? <div className="contents">{header}</div> : null}
         {children}
       </div>
     );

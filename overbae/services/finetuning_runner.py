@@ -916,13 +916,7 @@ class ModalRunner(BaseFinetuningRunner):
             "Checking base model weights and downloading missing files",
         )
         container_meter.note_base_fetch(env["MODEL_ID"], f"finetune_job:{job.pk}")
-        base = self._await_base_model(env["MODEL_ID"])
-        if training_kind == "lora":
-            from overbae.services.deployment import start_serving_snapshot  # noqa: PLC0415
-
-            start_serving_snapshot(
-                job, base=base if isinstance(base, dict) else {}, rank=int(env.get("LORA_R") or 16)
-            )
+        self._await_base_model(env["MODEL_ID"])
         training_submission.record_pre_dispatch_stage(
             job, "starting_training_worker", "Base model weights ready; starting training worker"
         )

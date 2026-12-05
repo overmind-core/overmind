@@ -21,7 +21,6 @@ from overbae.models import (
     DatasetTransfer,
     DecisionJob,
     DeployedModel,
-    ExperimentRun,
     FinetuningJob,
     InferenceRequest,
     ModelActivation,
@@ -44,7 +43,6 @@ from overbae.services.entity_resolution import (
     resolve_eval_run,
     resolve_session,
 )
-from overbae.services.experiments import describe as experiment_describe
 from overbae.services.mcp.context import MCPContext
 from overbae.services.mcp.contracts.common import PageContract, ResourceLinkContract
 from overbae.services.mcp.contracts.observability import (
@@ -577,23 +575,6 @@ def get_job_sync(payload: GetJobInput, context: MCPContext) -> GetJobOutput:
             "finetune_job_id": str(job.finetuning_job_id) if job.finetuning_job_id else None,
         }
         primary = _link("deployments", str(job.id), label)
-    elif kind == "experiment_run":
-        job = (
-            ExperimentRun.objects.select_related("experiment", "revision")
-            .filter(experiment__project=context.project, pk=normalized_id)
-            .first()
-            if normalized_id
-            else None
-        )
-        if job is None:
-            raise MCPError("resource_not_found", "The experiment run was not found.")
-        created_at, updated_at, completed_at = job.created_at, job.checked_at, job.ended_at
-        label = f"{job.experiment.name[:140]} · run {job.number}"
-        status, job_error = experiment_describe.job_status(job), job.result.get("reason") or None
-        progress = experiment_describe.progress(job)
-        details = experiment_describe.summary(job)
-        primary = _link("jobs", f"experiment_run/{job.pk}", label)
-        underlying.append(_link("experiments", str(job.experiment_id), job.experiment.name[:160]))
     elif kind == "connector_sync":
         job = (
             ConnectorCredential.objects.filter(project=context.project, id=normalized_id).first()

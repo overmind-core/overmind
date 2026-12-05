@@ -9,6 +9,7 @@ import duckdb
 from asgiref.sync import sync_to_async
 from django.conf import settings
 
+from overbae.core.errors import DatasetError
 from overbae.models import Capability, Dataset
 from overbae.services.datasets import (
     dispatch,
@@ -19,7 +20,6 @@ from overbae.services.datasets import (
     workbench,
 )
 from overbae.services.datasets.contract import stored_intents
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.selection import TraceSource, TraceSourceError
 from overbae.services.datasets.versions import resolve_cell
 from overbae.services.mcp.context import MCPContext

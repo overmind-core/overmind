@@ -129,12 +129,14 @@ export function TracePanelNavigation() {
       </div>
       {viewMode === "timeline" && (
         <ResizeHandle
+          axis="y"
           controls={scrollerId}
           label="Resize waterfall"
           max={MAX_HEIGHT}
           min={MIN_HEIGHT}
-          onChange={setHeight}
           onReset={() => setHeight(DEFAULT_HEIGHT)}
+          onResize={setHeight}
+          step={32}
           value={height}
         />
       )}

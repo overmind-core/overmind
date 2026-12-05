@@ -10,9 +10,9 @@ from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, Project, ProjectMembership, Span, User
 from overbae.services.datasets import dispatch, land, paths, store
-from overbae.services.datasets.lifecycle import DatasetError
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("data-logic")]
 

@@ -34,7 +34,6 @@ try:
     from overmind.finetune_cmd import finetune as finetune_cmd
     from overmind.init_cmd import init as init_cmd
     from overmind.model_cmd import model_app
-    from overmind.run_cmd import run as run_cmd
     from overmind.skills import skills_app
     from overmind.sync import sync as sync_cmd
 except ImportError as exc:
@@ -98,7 +97,6 @@ app.command("init")(init_cmd)
 app.command("sync")(sync_cmd)
 app.command("chassis")(chassis_cmd)
 app.command("finetune")(finetune_cmd)
-app.command("run")(run_cmd)
 
 
 if __name__ == "__main__":

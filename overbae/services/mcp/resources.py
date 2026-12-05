@@ -20,13 +20,14 @@ from pydantic import AnyUrl, ValidationError
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
 from overbae.api.eval_serializers import run_progress
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.innermind import comparison
 from overbae.innermind import context as eval_context
 from overbae.innermind.definitions import definition_source
 from overbae.models import (
     Capability,
     Cell,
+    ContextSnapshot,
     Dataset,
     DatasetPipeline,
     DatasetPipelineBinding,
@@ -38,11 +39,10 @@ from overbae.models import (
     EvalMatrix,
     EvalRun,
     EvalSet,
-    Experiment,
-    ExperimentRun,
     FinetuningJob,
     InferenceRequest,
     ModelActivation,
+    ResearchExperiment,
     SignalEvent,
     SignalSubscription,
     Span,
@@ -51,11 +51,13 @@ from overbae.models import (
 )
 from overbae.services import (
     activity,
+    context_graph,
     dedicated,
     dedicated_progress,
     inference_requests,
     model_workflows,
     operational_progress,
+    research_triggers,
     training_monitoring,
 )
 from overbae.services.codebase.flow import build_capability_flow
@@ -63,7 +65,6 @@ from overbae.services.connectors.progress import sync_progress
 from overbae.services.datasets import paths, pipeline_bindings, pipeline_packages, workbench
 from overbae.services.datasets.admission import status as landing_admission_status
 from overbae.services.datasets.imports import status as import_status
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.deployment import deployment_progress
 from overbae.services.entity_resolution import (
     resolve_capability,
@@ -72,7 +73,6 @@ from overbae.services.entity_resolution import (
     resolve_eval_run,
     resolve_session,
 )
-from overbae.services.experiments import describe as experiment_describe
 from overbae.services.inference_live import worker_status
 from overbae.services.inference_metrics import model_activity, model_metrics, monitoring_options
 from overbae.services.mcp import CONTRACT_VERSION
@@ -1161,15 +1161,6 @@ def _deployment_resource(project, value: str, uri: str) -> dict:
 
 
 def _job_resource(project, kind: str, value: str, uri: str) -> dict:
-    if kind == "experiment_run":
-        run = (
-            ExperimentRun.objects.select_related("experiment", "revision", "created_by")
-            .filter(experiment__project=project, pk=uuid_reference(value))
-            .first()
-        )
-        if run is None:
-            raise _not_found("experiment run", value)
-        return {"uri": uri, **experiment_describe.run(run)}
     if kind == "inference_request":
         request = InferenceRequest.objects.filter(project=project, pk=uuid_reference(value)).first()
         if request is None:
@@ -1384,6 +1375,39 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
         raise _not_found("resource", raw_uri)
     segments = [unquote(part) for part in parsed.path.split("/") if part]
     host = parsed.netloc
+    if host == "experiments" and len(segments) == 2 and segments[1] == "automation":
+        experiment = ResearchExperiment.objects.filter(
+            pk=uuid_reference(segments[0]), project=project, deleted_at__isnull=True
+        ).first()
+        if experiment is None:
+            raise _not_found("experiment", segments[0])
+        params = parse_qs(parsed.query)
+        try:
+            return {
+                "uri": raw_uri,
+                **research_triggers.inspect(
+                    experiment,
+                    cursor=uuid_reference(params["cursor"][0]) if params.get("cursor") else None,
+                    limit=int(params.get("limit", [100])[0]),
+                    evidence_fire=uuid_reference(params["fire"][0]) if params.get("fire") else None,
+                    evidence_cursor=int(params.get("evidence_cursor", [0])[0]),
+                ),
+            }
+        except (ValueError, InputValidationError) as error:
+            raise MCPError("invalid_input", str(error)) from error
+    if host == "context" and len(segments) == 2 and segments[0] == "snapshots":
+        snapshot = ContextSnapshot.objects.filter(
+            project=project, pk=uuid_reference(segments[1])
+        ).first()
+        if snapshot is None:
+            raise _not_found("context snapshot", segments[1])
+        return {
+            **context_graph.snapshot_receipt(snapshot),
+            "observation_window": snapshot.manifest["observation_window"],
+            "node_count": len(snapshot.manifest["nodes"]),
+            "edge_count": len(snapshot.manifest["edges"]),
+            "manifest": snapshot.manifest,
+        }
     if host == "deployments" and len(segments) == 2 and segments[0] == "dedicated":
         return _deployment_resource(project, "/".join(segments), raw_uri)
     if host == "checkpoints" and len(segments) == 1:
@@ -1475,13 +1499,6 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
                 "milestones": activity.milestones(query, values.path),
             }
         ).model_dump(mode="json")
-    if host == "experiments" and len(segments) == 1:
-        found = Experiment.objects.filter(
-            project=project, pk=uuid_reference(segments[0]), deleted_at=None
-        ).first()
-        if found is None:
-            raise _not_found("experiment", segments[0])
-        return {"uri": raw_uri, **experiment_describe.brief(found)}
     if host == "interface" and segments == ["current"]:
         return interface_resource()
     if host == "project" and segments == ["current"]:
@@ -1701,6 +1718,12 @@ def resource_list() -> list[types.Resource]:
 
 def resource_templates() -> list[types.ResourceTemplate]:
     templates = [
+        (
+            "experiment-automation",
+            "overmind://experiments/{id}/automation",
+            "Trigger configuration and firings; cursor and limit page retained receipts",
+        ),
+        ("context-snapshot", "overmind://context/snapshots/{id}", "Retained context identity"),
         ("capability", "overmind://capabilities/{capability}", "Capability details"),
         ("trace", "overmind://traces/{trace_id}", "Trace and bounded spans"),
         ("session", "overmind://sessions/{session}", "Session and trace references"),
@@ -1728,7 +1751,6 @@ def resource_templates() -> list[types.ResourceTemplate]:
         ("checkpoint", "overmind://checkpoints/{id}", "Retained checkpoint identity"),
         ("eval-row", "overmind://eval-rows/{row}", "Evaluation row definition"),
         ("eval-run", "overmind://eval-runs/{eval_run}", "Evaluation run status"),
-        ("experiment", "overmind://experiments/{experiment}", "Experiment flow, runs and triggers"),
         (
             "eval-set",
             "overmind://eval-sets/{eval_set}",

@@ -32,7 +32,7 @@ def test_data(
 
     project = workshop.project()["id"]
     rest = rest_for(workshop.api_key)
-    use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_path)
+    use_freezes_an_uploaded_eval_source(workshop, cli, sample_agent, worker, tmp_path)
     show_upload_bytes_until_publication(console, workshop, rest, project, worker)
     keep_the_brief_when_the_cli_attaches_data(
         console, workshop, cli, sample_agent, project, worker, tmp_path
@@ -119,36 +119,9 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
     console.wait_until("() => !location.search.includes('prepare=')")
 
 
-def use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_path):
-    # Files dropped on Home with no message land in a new experiment, with no agent turn;
-    # files with other columns land as a dataset of their own, in a Data stage of their own.
-    labels = tmp_path / "labels.csv"
-    labels.write_text("text,label\nhello,greeting\n")
-    console.goto(f"/?projectId={project}")
-    console.upload('input[aria-label="Attach dataset files"]', tickets(tmp_path), labels)
-    console.press("Continue")
-    console.sees("labels.csv")
-    console.press("Continue")
-    console.press("Send")
-
-    def landed():
-        for dataset in workshop.call("list_datasets", {})["datasets"]:
-            if dataset["name"] == "tickets":
-                inspected = workshop.call("inspect_dataset", {"dataset": dataset["id"]})
-                return inspected if inspected["active"] else None
-        return None
-
-    inspected = settle(worker, landed)
-    dataset = inspected["id"]
-    console.wait_until("() => location.pathname.startsWith('/experiments/')")
-    experiment = console._browser.call(
-        lambda: console._page.evaluate("() => location.pathname.split('/')[2]")
-    )
-    nodes = workshop.call("inspect_experiment", {"experiment": experiment})["flow"]["nodes"]
-    assert [node["kind"] for node in nodes] == ["data", "data"], nodes
-    names = [item["name"] for item in workshop.call("list_datasets", {})["datasets"]]
-    assert "labels" in names, names
-    workshop.call("update_dataset", {"dataset": dataset, "intent": "eval"})
+def use_freezes_an_uploaded_eval_source(workshop, cli, sample_agent, worker, tmp_path):
+    dataset = upload(cli, sample_agent, tickets(tmp_path), "--intent", "eval")
+    drain(worker)
     inspected = workshop.call("inspect_dataset", {"dataset": dataset})
     assert inspected["active"]["rows"] == 3
     assert inspected["intent"] == "eval"

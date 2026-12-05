@@ -18,8 +18,8 @@ class ThreadQuerySet(models.QuerySet):
 
 
 class AssistantThread(models.Model):
-    """An experiment's conversation, shared by the project's members. The event log is the
-    record: no process holds state between turns."""
+    """The conversation about one dataset, shared by the project's members. The event log
+    is the record: no process holds state between turns."""
 
     class State(models.TextChoices):
         IDLE = "idle"
@@ -28,8 +28,12 @@ class AssistantThread(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey("overbae.Project", on_delete=models.CASCADE)
     objects = ThreadQuerySet.as_manager()
+    # Main's retained conversations may belong to historical experiments.
     experiment = models.OneToOneField(
-        "overbae.Experiment", on_delete=models.CASCADE, related_name="assistant_thread"
+        "overbae.Experiment", on_delete=models.CASCADE, related_name="assistant_thread", null=True
+    )
+    dataset = models.OneToOneField(
+        "overbae.Dataset", on_delete=models.CASCADE, related_name="assistant_thread", null=True
     )
     state = models.CharField(max_length=16, choices=State, default=State.IDLE)
     # Counts turns. A turn writes only while it is the newest, so a turn that was taken
@@ -73,20 +77,18 @@ class AssistantEvent(models.Model):
 
 
 class AssistantInput(models.Model):
-    """A message the user sent, or a notice the platform sent for them: a run that ended
-    or a trigger that fired. It stays editable in the queue until a turn reads it."""
-
-    class State(models.TextChoices):
-        QUEUED = "queued"
-        DELIVERED = "delivered"
-        REMOVED = "removed"
+    """A message the user sent. It stays editable in the queue until a turn reads it."""
 
     class Origin(models.TextChoices):
         USER = "user"
         RUN = "run"
         TRIGGER = "trigger"
-        # A turn reached its time limit with work left; this input starts the next one.
         CONTINUE = "continue"
+
+    class State(models.TextChoices):
+        QUEUED = "queued"
+        DELIVERED = "delivered"
+        REMOVED = "removed"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     thread = models.ForeignKey(

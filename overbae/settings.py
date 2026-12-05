@@ -377,9 +377,7 @@ SPECTACULAR_SETTINGS = {
         "EvalRunRowStateEnum": "overbae.models.innermind.EvalRunRow.State",
         "EvalScoreSourceTypeEnum": "overbae.models.innermind.EvalScore.SourceType",
         "DatasetSourceKindEnum": "overbae.models.datasets.Dataset.SourceKind",
-        "ExperimentRunStateEnum": "overbae.models.experiments.ExperimentRun.State",
-        "ExperimentRunOriginEnum": "overbae.models.experiments.ExperimentRun.Origin",
-        "ExperimentTriggerKindEnum": "overbae.models.experiments.ExperimentTrigger.Kind",
+        "ExperimentTriggerKindEnum": "overbae.models.research.ResearchExperimentTrigger.Kind",
     },
     "APPEND_COMPONENTS": {
         "securitySchemes": {
@@ -463,10 +461,15 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
     "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
     "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
-    # An advance calls platform tools and reads their records: short, network-bound work.
-    "overbae.tasks.experiments.advance_run": {"queue": "io"},
-    "overbae.tasks.experiments.reconcile": {"queue": "control"},
-    "overbae.tasks.experiments.fire_triggers": {"queue": "control"},
+    "overbae.tasks.research.dispatch_wakes": {"queue": "control"},
+    "overbae.tasks.research.fire_triggers": {"queue": "control"},
+    "overbae.tasks.research.settle_stop": {"queue": "control"},
+    "overbae.tasks.research.advance": {"queue": "control"},
+    "overbae.tasks.research.advance_flow": {"queue": "interactive"},
+    "overbae.tasks.research.qualify": {"queue": "batch"},
+    "overbae.tasks.research.predict_row": {"queue": "batch"},
+    "overbae.tasks.research.execute_component": {"queue": "batch"},
+    "overbae.tasks.context_graph.refresh_project": {"queue": "batch"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
     # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
@@ -604,15 +607,17 @@ CELERY_BEAT_SCHEDULE = {
         "task": "overbae.tasks.inference_controller.reconcile_deployments",
         "schedule": 15.0,
     },
-    "advance-experiment-runs": {
-        "task": "overbae.tasks.experiments.reconcile",
-        "schedule": 15.0,
-        "options": {"expires": 14.0},
+    "refresh-context-graph": {
+        "task": "overbae.tasks.context_graph.refresh_projects",
+        "schedule": 600.0,
     },
-    "fire-experiment-triggers": {
-        "task": "overbae.tasks.experiments.fire_triggers",
+    "research-assignments": {
+        "task": "overbae.tasks.research.reconcile",
+        "schedule": 5.0,
+    },
+    "research-triggers": {
+        "task": "overbae.tasks.research.fire_triggers",
         "schedule": 60.0,
-        "options": {"expires": 55.0},
     },
     "resume-lost-assistant-turns": {
         "task": "overbae.tasks.assistant.resume_lost_turns",
@@ -818,6 +823,31 @@ WORKSPACE_PROVIDER = os.environ.get("WORKSPACE_PROVIDER", "modal")
 # A Modal region name such as "eu": workspaces start there and fall back to any region
 # when it has no room. Empty lets Modal place them.
 MODAL_WORKSPACE_REGION = os.environ.get("MODAL_WORKSPACE_REGION", "")
+# Overmind traces its own research agents into this project when set.
+RESEARCH_TELEMETRY_API_KEY = os.environ.get("RESEARCH_TELEMETRY_API_KEY", "")
+RESEARCH_TELEMETRY_API_URL = os.environ.get("RESEARCH_TELEMETRY_API_URL", "")
+RESEARCH_TELEMETRY_PROJECT_ID = os.environ.get("RESEARCH_TELEMETRY_PROJECT_ID", "")
+RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = (
+    os.environ.get("RESEARCH_TELEMETRY_CAPTURE_PAYLOADS", "0") == "1"
+)
+# Bytes of dataset versions the Workshop agent keeps on its sandbox disk.
+WORKSHOP_CACHE_BYTES = max(0, int(os.environ.get("WORKSHOP_CACHE_BYTES", str(2 * 1024**3))))
+# Research and Workshop agents run as Temporal workflows. TEMPORAL_API_KEY is set for
+# Temporal Cloud, which also turns TLS on; a local dev server takes neither.
+TEMPORAL_ADDRESS = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
+TEMPORAL_NAMESPACE = os.environ.get("TEMPORAL_NAMESPACE", "default")
+TEMPORAL_API_KEY = os.environ.get("TEMPORAL_API_KEY", "")
+# Where a research agent's executor runs: modal (a Modal Sandbox), or docker (the local
+# engine at RESEARCH_DOCKER_SOCKET) for development.
+RESEARCH_EXECUTOR = os.environ.get("RESEARCH_EXECUTOR", "modal")
+RESEARCH_DOCKER_SOCKET = os.environ.get("RESEARCH_DOCKER_SOCKET", "/var/run/docker.sock")
+# A docker executor's network, and its image: `make research-image` tags the local build.
+RESEARCH_DOCKER_NETWORK = os.environ.get("RESEARCH_DOCKER_NETWORK", "host")
+RESEARCH_DOCKER_IMAGE = os.environ.get("RESEARCH_DOCKER_IMAGE", "overmind-research:local")
+# The internal research API as the executor reaches it, ending in /api/internal/research.
+RESEARCH_CALLBACK_URL = os.environ.get("RESEARCH_CALLBACK_URL", "").rstrip("/")
+if RESEARCH_EXECUTOR not in {"modal", "docker"}:
+    raise ImproperlyConfigured("RESEARCH_EXECUTOR must be modal or docker.")
 # Prompt tokens of one assistant reply above which the older conversation is summarized.
 ASSISTANT_COMPACT_TOKENS = int(os.environ.get("ASSISTANT_COMPACT_TOKENS", "120000"))
 

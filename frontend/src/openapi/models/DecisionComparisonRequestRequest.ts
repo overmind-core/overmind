@@ -20,13 +20,13 @@ import {
     DecisionParticipantRequestToJSON,
     DecisionParticipantRequestToJSONTyped,
 } from './DecisionParticipantRequest';
-import type { PurposeEnum } from './PurposeEnum';
+import type { DecisionComparisonRequestPurposeEnum } from './DecisionComparisonRequestPurposeEnum';
 import {
-    PurposeEnumFromJSON,
-    PurposeEnumFromJSONTyped,
-    PurposeEnumToJSON,
-    PurposeEnumToJSONTyped,
-} from './PurposeEnum';
+    DecisionComparisonRequestPurposeEnumFromJSON,
+    DecisionComparisonRequestPurposeEnumFromJSONTyped,
+    DecisionComparisonRequestPurposeEnumToJSON,
+    DecisionComparisonRequestPurposeEnumToJSONTyped,
+} from './DecisionComparisonRequestPurposeEnum';
 
 /**
  *
@@ -96,10 +96,10 @@ export interface DecisionComparisonRequestRequest {
     inference?: any | null;
     /**
      *
-     * @type {PurposeEnum}
+     * @type {DecisionComparisonRequestPurposeEnum}
      * @memberof DecisionComparisonRequestRequest
      */
-    purpose?: PurposeEnum;
+    purpose?: DecisionComparisonRequestPurposeEnum;
 }
 
 
@@ -137,7 +137,7 @@ export function DecisionComparisonRequestRequestFromJSONTyped(json: any, ignoreD
         'bootstrapSamples': json['bootstrap_samples'] == null ? undefined : json['bootstrap_samples'],
         'seed': json['seed'] == null ? undefined : json['seed'],
         'inference': json['inference'] == null ? undefined : json['inference'],
-        'purpose': json['purpose'] == null ? undefined : PurposeEnumFromJSON(json['purpose']),
+        'purpose': json['purpose'] == null ? undefined : DecisionComparisonRequestPurposeEnumFromJSON(json['purpose']),
     };
 }
 
@@ -162,6 +162,6 @@ export function DecisionComparisonRequestRequestToJSONTyped(value?: DecisionComp
         'bootstrap_samples': value['bootstrapSamples'],
         'seed': value['seed'],
         'inference': value['inference'],
-        'purpose': PurposeEnumToJSON(value['purpose']),
+        'purpose': DecisionComparisonRequestPurposeEnumToJSON(value['purpose']),
     };
 }

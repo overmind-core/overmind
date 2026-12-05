@@ -19,6 +19,7 @@ import type {
   AssistantInput,
   AssistantThread,
   ChangeMessageRequest,
+  OpenThreadRequest,
   SendMessageRequest,
 } from '../models/index';
 import {
@@ -30,9 +31,15 @@ import {
     AssistantThreadToJSON,
     ChangeMessageRequestFromJSON,
     ChangeMessageRequestToJSON,
+    OpenThreadRequestFromJSON,
+    OpenThreadRequestToJSON,
     SendMessageRequestFromJSON,
     SendMessageRequestToJSON,
 } from '../models/index';
+
+export interface AssistantThreadsCreateRequest {
+    openThreadRequest: OpenThreadRequest;
+}
 
 export interface AssistantThreadsEventsListRequest {
     id: string;
@@ -42,6 +49,10 @@ export interface AssistantThreadsEventsListRequest {
 export interface AssistantThreadsImagesRetrieveRequest {
     id: string;
     name: string;
+}
+
+export interface AssistantThreadsListRequest {
+    dataset: string;
 }
 
 export interface AssistantThreadsMessagesCreateRequest {
@@ -66,6 +77,65 @@ export interface AssistantThreadsStopCreateRequest {
  *
  */
 export class AssistantThreadsApi extends runtime.BaseAPI {
+
+    /**
+     * Open the dataset\'s conversation.
+     */
+    async assistantThreadsCreateRaw(requestParameters: AssistantThreadsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<AssistantThread>> {
+        if (requestParameters['openThreadRequest'] == null) {
+            throw new runtime.RequiredError(
+                'openThreadRequest',
+                'Required parameter "openThreadRequest" was null or undefined when calling assistantThreadsCreate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/assistant-threads/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: OpenThreadRequestToJSON(requestParameters['openThreadRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => AssistantThreadFromJSON(jsonValue));
+    }
+
+    /**
+     * Open the dataset\'s conversation.
+     */
+    async assistantThreadsCreate(requestParameters: AssistantThreadsCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<AssistantThread> {
+        const response = await this.assistantThreadsCreateRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
 
     /**
      * The events after a cursor, as the Console shows them.
@@ -194,7 +264,67 @@ export class AssistantThreadsApi extends runtime.BaseAPI {
     }
 
     /**
-     * An experiment\'s conversation. Changes are announced on the experiment\'s event stream; a page reads them here.
+     * The dataset\'s conversation, if it has one.
+     */
+    async assistantThreadsListRaw(requestParameters: AssistantThreadsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<AssistantThread>>> {
+        if (requestParameters['dataset'] == null) {
+            throw new runtime.RequiredError(
+                'dataset',
+                'Required parameter "dataset" was null or undefined when calling assistantThreadsList().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['dataset'] != null) {
+            queryParameters['dataset'] = requestParameters['dataset'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/assistant-threads/`;
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(AssistantThreadFromJSON));
+    }
+
+    /**
+     * The dataset\'s conversation, if it has one.
+     */
+    async assistantThreadsList(requestParameters: AssistantThreadsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<AssistantThread>> {
+        const response = await this.assistantThreadsListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * The conversation about a dataset. Changes are announced on the dataset\'s event stream; a page reads them here.
      */
     async assistantThreadsMessagesCreateRaw(requestParameters: AssistantThreadsMessagesCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<AssistantInput>> {
         if (requestParameters['id'] == null) {
@@ -253,7 +383,7 @@ export class AssistantThreadsApi extends runtime.BaseAPI {
     }
 
     /**
-     * An experiment\'s conversation. Changes are announced on the experiment\'s event stream; a page reads them here.
+     * The conversation about a dataset. Changes are announced on the dataset\'s event stream; a page reads them here.
      */
     async assistantThreadsMessagesCreate(requestParameters: AssistantThreadsMessagesCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<AssistantInput> {
         const response = await this.assistantThreadsMessagesCreateRaw(requestParameters, initOverrides);
@@ -328,7 +458,7 @@ export class AssistantThreadsApi extends runtime.BaseAPI {
     }
 
     /**
-     * An experiment\'s conversation. Changes are announced on the experiment\'s event stream; a page reads them here.
+     * The conversation about a dataset. Changes are announced on the dataset\'s event stream; a page reads them here.
      */
     async assistantThreadsRetrieveRaw(requestParameters: AssistantThreadsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<AssistantThread>> {
         if (requestParameters['id'] == null) {
@@ -377,7 +507,7 @@ export class AssistantThreadsApi extends runtime.BaseAPI {
     }
 
     /**
-     * An experiment\'s conversation. Changes are announced on the experiment\'s event stream; a page reads them here.
+     * The conversation about a dataset. Changes are announced on the dataset\'s event stream; a page reads them here.
      */
     async assistantThreadsRetrieve(requestParameters: AssistantThreadsRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<AssistantThread> {
         const response = await this.assistantThreadsRetrieveRaw(requestParameters, initOverrides);
@@ -385,7 +515,7 @@ export class AssistantThreadsApi extends runtime.BaseAPI {
     }
 
     /**
-     * An experiment\'s conversation. Changes are announced on the experiment\'s event stream; a page reads them here.
+     * The conversation about a dataset. Changes are announced on the dataset\'s event stream; a page reads them here.
      */
     async assistantThreadsStopCreateRaw(requestParameters: AssistantThreadsStopCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<AssistantThread>> {
         if (requestParameters['id'] == null) {
@@ -434,7 +564,7 @@ export class AssistantThreadsApi extends runtime.BaseAPI {
     }
 
     /**
-     * An experiment\'s conversation. Changes are announced on the experiment\'s event stream; a page reads them here.
+     * The conversation about a dataset. Changes are announced on the dataset\'s event stream; a page reads them here.
      */
     async assistantThreadsStopCreate(requestParameters: AssistantThreadsStopCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<AssistantThread> {
         const response = await this.assistantThreadsStopCreateRaw(requestParameters, initOverrides);

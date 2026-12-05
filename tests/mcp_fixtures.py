@@ -12,22 +12,32 @@ from overbae.models import APIToken, Capability, EvalMatrix, EvalSet
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext
 
-MAX_MANIFEST_BYTES = 116 * 1024
+MAX_MANIFEST_BYTES = 128 * 1024
 # The ASGI MCP app serves requests on another thread with its own connection,
 # so it sees only committed rows.
 asgi_db = pytest.mark.django_db(transaction=True)
 
 EXPECTED_TOOL_NAMES = {
-    "create_experiment",
     "inspect_experiment",
-    "revise_experiment",
-    "delete_experiment",
-    "plan_experiment_run",
+    "save_experiment_source",
+    "preview_experiment_cell",
     "start_experiment_run",
-    "control_experiment_run",
     "configure_experiment_trigger",
-    "send_experiment_message",
-    "run_python",
+    "submit_experiment_event",
+    "start_research_assignment",
+    "inspect_research_assignment",
+    "answer_research_question",
+    "resume_research_assignment",
+    "stop_research_assignment",
+    "qualify_research_model",
+    "start_workshop_task",
+    "inspect_workshop_task",
+    "send_workshop_message",
+    "control_workshop_message",
+    "control_workshop_task",
+    "inspect_context_graph",
+    "capture_context",
+    "refresh_context_graph",
     "search_objects",
     "inspect_dependencies",
     "revise_eval_matrix_row",
@@ -88,6 +98,7 @@ EXPECTED_TOOL_NAMES = {
     "create_dataset_from_llm_calls",
     "inspect_dataset_workbench",
     "save_dataset_pipeline",
+    "prepare_dataset",
     "validate_dataset_pipeline",
     "cancel_dataset_pipeline_run",
     "save_dataset_pipeline_binding",

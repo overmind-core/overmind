@@ -12,6 +12,7 @@ from asgiref.sync import async_to_sync
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
+from overbae.core.errors import DatasetError
 from overbae.models import APIToken, Dataset, Project, ProjectMembership, Span, User
 from overbae.services.datasets import (
     lineage,
@@ -22,7 +23,6 @@ from overbae.services.datasets import (
     store,
     workbench,
 )
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
 from tests.workshop_script_fixtures import (

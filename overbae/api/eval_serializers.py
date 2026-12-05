@@ -8,7 +8,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
 from overbae.api.scoping import project_ids_for
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import judge_picker_models
 from overbae.core.utils import fingerprint
 from overbae.innermind import context, deterministic, generation, runs
@@ -28,7 +28,6 @@ from overbae.services import eval_sets
 from overbae.services.activity import asset, record
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import use
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.eval_sets import EXPECTATION_MAX_CHARS
 from overbae.services.model_catalog import is_model_available
 

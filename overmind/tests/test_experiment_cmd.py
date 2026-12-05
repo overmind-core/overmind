@@ -12,7 +12,7 @@ from overmind.__main__ import app
 
 pytestmark = pytest.mark.covers("cli-contract")
 
-EXPERIMENT = {"id": "e1", "name": "Refunds", "revision": 0, "version": 0, "problems": [], "thread": "t1"}
+EXPERIMENT = {"id": "e1", "name": "Refunds", "revision": 1, "version": 1, "problems": [], "thread": "t1"}
 REFUSED = {"detail": ["train: hyperparameters has no setting training_type."]}
 
 
@@ -66,63 +66,89 @@ def test_create_saves_the_flow_file_and_shows_the_platforms_refusal(api, tmp_pat
     url, routes, received = api
     flow = {"nodes": [{"id": "train", "kind": "train", "settings": {"hyperparameters": {"epochs": 2}}}]}
     (tmp_path / "flow.json").write_text(json.dumps(flow))
-    routes[("POST", "/api/experiments/")] = [(201, EXPERIMENT)]
-    routes[("POST", "/api/experiments/e1/revise/")] = [(200, {**EXPERIMENT, "revision": 1, "version": 1})]
-
+    routes[("POST", "/api/research-experiments/")] = [(201, EXPERIMENT)]
     args = ["experiment", "create", "--flow", str(tmp_path / "flow.json"), "--project-id", "p1", "--request-key", "r"]
     result, created = invoke(url, *args)
-
     assert result.exit_code == 0, result.output
-    assert created["revision"] == 1
-    (_, _, create), (_, _, revise) = received
-    assert create == {"project": "p1", "name": "", "objective": "", "request_key": "r"}
-    assert revise == {"document": flow, "expected_version": 0, "request_key": "r:flow"}
+    assert created["version"] == 1
+    assert len(received) == 1
+    assert received[0][2] == {
+        "project": "p1",
+        "name": "Experiment",
+        "objective": "Define an experiment",
+        "cells": [],
+        "document": flow,
+        "request_key": "r",
+    }
 
-    received.clear()
-    routes[("POST", "/api/experiments/e1/revise/")] = [(400, REFUSED)]
+    routes[("POST", "/api/research-experiments/")] = [(400, REFUSED)]
     result, refused = invoke(url, *args)
     assert result.exit_code == 1
     assert refused["error"]["code"] == "refused"
     assert "train: hyperparameters has no setting training_type." in refused["error"]["message"]
-    assert "overmind experiment revise e1" in refused["error"]["message"]
 
-    routes[("POST", "/api/experiments/e1/revise/")] = [(403, {"detail": "This API key is read-only."})]
+    routes[("POST", "/api/research-experiments/")] = [(403, {"detail": "This API key is read-only."})]
     result, forbidden = invoke(url, *args)
     assert "This API key is read-only." in forbidden["error"]["message"]
 
-    routes[("POST", "/api/experiments/e1/revise/")] = [(0, {})]
+    routes[("POST", "/api/research-experiments/")] = [(0, {})]
     result, lost = invoke(url, *args)
     assert lost["error"]["code"] == "connection_unavailable"
-    assert "not confirmed" in lost["error"]["message"]
-    assert "overmind experiment show e1" in lost["error"]["message"]
 
 
 def test_start_runs_the_reviewed_plan_and_watch_exits_with_the_runs_outcome(api, monkeypatch):
     url, routes, received = api
     monkeypatch.setattr(experiment_cmd.time, "sleep", lambda _seconds: None)
-    plan = {"entries": [], "executions": 1, "reused": 0, "cost": None, "fingerprint": "f1"}
+    plan = {"entries": [], "executions": 1, "reused": 0, "cost_usd": None, "node_attempts": 1, "fingerprint": "f1"}
     run = {"id": "r1", "number": 1, "state": "running", "reason": "", "steps": []}
-    step = {"id": "s1", "node": "train", "error": "", "state": "running"}
-    routes[("POST", "/api/experiments/e1/plan/")] = [(200, plan)]
-    routes[("POST", "/api/experiments/e1/run/")] = [(201, run)]
-    routes[("GET", "/api/experiment-runs/r1/")] = [
-        (200, {**run, "steps": [step]}),
-        (200, {**run, "state": "unmet", "steps": [{**step, "state": "failed", "error": "No GPU."}]}),
+    step = {"action": "s1", "node": "train", "result": {}, "state": "running"}
+    routes[("GET", "/api/research-experiments/e1/")] = [(200, EXPERIMENT)]
+    routes[("POST", "/api/research-experiments/e1/plan/")] = [(200, plan)]
+    routes[("POST", "/api/research-experiments/e1/run/")] = [
+        (201, {"record": {"runs": [{**run, "request_key": "start-1"}]}})
+    ]
+    routes[("GET", "/api/research-assignments/r1/")] = [
+        (200, {**run, "record": {"flow": {"nodes": [step]}}}),
+        (
+            200,
+            {
+                **run,
+                "state": "unmet",
+                "record": {"flow": {"nodes": [{**step, "state": "failed", "result": {"error": "No GPU."}}]}},
+            },
+        ),
     ]
 
-    result, ended = invoke(url, "experiment", "start", "e1", "--param", "epochs=2", "--param", "name=a", "--watch")
+    result, ended = invoke(
+        url,
+        "experiment",
+        "start",
+        "e1",
+        "--param",
+        "epochs=2",
+        "--param",
+        "name=a",
+        "--max-hours",
+        "2",
+        "--request-key",
+        "start-1",
+        "--watch",
+    )
 
     assert result.exit_code == 1
     assert ended["state"] == "unmet"
-    (_, _, planned), (_, _, started), *_ = received
+    _, (_, _, planned), (_, _, started), *_ = received
     assert planned["parameters"] == {"epochs": 2, "name": "a"}
-    assert started["plan"] == "f1" and started["parameters"] == planned["parameters"]
+    assert started["budget"] == {"max_seconds": 7200}
+    assert started["plan_fingerprint"] == "f1" and started["parameters"] == planned["parameters"]
+    observed = CliRunner().invoke(app, ["experiment", "status", "r1", "--watch", "--api-url", url, "--api-key", "k"])
+    assert observed.exit_code == 1 and "No GPU." in observed.stdout
 
 
 def test_a_message_reaches_the_experiments_conversation_and_redirects_keep_the_key(api):
     url, routes, received = api
-    routes[("GET", "/api/experiments/e1/")] = [(200, EXPERIMENT)]
-    routes[("POST", "/api/assistant-threads/t1/messages/")] = [(202, {"id": "m1", "state": "queued"})]
+    routes[("GET", "/api/research-experiments/e1/")] = [(200, EXPERIMENT)]
+    routes[("POST", "/api/research-experiments/e1/messages/")] = [(202, {"id": "m1", "state": "queued"})]
 
     result, sent = invoke(url, "experiment", "message", "e1", "Add a holdout")
 
@@ -130,10 +156,10 @@ def test_a_message_reaches_the_experiments_conversation_and_redirects_keep_the_k
     assert sent["state"] == "queued"
     assert received[-1][2]["text"] == "Add a holdout"
 
-    routes[("GET", "/api/experiment-runs/r1/")] = [(302, {})]
+    routes[("GET", "/api/research-assignments/r1/")] = [(302, {})]
     result, refused = invoke(url, "experiment", "status", "r1")
     assert result.exit_code == 1 and refused["error"]["code"] == "redirect_refused"
-    assert received[-1][1] == "/api/experiment-runs/r1/"
+    assert received[-1][1] == "/api/research-assignments/r1/"
 
 
 def test_dataset_list_and_show_read_the_projects_datasets(api):
@@ -151,3 +177,50 @@ def test_dataset_list_and_show_read_the_projects_datasets(api):
     result = CliRunner().invoke(app, ["dataset", "show", "d1", "--api-url", url, "--api-key", "k"])
     assert result.exit_code == 0, result.output
     assert "c1  ok  60 rows  active" in result.stdout
+
+
+def test_plan_displays_research_node_dispositions(api):
+    url, routes, received = api
+    routes[("GET", "/api/research-experiments/e1/")] = [(200, EXPERIMENT)]
+    routes[("POST", "/api/research-experiments/e1/plan/")] = [
+        (
+            200,
+            {
+                "entries": [{"node": "train", "disposition": "execute", "reason": "New execution"}],
+                "cost_usd": None,
+                "node_attempts": 1,
+                "fingerprint": "f1",
+            },
+        )
+    ]
+    result = CliRunner().invoke(app, ["experiment", "plan", "e1", "--api-url", url, "--api-key", "k"])
+    assert result.exit_code == 0, result.output
+    assert "execute" in result.stdout and "cost unknown" in result.stdout
+    assert received[-1][2] == {"revision": 1, "parameters": {}}
+
+
+def test_show_json_returns_the_requested_revision_document(api):
+    url, routes, _ = api
+    old = {"nodes": [{"id": "source", "kind": "data"}]}
+    latest = {"nodes": [{"id": "new", "kind": "data"}]}
+    routes[("GET", "/api/research-experiments/e1/")] = [
+        (
+            200,
+            {
+                **EXPERIMENT,
+                "version": 2,
+                "record": {
+                    "document": latest,
+                    "revisions": [
+                        {"number": 1, "document": old, "node_identities": {"source": "old"}},
+                        {"number": 2, "document": latest, "node_identities": {"new": "latest"}},
+                    ],
+                },
+            },
+        )
+    ]
+    result, found = invoke(url, "experiment", "show", "e1", "--revision", "1")
+    assert result.exit_code == 0, result.output
+    assert found["revision"] == 1 and found["version"] == 2
+    assert found["record"]["document"] == old
+    assert found["record"]["node_identities"] == {"source": "old"}

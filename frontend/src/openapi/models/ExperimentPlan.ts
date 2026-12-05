@@ -13,14 +13,6 @@
  */
 
 import { mapValues } from '../runtime';
-import type { ExperimentPlanEntry } from './ExperimentPlanEntry';
-import {
-    ExperimentPlanEntryFromJSON,
-    ExperimentPlanEntryFromJSONTyped,
-    ExperimentPlanEntryToJSON,
-    ExperimentPlanEntryToJSONTyped,
-} from './ExperimentPlanEntry';
-
 /**
  *
  * @export
@@ -29,34 +21,58 @@ import {
 export interface ExperimentPlan {
     /**
      *
+     * @type {string}
+     * @memberof ExperimentPlan
+     */
+    fingerprint: string;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentPlan
+     */
+    experiment: string;
+    /**
+     *
      * @type {number}
      * @memberof ExperimentPlan
      */
     revision: number;
     /**
      *
-     * @type {any}
+     * @type {number}
      * @memberof ExperimentPlan
      */
-    parameters: any | null;
+    headVersion: number;
     /**
      *
-     * @type {Array<ExperimentPlanEntry>}
+     * @type {string}
      * @memberof ExperimentPlan
      */
-    entries: Array<ExperimentPlanEntry>;
+    definition: string;
+    /**
+     *
+     * @type {{ [key: string]: any; }}
+     * @memberof ExperimentPlan
+     */
+    parameters: { [key: string]: any; };
+    /**
+     *
+     * @type {Array<{ [key: string]: any; }>}
+     * @memberof ExperimentPlan
+     */
+    inputs: Array<{ [key: string]: any; }>;
+    /**
+     *
+     * @type {Array<{ [key: string]: any; }>}
+     * @memberof ExperimentPlan
+     */
+    entries: Array<{ [key: string]: any; }>;
     /**
      *
      * @type {number}
      * @memberof ExperimentPlan
      */
-    executions: number;
-    /**
-     *
-     * @type {number}
-     * @memberof ExperimentPlan
-     */
-    reused: number;
+    nodeAttempts: number;
     /**
      *
      * @type {{ [key: string]: number; }}
@@ -65,37 +81,55 @@ export interface ExperimentPlan {
     resources: { [key: string]: number; };
     /**
      *
-     * @type {number}
+     * @type {string}
      * @memberof ExperimentPlan
      */
-    deadlineHours: number;
+    reuseRun: string | null;
+    /**
+     *
+     * @type {Array<string>}
+     * @memberof ExperimentPlan
+     */
+    rerunFrom: Array<string>;
     /**
      *
      * @type {number}
      * @memberof ExperimentPlan
      */
-    cost: number | null;
+    costUsd: number | null;
     /**
      *
      * @type {string}
      * @memberof ExperimentPlan
      */
-    fingerprint: string;
+    costNote: string;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentPlan
+     */
+    jobNote: string;
 }
 
 /**
  * Check if a given object implements the ExperimentPlan interface.
  */
 export function instanceOfExperimentPlan(value: object): value is ExperimentPlan {
-    if (!('revision' in value) || value['revision'] === undefined) return false;
-    if (!('parameters' in value) || value['parameters'] === undefined) return false;
-    if (!('entries' in value) || value['entries'] === undefined) return false;
-    if (!('executions' in value) || value['executions'] === undefined) return false;
-    if (!('reused' in value) || value['reused'] === undefined) return false;
-    if (!('resources' in value) || value['resources'] === undefined) return false;
-    if (!('deadlineHours' in value) || value['deadlineHours'] === undefined) return false;
-    if (!('cost' in value) || value['cost'] === undefined) return false;
     if (!('fingerprint' in value) || value['fingerprint'] === undefined) return false;
+    if (!('experiment' in value) || value['experiment'] === undefined) return false;
+    if (!('revision' in value) || value['revision'] === undefined) return false;
+    if (!('headVersion' in value) || value['headVersion'] === undefined) return false;
+    if (!('definition' in value) || value['definition'] === undefined) return false;
+    if (!('parameters' in value) || value['parameters'] === undefined) return false;
+    if (!('inputs' in value) || value['inputs'] === undefined) return false;
+    if (!('entries' in value) || value['entries'] === undefined) return false;
+    if (!('nodeAttempts' in value) || value['nodeAttempts'] === undefined) return false;
+    if (!('resources' in value) || value['resources'] === undefined) return false;
+    if (!('reuseRun' in value) || value['reuseRun'] === undefined) return false;
+    if (!('rerunFrom' in value) || value['rerunFrom'] === undefined) return false;
+    if (!('costUsd' in value) || value['costUsd'] === undefined) return false;
+    if (!('costNote' in value) || value['costNote'] === undefined) return false;
+    if (!('jobNote' in value) || value['jobNote'] === undefined) return false;
     return true;
 }
 
@@ -109,15 +143,21 @@ export function ExperimentPlanFromJSONTyped(json: any, ignoreDiscriminator: bool
     }
     return {
 
-        'revision': json['revision'],
-        'parameters': json['parameters'],
-        'entries': ((json['entries'] as Array<any>).map(ExperimentPlanEntryFromJSON)),
-        'executions': json['executions'],
-        'reused': json['reused'],
-        'resources': json['resources'],
-        'deadlineHours': json['deadline_hours'],
-        'cost': json['cost'],
         'fingerprint': json['fingerprint'],
+        'experiment': json['experiment'],
+        'revision': json['revision'],
+        'headVersion': json['head_version'],
+        'definition': json['definition'],
+        'parameters': json['parameters'],
+        'inputs': json['inputs'],
+        'entries': json['entries'],
+        'nodeAttempts': json['node_attempts'],
+        'resources': json['resources'],
+        'reuseRun': json['reuse_run'],
+        'rerunFrom': json['rerun_from'],
+        'costUsd': json['cost_usd'],
+        'costNote': json['cost_note'],
+        'jobNote': json['job_note'],
     };
 }
 
@@ -132,14 +172,20 @@ export function ExperimentPlanToJSONTyped(value?: ExperimentPlan | null, ignoreD
 
     return {
 
-        'revision': value['revision'],
-        'parameters': value['parameters'],
-        'entries': ((value['entries'] as Array<any>).map(ExperimentPlanEntryToJSON)),
-        'executions': value['executions'],
-        'reused': value['reused'],
-        'resources': value['resources'],
-        'deadline_hours': value['deadlineHours'],
-        'cost': value['cost'],
         'fingerprint': value['fingerprint'],
+        'experiment': value['experiment'],
+        'revision': value['revision'],
+        'head_version': value['headVersion'],
+        'definition': value['definition'],
+        'parameters': value['parameters'],
+        'inputs': value['inputs'],
+        'entries': value['entries'],
+        'node_attempts': value['nodeAttempts'],
+        'resources': value['resources'],
+        'reuse_run': value['reuseRun'],
+        'rerun_from': value['rerunFrom'],
+        'cost_usd': value['costUsd'],
+        'cost_note': value['costNote'],
+        'job_note': value['jobNote'],
     };
 }

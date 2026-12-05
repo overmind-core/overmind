@@ -29,6 +29,8 @@ import {
   CapabilitiesApi,
   Configuration,
   ConnectorCredentialsApi,
+  ContextGraphsApi,
+  ContextSnapshotsApi,
   DataPartitionsApi,
   DatasetPipelineBindingsApi,
   DatasetPipelinePackagesApi,
@@ -44,8 +46,7 @@ import {
   EvalRunsApi,
   EvalScoresApi,
   EvalSetsApi,
-  ExperimentRunsApi,
-  ExperimentsApi,
+  ExperimentAssetsApi,
   FeedbackApi,
   FinetuningJobsApi,
   InferenceRequestsApi,
@@ -54,6 +55,8 @@ import {
   NativeEvaluationsApi,
   ProjectSetupApi,
   ProjectsApi,
+  ResearchAssignmentsApi,
+  ResearchExperimentsApi,
   ResponseError,
   SessionsApi,
   SignalEventsApi,
@@ -64,6 +67,7 @@ import {
   TrainingPlansApi,
   TrainingPreparationsApi,
   UploadsApi,
+  WorkshopTasksApi,
 } from "./openapi";
 import type { Middleware } from "./openapi/runtime";
 
@@ -429,6 +433,7 @@ export class API {
   billing: BillingApi;
   connectorCredentials: ConnectorCredentialsApi;
   datasets: DatasetsApi;
+  workshopTasks: WorkshopTasksApi;
   datasetPipelines: DatasetPipelinesApi;
   datasetPipelinePackages: DatasetPipelinePackagesApi;
   datasetPipelineBindings: DatasetPipelineBindingsApi;
@@ -439,6 +444,11 @@ export class API {
   finetuningJobs: FinetuningJobsApi;
   uploads: UploadsApi;
   trainingPreparations: TrainingPreparationsApi;
+  researchAssignments: ResearchAssignmentsApi;
+  researchExperiments: ResearchExperimentsApi;
+  experimentAssets: ExperimentAssetsApi;
+  contextGraphs: ContextGraphsApi;
+  contextSnapshots: ContextSnapshotsApi;
   dataPartitions: DataPartitionsApi;
   nativeEvaluations: NativeEvaluationsApi;
   trainingCampaigns: TrainingCampaignsApi;
@@ -447,8 +457,6 @@ export class API {
   decisionJobs: DecisionJobsApi;
   decisionModels: DecisionModelsApi;
   decisionPerformance: DecisionPerformanceApi;
-  experiments: ExperimentsApi;
-  experimentRuns: ExperimentRunsApi;
   /** OTLP trace ingestion (`POST /api/v1/traces`). */
   projects: ProjectsApi;
   /** Traces grouped by `conversation.id`. */
@@ -478,6 +486,7 @@ export class API {
     this.billing = new BillingApi(this.cfg);
     this.connectorCredentials = new ConnectorCredentialsApi(this.cfg);
     this.datasets = new DatasetsApi(this.cfg);
+    this.workshopTasks = new WorkshopTasksApi(this.cfg);
     this.datasetPipelines = new DatasetPipelinesApi(this.cfg);
     this.datasetPipelinePackages = new DatasetPipelinePackagesApi(this.cfg);
     this.datasetPipelineBindings = new DatasetPipelineBindingsApi(this.cfg);
@@ -488,6 +497,11 @@ export class API {
     this.finetuningJobs = new FinetuningJobsApi(this.cfg);
     this.uploads = new UploadsApi(this.cfg);
     this.trainingPreparations = new TrainingPreparationsApi(this.cfg);
+    this.researchAssignments = new ResearchAssignmentsApi(this.cfg);
+    this.researchExperiments = new ResearchExperimentsApi(this.cfg);
+    this.experimentAssets = new ExperimentAssetsApi(this.cfg);
+    this.contextGraphs = new ContextGraphsApi(this.cfg);
+    this.contextSnapshots = new ContextSnapshotsApi(this.cfg);
     this.dataPartitions = new DataPartitionsApi(this.cfg);
     this.nativeEvaluations = new NativeEvaluationsApi(this.cfg);
     this.trainingCampaigns = new TrainingCampaignsApi(this.cfg);
@@ -496,8 +510,6 @@ export class API {
     this.decisionJobs = new DecisionJobsApi(this.cfg);
     this.decisionModels = new DecisionModelsApi(this.cfg);
     this.decisionPerformance = new DecisionPerformanceApi(this.cfg);
-    this.experiments = new ExperimentsApi(this.cfg);
-    this.experimentRuns = new ExperimentRunsApi(this.cfg);
     this.projects = new ProjectsApi(this.cfg);
     this.sessions = new SessionsApi(this.cfg);
     this.traces = new TracesApi(this.cfg);

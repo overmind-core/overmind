@@ -15,13 +15,16 @@ from overbae.models import (
     Capability,
     ConnectorCredential,
     ConnectorSyncConfig,
+    Dataset,
     EvalMatrix,
     EvalSet,
     Project,
     ProjectMembership,
     Span,
+    TrainingCampaign,
     User,
 )
+from overbae.services.datasets import land
 
 
 def make_user(email: str | None = None, **fields: Any) -> User:
@@ -263,3 +266,68 @@ def make_matrix_row(
     return EvalMatrix.objects.create(
         project=project, capability=capability, name=name, type=type, source=source, **fields
     )
+
+
+def make_research_campaign(assignment, key: str = "campaign", **fields: Any) -> TrainingCampaign:
+    """A running training campaign that a research run started, found by its request key."""
+    return TrainingCampaign.objects.create(
+        project=assignment.project,
+        created_by=assignment.created_by,
+        request_key=f"research:{assignment.pk}:{key}",
+        fingerprint=uuid.uuid5(assignment.pk, key).hex * 2,
+        arguments=fields.pop("arguments", {}),
+        max_trials=fields.pop("max_trials", 1),
+        **fields,
+    )
+
+
+def decision_row(role: str, index: int) -> dict[str, Any]:
+    """A row a decision trainer and a decision evaluator can both read."""
+    request = {
+        "state": f"{role} {index}",
+        "question": "Choose",
+        "kind": "choice",
+        "options": ["yes", "no"],
+    }
+    return {
+        "input": {"decision": request},
+        "expected_output": {"probabilities": [1, 0]},
+        "decision": {
+            **request,
+            "target_probabilities": [1, 0],
+            "target_semantics": "categorical_gold",
+            "target_provenance": {"source": "fixture"},
+        },
+    }
+
+
+def decision_campaign(settings, tmp_path, *, with_final: bool = False):
+    """A project with decision train and development versions, and a training campaign a
+    person started over them. Returns the campaign and the cells by role."""
+    settings.MEDIA_ROOT = tmp_path
+    user = make_user()
+    project = make_project("Campaign", member=user)
+    cells = {}
+    for role in ("train", "development", "final") if with_final else ("train", "development"):
+        dataset = Dataset.objects.create(
+            project=project, name=role, intent="eval" if role == "final" else "train"
+        )
+        land.land_rows(dataset, [decision_row(role, i) for i in range(4)], user=user)
+        dataset.refresh_from_db()
+        cells[role] = dataset.active_cell
+    campaign = TrainingCampaign.objects.create(
+        project=project,
+        created_by=user,
+        request_key="person",
+        fingerprint="c" * 64,
+        arguments={
+            "name": "Classify decisions",
+            "dataset": str(cells["train"].dataset_id),
+            "cell": str(cells["train"].pk),
+            "validation_cell": str(cells["development"].pk),
+            "base_model": "Cloudflare/clef-flash",
+        },
+        max_trials=3,
+    )
+    values = {f"{role}_cell": str(cell.pk) for role, cell in cells.items()}
+    return campaign, values

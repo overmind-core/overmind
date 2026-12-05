@@ -12,9 +12,9 @@ from modal.exception import NotFoundError
 from rest_framework.test import APIClient
 
 from modal_shared.preparation import preparation_failure
+from overbae.core.errors import DatasetError
 from overbae.models import FinetuningJob, Project, ProjectMembership, User
 from overbae.services import training_preparation as preparation
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.sft_assets.preprocess import preprocess_rows
 from overbae.tasks.finetuning import run_finetuning
 

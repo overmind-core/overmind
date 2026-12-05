@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./styles/feedback.css";
+@source "../node_modules/streamdown/dist";
 
 /* Geist Pixel — SIL OFL 1.1, vendored from the `geist` npm package. The metric
    overrides pin a 1.20em line box over the face's own 1.30em, so anything
@@ -12,15 +14,6 @@
   font-display: swap;
   ascent-override: 95.8%;
   descent-override: 24.2%;
-}
-
-/* Redaction 50 — SIL OFL 1.1 (public/fonts/Redaction50-OFL.txt): the Home heading only. */
-@font-face {
-  font-family: "Redaction 50";
-  src: url("/fonts/Redaction50-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
 }
 
 @font-face {
@@ -101,6 +94,14 @@ code {
     font-weight: 400;
     line-height: 1;
     letter-spacing: 0.05em;
+  }
+
+  /* 22px sizes NeueBit's caps (0.5em) to the 11px caps of the top bar's 14px
+     Geist Pixel controls. */
+  .crumb-label {
+    font-family: var(--font-sidebar);
+    font-size: 22px;
+    line-height: 1;
   }
 
   /* Tracking Geist Pixel by anything but a whole multiple of --tracking-cell
@@ -298,6 +299,271 @@ code {
   }
 }
 
+.workshop-stage {
+  --workshop-inset: 1rem;
+  --workshop-panel-top: 350px;
+  margin: calc(-1 * var(--workshop-inset));
+}
+
+@media (min-width: 640px) {
+  .workshop-stage {
+    --workshop-panel-top: clamp(350px, 56dvh, 560px);
+  }
+}
+
+@media (min-width: 768px) {
+  .workshop-stage {
+    --workshop-inset: 1.5rem;
+  }
+}
+
+.workshop-hero-content {
+  height: var(--workshop-panel-top);
+}
+
+.workshop-datasets {
+  top: var(--workshop-panel-top);
+  transition: top 560ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.workshop-datasets[data-expanded="true"] {
+  top: 0;
+  border-top-width: 0;
+}
+
+.workshop-dataset-handle {
+  top: 0;
+  border-bottom: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+  transform: translate(-50%, -100%);
+  transition:
+    transform 560ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms;
+}
+
+.workshop-datasets[data-expanded="true"] .workshop-dataset-handle {
+  top: 0;
+  border: 0;
+  transform: translate(-50%, 0);
+}
+
+.workshop-cursor {
+  animation: blink 1.1s step-end infinite;
+}
+
+.workshop-chat-surface {
+  border-radius: var(--radius-md);
+  view-transition-name: workshop-chat;
+}
+
+::view-transition-group(workshop-chat) {
+  overflow: clip;
+  border-radius: var(--radius-md);
+  animation-duration: 700ms;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+::view-transition-old(workshop-chat),
+::view-transition-new(workshop-chat) {
+  height: 100%;
+  object-fit: none;
+  object-position: bottom;
+  animation-duration: 350ms;
+}
+
+.workshop-dock-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 180ms ease;
+}
+
+.workshop-dock {
+  interpolate-size: allow-keywords;
+  left: 50%;
+  width: min(48rem, calc(100% - 1.5rem));
+  max-height: calc(100% - 1.5rem);
+  transform: translateX(-50%);
+  transition:
+    left 560ms cubic-bezier(0.16, 1, 0.3, 1),
+    width 560ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 560ms cubic-bezier(0.16, 1, 0.3, 1),
+    height 560ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.workshop-dock[data-panel="true"] {
+  left: 0.75rem;
+  width: min(var(--workshop-panel-width, 26rem), calc(100% - 1.5rem));
+  height: calc(100% - 1.5rem);
+  transform: translateX(0);
+}
+
+.workshop-dock[data-resizing="true"] {
+  user-select: none;
+  transition: none;
+}
+
+.resize-handle {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 0.625rem;
+  touch-action: none;
+  cursor: row-resize;
+  user-select: none;
+  outline: none;
+  background: linear-gradient(var(--border), var(--border)) center / 100% 1px no-repeat;
+}
+
+.resize-handle[aria-orientation="vertical"] {
+  width: 0.625rem;
+  height: auto;
+  cursor: col-resize;
+  background-size: 1px 100%;
+}
+
+.resize-handle.resize-handle-edge {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 1;
+  justify-items: end;
+  background: none;
+}
+
+.resize-handle-grip {
+  width: 1.5rem;
+  height: 0.25rem;
+  background: var(--border);
+  border-radius: 9999px;
+}
+
+.resize-handle[aria-orientation="vertical"] .resize-handle-grip {
+  width: 0.25rem;
+  height: 1.5rem;
+}
+
+.resize-handle:is(:hover, :focus-visible, [data-dragging="true"]) .resize-handle-grip {
+  background: var(--muted-foreground);
+}
+
+.resize-handle:focus-visible .resize-handle-grip {
+  outline: 1px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.workshop-conversation {
+  padding: 0.75rem 1rem 3.5rem;
+  scroll-padding-block: 1rem 3.5rem;
+  scrollbar-width: thin;
+}
+
+.workshop-dock[data-panel="true"] .workshop-composer-stack {
+  margin: 0 0.375rem 0.375rem;
+}
+
+.workshop-dock[data-panel="true"].workshop-chat-inner {
+  border-radius: var(--radius-sm);
+}
+
+.workshop-chat-inner {
+  position: relative;
+  border-radius: var(--radius-sm);
+  transition: border-color 140ms ease;
+}
+
+.workshop-chat-inner .workshop-chat-input {
+  caret-color: var(--foreground);
+  caret-shape: auto;
+  cursor: text !important;
+}
+
+.workshop-chat-inner:focus-within {
+  border-color: var(--input);
+}
+
+/* Terminal output is column-aligned: progress bars and tables need a fixed advance. */
+[data-slot="terminal-result"] :is(code, [data-slot="terminal-result-body"]) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.workshop-chat-surface button:active:not(:disabled) {
+  background-color: var(--control);
+}
+
+.workshop-chat-surface pre {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workshop-dock {
+    transition: none;
+  }
+}
+
+.workshop-dock[data-expanded="true"] .workshop-dock-body {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.workshop-dock-footer {
+  padding: 0.125rem 0.25rem;
+}
+
+:where(.workshop-dock[data-panel="true"]) .workshop-dock-footer {
+  padding: 0.25rem 0.625rem 0.375rem;
+}
+
+.workshop-attachments {
+  scrollbar-width: thin;
+}
+
+.workshop-attachment {
+  animation: workshop-attachment-in 220ms ease-out both;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .workshop-attachment-remove {
+    opacity: 0;
+  }
+  .workshop-attachment:hover .workshop-attachment-remove,
+  .workshop-attachment:focus-within .workshop-attachment-remove {
+    opacity: 1;
+  }
+}
+
+@keyframes workshop-attachment-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workshop-datasets,
+  .workshop-dataset-handle,
+  .workshop-dock-body,
+  .workshop-dock-footer {
+    transition: none;
+  }
+  ::view-transition-group(workshop-chat),
+  ::view-transition-old(workshop-chat),
+  ::view-transition-new(workshop-chat) {
+    animation-duration: 1ms;
+  }
+  .workshop-cursor,
+  .workshop-attachment {
+    animation: none;
+  }
+}
+
 /* Fixed categorical chart slots, never per-render or hash-derived, so a given
    slot is always the same colour. Tuned for ≥AA as text on the dark panels.
    `--cat-N` and `--chart-N` alias them. */
@@ -450,6 +716,12 @@ code {
   --chip-inline-fg: #201b15;
   --chip-inline-icon: #706962;
   --code-surface: #161512;
+  /* The ANSI palette of the adapted terminal-result component; red is --destructive. */
+  --terminal-green: #4ade80;
+  --terminal-yellow: #facc15;
+  --terminal-blue: #60a5fa;
+  --terminal-magenta: #e879f9;
+  --terminal-cyan: #22d3ee;
   --code-fg: #ece7df;
   --code-action: #9b938a;
   --code-action-hover: #ece7df;
@@ -564,8 +836,6 @@ code {
      `text-[Npx]` is banned by check:design. `text-2xs` is deliberately absent —
      it sat 0.006rem from `text-xs`, which is the floor. */
 
-  /* One radius for every corner. `lg`, `xl` and `full` stay undefined, and bare
-     `rounded` is defined so Tailwind can't fall through to its own 0.25rem. */
   --radius: 4px;
   --radius-xs: var(--radius);
   --radius-sm: var(--radius);
@@ -727,7 +997,7 @@ body:has(
       [data-slot="dropdown-menu-content"],
       [data-slot="select-content"],
       [data-slot="sheet-content"]:not([data-blur-background-on-hover="true"])
-    )[data-state="open"]
+    )[data-state="open"]:not([data-blur-background="false"])
 ) {
   &::after {
     opacity: 1;
@@ -761,6 +1031,102 @@ body:has(
     outline-offset: -1px;
     animation: none;
   }
+}
+
+/* Registry components share the Console's surfaces, geometry and status tokens. */
+[data-slot="workflow-step"] {
+  border: 0;
+  box-shadow: none;
+}
+[data-slot="workflow-canvas"] {
+  border-radius: 0;
+}
+[data-slot="tool-call-trigger"] {
+  height: auto;
+  min-height: 2rem;
+}
+[data-slot="tool-call-trigger"]:disabled {
+  cursor: default;
+}
+[data-slot="tool-call-group-list"] {
+  padding-left: 0.75rem;
+}
+[data-slot="tool-call-group-list"] > li {
+  position: relative;
+  padding-left: 0.75rem;
+}
+[data-slot="tool-call-group-list"] > li::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0.625rem;
+  height: 1rem;
+  content: "";
+  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-bottom-left-radius: var(--radius);
+}
+[data-slot="tool-call-group-list"] > li:not(:last-child)::after {
+  position: absolute;
+  top: 1rem;
+  bottom: 0;
+  left: 0;
+  content: "";
+  border-left: 1px solid var(--border);
+}
+[data-slot="tool-call-detail"] {
+  padding: 0.5rem 0 0.75rem 1.5rem;
+}
+[data-slot="chat-thread-user"] {
+  border-radius: var(--radius);
+}
+[data-slot="chat-thread-scroller"] {
+  scrollbar-width: thin;
+}
+[data-slot="chat-thread-jump"] {
+  z-index: 2;
+  background: var(--popover);
+  border: 1px solid var(--border);
+}
+
+/* Experiment nodes follow the SDK card geometry at Console type and control sizes. */
+.experiment-canvas [data-slot="workflow-step"],
+.experiment-canvas [data-slot="workflow-group"] {
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.experiment-canvas [data-slot="workflow-group"] {
+  background: transparent;
+}
+.experiment-canvas [data-slot="workflow-step"][data-selected] {
+  outline-color: var(--ring);
+}
+.experiment-canvas [data-slot="workflow-step-title"] {
+  font-size: 14px;
+  line-height: 20px;
+}
+.experiment-canvas [data-slot="workflow-step-icon"] {
+  width: 28px;
+  height: 28px;
+  background: var(--accent);
+  border-radius: var(--radius);
+}
+.experiment-canvas [data-slot="workflow-step-body"] {
+  padding: 4px 0 0;
+  background: transparent;
+}
+/* Native cells retain their dimensions; only their placement changes in a deck. */
+.workshop-cell-stack {
+  position: relative;
+  display: grid;
+  isolation: isolate;
+}
+.workshop-cell-stack > [data-cluster-cell] {
+  position: relative;
+  align-self: start;
+  isolation: isolate;
 }
 
 /* In the components layer, so a utility on the same element wins. */
@@ -1008,36 +1374,6 @@ body:has(
   }
 
   /* Datasets landing: the composer over the star field, the dataset list as a sheet below. */
-  .assistant-stage {
-    --assistant-inset: 1rem;
-    --assistant-sheet-top: 350px;
-    margin: calc(-1 * var(--assistant-inset));
-  }
-
-  @media (min-width: 640px) {
-    .assistant-stage {
-      --assistant-sheet-top: clamp(350px, 56dvh, 560px);
-    }
-  }
-
-  @media (min-width: 768px) {
-    .assistant-stage {
-      --assistant-inset: 1.5rem;
-    }
-  }
-
-  .assistant-hero-content {
-    height: var(--assistant-sheet-top);
-  }
-
-  .assistant-datasets {
-    top: var(--assistant-sheet-top);
-    transition: top 560ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .assistant-datasets[data-expanded="true"] {
-    top: 0;
-  }
 
   /* A tab on the sheet's top border: it sits on the border while the sheet is
      lowered and hangs from it while raised. */
@@ -1074,6 +1410,7 @@ body:has(
   }
 
   .assistant-composer {
+    border-radius: var(--radius);
     transition: border-color 150ms;
   }
 
@@ -1089,66 +1426,31 @@ body:has(
     .assistant-cursor {
       animation: none;
     }
+    ::view-transition-group(assistant-chat),
+    ::view-transition-old(assistant-chat),
+    ::view-transition-new(assistant-chat) {
+      animation-duration: 1ms;
+    }
   }
 }
 
-/* Edge fades show that a scroll area has more content, only where the browser
-   supports scroll-driven animations. */
-@property --fade-before {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
+.workspace-home .assistant-surface {
+  view-transition-name: none;
 }
 
-@property --fade-after {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-
-@keyframes reveal-scroll-start {
-  to {
-    --fade-before: 12px;
-  }
-}
-
-@keyframes reveal-scroll-end {
-  from {
-    --fade-after: 12px;
-  }
-}
-
-@supports (animation-timeline: scroll(self)) {
-  .scroll-fade-y {
-    mask-image: linear-gradient(
-      to bottom,
-      transparent,
-      black var(--fade-before),
-      black calc(100% - var(--fade-after)),
-      transparent
-    );
-    animation:
-      reveal-scroll-start 1ms linear both,
-      reveal-scroll-end 1ms linear both;
-    animation-timeline: scroll(self block);
-    animation-range:
-      0 24px,
-      calc(100% - 24px) 100%;
-    scroll-padding-block: 12px;
-  }
-
-  /* A sticky table header occupies the top edge, so only the bottom fades. */
-  .scroll-fade-bottom {
-    mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-after)), transparent);
-    animation: reveal-scroll-end 1ms linear both;
-    animation-timeline: scroll(self block);
-    animation-range: calc(100% - 24px) 100%;
-  }
-}
-
-/* Home: the backdrop fades under the tab strip's active tab, and the composer sits flat. */
 .workspace-home > [aria-hidden="true"] {
-  mask-image: linear-gradient(to bottom, transparent, var(--foreground) 56px);
+  mask-image:
+    linear-gradient(to bottom, transparent, var(--foreground) 56px),
+    linear-gradient(
+      to right,
+      var(--foreground)
+        calc(var(--workspace-tab-center, 115px) - var(--workspace-tab-radius, 131px) - 24px),
+      transparent calc(var(--workspace-tab-center, 115px) - var(--workspace-tab-radius, 131px)),
+      transparent calc(var(--workspace-tab-center, 115px) + var(--workspace-tab-radius, 131px)),
+      var(--foreground)
+        calc(var(--workspace-tab-center, 115px) + var(--workspace-tab-radius, 131px) + 24px)
+    );
+  mask-composite: add;
 }
 .workspace-home .assistant-composer {
   padding: 0;
@@ -1156,12 +1458,22 @@ body:has(
 .workspace-home .assistant-composer .assistant-chat-inner {
   border: 0;
 }
-.workspace-home-heading {
+
+@font-face {
+  font-family: "Redaction 50";
+  src: url("/fonts/Redaction50-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.workspace-home-heading .page-title {
   font-family: "Redaction 50", serif;
   font-size: 3.645rem;
   font-weight: 400;
   line-height: 1.125;
 }
+
 .home-typing-cursor {
   display: inline-block;
   width: 0.45em;
@@ -1214,4 +1526,173 @@ body:has(
   to {
     background-position: 0% center;
   }
+}
+
+.workshop-dock[data-fullscreen="true"][data-panel="true"] {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  view-transition-name: none;
+}
+
+.workspace-ghost .ghost-completion-text,
+.home-ghost .ghost-completion-text,
+.workshop-compact-input .ghost-completion-text {
+  padding: 0.375rem 0.25rem;
+}
+
+.workshop-chat-surface[data-panel="true"] {
+  border-radius: var(--radius);
+}
+.workshop-chat-surface[data-panel="true"] .workshop-chat-inner {
+  border-radius: var(--radius);
+}
+.questions-panel {
+  border-radius: var(--radius);
+}
+.questions-panel-question {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.questions-panel .questions-panel-option {
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px;
+  font-size: 13px;
+  line-height: 1.35;
+  background: transparent;
+  border-radius: var(--radius);
+}
+.questions-panel .questions-panel-option:is(:hover, [aria-pressed="true"]) {
+  background: var(--accent);
+}
+.questions-panel textarea {
+  min-height: 32px;
+  font-size: 13px;
+  border-radius: var(--radius);
+}
+.questions-panel > div:last-child button {
+  border-radius: var(--radius);
+}
+
+.workshop-chat-surface .workshop-chat-input,
+.workshop-compact-input textarea {
+  field-sizing: content;
+}
+.workshop-dock[data-compact="true"],
+.workshop-chat-inner {
+  border-radius: var(--radius);
+}
+
+.workshop-dock[data-panel="true"] .workshop-chat-inner {
+  flex-direction: row;
+  gap: 0;
+  align-items: center;
+  padding: 0.5rem;
+}
+.workshop-dock[data-panel="true"] .workshop-dock-body {
+  flex: 1;
+  min-width: 0;
+}
+.workshop-dock[data-panel="true"] .workshop-dock-footer {
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 0;
+}
+
+.workspace-chat-panel .workshop-dock[data-fullscreen="true"][data-panel="true"] {
+  max-height: 100%;
+  color: var(--sidebar-foreground);
+  background: var(--sidebar);
+  border: 0;
+  border-radius: 0;
+  transform: none;
+}
+
+/* The sidebar shares the shell; only the composer needs its own surface. */
+.workspace-chat-panel .workshop-dock[data-fullscreen="true"][data-panel="true"] {
+  gap: 0;
+  padding: 0;
+  transition: none;
+}
+.workspace-chat-panel [data-slot="chat-thread-content"] {
+  gap: 24px;
+  padding: 8px 12px 20px;
+}
+.workspace-chat-panel [data-slot="markdown"] {
+  font-size: 14px;
+  line-height: 1.45;
+}
+.workspace-chat-panel [data-slot="markdown"] > div {
+  gap: 12px;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(h1, h2) {
+  margin-top: 4px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(h3, h4, h5, h6) {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(ul, ol) {
+  gap: 6px;
+  padding-left: 22px;
+}
+.workspace-chat-panel [data-slot="markdown"] :is(code, table) {
+  font-size: 13px;
+}
+.workspace-chat-panel [data-slot="markdown"] pre code {
+  font-size: inherit;
+}
+.workspace-chat-panel [data-slot="markdown"] pre {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.workspace-chat-panel .workshop-dock .workshop-composer-stack {
+  gap: 8px;
+  padding: 8px 12px 8px;
+  margin: 0;
+}
+.workspace-chat-panel .workshop-dock .workshop-chat-inner {
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+  padding: 10px;
+  background: var(--background);
+  border: 1px solid var(--border);
+}
+.workspace-chat-panel .workshop-dock .workshop-chat-inner:focus-within {
+  border-color: var(--ring);
+}
+.workspace-chat-panel .workshop-chat-input {
+  min-height: 56px;
+  max-height: 160px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.workspace-chat-panel .workshop-dock .workshop-dock-footer {
+  gap: 4px;
+  width: 100%;
+}
+.workspace-chat-panel .workshop-dock .workshop-dock-footer > :last-child {
+  margin-left: auto;
+}
+
+.workspace-chat-panel [data-slot="chat-thread-scroller"] {
+  scrollbar-color: var(--border) transparent;
+  scrollbar-width: thin;
+}
+.workspace-chat-panel [data-slot="chat-thread-user"] {
+  max-width: 92%;
+  padding: 8px 10px;
+}
+.workspace-chat-panel .workshop-dock .workshop-chat-inner .workspace-ghost {
+  overflow: auto;
+  scrollbar-width: thin;
 }

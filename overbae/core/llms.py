@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import json_repair
@@ -111,7 +111,7 @@ def _provider_client(provider: str | Provider) -> AsyncOpenAI:
     )
 
 
-def _openrouter_client() -> AsyncOpenAI:
+def openrouter_client() -> AsyncOpenAI:
     return _provider_client("openrouter")
 
 
@@ -202,7 +202,7 @@ def _model_spec_client_and_name(spec: ModelSpec) -> tuple[AsyncOpenAI, str, str]
         )
 
     slug = openrouter_slug(spec.model_id)
-    return _openrouter_client(), slug, "openrouter"
+    return openrouter_client(), slug, "openrouter"
 
 
 def effective_max_tokens(model_name: str, max_tokens: int = 5000) -> int:
@@ -222,6 +222,10 @@ def _should_retry_llm_call(retry_state: RetryCallState) -> bool:
     exc = retry_state.outcome.exception()
     if exc is None:
         return False
+    return _retryable_llm_error(exc)
+
+
+def _retryable_llm_error(exc: BaseException) -> bool:
     if isinstance(exc, _RETRYABLE_OPENAI_ERRORS):
         pass
     elif isinstance(exc, openai.APIStatusError):
@@ -231,6 +235,29 @@ def _should_retry_llm_call(retry_state: RetryCallState) -> bool:
         return False
     message = str(exc).lower()
     return not any(marker in message for marker in _NON_RETRYABLE_MESSAGE_MARKERS)
+
+
+def completion_failure(exc: Exception) -> dict:
+    cause = exc
+    chain = []
+    while cause is not None and all(cause is not item for item in chain):
+        chain.append(cause)
+        cause = cause.__cause__
+    provider = next((item for item in chain if isinstance(item, openai.APIError)), exc)
+    # Provider bodies can echo prompts or credentials; retain only bounded metadata.
+    return {
+        "error": type(exc).__name__,
+        "cause": type(chain[-1]).__name__,
+        "http_status": provider.status_code
+        if isinstance(provider, openai.APIStatusError)
+        else None,
+        "retryable": _retryable_llm_error(provider)
+        if isinstance(provider, openai.APIError)
+        else any(
+            isinstance(item, (IncompleteCompletionError, TimeoutError, SoftTimeLimitExceeded))
+            for item in chain
+        ),
+    }
 
 
 # A request path holds a browser connection open, so it must give up long before
@@ -612,7 +639,7 @@ def call_llm(
 
         selected_model_name = normalize_model_name(model) if model else _get_default_model()
         selected_model = openrouter_slug(selected_model_name)
-        client = _openrouter_client()
+        client = openrouter_client()
 
         completion_kwargs: dict = {
             "model": selected_model,
@@ -709,19 +736,49 @@ def call_llm_tools(
     max_tokens: int = 4000,
     fallback_models: list[str] | None = None,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
+    max_attempts: int | None = None,
+    tool_choice: Literal["auto", "required"] = "auto",
+    on_progress: Callable[[str, str], None] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict]:
     """One tool-calling completion returning ``(text, tool_calls, stats)``.
 
     :func:`call_llm` drops ``tool_calls`` whenever the model also returns text;
     this keeps both, which agentic loops need when a model narrates while
-    proposing calls.
+    proposing calls. With ``on_progress`` the completion is streamed and sent once: it
+    receives the text and the reasoning the provider shows so far, and ``stats["thinking"]``
+    holds all of it.
     """
+    if on_progress is not None:
+        text, tool_calls, stats = stream_llm_tools(
+            messages,
+            tools,
+            model,
+            fallback_models,
+            max_tokens=max_tokens,
+            tool_choice=tool_choice,
+            deadline=retry_deadline,
+            on_reasoning=on_progress,
+        )
+        stats["assistant_message"] = {
+            "role": "assistant",
+            "content": text,
+            "tool_calls": tool_calls,
+            # The provider needs these back unchanged with the reply's tool results.
+            **(
+                {"reasoning_details": stats["reasoning_details"]}
+                if stats["reasoning_details"]
+                else {}
+            ),
+        }
+        return text, tool_calls, stats
     completion_kwargs, selected = _tool_completion_kwargs(
         messages, tools, model, max_tokens, fallback_models
     )
+    if tools:
+        completion_kwargs["tool_choice"] = tool_choice
     try:
         response = _do_openai_completion(
-            _provider_client("openrouter"), completion_kwargs, {}, retry_deadline
+            _provider_client("openrouter"), completion_kwargs, {}, retry_deadline, max_attempts
         )
     except SoftTimeLimitExceeded:
         raise
@@ -739,6 +796,8 @@ def call_llm_tools(
         getattr(response, "id", None),
     )
     stats["finish_reason"] = getattr(response.choices[0], "finish_reason", None)
+    stats["provider_id"] = getattr(response, "id", None)
+    stats["assistant_message"] = message.model_dump(exclude_none=True)
     if stats["finish_reason"] in INCOMPLETE_FINISH_REASONS:
         raise IncompleteCompletionError(text, stats)
     return text, tool_calls, stats
@@ -749,6 +808,13 @@ _REASONING_TEXT = ("text", "summary", "data")
 
 
 STREAM_MAX_TOKENS = 8000
+
+
+def _shown_reasoning(details) -> str:
+    """The reasoning a provider streams in the clear: its summaries, else its text. Encrypted
+    records hold neither."""
+    parts = [detail.get("summary") or detail.get("text") or "" for detail in details]
+    return "\n\n".join(part for part in parts if isinstance(part, str) and part)
 
 
 @lru_cache(maxsize=1)
@@ -774,19 +840,26 @@ def stream_llm_tools(
     model: str | None = None,
     fallback_models: list[str] | None = None,
     on_progress: Callable[[str, list[dict]], None] | None = None,
+    *,
+    max_tokens: int = STREAM_MAX_TOKENS,
+    tool_choice: Literal["auto", "required"] | None = None,
+    deadline: float = RETRY_DEADLINE_BACKGROUND,
+    on_reasoning: Callable[[str, str], None] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict]:
     """:func:`call_llm_tools`, streamed. ``on_progress`` receives the text so far and the
-    tool calls as far as they are written; an exception it raises ends the stream and
-    propagates. The provider bills a stream that started, also one cut off later: it is
-    charged once its generation is priced.
+    tool calls as far as they are written; ``on_reasoning`` the text and the reasoning the
+    provider shows so far. An exception either raises ends the stream and propagates. The
+    provider bills a stream that started, also one cut off later: it is charged once its
+    generation is priced.
 
     Never retried: a stream that started may already be billed.
     """
     completion_kwargs, selected = _tool_completion_kwargs(
-        messages, tools, model, STREAM_MAX_TOKENS, fallback_models
+        messages, tools, model, max_tokens, fallback_models
     )
     completion_kwargs |= {"stream": True, "stream_options": {"include_usage": True}}
-    deadline = RETRY_DEADLINE_BACKGROUND
+    if tools and tool_choice:
+        completion_kwargs["tool_choice"] = tool_choice
     text, calls, usage, served, finish, generation = "", {}, None, None, None, None
     reasoning: dict[tuple, dict] = {}
     started = time.monotonic()
@@ -830,6 +903,8 @@ def stream_llm_tools(
                                 call["function"]["arguments"] += piece.function.arguments or ""
                         if on_progress is not None:
                             on_progress(text, [calls[index] for index in sorted(calls)])
+                        if on_reasoning is not None:
+                            on_reasoning(text, _shown_reasoning(reasoning.values()))
                 if expired.is_set():
                     raise CompletionDeadlineExceededError(
                         f"Completion deadline exceeded after {deadline:g}s"
@@ -854,6 +929,8 @@ def stream_llm_tools(
     stats["finish_reason"] = finish
     # The provider needs these back unchanged with the reply's tool results.
     stats["reasoning_details"] = list(reasoning.values())
+    if shown := _shown_reasoning(reasoning.values()):
+        stats["thinking"] = shown
     if stats["finish_reason"] in INCOMPLETE_FINISH_REASONS:
         raise IncompleteCompletionError(text, stats)
     return text, tool_calls, stats

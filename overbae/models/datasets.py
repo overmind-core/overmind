@@ -225,6 +225,8 @@ class Cell(models.Model):
     # [{name, type, null_rate}] of the frame.
     columns = models.JSONField(default=list, blank=True)
     fingerprint = models.CharField(max_length=64, blank=True, default="")
+    # When a pipeline run published this version: dataset-publication triggers read it.
+    published_at = models.DateTimeField(null=True)
     # Exact input identity, retained even when a later cell selects an earlier parent.
     input_fingerprint = models.CharField(max_length=64, blank=True, default="")
     # {train: {ok, reason}, eval: {ok, reason}}
@@ -247,6 +249,11 @@ class Cell(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        indexes = [
+            models.Index(
+                fields=["dataset", "state", "published_at", "id"], name="cell_trigger_publication"
+            )
+        ]
         ordering = ["position"]
         constraints = [
             models.UniqueConstraint(

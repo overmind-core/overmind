@@ -1,4 +1,4 @@
-.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker sandbox check-migrations collector collector-migrate collector-test up
+.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker research-agent workshop-agent research-image sandbox check-migrations collector collector-migrate collector-test up
 
 install-hooks:
 	uv run pre-commit install
@@ -13,6 +13,18 @@ worker:
 	OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES \
 		uv run celery -A overbae worker -l info --pool=solo -n local@%h \
 		-Q control,io,assistant,io_traces,batch,landing,interactive
+
+# Temporal workers for research and Workshop agents; they need a Temporal server
+# (`temporal server start-dev`, or compose's `temporal` service).
+research-agent:
+	uv run python manage.py research_agent_worker
+
+workshop-agent:
+	uv run python manage.py workshop_agent_worker
+
+# The image a local research executor runs (RESEARCH_EXECUTOR=docker).
+research-image:
+	docker build -f docker/research/Dockerfile -t overmind-research:local .
 
 # Runs scripts as your own user: no isolation, local development only.
 sandbox:

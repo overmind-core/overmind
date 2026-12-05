@@ -5,7 +5,7 @@ from asgiref.sync import sync_to_async
 from rest_framework.exceptions import ValidationError
 
 from overbae.api.credit_gate import require_credits
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell
 from overbae.services import (
     decision_performance,
@@ -15,7 +15,7 @@ from overbae.services import (
     training_experiments,
     training_plans,
 )
-from overbae.services.datasets import exploration, partition_plans
+from overbae.services.datasets import exploration, partition_plans, workbench
 from overbae.services.decision_providers import catalog
 from overbae.services.mcp.contracts.model_workflows import (
     CreateComparisonInput,
@@ -41,7 +41,7 @@ from overbae.services.mcp.contracts.model_workflows import (
     WorkflowListOutput,
     WorkflowOutput,
 )
-from overbae.services.mcp.errors import MCPError, serializer_fields
+from overbae.services.mcp.errors import MCPError, dataset_mcp_error, serializer_fields
 from overbae.services.mcp.resources import resource_link
 from overbae.tasks.data_exploration import run as explore
 from overbae.tasks.data_partitions import build_plan
@@ -112,6 +112,10 @@ def derive_data(payload, context):
 
 
 def create_partition(payload, context):
+    try:
+        workbench.caller_key(payload.request_key)
+    except DatasetError as exc:
+        raise dataset_mcp_error(exc) from exc
     values = payload.model_dump(exclude={"source_cell"})
     plan = partition_plans.request_plan(
         context.project, source_cell=cell(context, payload.source_cell), **values

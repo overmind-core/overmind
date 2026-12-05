@@ -32,7 +32,6 @@ const dataset = (fields: Partial<Dataset>): Dataset =>
     cells: [],
     id: crypto.randomUUID(),
     intent: "pending",
-    madeBy: null,
     name: "rows",
     roles: [],
     rows: 10,
@@ -41,7 +40,6 @@ const dataset = (fields: Partial<Dataset>): Dataset =>
     state: "idle",
     trainFormat: "",
     updatedAt: "2026-11-18T10:00:00Z",
-    usedIn: [],
     work: null,
     ...fields,
   }) as unknown as Dataset;
@@ -87,8 +85,8 @@ describe("datasets table", () => {
     expect(row("Tickets").getByText("a.csv")).toBeTruthy();
     expect(row("Tickets").getByText("+2")).toBeTruthy();
     expect(row("Calls").getByText("Traces")).toBeTruthy();
-    // A draft has no role, capability, count, source or experiment: each shows the same dash.
-    expect(row("Draft").getAllByText("—")).toHaveLength(5);
+    // A draft has no role, capability, count or source: each shows the same dash.
+    expect(row("Draft").getAllByText("—")).toHaveLength(4);
     // With no intent, a used dataset shows what it was used for, and rows sent inline say so.
     expect(row("Split source").getByText("Train + Eval")).toBeTruthy();
     expect(row("Split source").getByText("Inline rows")).toBeTruthy();

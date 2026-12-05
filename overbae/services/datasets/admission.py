@@ -11,9 +11,9 @@ from django.db import connection, transaction
 from django.db.models import Exists, F, OuterRef, Subquery
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetImport, DatasetLandingWork, Project
 from overbae.services.datasets.imports import MAX_ATTEMPTS, validate_sources
-from overbae.services.datasets.lifecycle import DatasetError
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("admitted", "running")

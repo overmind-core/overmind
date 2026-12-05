@@ -7,12 +7,13 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from conftest import frozen_dataset
 from django.utils import timezone
 from factories import make_project, make_user
 from starlette.testclient import TestClient
 
 from overbae.models import AssistantThread, BillingService, BillingTelemetry, WorkspaceSandbox
-from overbae.services.experiments import records
+from overbae.services.assistant import threads
 from overbae.services.workspaces import WorkspaceUnavailableError, conformance
 from overbae.services.workspaces.modal_sandbox import ModalProvider
 from overbae.services.workspaces.native import NativeProvider
@@ -241,7 +242,7 @@ def test_a_modal_sandbox_of_no_project_is_never_charged(modal_workspaces, fake_m
 def test_a_workspace_its_project_has_not_used_for_a_week_is_removed(db, provider):
     user = make_user()
     recent, old = (
-        records.create(make_project(member=user), user, name="E").assistant_thread for _ in range(2)
+        threads.open_thread(frozen_dataset(make_project(member=user), user=user)) for _ in range(2)
     )
     AssistantThread.objects.filter(pk=old.pk).update(updated_at=timezone.now() - timedelta(days=8))
     unused = str(uuid.uuid4())

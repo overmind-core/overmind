@@ -113,7 +113,7 @@ from overbae.api.training_monitoring import (
     TrainingMonitoringQuerySerializer,
     TrainingMonitoringSerializer,
 )
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
     APIToken,
     BillingTelemetry,
@@ -136,7 +136,6 @@ from overbae.models import (
 from overbae.services import feedback as feedback_service
 from overbae.services import native_evaluation as native_evaluation_service
 from overbae.services import training_agent, training_monitoring
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_checkpoints import (
     CheckpointArchiveError,

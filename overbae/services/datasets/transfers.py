@@ -6,10 +6,10 @@ import uuid
 from django.db import transaction
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Capability, Dataset, DatasetImport, DatasetTransfer
 from overbae.services.activity import asset, record
 from overbae.services.datasets import dispatch, files, imports
-from overbae.services.datasets.lifecycle import DatasetError
 
 logger = logging.getLogger(__name__)
 PROTOCOL_VERSION = 1

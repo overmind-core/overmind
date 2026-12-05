@@ -1,10 +1,11 @@
 import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 
-import { Link, useNavigate } from "@tanstack/react-router";
-import type { ColumnDef } from "@tanstack/react-table";
+import { useNavigate } from "@tanstack/react-router";
+import type { ColumnDef, OnChangeFn, RowSelectionState } from "@tanstack/react-table";
 
 import { EntityRef } from "@/components/entity-ref";
 import { FileTypeIcon } from "@/components/file-type-icon";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DataTable } from "@/components/ui/data-table";
 import { DateTime } from "@/components/ui/datetime";
@@ -480,30 +481,6 @@ function getColumns(opts: {
       size: 200,
     },
     {
-      accessorFn: (row) => (row.madeBy ?? row.usedIn[0])?.name ?? "",
-      cell: ({ row }) => {
-        const link = row.original.madeBy ?? row.original.usedIn[0];
-        return link ? (
-          <Link
-            className="truncate text-sm underline-offset-2 hover:underline"
-            onClick={(event) => event.stopPropagation()}
-            params={{ experimentId: link.experiment }}
-            search={{ projectId: row.original.project }}
-            to="/experiments/$experimentId"
-          >
-            {link.name}
-          </Link>
-        ) : (
-          <Dash />
-        );
-      },
-      header: "Experiment",
-      id: "experiment",
-      meta: { label: "Experiment" },
-      minSize: 140,
-      size: 200,
-    },
-    {
       accessorKey: "updatedAt",
       cell: ({ row }) => (
         <DateTime
@@ -521,6 +498,40 @@ function getColumns(opts: {
   return cols;
 }
 
+const attachColumn = (disabled: boolean): ColumnDef<Dataset> => ({
+  cell: ({ row }) => {
+    const published = !!row.original.activeVersion;
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex">
+            <Checkbox
+              aria-label={`Attach ${datasetDisplayName(row.original)} to chat`}
+              checked={row.getIsSelected()}
+              disabled={disabled || !published}
+              onCheckedChange={(checked) => row.toggleSelected(checked === true)}
+              onClick={(event) => event.stopPropagation()}
+            />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>
+          {!published
+            ? "This dataset has no published data."
+            : row.getIsSelected()
+              ? "Remove from chat"
+              : "Attach to chat"}
+        </TooltipContent>
+      </Tooltip>
+    );
+  },
+  enableResizing: false,
+  enableSorting: false,
+  header: "",
+  id: "attach",
+  meta: { label: "Attach to chat", noTruncate: true },
+  size: 36,
+});
+
 export function DatasetsBrowser({
   datasets,
   search,
@@ -535,7 +546,14 @@ export function DatasetsBrowser({
   hideCapabilityColumn,
   fill = true,
   rowSearch,
+  rowSelection,
+  onRowSelectionChange,
+  selectionDisabled = false,
 }: DatasetsFilterProps & {
+  /** With both set, each row gets a checkbox that attaches its dataset to the Workshop chat. */
+  rowSelection?: RowSelectionState;
+  selectionDisabled?: boolean;
+  onRowSelectionChange?: OnChangeFn<RowSelectionState>;
   isLoading: boolean;
   error?: unknown;
   onRetry?: () => unknown;
@@ -578,10 +596,11 @@ export function DatasetsBrowser({
   const pageRows = sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const hasActiveFilters = roleFilter !== "all" || capabilityFilter !== "all" || !!search;
 
-  const columns = useMemo(
-    () => getColumns({ hideCapabilityColumn, nameById }),
-    [hideCapabilityColumn, nameById]
-  );
+  const selectable = !!onRowSelectionChange;
+  const columns = useMemo(() => {
+    const base = getColumns({ hideCapabilityColumn, nameById });
+    return selectable ? [attachColumn(selectionDisabled), ...base] : base;
+  }, [hideCapabilityColumn, nameById, selectable, selectionDisabled]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Dataset | null>(null);
   const patchDataset = usePatchDatasetMutation();
@@ -633,6 +652,7 @@ export function DatasetsBrowser({
             title="No datasets yet"
           />
         }
+        enableRowSelection={selectable}
         error={error}
         getRowId={(row) => row.id}
         hasActiveFilters={hasActiveFilters}
@@ -654,6 +674,7 @@ export function DatasetsBrowser({
         onRetry={onRetry}
         onRowClick={(ds) => open(ds)}
         onRowOpenInTab={(ds) => open(ds, newWorkspaceTab("/datasets"))}
+        onRowSelectionChange={onRowSelectionChange}
         ordering={ordering}
         page={currentPage}
         pageSize={pageSize}
@@ -671,6 +692,7 @@ export function DatasetsBrowser({
           },
         ]}
         rowClassName={(row) => (highlights[`dataset:${row.id}`] ? "activity-highlight" : undefined)}
+        rowSelection={rowSelection}
         storageKey="datasets-table"
       />
     </Renaming.Provider>

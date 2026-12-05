@@ -11,7 +11,10 @@ export function NotebookControls({
   onToggleMinimap?: () => void;
 }) {
   return (
-    <nav aria-label="Workshop controls" className="pointer-events-none absolute top-3 right-3 z-10">
+    <nav
+      aria-label="Workshop controls"
+      className="pointer-events-none absolute top-16 right-3 z-10"
+    >
       <ButtonGroup aria-label="Workshop canvas actions" className="pointer-events-auto">
         <WorkshopSwitcher iconOnly />
         {onToggleMinimap && (

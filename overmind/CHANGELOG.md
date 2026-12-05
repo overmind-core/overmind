@@ -11,10 +11,11 @@ entries here cover the SDK surface.
 - `overmind credits balance` prints the account's credit balance, which can be negative, and
   the credits spent. `overmind credits usage` lists each charge with its cause, quantity times
   unit price and credits, filtered by `--project-id`, `--experiment` and `--service`.
-- `overmind experiment` drives experiments from scripts over the REST API: `list`, `show`,
-  `create --flow FILE`, `revise`, `plan`, `start`, `status`, `stop` and `message`, with
-  `--json` on every command. `start --watch` and `status --watch` wait for the run and exit 1 unless it
-  completed; a refused save prints the platform's reason, naming the stage and setting.
+- `overmind experiment` drives research experiments from scripts over the Research API: `list`,
+  `show`, `create --flow FILE`, `revise`, `plan`, `start`, `status`, `stop` and `message`, with
+  `--json` on every command. `start --max-hours N` sets the run deadline. `start --watch` and
+  `status --watch` wait for the run and exit 1 unless it completed; a refused save prints the
+  platform's reason.
 - `overmind dataset list` and `overmind dataset show DATASET` read the project's datasets
   and a dataset's versions.
 
@@ -74,6 +75,13 @@ entries here cover the SDK surface.
   `overmind sync` again after decorating.
 - `overmind dataset upload` inspects the upload before creating the dataset; the
   server now refuses an uninspected upload, so older CLI versions must upgrade.
+- The bundled skills follow MCP contract 14.0.0: research experiments, research
+  assignments, the Workshop agent and the project context graph.
+
+### Removed
+
+- `overmind run` and the `overmind-experiments` skill. Stage flows and their
+  Your-system stage are gone; `overmind init` deletes the installed skill.
 
 ### Added
 

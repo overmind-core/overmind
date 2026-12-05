@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal
 from itertools import batched
 from statistics import mean
 from typing import Any
@@ -55,7 +57,9 @@ def freeze_matrix(*, eval_set: EvalSet | None = None, capability=None, project=N
     return [row.snapshot() for row in rows.order_by("name")]
 
 
-def create_run(*, cell, mode: str, matrix: list[dict], **fields: Any) -> EvalRun:
+def create_run(
+    *, cell, mode: str, matrix: list[dict], judges: dict | None = None, **fields: Any
+) -> EvalRun:
     if cell is None:
         raise RunError("A run needs a pinned dataset version.")
     if not matrix:
@@ -71,7 +75,7 @@ def create_run(*, cell, mode: str, matrix: list[dict], **fields: Any) -> EvalRun
     params = dict(fields.pop("params", None) or {})
     capability = fields["dataset"].capability if fields["dataset"] else None
     fields["judge_context"] = {
-        **evals.judges(fields.get("judge_model", "")),
+        **(judges or evals.judges(fields.get("judge_model", ""))),
         "intent": capability.description if capability else "",
     }
     if mode == EvalRun.Mode.GENERATE and "system_prompt" not in params and capability:
@@ -121,7 +125,26 @@ def selected_rows(run: EvalRun) -> list[row_store.DatasetRow]:
 
 def seed_rows(run: EvalRun) -> int:
     """Creates the run's rows: recorded outputs are done at once, generated ones wait
-    for admission."""
+    for admission, and provided ones already exist."""
+    if run.mode == EvalRun.Mode.PROVIDED:
+        provided = set(run.rows.values_list("row_index", flat=True))
+        EvalRunRow.objects.bulk_create(
+            [
+                EvalRunRow(
+                    run=run,
+                    row_index=row.index,
+                    source_trace_id=row.source_trace_id,
+                    degraded=True,
+                    degraded_reason="no_output: the caller provided no output",
+                    state=EvalRunRow.State.DONE,
+                    finished_at=timezone.now(),
+                )
+                for row in selected_rows(run)
+                if row.index not in provided
+            ],
+            batch_size=ROW_BATCH,
+        )
+        return run.rows.count()
     run.rows.all().delete()
     run.scores.all().delete()
     now = timezone.now()
@@ -374,3 +397,63 @@ def reap_stalled() -> int:
             celery_task_id=result.id
         )
     return reaped
+
+
+def prediction_identity(output: Any) -> Any:
+    # jsonb normalizes exponents; tagged numbers preserve boolean/number distinctions.
+    def number(value: str) -> tuple[str, Decimal]:
+        return "number", Decimal(value)
+
+    try:
+        encoded = json.dumps(output, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise RunError("Predictions must be finite JSON values.") from exc
+    return json.loads(encoded, parse_float=number, parse_int=number)
+
+
+@transaction.atomic
+def provide_outputs(run: EvalRun, outputs: dict[int, tuple[Any, str]]) -> None:
+    """Posts a ``provided`` run's outputs, ``{row_index: (output, source_trace_id)}``.
+    A missing output stays visible as a degraded row."""
+    run = EvalRun.objects.select_for_update(of=("self",)).select_related("cell").get(pk=run.pk)
+    if run.mode != EvalRun.Mode.PROVIDED:
+        raise RunError("Only a provided-output run accepts retained predictions.")
+    if run.cell_id is None:
+        raise RunError("A supplied prediction requires a pinned dataset version.")
+    if any(type(index) is not int for index in outputs):
+        raise RunError("Prediction identities must be integer source row indices.")
+    selected = {row.index for row in selected_rows(run)}
+    if outputs.keys() - selected:
+        raise RunError("Predictions must identify rows in the run's selected input set.")
+    existing = {row.row_index: row for row in run.rows.filter(row_index__in=outputs)}
+    for index, (output, trace_id) in outputs.items():
+        previous = existing.get(index)
+        identity = prediction_identity(output)
+        if previous and (
+            prediction_identity(previous.output) != identity
+            or previous.source_trace_id != (trace_id or "")
+        ):
+            raise RunError("A retained prediction and its trace identity cannot change.")
+    additions = outputs.keys() - existing.keys()
+    if additions and run.status != EvalRun.Status.PENDING:
+        raise RunError("Prediction coverage is frozen when scoring starts.")
+    now = timezone.now()
+    EvalRunRow.objects.bulk_create(
+        [
+            EvalRunRow(
+                run=run,
+                row_index=index,
+                source_trace_id=trace_id or "",
+                output=output,
+                degraded=output is None,
+                degraded_reason="no_output: the caller provided no output"
+                if output is None
+                else "",
+                state=EvalRunRow.State.DONE,
+                finished_at=now,
+            )
+            for index, (output, trace_id) in sorted(outputs.items())
+            if index in additions
+        ],
+        batch_size=ROW_BATCH,
+    )

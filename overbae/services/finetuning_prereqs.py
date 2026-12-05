@@ -7,13 +7,13 @@ from typing import Any
 from django.db.models import Q
 
 from modal_shared.stacks import NATIVE_FOUNDATION_STACKS
+from overbae.core.errors import DatasetError
 from overbae.modal.model_registry import TIER_ORDER, get_unsloth_image
 from overbae.modal.training_type import training_enabled
 from overbae.models import Capability, Dataset, EvalSet
 from overbae.services.datasets import review
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import use as dataset_use
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.finetuning_validator import validate_dataset
 from overbae.services.recommendation import (
     get_recommendation,

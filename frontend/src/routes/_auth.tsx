@@ -26,7 +26,6 @@ import { WorkspaceTabs } from "@/components/workspace/workspace-tabs";
 import { useAuthContext } from "@/contexts/auth-context";
 import { WorkshopSidebarContext } from "@/contexts/workshop-sidebar-context";
 import { datasetDetailQuery } from "@/hooks/use-datasets";
-import { experimentDetail } from "@/hooks/use-experiments";
 import { useFinetuningRunJobsQuery } from "@/hooks/use-finetuning";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useOnboardingStatus } from "@/hooks/use-query";
@@ -70,7 +69,7 @@ const DYNAMIC_PARENTS = new Set([
   "experiments",
 ]);
 
-const HIDDEN_BREADCRUMB_PATHS = new Set(["/evaluations/runs"]);
+const HIDDEN_BREADCRUMB_PATHS = new Set(["/evaluations/runs", "/experiments"]);
 
 // Not a CSS `capitalize` class: that title-cases every word and cannot keep
 // acronyms and product names canonical (Trace ID, Langfuse).
@@ -139,8 +138,9 @@ function useCachedName(
   });
 
   const experimentNameQuery = useQuery({
-    ...experimentDetail(slug ?? ""),
     enabled: kind === "experiments" && !!slug,
+    queryFn: () => apiClient.researchExperiments.researchExperimentsRetrieve({ id: slug ?? "" }),
+    queryKey: ["research-experiment", slug],
     select: (experiment) => experiment.name,
   });
 

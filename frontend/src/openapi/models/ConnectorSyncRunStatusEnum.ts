@@ -14,6 +14,7 @@
 
 
 /**
+ * * `queued` - Queued
  * * `running` - Running
  * * `completed` - Completed
  * * `failed` - Failed
@@ -21,6 +22,7 @@
  * @export
  */
 export const ConnectorSyncRunStatusEnum = {
+    queued: 'queued',
     running: 'running',
     completed: 'completed',
     failed: 'failed',

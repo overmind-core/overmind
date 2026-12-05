@@ -257,6 +257,7 @@ export function CriteriaCard({
   className,
   criteria,
   description,
+  footer,
   name,
   onChange,
   onNameChange,
@@ -266,6 +267,7 @@ export function CriteriaCard({
   className?: string;
   criteria: Criterion[];
   description?: ReactNode;
+  footer?: ReactNode;
   name: string;
   onChange?: (next: Criterion[]) => void;
   onNameChange?: (name: string) => void;
@@ -513,6 +515,11 @@ export function CriteriaCard({
               {type === "llm" ? "Judge criterion" : "Python criterion"}
             </Button>
           ))}
+        </div>
+      )}
+      {footer && (
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/70 p-3">
+          {footer}
         </div>
       )}
     </Card>

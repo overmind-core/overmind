@@ -9,9 +9,8 @@ from rest_framework.response import Response
 
 from overbae.api.credit_gate import require_credits
 from overbae.api.scoping import project_ids_for
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Dataset, TrainingPreparation
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.training_preparation import begin_preparation, retry_preparation
 from overbae.tasks.training_preparation import inspect_preparation
 

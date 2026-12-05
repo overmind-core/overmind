@@ -260,17 +260,12 @@ def _image(name: str, raw: bytes) -> str:
     return f"{hashlib.sha256(raw).hexdigest()}.{kind}"
 
 
-# Components that end the turn until the person answers; the review card of a drafted eval
-# set is built by `draft_eval_set`, never written by the model.
-ASKS = ("Question", "Choices", "EvalSetDraft")
-
-
 def asks(document: dict) -> bool:
     """Whether a stored document puts a question to the user."""
 
     def found(node) -> bool:
         if isinstance(node, dict):
-            return node.get("type") in ASKS or any(map(found, node.values()))
+            return node.get("type") in ("Question", "Choices") or any(map(found, node.values()))
         return isinstance(node, list) and any(map(found, node))
 
     return found(document["root"])
