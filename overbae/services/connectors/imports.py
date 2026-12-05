@@ -154,8 +154,9 @@ def advance(credential_id, run_id):
     # Reuse native ingestion, scoring and deduplication for every provider.
     from overbae.tasks.connector_sync import upsert_spans
 
+    # Not the project's row: this transaction downloads a page, and work starts lock that row.
     run = (
-        ConnectorSyncRun.objects.select_for_update()
+        ConnectorSyncRun.objects.select_for_update(of=("self", "credential"))
         .select_related("credential__project")
         .get(pk=run_id, credential_id=credential_id)
     )

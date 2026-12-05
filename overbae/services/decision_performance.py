@@ -85,7 +85,7 @@ def create(evaluation, *, name, request_key, workload):
             or not qualified[participant["key"]]["runtime"]
         ):
             raise InputValidationError("Native qualification identity is incomplete")
-    Project.objects.select_for_update().get(pk=evaluation.project_id)
+    Project.objects.lock(evaluation.project_id)
     prior = DecisionPerformanceRun.objects.filter(
         project_id=evaluation.project_id, request_key=request_key
     ).first()

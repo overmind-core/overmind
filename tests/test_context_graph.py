@@ -4,7 +4,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from django.db import connection, connections, transaction
+from django.db import connections, transaction
 from django.utils import timezone
 from factories import make_project, make_user
 from mcp_fixtures import call_tool
@@ -36,7 +36,6 @@ from overbae.services import context_graph, context_query
 from overbae.services.datasets import land
 from overbae.services.mcp.context import MCPContext
 from overbae.services.research_contract import Explore
-from overbae.tasks.context_graph import refresh_project
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
 
@@ -182,39 +181,16 @@ def test_search_returns_sparse_matches_and_paginates_campaign_creation_order():
 
 def test_shared_context_details_are_not_duplicated_for_every_relationship():
     project = Project.objects.create(name="Shared context", slug="shared-context")
-    context_graph.refresh(project, kinds=["agent"])
-    root = ContextNode.objects.create(
-        project=project,
-        kind="capability",
-        object_id="shared",
-        label="Shared",
-        fingerprint="a" * 64,
-        generation=1,
-        observed_at=timezone.now(),
-        facts={"description": "x" * 1_000_000},
+    capability = Capability.objects.create(
+        project=project, name="Shared", slug="shared", description="x" * 1_000_000
     )
     for index in range(32):
-        leaf = ContextNode.objects.create(
-            project=project,
-            kind="cell",
-            object_id=str(index),
-            label=str(index),
-            fingerprint="b" * 64,
-            generation=1,
-            observed_at=timezone.now(),
-        )
-        ContextEdge.objects.create(
-            project=project,
-            source=root,
-            target=leaf,
-            relationship="input",
-            generation=1,
-        )
+        Prompt.objects.create(capability=capability, system_prompt=str(index))
     tracemalloc.start()
     try:
         snapshot = context_graph.capture(
             project,
-            roots=["capability:shared"],
+            roots=[f"capability:{capability.pk}"],
             purpose="training",
             request_key="shared",
             depth=1,
@@ -222,8 +198,8 @@ def test_shared_context_details_are_not_duplicated_for_every_relationship():
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert len(snapshot.manifest["edges"]) == 32
-    assert len(snapshot.manifest["nodes"]) == 33
+    kinds = [node["reference"].partition(":")[0] for node in snapshot.manifest["nodes"]]
+    assert kinds.count("prompt") == 32
     assert peak < 16_000_000
 
 
@@ -445,7 +421,7 @@ def test_operational_refresh_preserves_trace_links_and_agent_snapshots_exclude_r
     )
 
 
-def test_the_periodic_pass_refreshes_operations_and_leaves_telemetry_to_the_queries_that_read_it():
+def test_a_query_brings_what_it_reads_up_to_date():
     project, capability, *_ = lineage()
     context_graph.refresh(project)
     span = Span.objects.create(
@@ -457,10 +433,11 @@ def test_the_periodic_pass_refreshes_operations_and_leaves_telemetry_to_the_quer
     )
     capability.description = "Updated contract"
     capability.save(update_fields=["description"])
-    refresh_project(str(project.pk))
     nodes = ContextNode.objects.filter(project=project)
+    context_query.execute(
+        project, Explore(operation="read", reference=f"capability:{capability.pk}")
+    )
     assert nodes.get(kind="capability").facts["description"] == "Updated contract"
-    assert not nodes.filter(kind="span", object_id=str(span.pk)).exists()
     context_query.execute(project, Explore(operation="read", reference=f"span:{span.pk}"))
     assert nodes.filter(kind="span", object_id=str(span.pk)).exists()
 
@@ -518,6 +495,25 @@ def test_a_targeted_observation_hides_a_cell_sealed_since_the_last_refresh():
     assert "secret_final_label" not in context_graph.canonical(graph)
 
 
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("read", ["capture", "inspect"])
+def test_a_training_read_shows_a_cell_sealed_since_the_last_refresh_as_final_data(read):
+    project, _, _, cell, _, _ = lineage()
+    context_graph.refresh(project)
+    plan = DataPartitionPlan.objects.create(
+        project=project, source_cell=cell, request_key="partition"
+    )
+    DataPartitionMember.objects.create(plan=plan, role="final", cell=cell)
+    if read == "capture":
+        seen = context_graph.capture(
+            project, roots=[f"cell:{cell.pk}"], purpose="training", request_key="sealed"
+        ).manifest
+    else:
+        seen = context_graph.inspect(project, kind="cell", purpose="training")
+    exposures = {node["reference"]: node["exposure"] for node in seen["nodes"]}
+    assert exposures[f"cell:{cell.pk}"] == "final_data"
+
+
 def test_a_targeted_observation_leaves_unrelated_records_as_they_were():
     project, _, prompt, _, _, _ = lineage()
     unrelated = Dataset.objects.create(project=project, name="Unrelated")
@@ -530,7 +526,7 @@ def test_a_targeted_observation_leaves_unrelated_records_as_they_were():
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.covers("work-once")
-def test_a_refresh_takes_the_project_before_the_graph_as_work_starting_operations_do():
+def test_a_refresh_does_not_wait_for_work_that_holds_the_project():
     project = Project.objects.create(name="Lock order", slug="lock-order")
     context_graph.refresh(project)
     Dataset.objects.create(project=project, name="New since the refresh")
@@ -545,22 +541,10 @@ def test_a_refresh_takes_the_project_before_the_graph_as_work_starting_operation
 
     with transaction.atomic():
         # Home Send and every other work-starting operation: the project, then the graph.
-        Project.objects.select_for_update().get(pk=project.pk)
+        Project.objects.lock(project.pk)
         thread = threading.Thread(target=refresher)
         thread.start()
-        with connection.cursor() as cursor:
-            for _ in range(200):
-                cursor.execute(
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                    "AND datname = current_database()"
-                )
-                if cursor.fetchone()[0]:
-                    break
-                finished.wait(0.05)
-        assert not finished.is_set()
-        # The refresh waits for the project and holds nothing of the graph: taken the other
-        # way round, this lock would wait on it and it on this transaction.
+        thread.join(30)
+        assert finished.is_set()
         ContextGraph.objects.select_for_update(nowait=True).get(project=project)
-    thread.join(30)
-    assert finished.is_set()
     assert ContextNode.objects.filter(project=project, kind="dataset").count() == 1

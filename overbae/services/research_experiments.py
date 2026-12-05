@@ -246,7 +246,7 @@ def sources(project):
 
 @transaction.atomic
 def create(project, user, *, name, objective, cells, request_key, document=None):
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     identifiers = list(dict.fromkeys(str(c) for c in cells))
     request = {"name": name, "objective": objective, "cells": identifiers}
     if document is not None:

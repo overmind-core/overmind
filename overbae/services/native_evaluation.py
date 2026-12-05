@@ -226,7 +226,7 @@ def create_plan(
         type(inference[k]) is not int or not a <= inference[k] <= b for k, (a, b) in bounds.items()
     ):
         raise InputValidationError("Invalid native inference settings")
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     existing = NativeEvaluationPlan.objects.filter(project=project, request_key=request_key).first()
     if existing:
         require_available(existing)

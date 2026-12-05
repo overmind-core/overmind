@@ -12,7 +12,6 @@ from unittest.mock import patch
 import modal
 import pytest
 from django.db import close_old_connections, connection, connections
-from django.test.utils import CaptureQueriesContext
 from factories import make_project, make_user
 from test_research_experiments import continuation, execute_saved, invoke, start
 from test_research_team import invoke as invoke_native
@@ -98,17 +97,9 @@ def prepare_and_partition(run, spec, split=None):
     child = execute_saved(run, split["revision"])
     receipt = child.execution.nodes.get(node="prepare")
     native = DatasetPipelineRun.objects.get(request_key=f"research:{receipt.action_id}")
-    with CaptureQueriesContext(connection) as queries:
-        workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
+    workbench.execute(native.pk, script_executor=pipeline_runner.execute_script)
     native.refresh_from_db()
     assert native.state == "completed", native.error
-    # Publishing holds the project's row before it writes a version: a work-starting operation
-    # locks that row and then reads datasets, and the other order deadlocks the two.
-    statements = [query["sql"] for query in queries]
-    held = next(
-        i for i, sql in enumerate(statements) if "overbae_project" in sql and "FOR KEY SHARE" in sql
-    )
-    assert held < next(i for i, sql in enumerate(statements) if 'INSERT INTO "overbae_cell"' in sql)
     experiment_engine.advance(child.pk)
     experiment_engine.advance(child.pk)
     plan = DataPartitionPlan.objects.filter(source_cell=native.output).get()
@@ -828,7 +819,7 @@ def test_concurrent_native_partition_publication_never_exposes_partial_training_
             # reaches a final insert while the first plan's train member is visible.
             if (
                 not contender_entered.is_set()
-                and "FOR UPDATE" in sql
+                and "FOR NO KEY UPDATE" in sql
                 and f'"{Project._meta.db_table}"' in sql
                 and f'"{DataPartitionPlan._meta.db_table}"' not in sql
             ):

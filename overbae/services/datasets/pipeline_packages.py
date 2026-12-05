@@ -238,7 +238,7 @@ def save(project, user, upload, *, runtime=None, actor=None, author=None, source
     with transaction.atomic():
         if actor is not None:
             research_team.current_turn(actor)
-        Project.objects.select_for_update().get(pk=project.pk)
+        Project.objects.lock(project.pk)
         existing = DatasetPipelinePackage.objects.filter(project=project, sha256=checksum).first()
         if existing:
             return existing

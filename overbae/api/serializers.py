@@ -1543,7 +1543,7 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
                 DecisionJob.objects.get_or_create(finetuning_job=job)
             return job
 
-        Project.objects.select_for_update().get(pk=validated_data["project"].pk)
+        Project.objects.lock(validated_data["project"].pk)
         key = validated_data.get("request_key")
         prior = (
             FinetuningJob.objects.filter(project=validated_data["project"], request_key=key).first()

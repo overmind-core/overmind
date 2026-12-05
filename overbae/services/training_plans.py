@@ -146,7 +146,7 @@ def selection_snapshot(project, selection, design_identity, metric):
 def save(project, *, user, **values):
     request = TrainingPlanRequest.model_validate(values).model_dump(mode="json")
     request_identity = fingerprint(request)
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     prior = TrainingPlan.objects.filter(project=project, request_key=request["request_key"]).first()
     if prior:
         if prior.request_fingerprint != request_identity:
