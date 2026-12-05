@@ -7,6 +7,7 @@ pinned inputs and its working files, so nothing in it can reach the platform or 
 
 import base64
 import time
+from datetime import datetime, timedelta
 
 import modal
 from django.db import transaction
@@ -21,6 +22,9 @@ from overbae.services.workshop_agent import lifecycle
 APP = "overmind-workshop"
 SECONDS = 3600
 SETTLE_SECONDS = 120
+# How long after an unconfirmed creation a lookup that finds no sandbox is final: a sandbox
+# it made has timed out by then, with room for the provider to start it late.
+UNCONFIRMED_SECONDS = SECONDS + 900
 
 
 def image():
@@ -73,7 +77,9 @@ def attach(task):
         sandbox = modal.Sandbox.from_name(APP, saved["name"], environment_name=saved["environment"])
     except modal.exception.NotFoundError:
         app = modal.App.lookup(APP, create_if_missing=True, environment_name=saved["environment"])
-        workspace_image = image()
+        # A missing file or a failed build surfaces here, before the intent below claims a
+        # sandbox the provider was never asked for.
+        workspace_image = image().build(app)
         with transaction.atomic():
             current = WorkshopTask.objects.select_for_update().get(pk=task.pk)
             lifecycle.authorise(current)
@@ -81,7 +87,12 @@ def attach(task):
                 raise modal.exception.Error(
                     "Workshop creation acknowledgement is unknown; reconcile the retained intent"
                 ) from None
-            current.workspace = {**saved, "creation_started": True}
+            expires = timezone.now() + timedelta(seconds=UNCONFIRMED_SECONDS)
+            current.workspace = {
+                **saved,
+                "creation_started": True,
+                "expires_at": expires.isoformat(),
+            }
             current.save(update_fields=["workspace"])
             task.workspace = current.workspace
         sandbox = modal.Sandbox.create(
@@ -162,7 +173,10 @@ def stop(task):
                     APP, saved["name"], environment_name=saved["environment"]
                 )
             except modal.exception.NotFoundError:
-                return False
+                if timezone.now() < datetime.fromisoformat(saved["expires_at"]):
+                    return False
+                record(task, stopped_at=timezone.now().isoformat())
+                return True
             record(task, sandbox=sandbox.object_id)
         sandbox = modal.Sandbox.from_id(task.workspace["sandbox"])
         exit_code = research_workspace.terminate(sandbox)

@@ -80,7 +80,9 @@ def bootstrap(identity):
     # key opens that relay for this session alone; the provider's key never leaves here.
     return {
         "conversation_id": str(agent.sdk_conversation_id),
-        "model": f"openai/{openrouter_slug(agent.model)}",
+        # LiteLLM's OpenRouter provider keeps every model on chat completions, the one route
+        # the relay serves; its OpenAI provider sends a GPT-5 call with tools to /responses.
+        "model": f"openrouter/{openrouter_slug(agent.model)}",
         "api_key": model_token(agent),
         "base_url": f"{settings.RESEARCH_CALLBACK_URL.rstrip('/')}/model",
         "prompt": contract["prompt"],

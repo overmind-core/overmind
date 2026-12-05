@@ -325,7 +325,9 @@ def attach(agent, *, initialize=True):
             raise InputValidationError(
                 "Workspace creation acknowledgement is unknown; reconcile the saved lease before creating another"
             ) from None
-        runtime_image = image()
+        # A missing file or a failed build surfaces here, before the lease claims a sandbox
+        # the provider was never asked for.
+        runtime_image = image().build(app)
         try:
             require_authority(agent, "prepare")
             saved = save_lease(agent, saved, creation_started=True)
