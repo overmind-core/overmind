@@ -807,7 +807,8 @@ def observe(project, *, roots, depth=2, additional_sealed_cells=()):
     """
     graph = ContextGraph.objects.filter(project=project).first()
     if graph is None or not graph.completed_at:
-        return refresh_operational(project, additional_sealed_cells=additional_sealed_cells)
+        # Telemetry roots are not in the operational graph; they are refreshed below.
+        refresh_operational(project, additional_sealed_cells=additional_sealed_cells)
     # Held-out rows are hidden by a cell's exposure: that is made exact for every cell first.
     held = sealed(project, additional_sealed_cells)
     recorded = dict(

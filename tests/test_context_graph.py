@@ -514,6 +514,21 @@ def test_a_training_read_shows_a_cell_sealed_since_the_last_refresh_as_final_dat
     assert exposures[f"cell:{cell.pk}"] == "final_data"
 
 
+def test_the_first_capture_in_a_project_reads_a_span_root():
+    project, capability, *_ = lineage()
+    span = Span.objects.create(
+        project=project,
+        capability=capability,
+        span_id="0123456789abcdef",
+        trace_id="c" * 32,
+        name="Before any graph",
+    )
+    snapshot = context_graph.capture(
+        project, roots=[f"span:{span.pk}"], purpose="inspection", request_key="first", depth=0
+    )
+    assert [node["reference"] for node in snapshot.manifest["nodes"]] == [f"span:{span.pk}"]
+
+
 def test_a_targeted_observation_leaves_unrelated_records_as_they_were():
     project, _, prompt, _, _, _ = lineage()
     unrelated = Dataset.objects.create(project=project, name="Unrelated")
