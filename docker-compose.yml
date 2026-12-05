@@ -60,6 +60,7 @@ x-build-common: &build-common
     - ./workflows:/code/workflows:ro
     - ./workshop_runtime:/code/workshop_runtime:ro
     - ./docker/research:/code/docker/research:ro
+    - ./docker/workshop:/code/docker/workshop:ro
     - ./manage.py:/code/manage.py
     - app_data:/data
     - ${HOME}/.aws:/data/tmp/.aws:ro
@@ -322,6 +323,7 @@ services:
       - ./workflows:/code/workflows:ro
       - ./workshop_runtime:/code/workshop_runtime:ro
       - ./docker/research:/code/docker/research:ro
+      - ./docker/workshop:/code/docker/workshop:ro
       - ./manage.py:/code/manage.py
       - app_data:/data
       - ${HOME}/.aws:/data/tmp/.aws:ro
