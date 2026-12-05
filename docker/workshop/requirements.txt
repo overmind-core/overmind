@@ -158,14 +158,14 @@ six==1.17.0
     #   langdetect
     #   markdownify
     #   python-dateutil
-soupsieve==3.0.3
+soupsieve==4.0
     # via beautifulsoup4
 stack-data==0.6.3
     # via ipython
 threadpoolctl==3.6.0
     # via scikit-learn
 tiktoken==0.14.0
-tornado==6.6
+tornado==6.6.1
     # via
     #   ipykernel
     #   jupyter-client
