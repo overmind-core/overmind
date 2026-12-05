@@ -71,7 +71,6 @@ from overbae.api.research_runtime import (
     model_completion,
 )
 from overbae.api.robots import robots_txt
-from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
 from overbae.api.sync import SyncView
 from overbae.api.training_agent import TrainingCampaignViewSet
 from overbae.api.training_experiments import TrainingExperimentViewSet
@@ -157,8 +156,6 @@ router.register(r"eval-sets", EvalSetViewSet, basename="evalset")
 router.register(r"eval-runs", EvalRunViewSet, basename="evalrun")
 router.register(r"eval-run-rows", EvalRunRowViewSet, basename="evalrunrow")
 router.register(r"eval-scores", EvalScoreViewSet, basename="evalscore")
-router.register(r"signal-subscriptions", SignalSubscriptionViewSet, basename="signalsubscription")
-router.register(r"signal-events", SignalEventViewSet, basename="signalevent")
 
 
 urlpatterns = [

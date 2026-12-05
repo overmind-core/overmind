@@ -784,7 +784,7 @@ def init(
             environment or os.environ.get("OVERMIND_ENVIRONMENT") or os.environ.get("ENVIRONMENT") or "development"
         )
 
-        endpoint = f"{overmind_base_url}/api/v1/traces"
+        endpoint = f"{overmind_base_url}/v1/traces"
 
         from overmind import __version__ as sdk_version
 

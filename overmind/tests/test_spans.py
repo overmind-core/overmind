@@ -45,7 +45,7 @@ def test_spans(tmp_path):
             if self.headers.get("Content-Encoding") == "gzip":
                 body = gzip.decompress(body)
             requests.append((self.path, self.headers.get("X-Api-Key")))
-            if self.path == "/api/v1/traces":
+            if self.path == "/v1/traces":
                 exports.append(ExportTraceServiceRequest.FromString(body))
                 response = b""
             elif self.path == "/v1/chat/completions":
@@ -120,5 +120,5 @@ def test_spans(tmp_path):
     assert attributes["overmind.capability.id"] == "11111111-1111-4111-8111-111111111111"
     [root] = [span for span in spans if not span.parent_span_id]
     assert llm.trace_id == root.trace_id and llm.parent_span_id == root.span_id
-    assert all(key == "local-span-test" for path, key in requests if path == "/api/v1/traces")
+    assert all(key == "local-span-test" for path, key in requests if path == "/v1/traces")
     assert all(key is None for path, key in requests if path == "/v1/chat/completions")

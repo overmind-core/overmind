@@ -201,6 +201,9 @@ fn rpc_access(path: &str) -> ProjectAccess {
         "DeleteCustomSignal",
         "TestCustomSignal",
         "RebuildGraph",
+        "DeleteConnectorSpans",
+        "RelabelCapabilitySpans",
+        "ImportDemoState",
     ];
     if WRITE.iter().any(|method| path.ends_with(method)) {
         ProjectAccess::Write

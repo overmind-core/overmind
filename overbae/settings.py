@@ -488,7 +488,6 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.innermind.score_spans": {"queue": "io_traces"},
     "overbae.tasks.innermind.sweep_unscored_spans": {"queue": "io_traces"},
     "overbae.tasks.innermind.score_trajectories": {"queue": "io_traces"},
-    "overbae.tasks.innermind.run_signals": {"queue": "io_traces"},
 }
 
 CELERY_BEAT_SCHEDULE = {
@@ -632,11 +631,6 @@ CELERY_BEAT_SCHEDULE = {
     },
     "score-trajectories": {
         "task": "overbae.tasks.innermind.score_trajectories",
-        "schedule": 300.0,
-        "options": {"expires": 290.0},
-    },
-    "run-signals": {
-        "task": "overbae.tasks.innermind.run_signals",
         "schedule": 300.0,
         "options": {"expires": 290.0},
     },

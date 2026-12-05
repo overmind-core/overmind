@@ -118,7 +118,7 @@ def test_init_uses_synced_local_credential(no_api_key, mock_opentelemetry, tmp_p
 
     assert tracing.init() is True
     mock_opentelemetry["exporter"].assert_called_with(
-        endpoint="https://api.example/api/v1/traces",
+        endpoint="https://api.example/v1/traces",
         headers={"X-Api-Key": "ovr_project_key"},
     )
 
