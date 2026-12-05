@@ -124,11 +124,24 @@ def _labeled(options: list[str], raw: dict) -> list[float] | None:
     return None
 
 
+def _score_index(options: list[str], raw: dict) -> list[float] | None:
+    # vLLM score answers are keyed by 0-based level index, not the level name.
+    keys = [str(index) for index in range(len(options))]
+    if all(key in raw for key in keys):
+        return [float(raw[key]) for key in keys]
+    return None
+
+
 def probabilities_for(request: dict, answer: dict) -> list[float]:
     options = request["options"]
     raw = answer.get("probabilities")
-    labeled = _labeled(options, raw) if isinstance(raw, dict) else None
-    if labeled is not None:
+    indexed = (
+        _score_index(options, raw) if request["kind"] == "score" and isinstance(raw, dict) else None
+    )
+    labeled = _labeled(options, raw) if indexed is None and isinstance(raw, dict) else None
+    if indexed is not None:
+        values = indexed
+    elif labeled is not None:
         values = labeled
     elif isinstance(raw, list) and len(raw) == len(options):
         values = [float(item) for item in raw]

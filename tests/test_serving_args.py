@@ -454,6 +454,14 @@ def test_systemone_probabilities_follow_the_option_order() -> None:
         0.98,
     ]
     assert probabilities_for(noul, {"probabilities": {"no": 0.2, "yes": 0.8}}) == [0.2, 0.8]
+    score = {**request, "kind": "score", "options": ["1", "2", "3", "4", "5"]}
+    assert probabilities_for(
+        score, {"probabilities": {"0": 0.7, "1": 0.2, "2": 0.08, "3": 0.02, "4": 0.0}}
+    ) == [0.7, 0.2, 0.08, 0.02, 0.0]
+    named = {**request, "kind": "score", "options": ["calm", "annoyed", "furious"]}
+    assert probabilities_for(
+        named, {"probabilities": {"calm": 0.7, "annoyed": 0.2, "furious": 0.1}}
+    ) == [0.7, 0.2, 0.1]
 
 
 def test_binary_serving_keeps_custom_false_and_true_criteria():

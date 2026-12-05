@@ -238,8 +238,8 @@ def _decision_worker(cls_name, *, engine="vllm"):
                             "model_identity": self.identity,
                         }
                     )
-            except ValueError:
-                return {"error_code": "inference_rejected"}
+            except ValueError as exc:
+                return {"error_code": "inference_rejected", "detail": str(exc)[:500]}
             return {
                 "predictions": predictions,
                 "model_identity": self.identity,
