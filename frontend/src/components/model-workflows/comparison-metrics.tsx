@@ -393,26 +393,7 @@ export function ComparisonMetrics({
             {groups.length > 1 && <h3 className="text-sm font-medium">{group.name}</h3>}
             <AccuracySummary rows={group.rows} />
             <div className="grid items-start gap-4 xl:grid-cols-2">
-              {group.metrics
-                .filter((metric) => metric !== "calibration_error")
-                .map((metric) => {
-                  const rows = group.rows.flatMap((row) => {
-                    const value = row.card.metrics[metric]?.mean;
-                    return typeof value === "number" && Number.isFinite(value)
-                      ? [{ colorIndex: row.colorIndex, key: row.key, name: row.name, value }]
-                      : [];
-                  });
-                  return rows.length ? (
-                    <MetricBars
-                      benchmark={group.name}
-                      description={descriptions[metric]}
-                      key={JSON.stringify([group.name, metric])}
-                      percentage={percentages.has(metric)}
-                      rows={rows}
-                      title={label(metric)}
-                    />
-                  ) : null;
-                })}
+              <GroupMetricBars group={group} />
               <ConfidenceGroup {...group} />
             </div>
           </section>
@@ -508,5 +489,101 @@ export function PairedMetrics({
         </TableBody>
       </Table>
     </Card>
+  );
+}
+
+function GroupMetricBars({
+  group,
+  embedded = false,
+}: {
+  group: ReturnType<typeof comparisonGroups>[number];
+  embedded?: boolean;
+}) {
+  return group.metrics
+    .filter((metric) => metric !== "calibration_error")
+    .map((metric) => {
+      const rows = group.rows.flatMap((row) => {
+        const value = row.card.metrics[metric]?.mean;
+        return typeof value === "number" && Number.isFinite(value)
+          ? [{ colorIndex: row.colorIndex, key: row.key, name: row.name, value }]
+          : [];
+      });
+      return rows.length ? (
+        <MetricBars
+          benchmark={group.name}
+          description={descriptions[metric]}
+          embedded={embedded}
+          key={JSON.stringify([group.name, metric])}
+          percentage={percentages.has(metric)}
+          rows={rows}
+          title={label(metric)}
+        />
+      ) : null;
+    });
+}
+
+/** Each benchmark's accuracy summary and metric bars, without the comparison table. */
+export function ComparisonMetricBars({
+  comparisons,
+  names,
+  colorIndices,
+  baselineKey = "base",
+  summaryOnly = false,
+}: ComparisonProps & { summaryOnly?: boolean }) {
+  const groups = comparisonGroups(comparisons, names, baselineKey, colorIndices);
+  return (
+    <div className="space-y-6">
+      {groups.map((group) => {
+        const baseline = group.rows.find((row) => row.key === baselineKey)?.card.metrics.accuracy
+          ?.mean;
+        return (
+          <section aria-label={group.name} className="space-y-5" key={group.name}>
+            {groups.length > 1 && <h3 className="text-sm font-medium">{group.name}</h3>}
+            {group.rows
+              .filter((row) => row.key !== baselineKey)
+              .map((row) => {
+                const accuracy = row.card.metrics.accuracy?.mean;
+                if (accuracy == null || !Number.isFinite(accuracy)) return null;
+                const difference =
+                  baseline != null && Number.isFinite(baseline) ? accuracy - baseline : undefined;
+                return (
+                  <div
+                    aria-label={`${row.name} accuracy summary`}
+                    className="flex items-center gap-4"
+                    key={row.key}
+                  >
+                    <strong className="text-2xl font-medium tabular-nums">
+                      {format(accuracy, "accuracy")}
+                    </strong>
+                    <div className="space-y-1 text-xs text-muted-foreground">
+                      <p className="font-medium text-foreground">Accuracy · {row.name}</p>
+                      {difference !== undefined && (
+                        <p
+                          className={
+                            difference > 0
+                              ? "text-success"
+                              : difference < 0
+                                ? "text-error"
+                                : undefined
+                          }
+                        >
+                          {difference > 0 ? "+" : ""}
+                          {(difference * 100).toFixed(1)} pp vs baseline (
+                          {format(baseline, "accuracy")})
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            {!summaryOnly && (
+              <div className="grid items-start gap-5 xl:grid-cols-2">
+                <GroupMetricBars embedded group={group} />
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </div>
   );
 }

@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 
 import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 
 /** The shared control ramp: xs 24px · sm 28px · default 32px · lg 36px. */
@@ -92,12 +93,12 @@ export function SearchInput({
         </button>
       )}
       {!showClear && hint && (
-        <kbd
+        <Kbd
           aria-hidden
-          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-xs border border-border/60 px-1 text-xs leading-none text-muted-foreground"
+          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 leading-none"
         >
           {hint}
-        </kbd>
+        </Kbd>
       )}
     </div>
   );

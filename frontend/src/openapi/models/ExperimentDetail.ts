@@ -13,48 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
-import type { ExperimentRunSummary } from './ExperimentRunSummary';
+import type { WorkshopMessage } from './WorkshopMessage';
 import {
-    ExperimentRunSummaryFromJSON,
-    ExperimentRunSummaryFromJSONTyped,
-    ExperimentRunSummaryToJSON,
-    ExperimentRunSummaryToJSONTyped,
-} from './ExperimentRunSummary';
-import type { PinnedDataset } from './PinnedDataset';
-import {
-    PinnedDatasetFromJSON,
-    PinnedDatasetFromJSONTyped,
-    PinnedDatasetToJSON,
-    PinnedDatasetToJSONTyped,
-} from './PinnedDataset';
-import type { ExperimentTrigger } from './ExperimentTrigger';
-import {
-    ExperimentTriggerFromJSON,
-    ExperimentTriggerFromJSONTyped,
-    ExperimentTriggerToJSON,
-    ExperimentTriggerToJSONTyped,
-} from './ExperimentTrigger';
-import type { Spend } from './Spend';
-import {
-    SpendFromJSON,
-    SpendFromJSONTyped,
-    SpendToJSON,
-    SpendToJSONTyped,
-} from './Spend';
-import type { ExperimentProblem } from './ExperimentProblem';
-import {
-    ExperimentProblemFromJSON,
-    ExperimentProblemFromJSONTyped,
-    ExperimentProblemToJSON,
-    ExperimentProblemToJSONTyped,
-} from './ExperimentProblem';
-import type { Proposal } from './Proposal';
-import {
-    ProposalFromJSON,
-    ProposalFromJSONTyped,
-    ProposalToJSON,
-    ProposalToJSONTyped,
-} from './Proposal';
+    WorkshopMessageFromJSON,
+    WorkshopMessageFromJSONTyped,
+    WorkshopMessageToJSON,
+    WorkshopMessageToJSONTyped,
+} from './WorkshopMessage';
 
 /**
  *
@@ -67,121 +32,73 @@ export interface ExperimentDetail {
      * @type {string}
      * @memberof ExperimentDetail
      */
-    id: string;
+    readonly id: string;
     /**
      *
      * @type {string}
      * @memberof ExperimentDetail
      */
-    project: string;
+    readonly project: string;
     /**
      *
      * @type {string}
      * @memberof ExperimentDetail
      */
-    name: string;
+    readonly name: string;
     /**
      *
      * @type {string}
      * @memberof ExperimentDetail
      */
-    objective: string;
+    readonly objective: string;
     /**
      *
      * @type {number}
      * @memberof ExperimentDetail
      */
-    version: number;
+    readonly version: number;
     /**
      *
-     * @type {boolean}
+     * @type {string}
      * @memberof ExperimentDetail
      */
-    running: boolean;
+    readonly state: string;
     /**
      *
      * @type {number}
      * @memberof ExperimentDetail
      */
-    runs: number;
-    /**
-     *
-     * @type {ExperimentRunSummary}
-     * @memberof ExperimentDetail
-     */
-    lastRun: ExperimentRunSummary | null;
+    readonly runs: number;
     /**
      *
      * @type {Date}
      * @memberof ExperimentDetail
      */
-    createdAt: Date;
+    readonly createdAt: Date;
     /**
      *
      * @type {Date}
      * @memberof ExperimentDetail
      */
-    updatedAt: Date;
-    /**
-     * The revision shown; 0 before the first save.
-     * @type {number}
-     * @memberof ExperimentDetail
-     */
-    revision: number;
+    readonly updatedAt: Date;
     /**
      *
-     * @type {any}
+     * @type {Date}
      * @memberof ExperimentDetail
      */
-    document: any | null;
+    readonly lastRunAt: Date | null;
     /**
      *
-     * @type {Array<ExperimentProblem>}
+     * @type {{ [key: string]: any; }}
      * @memberof ExperimentDetail
      */
-    problems: Array<ExperimentProblem>;
-    /**
-     * The dataset versions stages pin.
-     * @type {Array<PinnedDataset>}
-     * @memberof ExperimentDetail
-     */
-    datasets: Array<PinnedDataset>;
+    readonly record: { [key: string]: any; };
     /**
      *
-     * @type {string}
+     * @type {Array<WorkshopMessage>}
      * @memberof ExperimentDetail
      */
-    notes: string;
-    /**
-     *
-     * @type {Spend}
-     * @memberof ExperimentDetail
-     */
-    spend: Spend;
-    /**
-     *
-     * @type {Array<Proposal>}
-     * @memberof ExperimentDetail
-     */
-    proposals: Array<Proposal>;
-    /**
-     *
-     * @type {Array<ExperimentRunSummary>}
-     * @memberof ExperimentDetail
-     */
-    runList: Array<ExperimentRunSummary>;
-    /**
-     *
-     * @type {Array<ExperimentTrigger>}
-     * @memberof ExperimentDetail
-     */
-    triggers: Array<ExperimentTrigger>;
-    /**
-     *
-     * @type {string}
-     * @memberof ExperimentDetail
-     */
-    thread: string;
+    readonly messages: Array<WorkshopMessage>;
 }
 
 /**
@@ -193,21 +110,13 @@ export function instanceOfExperimentDetail(value: object): value is ExperimentDe
     if (!('name' in value) || value['name'] === undefined) return false;
     if (!('objective' in value) || value['objective'] === undefined) return false;
     if (!('version' in value) || value['version'] === undefined) return false;
-    if (!('running' in value) || value['running'] === undefined) return false;
+    if (!('state' in value) || value['state'] === undefined) return false;
     if (!('runs' in value) || value['runs'] === undefined) return false;
-    if (!('lastRun' in value) || value['lastRun'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     if (!('updatedAt' in value) || value['updatedAt'] === undefined) return false;
-    if (!('revision' in value) || value['revision'] === undefined) return false;
-    if (!('document' in value) || value['document'] === undefined) return false;
-    if (!('problems' in value) || value['problems'] === undefined) return false;
-    if (!('datasets' in value) || value['datasets'] === undefined) return false;
-    if (!('notes' in value) || value['notes'] === undefined) return false;
-    if (!('spend' in value) || value['spend'] === undefined) return false;
-    if (!('proposals' in value) || value['proposals'] === undefined) return false;
-    if (!('runList' in value) || value['runList'] === undefined) return false;
-    if (!('triggers' in value) || value['triggers'] === undefined) return false;
-    if (!('thread' in value) || value['thread'] === undefined) return false;
+    if (!('lastRunAt' in value) || value['lastRunAt'] === undefined) return false;
+    if (!('record' in value) || value['record'] === undefined) return false;
+    if (!('messages' in value) || value['messages'] === undefined) return false;
     return true;
 }
 
@@ -226,21 +135,13 @@ export function ExperimentDetailFromJSONTyped(json: any, ignoreDiscriminator: bo
         'name': json['name'],
         'objective': json['objective'],
         'version': json['version'],
-        'running': json['running'],
+        'state': json['state'],
         'runs': json['runs'],
-        'lastRun': ExperimentRunSummaryFromJSON(json['last_run']),
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
-        'revision': json['revision'],
-        'document': json['document'],
-        'problems': ((json['problems'] as Array<any>).map(ExperimentProblemFromJSON)),
-        'datasets': ((json['datasets'] as Array<any>).map(PinnedDatasetFromJSON)),
-        'notes': json['notes'],
-        'spend': SpendFromJSON(json['spend']),
-        'proposals': ((json['proposals'] as Array<any>).map(ProposalFromJSON)),
-        'runList': ((json['run_list'] as Array<any>).map(ExperimentRunSummaryFromJSON)),
-        'triggers': ((json['triggers'] as Array<any>).map(ExperimentTriggerFromJSON)),
-        'thread': json['thread'],
+        'lastRunAt': (json['last_run_at'] == null ? null : new Date(json['last_run_at'])),
+        'record': json['record'],
+        'messages': ((json['messages'] as Array<any>).map(WorkshopMessageFromJSON)),
     };
 }
 
@@ -248,32 +149,12 @@ export function ExperimentDetailToJSON(json: any): ExperimentDetail {
     return ExperimentDetailToJSONTyped(json, false);
 }
 
-export function ExperimentDetailToJSONTyped(value?: ExperimentDetail | null, ignoreDiscriminator: boolean = false): any {
+export function ExperimentDetailToJSONTyped(value?: Omit<ExperimentDetail, 'id'|'project'|'name'|'objective'|'version'|'state'|'runs'|'created_at'|'updated_at'|'last_run_at'|'record'|'messages'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
 
     return {
 
-        'id': value['id'],
-        'project': value['project'],
-        'name': value['name'],
-        'objective': value['objective'],
-        'version': value['version'],
-        'running': value['running'],
-        'runs': value['runs'],
-        'last_run': ExperimentRunSummaryToJSON(value['lastRun']),
-        'created_at': value['createdAt'].toISOString(),
-        'updated_at': value['updatedAt'].toISOString(),
-        'revision': value['revision'],
-        'document': value['document'],
-        'problems': ((value['problems'] as Array<any>).map(ExperimentProblemToJSON)),
-        'datasets': ((value['datasets'] as Array<any>).map(PinnedDatasetToJSON)),
-        'notes': value['notes'],
-        'spend': SpendToJSON(value['spend']),
-        'proposals': ((value['proposals'] as Array<any>).map(ProposalToJSON)),
-        'run_list': ((value['runList'] as Array<any>).map(ExperimentRunSummaryToJSON)),
-        'triggers': ((value['triggers'] as Array<any>).map(ExperimentTriggerToJSON)),
-        'thread': value['thread'],
     };
 }

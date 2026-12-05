@@ -16,11 +16,17 @@
 /**
  * * `schedule` - Schedule
  * * `failing_traces` - Failing Traces
+ * * `dataset` - Dataset
+ * * `api` - Api
+ * * `integration` - Integration
  * @export
  */
 export const ExperimentTriggerKindEnum = {
     schedule: 'schedule',
-    failing_traces: 'failing_traces'
+    failing_traces: 'failing_traces',
+    dataset: 'dataset',
+    api: 'api',
+    integration: 'integration'
 } as const;
 export type ExperimentTriggerKindEnum = typeof ExperimentTriggerKindEnum[keyof typeof ExperimentTriggerKindEnum];
 

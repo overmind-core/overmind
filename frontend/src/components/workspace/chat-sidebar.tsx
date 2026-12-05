@@ -1,18 +1,16 @@
 import {
   type CSSProperties,
-  createContext,
   type ReactNode,
   type RefObject,
-  useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { WorkspaceChatPanelContext } from "@/components/workspace/workspace-chat-panel";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 
 export const CHAT_WIDTH = { default: 384, min: 320 };
@@ -21,18 +19,12 @@ const MAX_WIDTH = 720;
 const CANVAS_MIN = 376;
 const KEY_STEP = 16;
 
-const ChatHost = createContext<HTMLDivElement | null>(null);
-
-/** Renders a page's conversation into the shell's chat sidebar. */
-export function ChatPanel({ children }: { children: ReactNode }) {
-  const host = useContext(ChatHost);
-  return host ? createPortal(children, host) : null;
-}
-
 /** The chat sidebar's state for the current page: open unless closed on this page, and a
  *  kept width that the shell's own width bounds. */
 export function useChatSidebar(pathname: string, shell: RefObject<HTMLElement | null>) {
-  const available = /^\/experiments\/[^/]+\/?$/.test(pathname);
+  const available = /^\/(experiments|datasets)\/[^/]+\/?$/.test(pathname);
+  // An experiment's panel holds its chat and its agents' activity.
+  const name = pathname.startsWith("/experiments/") ? "Monitoring" : "Chat";
   const [closedOn, setClosedOn] = useState<string | null>(null);
   const [kept, keep] = usePersistedState("chat:panelWidth", CHAT_WIDTH.default);
   const [dragged, setDragged] = useState<number | null>(null);
@@ -57,6 +49,7 @@ export function useChatSidebar(pathname: string, shell: RefObject<HTMLElement | 
     host,
     keep,
     max,
+    name,
     open,
     setDragged,
     setHost,
@@ -74,7 +67,11 @@ export function ChatSidebarProvider({
   sidebar: Sidebar;
   children: ReactNode;
 }) {
-  return <ChatHost.Provider value={sidebar.host}>{children}</ChatHost.Provider>;
+  return (
+    <WorkspaceChatPanelContext.Provider value={sidebar.host}>
+      {children}
+    </WorkspaceChatPanelContext.Provider>
+  );
 }
 
 /** The canvas's top-right button that opens and closes the chat sidebar. */
@@ -86,7 +83,7 @@ export function ChatToggle({
   ref?: RefObject<HTMLButtonElement | null>;
 }) {
   if (!sidebar.available) return null;
-  const label = `${sidebar.open ? "Close" : "Open"} chat panel`;
+  const label = `${sidebar.open ? "Close" : "Open"} ${sidebar.name.toLowerCase()} panel`;
   return (
     <div className="chat-toggle absolute top-3.5 right-3 z-30">
       <Tooltip>
@@ -139,7 +136,7 @@ export function ChatSidebar({
       >
         <div
           aria-controls="workspace-chat-panel"
-          aria-label="Chat panel width"
+          aria-label={`${sidebar.name} panel width`}
           aria-orientation="vertical"
           aria-valuemax={max}
           aria-valuemin={CHAT_WIDTH.min}
@@ -178,7 +175,7 @@ export function ChatSidebar({
       </div>
       <aside
         aria-hidden={!open}
-        aria-label="Chat panel"
+        aria-label={`${sidebar.name} panel`}
         className="workspace-chat-panel col-start-3 row-start-2 flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground"
         data-open={open}
         data-resizing={resizing}
@@ -187,7 +184,7 @@ export function ChatSidebar({
         style={{ "--chat-panel-width": `${width}px` } as CSSProperties}
       >
         <Button
-          aria-label="Close chat panel"
+          aria-label={`Close ${sidebar.name.toLowerCase()} panel`}
           className="m-2 self-end sm:hidden"
           onClick={() => {
             sidebar.toggle();

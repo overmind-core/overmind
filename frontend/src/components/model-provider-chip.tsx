@@ -156,6 +156,7 @@ type ModelProviderChipProps = {
   children?: React.ReactNode;
   showModelId?: boolean;
   showProvider?: boolean;
+  showProviderName?: boolean;
   compact?: boolean;
 };
 
@@ -212,6 +213,7 @@ export function ModelProviderChip({
   children,
   showModelId = true,
   showProvider = true,
+  showProviderName = true,
   compact = false,
 }: ModelProviderChipProps) {
   const info = getModelProviderInfo(model);
@@ -234,7 +236,7 @@ export function ModelProviderChip({
             providerLabel={info.providerLabel}
             providerSlug={info.providerSlug}
           />
-          <span className="shrink-0">{info.providerLabel}</span>
+          {showProviderName && <span className="shrink-0">{info.providerLabel}</span>}
         </>
       ) : (
         <SystemIcon.model className="size-3.5 shrink-0 text-cat-4" />

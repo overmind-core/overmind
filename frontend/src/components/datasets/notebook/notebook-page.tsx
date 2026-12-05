@@ -7,7 +7,6 @@ import { NotebookControls } from "@/components/datasets/notebook/canvas-controls
 import { NotebookCell, type UsePurpose } from "@/components/datasets/notebook/cell";
 import { CellFlow } from "@/components/datasets/notebook/cell-flow";
 import { useCellMotion } from "@/components/datasets/notebook/cell-motion";
-import { DatasetLinks } from "@/components/datasets/notebook/dataset-links";
 import { ContaminationReport } from "@/components/datasets/notebook/preparation";
 import { PreparationActions } from "@/components/datasets/notebook/preparation-actions";
 import {
@@ -15,10 +14,12 @@ import {
   SourceDetails,
   SourceLanding,
 } from "@/components/datasets/notebook/source";
+import { WorkshopAgent } from "@/components/datasets/workshop-agent";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState, Spinner } from "@/components/ui/spinner";
+import { WorkspaceChatPanel } from "@/components/workspace/workspace-chat-panel";
 import {
   activeCellOf,
   type DatasetEvent,
@@ -169,9 +170,24 @@ export function DatasetNotebook({
     [dataset?.capability, datasetId, navigate, projectId]
   );
 
+  const chatPanel = (
+    <WorkspaceChatPanel>
+      <WorkshopAgent
+        cells={cells}
+        datasetId={datasetId}
+        fullScreen
+        key={datasetId}
+        onSelectCell={scrollTo}
+        projectId={projectId}
+        selectedCell={selectedId}
+      />
+    </WorkspaceChatPanel>
+  );
+
   if (datasetQuery.isPending) {
     return (
       <div className="flex h-full items-center justify-center">
+        {chatPanel}
         <LoadingState fullPage label="Loading dataset" />
       </div>
     );
@@ -179,6 +195,7 @@ export function DatasetNotebook({
   if (!dataset) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+        {chatPanel}
         {datasetQuery.isError ? "Dataset could not be loaded." : "This dataset no longer exists."}
         {datasetQuery.isError && (
           <Button onClick={() => void datasetQuery.refetch()} size="sm" variant="secondary">
@@ -201,7 +218,6 @@ export function DatasetNotebook({
     !busy ? (
       <div className="nodrag nopan pointer-events-auto">
         <PreparationActions cell={cell} dataset={dataset} run={latestRun}>
-          {cell && <DatasetLinks dataset={dataset} projectId={projectId} />}
           {dataset.operation?.source_import?.can_resume === true && (
             <Button
               disabled={resumeImport.isPending}
@@ -238,9 +254,9 @@ export function DatasetNotebook({
             onUse: guard(handOff),
           }}
           active={cell.id === active?.id}
+          capabilities={Array.isArray(dataset.capabilityRank) ? dataset.capabilityRank : []}
           capabilityId={dataset.capability ?? null}
           capabilityName={dataset.capabilityName ?? ""}
-          capabilityRank={Array.isArray(dataset.capabilityRank) ? dataset.capabilityRank : []}
           cell={cell}
           datasetId={owner}
           editable={editable && local}
@@ -278,6 +294,7 @@ export function DatasetNotebook({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
+      {chatPanel}
       <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-h-48 w-[min(48rem,calc(100%-1.5rem))] -translate-x-1/2 overflow-y-auto">
         <div className="pointer-events-auto space-y-2 rounded-sm bg-card">
           {/* Mounted while idle too, so the first status is announced. */}
@@ -338,7 +355,7 @@ export function DatasetNotebook({
             title="Dataset contents could not be loaded"
           />
         ) : cells.length === 0 ? (
-          <div className="overflow-y-auto pr-10">
+          <div className="overflow-y-auto scroll-fade-y pr-10">
             <SourceLanding
               actions={preparationControls()}
               brief={dataset.brief ?? ""}

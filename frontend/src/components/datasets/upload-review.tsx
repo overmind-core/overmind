@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { FileImport } from "@/components/datasets/file-import";
+import { FileImport } from "@/components/ai-components/file-import";
 import { Dialog, DialogBody, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { useDatasetUploads } from "@/hooks/use-uploads";
 

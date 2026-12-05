@@ -29,6 +29,13 @@ export interface ColumnInfo {
   null_rate?: number;
 }
 
+export interface CapabilityRank {
+  capability_id: string;
+  name: string;
+  score: number;
+  reason: string;
+}
+
 /** A page of the grid: `marks` says which rows are new and which values changed. */
 export interface RowsPage {
   rows: Array<Record<string, unknown> & { _index: number }>;
@@ -60,6 +67,7 @@ export type DatasetEvent =
   | { type: "connected"; again: boolean; updated_at: string | null }
   | { type: "assistant" }
   | { type: "assistant.draft"; added: string; at: number; steps: string[] }
+  | { type: "replay.done" }
   | { type: "land_started" | "land_progress" | "land_done" | "land_failed"; [k: string]: unknown }
   | { type: "run_started" | "run_done" | "run_failed"; cell_id?: string; error?: string }
   | {
@@ -101,6 +109,7 @@ export function traceSelectionBody(selection: TraceSelectionSpec) {
 // One vocabulary for what a dataset is for: the cell, the table, the dialog and the canvas.
 export const INTENT_LABEL: Record<string, string> = {
   eval: "Eval",
+  explore: "Data exploration",
   pending: "Not set",
   train: "Train",
 };
@@ -140,6 +149,9 @@ export const fitOf = (cell: Cell | null | undefined): { ok: boolean; reason: str
   cell?.fits && typeof cell.fits === "object"
     ? (cell.fits as { ok: boolean; reason: string })
     : { ok: false, reason: "" };
+
+export const rankOf = (dataset: Dataset | null | undefined): CapabilityRank[] =>
+  Array.isArray(dataset?.capabilityRank) ? (dataset.capabilityRank as CapabilityRank[]) : [];
 
 export const activeCellOf = (dataset: Dataset | null | undefined): Cell | null => {
   const ran = cellsOf(dataset).filter((c) => c.state === "ok" && c.fingerprint);
@@ -290,9 +302,9 @@ export async function fetchProjectDatasets(projectId: string, signal?: AbortSign
   }
 }
 
-export function useProjectDatasetsQuery(projectId: string | undefined) {
+export function useProjectDatasetsQuery(projectId: string | undefined, enabled = true) {
   return useQuery({
-    enabled: !!projectId,
+    enabled: !!projectId && enabled,
     queryFn: ({ signal }) => fetchProjectDatasets(projectId!, signal),
     queryKey: ["datasets", "list", projectId, "inventory"],
     // Progress counters move while a dataset is busy. An upload or run started elsewhere
@@ -454,6 +466,19 @@ export function usePatchDatasetMutation(id?: string) {
   });
 }
 
+export function useRenameDatasetMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      apiClient.datasets.datasetsPartialUpdate({ id, patchedDatasetRequest: { name } }),
+    onError: (e) => notify.error(e, "Couldn't rename dataset"),
+    onSuccess: (dataset) => {
+      qc.setQueryData(datasetKeys.detail(dataset.id), dataset);
+      invalidateDataset(qc, dataset.id);
+    },
+  });
+}
+
 export function useDeleteDatasetMutation() {
   const qc = useQueryClient();
   return useMutation({
@@ -488,9 +513,12 @@ export async function downloadExport(
 /** The dataset's one event stream. */
 export function useDatasetEvents(
   datasetId: string | undefined,
-  onEvent: (event: DatasetEvent) => void
+  onEvent: (event: DatasetEvent, meta: { live: boolean }) => void
 ) {
-  useEventStream(datasetId && `/api/datasets/${datasetId}/events/`, onEvent);
+  // The stream replays no backlog: every event after "connected" happened just now.
+  useEventStream(datasetId && `/api/datasets/${datasetId}/events/`, (event: DatasetEvent) =>
+    onEvent(event, { live: true })
+  );
 }
 
 export const useCancelDatasetMutation = (id: string) => {

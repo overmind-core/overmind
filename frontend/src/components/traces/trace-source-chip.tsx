@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import Langfuse from "@lobehub/icons/es/Langfuse";
 
 import galileoLogo from "@/assets/galileo.png";
@@ -77,14 +79,20 @@ function Galileo({ className }: { className?: string }) {
   return <img alt="" className={cn("brightness-0 invert", className)} src={galileoLogo} />;
 }
 
+/** A connector's vendor mark, or null for one that ships no glyph. */
+export function integrationLogo(source: string, className = "size-3.5 shrink-0"): ReactNode | null {
+  const key = source.trim().toLowerCase();
+  if (key === "braintrust") return <Braintrust className={className} />;
+  if (key === "galileo") return <Galileo className={className} />;
+  if (key === "langfuse") return <Langfuse className={className} />;
+  if (key === "langsmith") return <LangSmith className={className} />;
+  if (key === "overmind") return <Icon.overmind className={className} />;
+  return null;
+}
+
 /** No vendor glyph ships for every connector, so the rest get the generic one. */
 function SourceGlyph({ source }: { source: string }) {
-  if (source === "braintrust") return <Braintrust className="size-3.5 shrink-0" />;
-  if (source === "galileo") return <Galileo className="size-3.5 shrink-0" />;
-  if (source === "langfuse") return <Langfuse className="size-3.5 shrink-0" />;
-  if (source === "langsmith") return <LangSmith className="size-3.5 shrink-0" />;
-  if (source === "overmind") return <Icon.overmind className="size-3.5 shrink-0" />;
-  return <Icon.integrations className="size-3.5 shrink-0" />;
+  return integrationLogo(source) ?? <Icon.integrations className="size-3.5 shrink-0" />;
 }
 
 export function TraceSourceChip({ source, className }: TraceSourceChipProps) {

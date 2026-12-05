@@ -10,6 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { ChatCitationDraft } from "@/components/ai-components/chat-inline-citation";
 import { Icon } from "@/components/ui/icons";
 import { useMentionEntities } from "@/hooks/use-mention-entities";
 import { editMentionRanges, type MentionEntity, type MentionRange } from "@/lib/entity-mentions";
@@ -21,44 +22,6 @@ const ICONS: Record<string, (typeof Icon)[keyof typeof Icon]> = {
   Datasets: Icon.dataset,
   Evaluations: Icon.eval,
 };
-
-/** The text with its mentions highlighted, drawn under a transparent textarea. */
-function Mirror({
-  ref,
-  text,
-  ranges,
-  className,
-}: {
-  ref: Ref<HTMLDivElement>;
-  text: string;
-  ranges: MentionRange[];
-  className?: string;
-}) {
-  const parts: { text: string; mention: boolean }[] = [];
-  let at = 0;
-  for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
-    parts.push({ mention: false, text: text.slice(at, range.start) });
-    parts.push({ mention: true, text: text.slice(range.start, range.end) });
-    at = range.end;
-  }
-  parts.push({ mention: false, text: `${text.slice(at)}​` });
-  return (
-    <div
-      aria-hidden="true"
-      className={cn(
-        className,
-        "pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words"
-      )}
-      ref={ref}
-    >
-      {parts.map((part, index) => (
-        <span className={part.mention ? "rounded-xs bg-info/15 text-info" : undefined} key={index}>
-          {part.text}
-        </span>
-      ))}
-    </div>
-  );
-}
 
 export type LocalMention = MentionEntity & { icon: ReactNode };
 
@@ -172,16 +135,21 @@ export function MentionTextarea({
     setDismissed(start);
     onMention?.(entity);
   };
+  // Mention chips are taller than text; a looser line keeps the mirror and the field aligned.
+  const inputClass = cn(className, references.length > 0 && "leading-6");
   return (
     <div className="relative min-w-0">
-      <Mirror className={className} ranges={references} ref={mirror} text={value} />
+      <ChatCitationDraft className={inputClass} ranges={references} ref={mirror} text={value} />
       <textarea
         {...props}
         aria-activedescendant={open && rows.length ? `${id}-${selected}` : undefined}
         aria-autocomplete="list"
         aria-controls={open ? id : undefined}
         aria-expanded={open}
-        className={cn(className, "relative text-transparent caret-foreground selection:bg-info/20")}
+        className={cn(
+          inputClass,
+          "relative text-transparent caret-foreground selection:bg-info/20"
+        )}
         onBlur={(event) => {
           setCaret(null);
           props.onBlur?.(event);
@@ -268,6 +236,7 @@ export function MentionTextarea({
                   const icon = icons.get(entity.id);
                   return (
                     <button
+                      aria-label={`${entity.label}, ${entity.group}, ${entity.id.slice(0, 8)}`}
                       aria-selected={selected === index}
                       className={cn(
                         "flex h-7 w-full items-center gap-1.5 rounded-sm px-2 text-left text-xs",

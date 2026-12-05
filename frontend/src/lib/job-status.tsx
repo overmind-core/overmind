@@ -20,8 +20,17 @@ export interface StatusMeta {
  * Glyph and wording only — colour comes from `domainStatus`, which every other
  * status surface reads too.
  */
+const RUNNING = {
+  icon: <Spinner className="text-current" size="sm" />,
+  label: "Running",
+  spinning: true,
+};
+
 const STATUS_FACE: Record<string, { icon: React.ReactNode; label: string; spinning?: boolean }> = {
+  accepted: RUNNING,
   awaiting_launch: { icon: <Icon.job className="size-3.5" />, label: "Awaiting launch" },
+  awaiting_output: { icon: <Icon.job className="size-3.5" />, label: "Awaiting output" },
+  blocked: { icon: <Icon.warning className="size-3.5" />, label: "Blocked" },
   cancelled: { icon: <Icon.failed className="size-3.5" />, label: "Cancelled" },
   cancelling: {
     icon: <Spinner className="text-current" size="sm" />,
@@ -34,6 +43,9 @@ const STATUS_FACE: Record<string, { icon: React.ReactNode; label: string; spinni
     label: "Deploying",
     spinning: true,
   },
+  draft: { icon: <Icon.edit className="size-3.5" />, label: "Draft" },
+  exhausted: { icon: <Icon.warning className="size-3.5" />, label: "Budget exhausted" },
+  expired: { icon: <Icon.warning className="size-3.5" />, label: "Expired" },
   failed: { icon: <Icon.failed className="size-3.5" />, label: "Failed" },
   partially_completed: {
     icon: <Icon.success className="size-3.5" />,
@@ -52,18 +64,27 @@ const STATUS_FACE: Record<string, { icon: React.ReactNode; label: string; spinni
     spinning: true,
   },
   queued: { icon: <Icon.job className="size-3.5" />, label: "Queued" },
-  running: {
+  recorded: { icon: <Icon.job className="size-3.5" />, label: "Recorded" },
+  running: RUNNING,
+  skipped: { icon: <Icon.warning className="size-3.5" />, label: "Skipped" },
+  stale: { icon: <Icon.warning className="size-3.5" />, label: "Previous revision" },
+  stopping: { icon: <Icon.stop className="size-3.5" />, label: "Stopping" },
+  submission_unknown: {
     icon: <Spinner className="text-current" size="sm" />,
-    label: "Running",
+    label: "Reconciling submission",
     spinning: true,
   },
-  skipped: { icon: <Icon.warning className="size-3.5" />, label: "Skipped" },
   succeeded: { icon: <Icon.success className="size-3.5" />, label: "Succeeded" },
+  superseded: { icon: <Icon.history className="size-3.5" />, label: "Superseded" },
+  unknown: { icon: <Icon.warning className="size-3.5" />, label: "Awaiting confirmation" },
+  unmet: { icon: <Icon.warning className="size-3.5" />, label: "Unmet" },
+  unverified: { icon: <Icon.warning className="size-3.5" />, label: "Unverified" },
   validating_files: {
     icon: <Spinner className="text-current" size="sm" />,
     label: "Validating",
     spinning: true,
   },
+  waiting: RUNNING,
 };
 
 export function resolveStatus(status: string | null | undefined, fallback: string): StatusMeta {

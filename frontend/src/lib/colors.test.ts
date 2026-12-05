@@ -26,6 +26,8 @@ describe("domainStatus", () => {
     expect(domainStatus("queued")).toBe("info");
     expect(domainStatus("pending")).toBe("info");
     expect(domainStatus("deploying")).toBe("info");
+    expect(domainStatus("waiting")).toBe("info");
+    expect(domainStatus("accepted")).toBe("info");
   });
 
   it("maps terminal states", () => {

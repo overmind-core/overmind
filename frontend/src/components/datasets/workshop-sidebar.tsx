@@ -96,7 +96,10 @@ function DatasetNavigation({ projectId, enabled }: { projectId?: string; enabled
           <WorkshopSwitcher iconOnly />
         </div>
       </div>
-      <nav aria-label="Project datasets" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+      <nav
+        aria-label="Project datasets"
+        className="min-h-0 flex-1 overflow-y-auto scroll-fade-y px-1 pb-2"
+      >
         <ul className="m-0 list-none p-0">
           {datasets.map((dataset) => {
             const active = pathname.replace(/\/$/, "").endsWith(`/datasets/${dataset.id}`);

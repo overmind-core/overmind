@@ -1,10 +1,15 @@
-import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import type { RowSelectionState } from "@tanstack/react-table";
 
 import { DatasetsBrowser, DatasetsToolbar } from "@/components/datasets/datasets-table";
+import { NewDatasetDialog } from "@/components/datasets/new-dataset-dialog";
+import { WorkshopComposer } from "@/components/datasets/workshop-composer";
+import { WorkshopLanding } from "@/components/datasets/workshop-landing";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
 import { QuickstartEmbed } from "@/components/quickstart/quickstart-embed";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { PageShell } from "@/components/ui/page-shell";
 import { useProjectDatasetsQuery } from "@/hooks/use-datasets";
@@ -40,11 +45,28 @@ function DatasetsIndexPage() {
 }
 
 function ProjectDatasets({ projectId }: { projectId: string }) {
-  const { ds_search, ds_role, ds_capability } = Route.useSearch();
+  const { create, ds_search, ds_role, ds_capability } = Route.useSearch();
   const navigate = Route.useNavigate();
   const query = useProjectDatasetsQuery(projectId);
   const capabilities = useProjectCapabilitiesQuery(projectId);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [tableFocused, setTableFocused] = useState(false);
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const [composerLocked, setComposerLocked] = useState(false);
   const datasets = datasetWorkspaces(query.data ?? []);
+  const selectedDatasets = Object.keys(rowSelection)
+    .filter((id) => rowSelection[id])
+    .flatMap((id) => datasets.find((dataset) => dataset.id === id) ?? []);
+
+  useEffect(() => {
+    if (!create) return;
+    setCreateOpen(true);
+    void navigate({
+      replace: true,
+      resetScroll: false,
+      search: (prev) => ({ ...prev, create: undefined }),
+    });
+  }, [create, navigate]);
 
   const filters = {
     capabilityFilter: ds_capability,
@@ -75,33 +97,68 @@ function ProjectDatasets({ projectId }: { projectId: string }) {
   };
 
   return (
-    <PageShell header={null}>
-      {query.data && datasets.length === 0 && !query.error ? (
-        <EmptyState
-          action={
-            <Button asChild size="sm">
-              <Link search={{ projectId }} to="/">
-                Start an experiment
-              </Link>
-            </Button>
-          }
-          description="Datasets come from experiments."
-          icon={Icon.dataset}
-          title="No datasets"
-        />
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
-          <DatasetsToolbar {...filters} />
-          <DatasetsBrowser
-            {...filters}
-            error={query.error}
-            isLoading={query.isPending}
-            key={JSON.stringify([ds_search, ds_role, ds_capability])}
-            onRetry={() => query.refetch()}
-            rowSearch={{ projectId }}
+    <>
+      <WorkshopLanding
+        collection="Datasets"
+        composer={
+          <WorkshopComposer
+            datasets={selectedDatasets}
+            onLockedChange={setComposerLocked}
+            onRemoveDataset={(id) =>
+              setRowSelection((selected) => {
+                const next = { ...selected };
+                delete next[id];
+                return next;
+              })
+            }
+            onStarted={(datasetId) =>
+              void navigate({
+                params: { datasetId },
+                search: { projectId },
+                to: "/datasets/$datasetId",
+                viewTransition: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+              })
+            }
+            projectId={projectId}
           />
-        </div>
-      )}
-    </PageShell>
+        }
+        focused={tableFocused}
+        label="Data Workshop"
+        onFocusChange={setTableFocused}
+        title="Ready to train"
+        toolbar={<DatasetsToolbar {...filters} />}
+        trailing={
+          selectedDatasets.length > 0 && (
+            <Button
+              className="ml-auto text-muted-foreground"
+              onClick={() => {
+                setTableFocused(false);
+                requestAnimationFrame(() =>
+                  document.getElementById("workshop-intent")?.focus({ preventScroll: true })
+                );
+              }}
+              size="xs"
+              variant="secondary"
+            >
+              {selectedDatasets.length} attached
+              <Icon.chevronUp />
+            </Button>
+          )
+        }
+      >
+        <DatasetsBrowser
+          {...filters}
+          error={query.error}
+          isLoading={query.isPending}
+          key={JSON.stringify([ds_search, ds_role, ds_capability])}
+          onRetry={() => query.refetch()}
+          onRowSelectionChange={setRowSelection}
+          rowSearch={{ projectId }}
+          rowSelection={rowSelection}
+          selectionDisabled={composerLocked}
+        />
+      </WorkshopLanding>
+      <NewDatasetDialog onOpenChange={setCreateOpen} open={createOpen} projectId={projectId} />
+    </>
   );
 }

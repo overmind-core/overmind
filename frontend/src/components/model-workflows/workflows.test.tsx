@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { seriesColor } from "@/lib/colors";
-import { type Comparison, ComparisonMetrics } from "./comparison-metrics";
+import { type Comparison, ComparisonMetricBars, ComparisonMetrics } from "./comparison-metrics";
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -240,4 +240,35 @@ it("shows confidence as a separate metric and retains adjusted scores without re
     0
   );
   expect(screen.queryByRole("tablist")).toBeNull();
+});
+
+it("summarizes measured accuracy above the run comparison bars", () => {
+  const card = (mean: number) => ({
+    expected: 10,
+    incompatible_inputs: 0,
+    invalid_predictions: 0,
+    metrics: { accuracy: { decisions: 10, groups: 10, mean } },
+    missing_predictions: 0,
+    scored: 10,
+  });
+  render(
+    <ComparisonMetricBars
+      colorIndices={{ base: 0, trained: 1 }}
+      comparisons={{
+        trained: {
+          raw: {
+            baseline: { benchmarks: { test: card(0.4) } },
+            benchmarks: {},
+            candidate: { benchmarks: { test: card(0.6) } },
+          },
+        },
+      }}
+      names={{ base: "Base", trained: "Trained" }}
+    />
+  );
+  const summary = screen.getByLabelText("Trained accuracy summary");
+  expect(within(summary).getByText("60.0%")).toBeTruthy();
+  expect(within(summary).getByText("+20.0 pp vs baseline (40.0%)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Base: 40.0%" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Trained: 60.0%" })).toBeTruthy();
 });

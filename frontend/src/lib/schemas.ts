@@ -5,8 +5,10 @@ import { EvalRunsActivityListStatusEnum, FinetuningJobsListStatusEnum } from "@/
 export const projectIdSearchSchema = z.object({
   // Reopens the create-project modal (`createProject=new`).
   createProject: z.enum(["new"]).optional(),
+  experiment: z.string().uuid().optional(),
   message: z.string().optional(),
   projectId: z.string().optional(),
+  workspace: z.string().uuid().optional(),
   workspaceTab: z.string().optional(),
 });
 
@@ -135,6 +137,10 @@ export type TrainingSearch = z.infer<typeof trainingSearchSchema>;
  * of the search, `projectId` included.
  */
 export const datasetsSearchSchema = projectIdSearchSchema.extend({
+  /** Opens the create-dataset dialog on land. The palette sends it as a string. */
+  create: z
+    .union([z.boolean(), z.enum(["true", "false"]).transform((v) => v === "true")])
+    .optional(),
   /** A capability id, or the `NO_CAPABILITY` sentinel for datasets attached to none. */
   ds_capability: z.string().optional().default("all"),
   ds_role: z

@@ -20,6 +20,20 @@ import {
     ExperimentTriggerKindEnumToJSON,
     ExperimentTriggerKindEnumToJSONTyped,
 } from './ExperimentTriggerKindEnum';
+import type { TriggerConfigurationRequest } from './TriggerConfigurationRequest';
+import {
+    TriggerConfigurationRequestFromJSON,
+    TriggerConfigurationRequestFromJSONTyped,
+    TriggerConfigurationRequestToJSON,
+    TriggerConfigurationRequestToJSONTyped,
+} from './TriggerConfigurationRequest';
+import type { TargetEnum } from './TargetEnum';
+import {
+    TargetEnumFromJSON,
+    TargetEnumFromJSONTyped,
+    TargetEnumToJSON,
+    TargetEnumToJSONTyped,
+} from './TargetEnum';
 
 /**
  *
@@ -35,6 +49,12 @@ export interface ExperimentTriggerInputRequest {
     kind: ExperimentTriggerKindEnum;
     /**
      *
+     * @type {TargetEnum}
+     * @memberof ExperimentTriggerInputRequest
+     */
+    target: TargetEnum;
+    /**
+     *
      * @type {string}
      * @memberof ExperimentTriggerInputRequest
      */
@@ -44,19 +64,19 @@ export interface ExperimentTriggerInputRequest {
      * @type {number}
      * @memberof ExperimentTriggerInputRequest
      */
-    hours: number;
+    everyHours?: number | null;
     /**
      *
      * @type {number}
      * @memberof ExperimentTriggerInputRequest
      */
-    maxSends: number;
+    maxSends?: number | null;
     /**
      *
      * @type {string}
      * @memberof ExperimentTriggerInputRequest
      */
-    maxSpendCredits?: string;
+    maxSpendCredits?: string | null;
     /**
      *
      * @type {string}
@@ -69,6 +89,30 @@ export interface ExperimentTriggerInputRequest {
      * @memberof ExperimentTriggerInputRequest
      */
     threshold?: number | null;
+    /**
+     *
+     * @type {TriggerConfigurationRequest}
+     * @memberof ExperimentTriggerInputRequest
+     */
+    _configuration: TriggerConfigurationRequest;
+    /**
+     *
+     * @type {boolean}
+     * @memberof ExperimentTriggerInputRequest
+     */
+    enabled?: boolean;
+    /**
+     *
+     * @type {number}
+     * @memberof ExperimentTriggerInputRequest
+     */
+    expectedVersion?: number;
+    /**
+     *
+     * @type {string}
+     * @memberof ExperimentTriggerInputRequest
+     */
+    requestKey: string;
 }
 
 
@@ -78,9 +122,10 @@ export interface ExperimentTriggerInputRequest {
  */
 export function instanceOfExperimentTriggerInputRequest(value: object): value is ExperimentTriggerInputRequest {
     if (!('kind' in value) || value['kind'] === undefined) return false;
+    if (!('target' in value) || value['target'] === undefined) return false;
     if (!('instruction' in value) || value['instruction'] === undefined) return false;
-    if (!('hours' in value) || value['hours'] === undefined) return false;
-    if (!('maxSends' in value) || value['maxSends'] === undefined) return false;
+    if (!('_configuration' in value) || value['_configuration'] === undefined) return false;
+    if (!('requestKey' in value) || value['requestKey'] === undefined) return false;
     return true;
 }
 
@@ -95,12 +140,17 @@ export function ExperimentTriggerInputRequestFromJSONTyped(json: any, ignoreDisc
     return {
 
         'kind': ExperimentTriggerKindEnumFromJSON(json['kind']),
+        'target': TargetEnumFromJSON(json['target']),
         'instruction': json['instruction'],
-        'hours': json['hours'],
-        'maxSends': json['max_sends'],
+        'everyHours': json['every_hours'] == null ? undefined : json['every_hours'],
+        'maxSends': json['max_sends'] == null ? undefined : json['max_sends'],
         'maxSpendCredits': json['max_spend_credits'] == null ? undefined : json['max_spend_credits'],
         'capability': json['capability'] == null ? undefined : json['capability'],
         'threshold': json['threshold'] == null ? undefined : json['threshold'],
+        '_configuration': TriggerConfigurationRequestFromJSON(json['configuration']),
+        'enabled': json['enabled'] == null ? undefined : json['enabled'],
+        'expectedVersion': json['expected_version'] == null ? undefined : json['expected_version'],
+        'requestKey': json['request_key'],
     };
 }
 
@@ -116,11 +166,16 @@ export function ExperimentTriggerInputRequestToJSONTyped(value?: ExperimentTrigg
     return {
 
         'kind': ExperimentTriggerKindEnumToJSON(value['kind']),
+        'target': TargetEnumToJSON(value['target']),
         'instruction': value['instruction'],
-        'hours': value['hours'],
+        'every_hours': value['everyHours'],
         'max_sends': value['maxSends'],
         'max_spend_credits': value['maxSpendCredits'],
         'capability': value['capability'],
         'threshold': value['threshold'],
+        'configuration': TriggerConfigurationRequestToJSON(value['_configuration']),
+        'enabled': value['enabled'],
+        'expected_version': value['expectedVersion'],
+        'request_key': value['requestKey'],
     };
 }

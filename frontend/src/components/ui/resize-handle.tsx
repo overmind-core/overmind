@@ -1,71 +1,103 @@
-import type { KeyboardEvent, PointerEvent } from "react";
+import { type Ref, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
-/** A horizontal grip that sets a height: drag, arrow keys (Shift for 3×), Home/End, double-click resets. */
 export function ResizeHandle({
+  axis = "x",
+  reverse = false,
   className,
   controls,
   label,
-  max,
+  getDragSize,
   min,
-  onChange,
-  onReset,
-  step = 32,
+  max,
   value,
+  onResize,
+  onResizingChange,
+  onReset,
+  ref,
+  step = 16,
 }: {
+  axis?: "x" | "y";
+  reverse?: boolean;
   className?: string;
   controls?: string;
   label: string;
-  max: number;
+  getDragSize?: () => number;
   min: number;
-  onChange: (value: number) => void;
-  onReset: () => void;
-  step?: number;
+  max: number;
   value: number;
+  onResize: (value: number) => void;
+  onResizingChange?: (resizing: boolean) => void;
+  onReset: () => void;
+  ref?: Ref<HTMLDivElement>;
+  step?: number;
 }) {
-  const clamp = (next: number) => Math.min(max, Math.max(min, Math.round(next)));
-  const onKeyDown = (event: KeyboardEvent) => {
-    const by = event.shiftKey ? step * 3 : step;
-    const next = { ArrowDown: value + by, ArrowUp: value - by, End: max, Home: min }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    onChange(clamp(next));
-  };
-  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const handle = event.currentTarget;
-    const from = event.clientY;
-    handle.setPointerCapture(event.pointerId);
-    const move = (e: globalThis.PointerEvent) => onChange(clamp(value + e.clientY - from));
-    const stop = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", stop);
-      handle.removeEventListener("pointercancel", stop);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", stop);
-    handle.addEventListener("pointercancel", stop);
-  };
+  const drag = useRef<{ id: number; start: number; value: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const resize = (next: number) => onResize(Math.min(max, Math.max(min, Math.round(next))));
+
   return (
     <div
       aria-controls={controls}
       aria-label={label}
-      aria-orientation="horizontal"
+      aria-orientation={axis === "x" ? "vertical" : "horizontal"}
       aria-valuemax={max}
       aria-valuemin={min}
       aria-valuenow={value}
-      className={cn(
-        "group flex h-3 cursor-row-resize touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        className
-      )}
+      aria-valuetext={`${value} pixels`}
+      className={cn("resize-handle", className)}
+      data-dragging={dragging}
       onDoubleClick={onReset}
-      onKeyDown={onKeyDown}
-      onPointerDown={onPointerDown}
+      onKeyDown={(event) => {
+        const delta = step * (event.shiftKey ? 3 : 1) * (reverse ? -1 : 1);
+        const next =
+          event.key === (axis === "x" ? "ArrowRight" : "ArrowDown")
+            ? value + delta
+            : event.key === (axis === "x" ? "ArrowLeft" : "ArrowUp")
+              ? value - delta
+              : event.key === "Home"
+                ? min
+                : event.key === "End"
+                  ? max
+                  : undefined;
+        if (next === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        resize(next);
+      }}
+      onLostPointerCapture={(event) => {
+        if (event.pointerId !== drag.current?.id) return;
+        drag.current = null;
+        setDragging(false);
+        onResizingChange?.(false);
+      }}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.focus();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = {
+          id: event.pointerId,
+          start: axis === "x" ? event.clientX : event.clientY,
+          value: getDragSize?.() ?? value,
+        };
+        setDragging(true);
+        onResizingChange?.(true);
+      }}
+      onPointerMove={(event) => {
+        const start = drag.current;
+        if (!start || event.pointerId !== start.id) return;
+        resize(
+          start.value +
+            ((axis === "x" ? event.clientX : event.clientY) - start.start) * (reverse ? -1 : 1)
+        );
+      }}
+      ref={ref}
       role="separator"
       tabIndex={0}
     >
-      <span className="h-1 w-8 rounded-xs bg-border transition-colors group-hover:bg-muted-foreground group-focus-visible:bg-ring" />
+      <span aria-hidden className="resize-handle-grip" />
     </div>
   );
 }

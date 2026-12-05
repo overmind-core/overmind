@@ -48,13 +48,6 @@ import {
     DatasetStateEnumToJSON,
     DatasetStateEnumToJSONTyped,
 } from './DatasetStateEnum';
-import type { ExperimentLink } from './ExperimentLink';
-import {
-    ExperimentLinkFromJSON,
-    ExperimentLinkFromJSONTyped,
-    ExperimentLinkToJSON,
-    ExperimentLinkToJSONTyped,
-} from './ExperimentLink';
 import type { Cell } from './Cell';
 import {
     CellFromJSON,
@@ -185,18 +178,6 @@ export interface Dataset {
     readonly rows: number;
     /**
      *
-     * @type {ExperimentLink}
-     * @memberof Dataset
-     */
-    readonly madeBy: ExperimentLink | null;
-    /**
-     *
-     * @type {Array<ExperimentLink>}
-     * @memberof Dataset
-     */
-    readonly usedIn: Array<ExperimentLink>;
-    /**
-     *
      * @type {{ [key: string]: any; }}
      * @memberof Dataset
      */
@@ -269,8 +250,6 @@ export function instanceOfDataset(value: object): value is Dataset {
     if (!('activeVersion' in value) || value['activeVersion'] === undefined) return false;
     if (!('activeCell' in value) || value['activeCell'] === undefined) return false;
     if (!('rows' in value) || value['rows'] === undefined) return false;
-    if (!('madeBy' in value) || value['madeBy'] === undefined) return false;
-    if (!('usedIn' in value) || value['usedIn'] === undefined) return false;
     if (!('operation' in value) || value['operation'] === undefined) return false;
     if (!('state' in value) || value['state'] === undefined) return false;
     if (!('error' in value) || value['error'] === undefined) return false;
@@ -310,8 +289,6 @@ export function DatasetFromJSONTyped(json: any, ignoreDiscriminator: boolean): D
         'activeVersion': json['active_version'],
         'activeCell': json['active_cell'],
         'rows': json['rows'],
-        'madeBy': ExperimentLinkFromJSON(json['made_by']),
-        'usedIn': ((json['used_in'] as Array<any>).map(ExperimentLinkFromJSON)),
         'operation': json['operation'],
         'state': DatasetStateEnumFromJSON(json['state']),
         'error': json['error'],
@@ -326,7 +303,7 @@ export function DatasetToJSON(json: any): Dataset {
     return DatasetToJSONTyped(json, false);
 }
 
-export function DatasetToJSONTyped(value?: Omit<Dataset, 'work'|'roles'|'workspace_id'|'id'|'project'|'brief'|'source_kind'|'source_spec'|'capability_name'|'capability_rank'|'active_version'|'active_cell'|'rows'|'made_by'|'used_in'|'operation'|'state'|'error'|'cells'|'created_by'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function DatasetToJSONTyped(value?: Omit<Dataset, 'work'|'roles'|'workspace_id'|'id'|'project'|'brief'|'source_kind'|'source_spec'|'capability_name'|'capability_rank'|'active_version'|'active_cell'|'rows'|'operation'|'state'|'error'|'cells'|'created_by'|'created_at'|'updated_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

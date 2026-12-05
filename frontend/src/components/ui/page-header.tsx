@@ -27,8 +27,24 @@ function PageHeader({
   className?: string;
   variant?: "page" | "workspace";
 }) {
-  // The workspace tab names a section page, so its heading is for screen readers only.
-  if (variant === "workspace") return <h1 className="sr-only">{title}</h1>;
+  if (variant === "workspace") {
+    const hasControls = actions || meta || typeof count === "number";
+    return hasControls ? (
+      <div
+        className={cn("flex shrink-0 items-center justify-between gap-4", className)}
+        data-slot="page-header"
+      >
+        <h1 className="sr-only">{title}</h1>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          {typeof count === "number" ? <CountChip count={count} /> : null}
+          {meta}
+        </div>
+        {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+      </div>
+    ) : (
+      <h1 className="sr-only">{title}</h1>
+    );
+  }
   return (
     <div
       className={cn("flex shrink-0 items-start justify-between gap-4", className)}

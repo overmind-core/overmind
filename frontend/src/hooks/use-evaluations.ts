@@ -100,10 +100,21 @@ export const useDeleteEvalMatrixRowMutation = () => {
 
 /** Membership-scoped server-side, with no project/capability filter — `projectId`
  *  only keys the cache; consumers narrow `.results` themselves. */
+/** Every eval set of the project, all pages. */
 export const useEvalSetsQuery = (projectId: string | undefined) =>
   useQuery({
     enabled: !!projectId,
-    queryFn: () => apiClient.evalSets.evalSetsList({ ordering: "name", pageSize: 200 }),
+    queryFn: async () => {
+      const request = { ordering: "name", pageSize: 200, project: projectId };
+      const first = await apiClient.evalSets.evalSetsList(request);
+      const results = [...first.results];
+      for (let page = 2, next = first.next; next; page++) {
+        const batch = await apiClient.evalSets.evalSetsList({ ...request, page });
+        results.push(...batch.results);
+        next = batch.next;
+      }
+      return { ...first, count: results.length, next: null, previous: null, results };
+    },
     queryKey: ["eval-sets", projectId],
   });
 

@@ -4,13 +4,13 @@ import { useQuery } from "@tanstack/react-query";
 
 import { trackEvent } from "@/analytics";
 import apiClient from "@/client";
+import type { ComposerDraft } from "@/components/assistant/assistant-composer";
 import { PromptAgentActions } from "@/components/quickstart/prompt-agent-actions";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icons";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ComposerDraft } from "@/components/workspace/home-composer";
 import { config } from "@/config";
 import { useOnboardingMilestones } from "@/hooks/use-activity";
 import { onboardingPrompt } from "@/lib/mcp-setup";
