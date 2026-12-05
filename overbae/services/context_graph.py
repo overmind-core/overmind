@@ -814,7 +814,8 @@ def observe(project, *, roots, depth=2, additional_sealed_cells=()):
     """Bring what a capture of these roots reads up to date without rebuilding the project.
 
     A full refresh reads every record of the project, so its cost grows with the project and
-    not with the request. The periodic refresh keeps the rest of the graph current.
+    not with the request. The periodic refresh keeps the rest of the operational graph
+    current; telemetry is indexed when a query reads it.
     """
     graph = ContextGraph.objects.filter(project=project).first()
     if graph is None or not graph.completed_at:

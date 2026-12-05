@@ -36,6 +36,7 @@ from overbae.services import context_graph, context_query
 from overbae.services.datasets import land
 from overbae.services.mcp.context import MCPContext
 from overbae.services.research_contract import Explore
+from overbae.tasks.context_graph import refresh_project
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
 
@@ -442,6 +443,26 @@ def test_operational_refresh_preserves_trace_links_and_agent_snapshots_exclude_r
         node["facts"].get("description") == "Updated contract"
         for node in snapshot.manifest["nodes"]
     )
+
+
+def test_the_periodic_pass_refreshes_operations_and_leaves_telemetry_to_the_queries_that_read_it():
+    project, capability, *_ = lineage()
+    context_graph.refresh(project)
+    span = Span.objects.create(
+        project=project,
+        capability=capability,
+        span_id="fedcba9876543210",
+        trace_id="b" * 32,
+        name="Observed after the last refresh",
+    )
+    capability.description = "Updated contract"
+    capability.save(update_fields=["description"])
+    refresh_project(str(project.pk))
+    nodes = ContextNode.objects.filter(project=project)
+    assert nodes.get(kind="capability").facts["description"] == "Updated contract"
+    assert not nodes.filter(kind="span", object_id=str(span.pk)).exists()
+    context_query.execute(project, Explore(operation="read", reference=f"span:{span.pk}"))
+    assert nodes.filter(kind="span", object_id=str(span.pk)).exists()
 
 
 def view(snapshot):
