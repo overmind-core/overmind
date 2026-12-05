@@ -12,7 +12,6 @@ from overbae.models import APIToken, DataPartitionPlan, Dataset
 from overbae.services import research_orchestration
 from overbae.services.datasets import land
 from overbae.services.experiment_operator import OBJECTIVE
-from overbae.tasks.research import advance
 
 from .stack import settle
 
@@ -30,13 +29,12 @@ FLOW = [
 
 
 @pytest.fixture
-def agent_turns(monkeypatch, settings, live_api):
+def agent_turns(agent_wakes, settings, live_api):
     """A deployment runs each research agent's turns in its Temporal workflow, which advances
     the agent on a wake and again once its executor exits. Here a wake is recorded, and
     ``run()`` gives each agent those turns, running every executor it starts to its exit."""
     engine = ResearchEngine()
-    woken = []
-    monkeypatch.setattr(advance, "delay", lambda agent, wake=True: woken.append(agent))
+    woken = agent_wakes
 
     def run():
         for _ in range(20):

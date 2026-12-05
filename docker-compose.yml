@@ -58,6 +58,7 @@ x-build-common: &build-common
     - ./sandbox:/code/sandbox:ro
     - ./agent_runtime:/code/agent_runtime:ro
     - ./workflows:/code/workflows:ro
+    - ./workshop_runtime:/code/workshop_runtime:ro
     - ./docker/research:/code/docker/research:ro
     - ./manage.py:/code/manage.py
     - app_data:/data
@@ -319,6 +320,7 @@ services:
       - ./sandbox:/code/sandbox:ro
       - ./agent_runtime:/code/agent_runtime:ro
       - ./workflows:/code/workflows:ro
+      - ./workshop_runtime:/code/workshop_runtime:ro
       - ./docker/research:/code/docker/research:ro
       - ./manage.py:/code/manage.py
       - app_data:/data

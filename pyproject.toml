@@ -96,7 +96,7 @@ requires      = ["hatchling"]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["overbae", "modal_shared", "sandbox", "agent_runtime", "workflows"]
+packages = ["overbae", "modal_shared", "sandbox", "agent_runtime", "workflows", "workshop_runtime"]
 
 [dependency-groups]
 dev = [

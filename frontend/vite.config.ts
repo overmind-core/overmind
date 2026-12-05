@@ -68,7 +68,9 @@ const config = defineConfig({
     // externalization: the named `z` export doesn't survive interop
     // (`import { z } from "zod"` → undefined). Inlining routes zod through
     // vite's transform, as the app build already does.
-    server: { deps: { inline: ["zod"] } },
+    // @lobehub/ui imports @base-ui directories, which Node's ESM loader cannot resolve
+    // without an index path; vite's resolver can.
+    server: { deps: { inline: ["zod", "@lobehub/icons", "@lobehub/ui"] } },
     setupFiles: ["./src/test/setup.ts"],
   },
 });

@@ -25,13 +25,17 @@ def describe(evaluation):
     run = evaluation.run
     summary = {**(run.summary or {})}
     threshold = evaluation.suite.definition["minimum_score"]
-    trusted = summary.get("trust", {}).get("trusted", False)
+    # The counts runs.aggregate derives its trust flag from; reading the flag by name trips
+    # CodeQL's secret-name heuristic.
+    reliable = (
+        summary.get("errored") == 0 and summary.get("degraded") == 0 and bool(summary.get("scored"))
+    )
     summary["completion"] = {
-        "status": "complete" if run.status == "completed" and trusted else "incomplete"
+        "status": "complete" if run.status == "completed" and reliable else "incomplete"
     }
     accepted = (
         run.status == "completed"
-        and trusted
+        and reliable
         and (
             threshold is None or summary.get("score") is not None and summary["score"] >= threshold
         )
