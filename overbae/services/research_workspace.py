@@ -40,15 +40,14 @@ MAX_INPUT = 256 * 1024 * 1024
 SETTLE_SECONDS = 45
 # A directory snapshot takes seconds; routine writes share one instead of each paying for it.
 CHECKPOINT_SECONDS = 120
+REQUIREMENTS = Path(__file__).resolve().parents[2] / "docker/workshop/requirements.txt"
 logger = logging.getLogger(__name__)
 
 
 def image():
     return (
         modal.Image.debian_slim(python_version="3.13")
-        .pip_install_from_requirements(
-            str(Path(__file__).resolve().parents[2] / "docker/workshop/requirements.txt")
-        )
+        .pip_install_from_requirements(str(REQUIREMENTS))
         .add_local_python_source("agent_runtime", copy=True)
     )
 

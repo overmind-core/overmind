@@ -82,6 +82,7 @@ COPY agent_runtime ./agent_runtime/
 COPY workflows ./workflows/
 COPY workshop_runtime ./workshop_runtime/
 COPY docker/research ./docker/research/
+COPY docker/workshop ./docker/workshop/
 COPY manage.py ./
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY docker/worker_entrypoint.sh /usr/local/bin/worker-entrypoint.sh
