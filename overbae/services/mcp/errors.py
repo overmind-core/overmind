@@ -191,7 +191,11 @@ def dataset_mcp_error(error) -> MCPError:
             f"{message} Read inspect_dataset.next_actions for the exact operation to poll.",
             retryable=True,
         )
-    return MCPError(code, message)
+    # A transform spec that misfits its source names each part that does.
+    fields = {}
+    for issue in getattr(error, "issues", None) or []:
+        fields[issue["path"]] = " ".join(filter(None, [fields.get(issue["path"]), issue["detail"]]))
+    return MCPError(code, message, fields=fields)
 
 
 _DATASET_URI = "overmind://datasets/"

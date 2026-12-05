@@ -10,7 +10,7 @@ from overbae.services import training_campaigns
 
 PREFIX = "research:"
 # A model is ready to hand on once its run succeeded.
-TRAINED = (FinetuningJob.Status.SUCCEEDED,)
+TRAINED = (FinetuningJob.Status.SUCCEEDED, FinetuningJob.Status.DEPLOYING)
 
 
 def request_key(assignment, action):
@@ -54,8 +54,9 @@ def pending(assignments):
 
 def checkpoint(job):
     """The checkpoint a run hands on: the one its monitoring selected, else its newest."""
-    found = job.retained_checkpoints.filter(selected=True).first() or (
-        job.retained_checkpoints.order_by("-attempt", "-step", "-created_at").first()
+    available = job.retained_checkpoints.filter(state="available")
+    found = available.filter(selected=True).first() or (
+        available.order_by("-attempt", "-step", "-created_at").first()
     )
     if found is None:
         return None

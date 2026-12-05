@@ -201,6 +201,7 @@ class WorkbenchActions:
         body = serializer(data=request.data)
         body.is_valid(raise_exception=True)
         try:
+            workbench.caller_key(body.validated_data["request_key"])
             run = workbench.submit(self.get_object(), request.user, **body.validated_data)
         except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc

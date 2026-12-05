@@ -173,23 +173,18 @@ def create(assignment, prediction_set, suite_id, request_key):
             experiment_assets.check_schema(
                 suite.definition["output_schema"], row.output, validate=True
             )
-    capability = predictions.cell.dataset.capability
-    context = {
-        "capability": str(capability.pk) if capability else None,
-        "fallback_intent": capability.description if capability else "",
-        "suite": str(suite.pk),
-        "runtime": suite.definition["runtime"],
-        "decision_model": suite.definition["decision_model"],
-        "explanation_models": suite.definition["explanation_models"],
-    }
     run = runs.create_run(
+        project=assignment.project,
         cell=predictions.cell,
         mode=EvalRun.Mode.PROVIDED,
         matrix=suite.definition["matrix"],
         name=suite.name,
         judge_model=suite.definition["judge_model"],
         triggered_by=assignment.created_by,
-        evaluation_context=context,
+        judges={
+            "decision_model": suite.definition["decision_model"],
+            "explanation_models": suite.definition["explanation_models"],
+        },
         model_name=predictions.candidate.name,
     )
     runs.provide_outputs(
@@ -208,7 +203,7 @@ def create(assignment, prediction_set, suite_id, request_key):
         fingerprint=context_graph.fingerprint(
             {
                 "protocol": identity,
-                "context": context,
+                "judges": run.judge_context,
                 "rows": list(
                     predictions.rows.order_by("index").values(
                         "index", "input_digest", "state", "output", "error"

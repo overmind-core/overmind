@@ -22,7 +22,14 @@ from agent_runtime.session import ensure, file_request, request
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Dataset, DatasetPipelineRun, User, WorkshopChatEvent
 from overbae.services import research, research_tools, research_workshop
-from overbae.services.datasets import land, pipeline_runner, preparation, store, workbench
+from overbae.services.datasets import (
+    land,
+    partition_plans,
+    pipeline_runner,
+    preparation,
+    store,
+    workbench,
+)
 from overbae.services.workshop_agent import agent, conversation, lifecycle, model_stream, sandbox
 from overbae.services.workshop_agent.contracts import SendMessage, StartTask
 
@@ -827,8 +834,10 @@ def test_what_a_delegated_task_publishes_is_its_assignments_own_work():
     assert pipelines.count() == 1 and partitions.count() == 1
     partition = partitions.get()
     members = {member.role: member.cell for member in partition.members.select_related("cell")}
-    for role in ("train", "development", "final"):
+    for role in ("train", "development"):
         assert research_tools.source_cell(assignment, members[role].pk).pk == members[role].pk
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(assignment, members["final"].pk)
     # Reported once, in the Workshop's record, not again as the lead's own runs.
     evidence = research_tools.work_evidence(assignment)
     assert evidence["pipelines"] == [] and evidence["partitions"] == []

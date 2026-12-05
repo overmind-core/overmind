@@ -46,5 +46,6 @@ def test_decision_catalog_reports_eligibility_without_claiming_hardware_qualific
     result = call_tool("list_decision_models", {}, context)
     assert not result.isError, result
     options = catalog(project)
-    assert any(p["kind"] == "foundation" for p in options)
+    # A benchmark compares OpenRouter models and trained jobs, never training catalogue models.
+    assert not any(p["kind"] == "foundation" for p in options)
     assert all(p["qualification"] == "catalog_eligible" for p in options)

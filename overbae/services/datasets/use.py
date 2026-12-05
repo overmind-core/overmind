@@ -20,6 +20,13 @@ def check(dataset: Dataset, intent: str, *, cell: Cell | None = None, verify: bo
     if cell is not None and cell.dataset_id != dataset.id:
         raise DatasetError("That version belongs to another dataset.", code="cell_mismatch")
     stored = public_intent(dataset.intent)
+    if intent == "development":
+        # Loss evaluation reads labelled training-format examples without training on them.
+        if stored not in {"train", "eval"}:
+            raise DatasetError(
+                "Choose a training or evaluation dataset for development.", code="intent"
+            )
+        return check_content(dataset, "train", cell=cell, verify=verify)
     if stored != intent:
         raise DatasetError(
             f"{dataset.name} is a {stored} dataset; this needs {intent}.", code="intent"

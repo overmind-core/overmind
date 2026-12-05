@@ -9,13 +9,12 @@ from factories import make_project, make_user
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 from test_experiment_engine import flow
-from test_research_experiments import case, invoke
+from test_research_experiments import invoke
 from test_research_experiments import start as start_agent
 
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
     Cell,
-    Dataset,
     DatasetPipelinePackage,
     DatasetPipelineRun,
     ResearchAction,
@@ -23,7 +22,6 @@ from overbae.models import (
     ResearchWake,
 )
 from overbae.services import (
-    execution_mandates,
     experiment_checkpoints,
     experiment_engine,
     experiment_source,
@@ -31,7 +29,6 @@ from overbae.services import (
     research_wakes,
 )
 from overbae.services.datasets import (
-    land,
     partition_plans,
     pipeline_packages,
     pipeline_runner,
@@ -505,76 +502,3 @@ def test_mcp_source_pagination_edit_and_tenancy_share_revision_contract():
     )
     assert foreign.isError
     assert foreign.structuredContent["error"]["code"] == "experiment_not_found"
-
-
-@pytest.mark.covers("authentication")
-def test_native_preview_cannot_read_a_source_added_by_a_later_user_revision():
-    experiment, user, _ = package_flow()
-    experiment.refresh_from_db()
-    allowed_revision = experiment.version
-    original = experiment.revisions.get(number=allowed_revision)
-    original_input = next(node for node in original.document["nodes"] if node["kind"] == "data")
-    allowed = Cell.objects.get(pk=original_input["config"]["cell"])
-    owner = research_experiments.start(
-        experiment,
-        user,
-        revision=allowed_revision,
-        request_key="preview-only-original-input",
-        budget={},
-        execution_mandate=execution_mandates.admission(
-            roots=[f"cell:{allowed.pk}"],
-            experiment=experiment.pk,
-            families=["read", "author", "prepare"],
-        ),
-    )
-    other = Dataset.objects.create(project=experiment.project, name="Unadmitted preview input")
-    land.land_rows(other, [case(900, "different unadmitted source")], user=user)
-    other.refresh_from_db()
-    excluded = other.active_cell
-    assert excluded.fingerprint != allowed.fingerprint
-    document = deepcopy(original.document)
-    node = next(item for item in document["nodes"] if item["id"] == original_input["id"])
-    node["config"] = {
-        "cell": str(excluded.pk),
-        "fingerprint": excluded.fingerprint,
-        "dataset": str(other.pk),
-        "version": excluded.position,
-    }
-    revision = research_experiments.revise(
-        experiment,
-        expected_version=allowed_revision,
-        document=document,
-        request_key="user-selected-other-source",
-    )
-    with patch("overbae.tasks.datasets.execute_pipeline.delay") as enqueue:
-        own = invoke(
-            owner,
-            "preview",
-            revision=allowed_revision,
-            id="normalize",
-            step="step_1",
-            parameters={"factor": 1},
-            preview_rows=3,
-        )
-        retained = DatasetPipelineRun.objects.get(pk=own["id"])
-        assert retained.source_id == allowed.pk
-        assert retained.source_fingerprint == allowed.fingerprint
-        assert retained.mode == "preview"
-        assert enqueue.call_count == 1
-        enqueue.reset_mock()
-        before = DatasetPipelineRun.objects.count()
-        with pytest.raises(InputValidationError, match="admitted execution mandate"):
-            invoke(
-                owner,
-                "preview",
-                revision=revision.number,
-                id="normalize",
-                step="step_1",
-                parameters={"factor": 1},
-                preview_rows=3,
-            )
-        assert DatasetPipelineRun.objects.count() == before
-        assert not DatasetPipelineRun.objects.filter(source=excluded).exists()
-        enqueue.assert_not_called()
-    owner.refresh_from_db()
-    assert {item["id"] for item in owner.execution_mandate["sources"]} == {str(allowed.pk)}

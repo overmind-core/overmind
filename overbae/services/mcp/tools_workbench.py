@@ -2,7 +2,8 @@ from asgiref.sync import sync_to_async
 
 from overbae.core.errors import DatasetError
 from overbae.models import Capability
-from overbae.services.datasets import partition_plans, pipeline_bindings, workbench
+from overbae.services.datasets import partition_plans, pipeline_bindings, prepare, workbench
+from overbae.services.datasets.workbench_requests import PrepareInput
 from overbae.services.mcp.contracts.common import ResourceLinkContract
 from overbae.services.mcp.contracts.workbench import (
     BindingInput,
@@ -49,14 +50,20 @@ def invoke(name, payload, context):
             run = pipeline_bindings.advance(context.project, args["binding"], manual=True)
             if run:
                 result["run"] = workbench.run_record(run)
-        elif name in {"run_dataset_pipeline", "import_dataset_version"}:
+        elif name in {"run_dataset_pipeline", "import_dataset_version", "prepare_dataset"}:
+            workbench.caller_key(args["request_key"])
             # A transform or import of a final holdout would carry its rows to another version.
             sources = [args.get("source_cell"), args.get("artifact_cell")]
             try:
                 partition_plans.refuse_sealed([cell for cell in sources if cell])
             except partition_plans.SealedHoldoutError as exc:
                 raise MCPError("holdout_sealed", exc.detail) from None
-            result["run"] = workbench.run_record(workbench.submit(dataset, context.user, **args))
+            run = (
+                prepare.prepare(dataset, context.user, **{**args, "spec": payload.spec})
+                if name == "prepare_dataset"
+                else workbench.submit(dataset, context.user, **args)
+            )
+            result["run"] = workbench.run_record(run)
         elif name == "update_dataset":
             if args.get("capability"):
                 capability = Capability.objects.filter(
@@ -188,6 +195,12 @@ def register_workbench_tools(catalog):
             "Run pinned revision/source in isolation. Preview bounds input, defers population limits; lineage/preserve_rows apply. Publish appends cells atomically. Semantics unmeasured. Poll after poll_after_seconds; retry same request_key.",
         ),
         (
+            "prepare_dataset",
+            PrepareInput,
+            False,
+            "Prepare decision-training rows from a checked spec; no package required. Target options match stored values; inputs/group_keys use scalar SQL over quoted columns; exclude other columns with reasons. Reject misfit before execution; check labels against source. Read result.steps[-1].preparation; poll job and retry the same request_key.",
+        ),
+        (
             "validate_dataset_pipeline",
             ValidateInput,
             True,
@@ -253,6 +266,7 @@ def register_workbench_tools(catalog):
                 if name
                 in {
                     "run_dataset_pipeline",
+                    "prepare_dataset",
                     "import_dataset_version",
                     "run_dataset_pipeline_binding",
                 }
@@ -261,6 +275,7 @@ def register_workbench_tools(catalog):
                 if name
                 in {
                     "run_dataset_pipeline",
+                    "prepare_dataset",
                     "import_dataset_version",
                     "run_dataset_pipeline_binding",
                 }

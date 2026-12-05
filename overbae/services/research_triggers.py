@@ -3,9 +3,10 @@ import logging
 import os
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import CharField, Exists, F, Max, OuterRef, Q, Subquery
+from django.db.models import CharField, Exists, F, Max, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Cast
 from django.utils import timezone
 from pydantic import ValidationError
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 from overbae.api.credit_gate import PaymentRequired
 from overbae.core.errors import InputValidationError
 from overbae.models import (
+    BillingTelemetry,
     Capability,
     Cell,
     Dataset,
@@ -33,6 +35,7 @@ from overbae.models import (
     WorkshopTask,
 )
 from overbae.services import (
+    billing_ledger,
     context_graph,
     execution_mandates,
     experiment_engine,
@@ -107,6 +110,9 @@ def snapshot(trigger):
             "capability": str(trigger.capability_id) if trigger.capability_id else None,
             "threshold": trigger.threshold,
             "max_sends": trigger.max_sends,
+            "max_spend_credits": (
+                None if trigger.max_spend_credits is None else str(trigger.max_spend_credits)
+            ),
             "configuration": trigger.configuration,
             "enabled": trigger.enabled,
             "sends": trigger.sends,
@@ -267,7 +273,15 @@ def replay(experiment, operation, raw, trigger_id):
     if previous is None:
         return None
     if previous.input_schema == "trigger-create-settings":
-        fields = {"kind", "instruction", "every_hours", "max_sends", "capability", "threshold"}
+        fields = {
+            "kind",
+            "instruction",
+            "every_hours",
+            "max_sends",
+            "max_spend_credits",
+            "capability",
+            "threshold",
+        }
         payload = {name: raw.get(name) for name in fields}
         extras = set(raw) - fields - {"request_key"}
         same = (
@@ -874,6 +888,23 @@ def admit(identifier):
     return admit_locked(identifier, comparison)
 
 
+def spent_credits(experiment, *, since):
+    """Credits the ledger charged to the experiment's runs since ``since``."""
+    actions = ResearchAction.objects.filter(
+        Q(agent__assignment__experiment_revision__experiment=experiment)
+        | Q(agent__assignment__execution_mandate__experiment=str(experiment.pk)),
+        agent__assignment__project=experiment.project,
+    ).values_list("pk", flat=True)
+    charged = BillingTelemetry.objects.filter(
+        project=experiment.project,
+        cause_kind="research_action",
+        cause_id__in=[str(pk) for pk in actions],
+        amount__lt=0,
+        timestamp__gte=since,
+    ).aggregate(total=Sum("amount"))["total"]
+    return -(charged or Decimal(0)) * billing_ledger.CREDITS_PER_USD
+
+
 @transaction.atomic
 def admit_locked(identifier, comparison):
     initial = ResearchTriggerFire.objects.select_related("trigger").get(pk=identifier)
@@ -911,6 +942,11 @@ def admit_locked(identifier, comparison):
         return finish_fire(fire, "revoked", "source_unavailable")
     if trigger.max_sends is not None and trigger.sends >= trigger.max_sends:
         return finish_fire(fire, "suppressed", "send_limit")
+    if (
+        trigger.max_spend_credits is not None
+        and spent_credits(experiment, since=trigger.created_at) >= trigger.max_spend_credits
+    ):
+        return finish_fire(fire, "suppressed", "spend_cap")
     config = fire.trigger_snapshot["configuration"]
     if trigger.kind == "failing_traces":
         if comparison is None or comparison.get("baseline") != trigger.source_state.get(

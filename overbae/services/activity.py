@@ -557,30 +557,6 @@ def prepared(dataset):
         changed(dataset.project_id)
 
 
-def experiment_run_started(run, user):
-    actor_kind, actor_name = (
-        actor("overmind assistant")
-        if run.origin == "assistant"
-        else ("overmind", "Trigger")
-        if run.origin == "trigger"
-        else ("overmind", "Overmind")
-    )
-    # The key MCP's start_experiment_run records under, so a coding agent's start relabels it.
-    record(
-        key=f"mcp-task:{run.experiment.project_id}:experiment_run:{run.pk}",
-        project_id=run.experiment.project_id,
-        user_id=getattr(user, "pk", None),
-        kind="task_requested",
-        action="Started a run of",
-        task_kind="experiment_run",
-        task_id=run.pk,
-        status="running",
-        assets=[asset("experiment", run.experiment.pk, run.experiment.name)],
-        actor_kind=actor_kind,
-        actor_name=actor_name,
-    )
-
-
 def source_ready(dataset, cell_id, user=None):
     record(
         key=f"source-ready:{cell_id}",

@@ -185,8 +185,9 @@ def test_runtime_upgrade_preserves_conversation_and_requires_idle_compatible_exe
     research_sdk.advance(agent.pk)
     agent.refresh_from_db()
     resumed = agent.checkpoint_manifest["launch"]
-    assert resumed["image"] == replacement
-    assert resumed["volumes"] == launch["volumes"]
+    assert resumed["release"] == replacement
+    # The volumes are named by the conversation, so the upgrade keeps the agent's state.
+    assert resumed["conversation"] == launch["conversation"]
     assert len(engine["containers"]) == 2
 
 

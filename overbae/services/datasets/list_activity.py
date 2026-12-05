@@ -1,4 +1,4 @@
-from overbae.models import Activity, DatasetPipelineRun, DatasetTransfer
+from overbae.models import Activity, AssistantThread, DatasetPipelineRun, DatasetTransfer
 
 LANDING_STAGES = {"writing": "Writing", "measuring": "Measuring"}
 RUN_STAGES = {
@@ -90,4 +90,22 @@ def current_work(datasets):
             "total": sum(member["size"] for member in members),
             "unit": "bytes",
         }
+    # A conversation whose turn runs is preparing its dataset, even between jobs; a turn
+    # lost with its worker is not.
+    for dataset_id in (
+        AssistantThread.objects.moving()
+        .filter(dataset_id__in=ids)
+        .values_list("dataset_id", flat=True)
+    ):
+        work.setdefault(
+            str(dataset_id),
+            {
+                "label": "Preparing",
+                "status": "running",
+                "actor_kind": "overmind",
+                "completed": None,
+                "total": None,
+                "unit": "",
+            },
+        )
     return work

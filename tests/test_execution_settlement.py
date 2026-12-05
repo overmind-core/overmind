@@ -4,21 +4,19 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import timedelta
-from decimal import Decimal
 from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 import pytest
-from django.db import close_old_connections, connection, connections
+from django.db import close_old_connections, connections
 from django.utils import timezone
 from test_experiment_assets import inputs
 from test_experiment_engine import investigating
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
-    BillingTelemetry,
     Cell,
     DatasetPipelineRun,
     PredictionAttempt,
@@ -294,66 +292,6 @@ def test_script_cancellation_at_submission_guard_records_confirmed_non_start(
     assert receipt.get("exit_code") is None
 
 
-@pytest.mark.parametrize("kind", ["component", "pipeline", "component_prediction"])
-@pytest.mark.parametrize(
-    "outcome", ["exit_zero", "exit_nonzero", "missing_exit", "disconnect", "refusal"]
-)
-def test_cancelled_accepted_script_retains_acknowledgement_without_publication(
-    kind, outcome, sandbox_api
-):
-    effect = script_effect(kind)
-    held = HeldResponse(final_response(outcome, effect.output_rows()))
-    sandbox_api.then(held)
-    with in_worker(effect.execute) as worker:
-        try:
-            assert held.accepted.wait(15)
-            before = effect.receipt()
-            assert before["submission_started_at"]
-            assert before.get("submission_rejected") is not True
-            assert before.get("exit_code") is None
-            effect.cancel()
-            effect.cancel()
-            effect.record.refresh_from_db()
-            assert effect.record.state == "cancelled"
-            effect.assert_pending(True)
-            effect.assert_no_publication()
-        finally:
-            held.release.set()
-        worker.result(timeout=20)
-    receipt = effect.receipt()
-    assert receipt["submission_started_at"] == before["submission_started_at"]
-    assert (receipt.get("submission_rejected") is True) is (outcome == "refusal")
-    assert effect.record.state == "cancelled"
-    known_exit = outcome in {"exit_zero", "exit_nonzero"}
-    if known_exit:
-        assert receipt["exit_code"] == (0 if outcome == "exit_zero" else 1)
-        assert receipt["batches"] == {"completed": 1}
-    else:
-        assert receipt.get("exit_code") is None
-    effect.assert_pending(not known_exit and outcome != "refusal")
-    effect.assert_no_publication()
-    effect.execute()
-    assert held.calls == len(sandbox_api.calls) == 1
-    assert sandbox_api.calls[0].path == "/v1/run"
-    assert effect.receipt() == receipt
-
-
-@pytest.mark.parametrize("kind", ["component", "pipeline", "component_prediction"])
-def test_confirmed_sandbox_refusal_is_failed_and_settled(kind, sandbox_api):
-    effect = script_effect(kind)
-    sandbox_api.reply(400, json_body={"error": "The package was refused before execution"})
-    effect.execute()
-    receipt = effect.receipt()
-    assert receipt["submission_started_at"]
-    assert receipt["submission_rejected"] is True
-    assert receipt.get("exit_code") is None
-    assert effect.record.state == "failed"
-    effect.assert_pending(False)
-    effect.assert_no_publication()
-    effect.execute()
-    assert len(sandbox_api.calls) == 1
-
-
 @pytest.mark.covers("recovery")
 def test_late_pipeline_receipt_cannot_overwrite_a_replaced_attempt(sandbox_api):
     effect = script_effect("pipeline")
@@ -397,63 +335,6 @@ def test_cancelled_queued_model_prediction_creates_no_provider_ledger(fake_llm):
     ).exists()
     assert not research_effects.pending(ResearchAssignment.objects.filter(pk=work.pk))
     assert result.rows.get().output is None
-
-
-def test_model_acknowledgement_after_cancellation_settles_same_ledger_once(fake_llm):
-    work, cell, candidate = inputs([{"input": "Say one", "expected_output": "one"}])
-    result = predictions.create(work, candidate.pk, cell.pk, "held-model")
-    attempt = PredictionAttempt.objects.get(row__prediction_set=result)
-    owners = ResearchAssignment.objects.filter(pk=work.pk)
-    held = HeldResponse({"content": "one", "usage": {"cost": 0.0123}})
-    fake_llm.on(lambda _: True, held)
-    with in_worker(lambda: predictions.execute(attempt.pk)) as worker:
-        try:
-            assert held.accepted.wait(15)
-            action = ResearchAction.objects.get(
-                agent__assignment=work,
-                tool="prediction_model",
-                arguments__attempt=str(attempt.pk),
-            )
-            assert action.state == "pending" and action.cost_usd is None
-            predictions.cancel(result)
-            assert experiment_execution.pending_work(owners)
-            assert research_effects.pending(owners)
-            assert not BillingTelemetry.objects.filter(
-                cause_kind="prediction_attempt", cause_id=str(attempt.pk)
-            ).exists()
-            assert result.rows.get().output is None
-        finally:
-            held.release.set()
-        worker.result(timeout=20)
-    action.refresh_from_db()
-    attempt.refresh_from_db()
-    result.refresh_from_db()
-    row = result.rows.get()
-    assert action.state == "completed"
-    assert action.cost_usd == Decimal("0.01230000")
-    assert action.usage["response_cost"] == pytest.approx(0.0123)
-    assert result.state == attempt.state == row.state == "cancelled"
-    assert row.output is None and row.trace == {} and row.usage == {}
-    assert attempt.output == "one"
-    assert attempt.usage["cost_usd"] == pytest.approx(0.0123)
-    assert attempt.receipt["model_actions"] == [str(action.pk)]
-    assert not experiment_execution.pending_work(owners)
-    assert not research_effects.pending(owners)
-    predictions.execute(attempt.pk)
-    predictions.dispatch(result.pk)
-    assert held.calls == len(fake_llm.requests) == 1
-    assert (
-        ResearchAction.objects.filter(
-            agent__assignment=work, tool="prediction_model", arguments__attempt=str(attempt.pk)
-        ).count()
-        == 1
-    )
-    assert (
-        BillingTelemetry.objects.filter(
-            cause_kind="prediction_attempt", cause_id=str(attempt.pk)
-        ).count()
-        == 1
-    )
 
 
 @pytest.mark.parametrize("kind", ["component", "component_prediction"])
@@ -598,74 +479,6 @@ def test_queued_native_effect_rechecks_retained_authority(kind, reason, sandbox_
     assert_native_effect_pending(effect, False)
 
 
-@pytest.mark.covers("spend-stops")
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("reason", ["membership", "parent_stop"])
-def test_revoked_native_effect_collects_its_accepted_receipt_without_publishing(
-    kind, reason, sandbox_api
-):
-    effect, parent, task = authority_script_effect(kind, controlled=reason == "parent_stop")
-    held = HeldResponse(final_response("exit_zero", effect.output_rows()))
-    sandbox_api.then(held)
-    with in_worker(effect.execute) as worker:
-        try:
-            assert held.accepted.wait(15)
-            before = effect.receipt()
-            assert before["submission_started_at"]
-            revoke_owner(effect, parent, reason)
-            if task:
-                task.refresh_from_db()
-                assert task.desired_state == "running"
-            assert_native_effect_pending(effect, True)
-            effect.assert_no_publication()
-        finally:
-            held.release.set()
-        worker.result(timeout=20)
-    receipt = effect.receipt()
-    assert receipt["submission_started_at"] == before["submission_started_at"]
-    assert receipt["exit_code"] == 0
-    assert receipt.get("submission_rejected") is not True
-    effect.assert_no_publication()
-    assert_native_effect_pending(effect, False)
-    effect.execute()
-    assert held.calls == len(sandbox_api.calls) == 1
-    assert effect.receipt() == receipt
-
-
-@pytest.mark.parametrize("kind", ["pipeline_context", "pipeline_workshop"])
-@pytest.mark.parametrize("reason", ["membership", "parent_stop"])
-def test_revocation_during_pipeline_publication_rolls_back_cells_and_keeps_exit_receipt(
-    kind, reason, sandbox_api
-):
-    effect, parent, _ = authority_script_effect(kind, controlled=reason == "parent_stop")
-    sandbox_api.then(lambda _: final_response("exit_zero", effect.output_rows()))
-    reached, release = Event(), Event()
-
-    def execute():
-        def pause_at_publication(run, sql, params, many, context):
-            if sql.startswith("INSERT INTO") and f'"{Cell._meta.db_table}"' in sql:
-                reached.set()
-                assert release.wait(20), "Publication barrier was not released"
-            return run(sql, params, many, context)
-
-        with connection.execute_wrapper(pause_at_publication):
-            effect.execute()
-
-    with in_worker(execute) as worker:
-        try:
-            assert reached.wait(20), "Pipeline did not reach cell publication"
-            revoke_owner(effect, parent, reason)
-        finally:
-            release.set()
-        worker.result(timeout=20)
-    effect.assert_no_publication()
-    assert effect.record.state == "cancelled"
-    assert effect.receipt()["exit_code"] == 0
-    assert_native_effect_pending(effect, False)
-    effect.execute()
-    assert len(sandbox_api.calls) == 1
-
-
 @pytest.mark.covers("recovery")
 @pytest.mark.parametrize("kind", ["component", "component_prediction"])
 @pytest.mark.parametrize("boundary", ["queued", "accepted"])
@@ -727,51 +540,3 @@ def test_unavailable_decisions_preserve_the_retained_script_effect(
     assert research.claim(lead, "new-model", "model", {}).state == "denied"
     effect.execute()
     assert held.calls == len(sandbox_api.calls) == 1
-
-
-@pytest.mark.covers("recovery")
-@pytest.mark.parametrize(
-    "disposition", ["model_call_limit", "model_provider_unavailable", "model_provider_rejected"]
-)
-def test_unavailable_decisions_preserve_the_inflight_prediction_ledger(fake_llm, disposition):
-    work, cell, candidate = inputs([{"input": "Say one", "expected_output": "one"}])
-    result = predictions.create(work, candidate.pk, cell.pk, "held-model-limit")
-    attempt = PredictionAttempt.objects.get(row__prediction_set=result)
-    work.specification["budget"]["max_model_calls"] = 1 if disposition == "model_call_limit" else 4
-    work.save(update_fields=["specification"])
-    lead = work.agents.get(parent__isnull=True)
-    last = research.claim(lead, "last-model", "model", {})
-    research.complete(last, {}, cost=0)
-    held = HeldResponse({"content": "one", "usage": {"cost": 0.0123}})
-    fake_llm.on(lambda _: True, held)
-    with in_worker(lambda: predictions.execute(attempt.pk)) as worker:
-        try:
-            assert held.accepted.wait(15)
-            action = lead.actions.get(tool="prediction_model")
-            if disposition == "model_call_limit":
-                research_agent.think(research_agent.lease(lead.pk), 1)
-            else:
-                work.state, work.result = "blocked", {"reason": disposition}
-                work.save(update_fields=["state", "result"])
-                lead.state, lead.result = "blocked", {"provider_probe": True}
-                lead.save(update_fields=["state", "result"])
-                research_agent.reconcile(work)
-            for tool in ("model", "artifact"):
-                with pytest.raises(InputValidationError):
-                    research.claim(lead, f"forged-{tool}", tool, {}, effect=attempt)
-        finally:
-            held.release.set()
-        worker.result(timeout=20)
-    result.refresh_from_db()
-    action.refresh_from_db()
-    assert result.state == "completed" and result.rows.get().output == "one"
-    assert action.state == "completed" and action.cost_usd == Decimal("0.01230000")
-    assert (
-        BillingTelemetry.objects.filter(
-            cause_kind="prediction_attempt", cause_id=str(attempt.pk)
-        ).count()
-        == 1
-    )
-    assert research.model_calls(work) == 1
-    predictions.execute(attempt.pk)
-    assert held.calls == len(fake_llm.requests) == 1

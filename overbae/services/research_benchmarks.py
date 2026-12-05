@@ -131,6 +131,7 @@ def qualification_descriptor(assignment, request, *, retained=None):
                 if (
                     selected
                     and selected["eligible"]
+                    and selected["best_development_loss"] is not None
                     and not participant.get("instructions")
                     and proof is None
                 ):
@@ -348,6 +349,7 @@ def describe(plan, *, detail=True):
         "participants": plan.config["participants"],
         "baseline": plan.config["baseline"],
         "protocol": plan.config.get("protocol"),
+        "generation": plan.config.get("generation"),
         "inference": plan.config.get("inference"),
         "suites": plan.config.get("suites"),
         "results": plan.results if detail else report_summary(plan.results),

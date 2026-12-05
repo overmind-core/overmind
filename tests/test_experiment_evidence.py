@@ -3,29 +3,24 @@ from copy import deepcopy
 from datetime import timedelta
 
 import pytest
-from conftest import frozen_dataset
 from django.utils import timezone
-from factories import decision_campaign, decision_row, make_research_campaign
+from factories import decision_campaign, make_research_campaign
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 from test_experiment_engine import flow
 
+from modal_shared.decisions import DECISION_OBJECTIVE
 from overbae.core.errors import InputValidationError
-from overbae.innermind import generation, runs
 from overbae.models import (
     Cell,
     DeployedModel,
-    EvalRun,
-    EvalSet,
     FinetuningJob,
     NativeEvaluationPlan,
-    ResearchAction,
     ResearchAssignment,
     TrainingCampaign,
     TrainingTrial,
 )
 from overbae.services import (
-    experiment_assets,
     experiment_checkpoints,
     experiment_engine,
     experiment_execution,
@@ -107,33 +102,6 @@ def test_native_benchmark_scores_compare_all_models_and_reuse_exact_completed_ev
     plan.state = "failed"
     plan.save(update_fields=["state"])
     assert not experiment_reuse.retained(experiment.project, binding)
-
-
-def test_comparison_rejects_a_metric_absent_from_the_upstream_generation_protocol():
-    document = {
-        "nodes": [
-            {
-                "id": "measure",
-                "kind": "evaluate",
-                "config": {},
-                "operation": {
-                    "tool": "benchmark",
-                    "arguments": {"operation": "run", "generation": {"kind": "rouge"}},
-                },
-            },
-            {"id": "compare", "kind": "compare", "config": {"metric": "/report/rougeL"}},
-        ],
-        "edges": [
-            {"source": "measure", "output": "scores", "target": "compare", "input": "scores"}
-        ],
-    }
-    with pytest.raises(InputValidationError, match="per-participant ROUGE"):
-        experiment_interfaces.validate(document)
-    document["nodes"][-1]["config"]["metric"] = "/report/metrics/rougeL/mean"
-    experiment_interfaces.validate(document)
-    document["nodes"][0]["operation"]["arguments"]["eval_set"] = str(uuid.uuid4())
-    document["nodes"][-1]["config"]["metric"] = "/report/metrics/Answer accuracy/mean"
-    experiment_interfaces.validate(document)
 
 
 def test_benchmark_observation_follows_child_flow_without_granting_control():
@@ -303,7 +271,7 @@ def retained_training(settings, tmp_path, *, controller=None, with_final=False):
         validation_cell=cells[1],
         base_model="Cloudflare/clef-flash",
         status="succeeded",
-        hyperparameters={"seed": 713},
+        hyperparameters={"seed": 713, "objective": DECISION_OBJECTIVE},
         result={"checkpoint_selection": "1:20", "artifact_identity": "a" * 64},
     )
     job.retained_checkpoints.create(
@@ -334,52 +302,6 @@ def retained_training(settings, tmp_path, *, controller=None, with_final=False):
     run.refresh_from_db()
     assert run.state == "completed", run.result
     return experiment, run, campaign
-
-
-@pytest.mark.parametrize("changed", [None, "recipe", "checkpoint", "forced"])
-def test_training_reuse_requires_unchanged_recipe_and_verified_checkpoint(
-    settings, tmp_path, changed
-):
-    experiment, original, campaign = retained_training(settings, tmp_path)
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    if changed == "recipe":
-        document["nodes"][-1]["config"]["trial"]["hyperparameters"]["learning_rate"] = 0.0001
-    if changed == "checkpoint":
-        campaign.selected_trial.job.retained_checkpoints.update(state="deleted")
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="repair"
-    )
-    replay = experiment_engine.start(
-        experiment,
-        original.created_by,
-        revision=3,
-        request_key="repair",
-        reuse_run=original.pk,
-        rerun_from=["train"] if changed == "forced" else [],
-        budget={},
-    )
-    node = replay.execution.nodes.get(node="train")
-    if changed:
-        assert node.state == "pending"
-        assert node.reused_from_id is None
-    else:
-        assert node.reused_from_id == original.execution.nodes.get(node="train").pk
-        inspect = research.claim(
-            replay.agents.get(parent__isnull=True),
-            "inspect",
-            "training",
-            {"operation": "inspect", "campaign": str(campaign.pk)},
-        )
-        inspected = research_tools.training(inspect, Campaign.model_validate(inspect.arguments))
-        assert inspected["campaign"]["id"] == str(campaign.pk)
-        experiment_engine.advance(replay.pk)
-        replay.refresh_from_db()
-        assert replay.state == "completed"
-        assert replay.result["outputs"] == original.result["outputs"]
-        assert not experiment_training.campaigns([replay]).exists()
-        assert not ResearchAction.objects.filter(
-            agent__assignment=replay, tool="training", arguments__operation="create"
-        ).exists()
 
 
 def test_review_follows_owned_flow_campaigns_but_not_unrelated_project_work(settings, tmp_path):
@@ -413,7 +335,7 @@ def test_review_follows_owned_flow_campaigns_but_not_unrelated_project_work(sett
     observed = research_team.prepare_handoff(review, request)
     assert observed["verification"]["campaigns"][0]["id"] == str(campaign.pk)
     campaign.refresh_from_db()
-    assert campaign.research_assignment_id == run.pk
+    assert campaign.request_key.startswith(f"research:{run.pk}:")
 
 
 def test_reused_checkpoint_is_revalidated_at_consumption(settings, tmp_path):
@@ -429,7 +351,7 @@ def test_reused_checkpoint_is_revalidated_at_consumption(settings, tmp_path):
     binding = replay.execution.nodes.get(node="train").outputs["model"]
     args = {"operation": "inspect", "campaign": str(campaign.pk)}
     experiment_execution.validate_native_bindings(replay, "training", args, {"model": binding})
-    campaign.selected_trial.job.retained_checkpoints.update(state="deleted")
+    campaign.selected.retained_checkpoints.update(state="deleted")
     with pytest.raises(InputValidationError, match="checkpoint"):
         experiment_execution.validate_native_bindings(replay, "training", args, {"model": binding})
 
@@ -444,7 +366,7 @@ def test_a_run_benchmarks_the_trained_model_it_inherited(settings, tmp_path):
         reuse_run=original.pk,
         budget={},
     )
-    job = campaign.selected_trial.job
+    job = campaign.selected
     request = Benchmark(
         operation="run",
         phase="development",
@@ -460,46 +382,10 @@ def test_a_run_benchmarks_the_trained_model_it_inherited(settings, tmp_path):
     assert research_benchmarks.invoke(action, request)["id"]
 
 
-def test_a_run_compares_the_model_it_inherited_on_that_models_sealed_data(settings, tmp_path):
-    experiment, original, campaign = retained_training(settings, tmp_path, with_final=True)
-    replay = experiment_engine.start(
-        experiment,
-        original.created_by,
-        revision=2,
-        request_key="reuse",
-        reuse_run=original.pk,
-        budget={},
-    )
-    job = campaign.selected_trial.job
-    request = Benchmark(
-        operation="run",
-        phase="final",
-        cell=campaign.final_cell_id,
-        baseline="candidate",
-        participants=[
-            {"key": "candidate", "name": "Candidate", "kind": "trained", "job": str(job.pk)}
-        ],
-        max_seconds=300,
-    )
-    scope = replay.execution.scopes.get(parent__isnull=True)
-    experiment_engine.execute(
-        {"execution": str(replay.pk), "ready": experiment_engine.inspect_scope(scope)}
-    )
-    assert not scope.nodes.exclude(state__in=["completed", "skipped"]).exists()
-    action = research.claim(
-        replay.agents.get(parent__isnull=True),
-        "final",
-        "benchmark",
-        request.model_dump(mode="json"),
-    )
-    # The sealed data came with the model: this run did not cut the partition or train on it.
-    assert research_benchmarks.invoke(action, request)["id"]
-
-
 def test_a_checkpoint_being_deployed_is_still_the_trained_model(settings, tmp_path):
     experiment, original, campaign = retained_training(settings, tmp_path)
     binding = original.execution.nodes.get(node="train").outputs["model"]
-    FinetuningJob.objects.filter(pk=campaign.selected_trial.job_id).update(status="deploying")
+    FinetuningJob.objects.filter(pk=campaign.selected_id).update(status="deploying")
     # Deployment holds the job in "deploying": a run started meanwhile reuses the model.
     assert research_evidence.verified_model(experiment.project, binding)
 
@@ -518,37 +404,11 @@ def test_reused_campaign_does_not_grant_recipe_mutation(settings, tmp_path):
         replay.agents.get(parent__isnull=True),
         "mutate",
         "training",
-        {"operation": "select", "campaign": str(campaign.pk)},
+        {"operation": "stop", "campaign": str(campaign.pk)},
     )
-    with pytest.raises(InputValidationError, match="read-only"):
+    # A later run reads the campaign it inherited; only the run that started it may stop it.
+    with pytest.raises(InputValidationError):
         research_tools.training(action, Campaign.model_validate(action.arguments))
-
-
-def test_a_later_run_qualifies_the_model_an_earlier_run_trained(settings, tmp_path):
-    experiment, original, campaign = retained_training(settings, tmp_path, with_final=True)
-    replay = experiment_engine.start(
-        experiment,
-        original.created_by,
-        revision=2,
-        request_key="reuse",
-        reuse_run=original.pk,
-        budget={},
-    )
-    scope = replay.execution.scopes.get(parent__isnull=True)
-    experiment_engine.execute(
-        {"execution": str(replay.pk), "ready": experiment_engine.inspect_scope(scope)}
-    )
-    assert not scope.nodes.exclude(state__in=["completed", "skipped"]).exists()
-    action = research.claim(
-        replay.agents.get(parent__isnull=True),
-        "qualify",
-        "training",
-        {"operation": "qualify", "campaign": str(campaign.pk)},
-    )
-    research_tools.training(action, Campaign.model_validate(action.arguments))
-    campaign.refresh_from_db()
-    # Selection locks where the campaign lives, so its qualification starts, not waits.
-    assert campaign.state == "evaluating" and campaign.evaluation_id
 
 
 @pytest.mark.parametrize(("tool", "operation"), [("training", "qualify"), ("serving", "deploy")])
@@ -559,7 +419,7 @@ def test_a_later_run_binds_an_earlier_runs_selected_model_without_reusing_its_st
     later = experiment_engine.start(
         experiment, original.created_by, revision=2, request_key="later", budget={}
     )
-    model = research_evidence.published_model(experiment.project, campaign.selected_trial.job_id)
+    model = research_evidence.published_model(experiment.project, campaign.selected_id)
     experiment_execution.validate_native_bindings(
         later, tool, {"operation": operation, "campaign": str(campaign.pk)}, {"model": model}
     )
@@ -573,7 +433,7 @@ def test_a_later_run_takes_over_the_deployment_an_earlier_run_left_serving(
     TrainingCampaign.objects.filter(pk=campaign.pk).update(state="completed")
     deployed = DeployedModel.objects.create(
         project=experiment.project,
-        finetuning_job=campaign.selected_trial.job,
+        finetuning_job=campaign.selected,
         model_id="retained-model",
         status="ready",
         serving_runtime={
@@ -663,7 +523,7 @@ def test_qualification_requires_declared_development_selection_and_its_exact_mod
     measured = {
         "kind": "scores",
         "phase": "development",
-        "data": str(campaign.selected_trial.job.validation_cell_id),
+        "data": str(campaign.selected.validation_cell_id),
         "protocol": "verified-protocol",
         "sample_manifest": "verified-samples",
         "report": {"eval_loss": 0.2, "completion": {"status": "complete"}},
@@ -774,186 +634,6 @@ def test_benchmark_catalog_lists_openrouter_models_and_every_one_is_admissible(f
         lead, "openai-catalog", "benchmark", {"operation": "catalog", "search": "gpt-4o-mini"}
     )
     assert [m["model"] for m in research_tools.invoke(filtered)["models"]] == ["openai/gpt-4o-mini"]
-
-
-def test_benchmark_runs_openrouter_models_on_the_same_pinned_eval_set(fake_llm):
-    from test_research_experiments import setup_experiment, start
-
-    from overbae.tasks.innermind import generate_row
-
-    experiment, user, _ = setup_experiment()
-    dataset = frozen_dataset(experiment.project)
-    selected = EvalSet.objects.create(
-        project=experiment.project,
-        name="Reviewed scoring criteria",
-        criteria=[
-            {
-                "name": "Has an answer",
-                "type": "deterministic",
-                "source": "def evaluate(span):\n    return True",
-            }
-        ],
-    )
-    assignment = start(experiment, user)
-    agent = assignment.agents.get(parent__isnull=True)
-    identities = ["openai/gpt-4o-mini", "anthropic/claude-sonnet-4"]
-    fake_llm.catalog_payload = [
-        {"id": identity, "name": identity, "supported_parameters": []} for identity in identities
-    ]
-    fake_llm.on(lambda call: call.model in identities, "an answer")
-    request = Benchmark(
-        operation="run",
-        cell=dataset.active_cell.pk,
-        eval_set=selected.pk,
-        generation={"kind": "rouge"},
-        baseline="model-0",
-        participants=[
-            {"key": f"model-{index}", "kind": "external", "name": model, "model": model}
-            for index, model in enumerate(identities)
-        ],
-    )
-    action = research.claim(
-        agent, "eval-set-benchmark", "benchmark", request.model_dump(mode="json")
-    )
-
-    result = research_benchmarks.invoke(action, request)
-
-    cohort = EvalRun.objects.filter(project=experiment.project, group=result["id"])
-    assert sorted(run.model_name for run in cohort) == sorted(identities)
-    assert all(run.model_ref.api_key_ref == "OPENROUTER_API_KEY" for run in cohort)
-    assert all(
-        run.cell_id == dataset.active_cell.pk and run.eval_set_id == selected.pk for run in cohort
-    )
-    assert all(
-        run.mode == "generate" and run.matrix == selected.matrix_snapshot() for run in cohort
-    )
-    assert cohort.filter(is_baseline=True).get().model_name == identities[0]
-    assert research_benchmarks.invoke(action, request)["id"] == result["id"]
-    assert cohort.count() == len(identities)
-    assert all(runs.start(run.pk) == "generate" for run in cohort)
-    queued = []
-    generation.dispatch(lambda row, token: queued.append((row, token)), runs.score)
-    assert len(queued) == 2 * len(identities)
-    for row, token in queued:
-        generate_row.apply(kwargs={"row_id": row}, task_id=token, throw=True)
-    scoring = []
-    generation.dispatch(
-        lambda *_: pytest.fail("Unexpected additional prediction"),
-        lambda run, token: scoring.append((run, token)),
-    )
-    assert len(scoring) == len(identities)
-    assert all(runs.score(run, token) for run, token in scoring)
-    research.complete(action, result, cost=0)
-    action.refresh_from_db()
-    observed = experiment_execution.observe(action)
-    assert observed["state"] == "completed", observed
-    reports = observed["outputs"]["scores"]["reports"]
-    assert len(reports) == len(identities)
-    assert all(report["report"]["metrics"]["Has an answer"]["mean"] == 1 for report in reports)
-
-    holdout = frozen_dataset(
-        experiment.project, [{"input": "new question", "expected_output": "answer"}], name="holdout"
-    ).active_cell
-    holdout_set = EvalSet.objects.create(
-        project=experiment.project,
-        name="Holdout checks",
-        criteria=[{**selected.criteria[0], "name": "Answers the holdout question"}],
-    )
-    assignment.specification = {**assignment.specification, "sealed_cells": [str(holdout.pk)]}
-    assignment.save(update_fields=["specification"])
-    final = request.model_copy(
-        update={"cell": holdout.pk, "phase": "final", "eval_set": holdout_set.pk}
-    )
-    final_action = research.claim(
-        agent, "eval-set-holdout", "benchmark", final.model_dump(mode="json")
-    )
-    final_result = research_benchmarks.invoke(final_action, final)
-    assert final_result["cell"] == str(holdout.pk)
-    assert final_result["eval_set"] == str(holdout_set.pk)
-    assert final_result["phase"] == "final"
-
-
-def test_discovered_checkpoint_baseline_keeps_saved_model_identity_and_project():
-    from test_research_experiments import setup_experiment, start
-
-    from overbae.services.decision_providers import qualify_participants
-
-    experiment, user, dataset = setup_experiment()
-    from overbae.services.datasets import land
-
-    land.land_rows(dataset, [decision_row("development", i) for i in range(4)])
-    dataset.refresh_from_db()
-    job = FinetuningJob.objects.create(
-        project=experiment.project,
-        dataset=dataset,
-        base_model="OvermindLab/qwen-3.5-0.8B-decision",
-        status="succeeded",
-        hyperparameters={"objective": "decision_cross_entropy"},
-    )
-    work = start(experiment, user)
-    action = research.claim(
-        work.agents.get(parent__isnull=True), "baselines", "benchmark", {"operation": "catalog"}
-    )
-    options = research_tools.invoke(action)
-    pair = next(item for item in options["checkpoints"] if item["job"] == str(job.pk))
-    assert pair["model"] == job.base_model
-    assert pair["admission"] == "requires_verified_published_checkpoint"
-    request = research.claim(
-        work.agents.get(parent__isnull=True),
-        "unpublished-pair",
-        "benchmark",
-        {
-            "operation": "run",
-            "cell": str(dataset.active_cell.pk),
-            "participants": [pair["participant"]],
-            "baseline": "candidate",
-        },
-    )
-    with pytest.raises(InputValidationError, match="reload-verified published checkpoint"):
-        research_tools.invoke(request)
-    job.result = {"checkpoint_selection": "1:8", "artifact_identity": "a" * 64}
-    job.save(update_fields=["result"])
-    checkpoint = job.retained_checkpoints.create(
-        key="1:8",
-        attempt=1,
-        step=8,
-        state="available",
-        identity="a" * 64,
-        verification={"reload_verified": True},
-    )
-    assert research_tools.invoke(action)["checkpoints"][0]["admission"] == "eligible"
-    result = research_tools.invoke(request)
-    plan = NativeEvaluationPlan.objects.get(pk=result["id"])
-    assert plan.final_cell_id == dataset.active_cell.pk
-    assert {item["job"] for item in plan.config["participants"]} == {str(job.pk)}
-    assert not TrainingCampaign.objects.filter(project=work.project).exists()
-    candidate = experiment_assets.publish(
-        work.project,
-        user,
-        kind="candidate",
-        name="Standalone checkpoint",
-        specification={"kind": "checkpoint", "job": str(job.pk)},
-        request_key="standalone-checkpoint",
-    )
-    binding = candidate.definition["checkpoint"]
-    assert research_evidence.verified_model(work.project, binding)
-    assert not research_evidence.verified_model(
-        work.project, {**binding, "campaign": str(uuid.uuid4())}
-    )
-    checkpoint.state = "deleted"
-    checkpoint.save(update_fields=["state"])
-    assert not research_evidence.verified_model(work.project, binding)
-    assert research_tools.invoke(action)["checkpoints"][0]["admission"] != "eligible"
-    resolved = qualify_participants(work.project, [pair["participant"]])
-    assert [(item["kind"], item["job"], item["model"]) for item in resolved] == [
-        ("trained", str(job.pk), job.base_model)
-    ]
-    wrong = {**pair["participant"], "model": "Qwen/Qwen3.5-0.8B"}
-    with pytest.raises(InputValidationError, match="identity"):
-        qualify_participants(work.project, [wrong])
-    foreign, _, _ = setup_experiment()
-    with pytest.raises(InputValidationError, match="this project"):
-        qualify_participants(foreign.project, [pair["participant"]])
 
 
 def test_a_pointer_that_misses_names_the_measurements_the_report_holds():

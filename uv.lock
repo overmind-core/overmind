@@ -294,7 +294,7 @@ dependencies = [
     { name = "openpyxl" },
     { name = "opentelemetry-proto" },
     { name = "orjson" },
-    { name = "overmind" },
+    { name = "overmind", extra = ["tracing"] },
     { name = "pandas" },
     { name = "pgvector" },
     { name = "posthog" },
@@ -399,7 +399,7 @@ requires-dist = [
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "opentelemetry-proto" },
     { name = "orjson", specifier = ">=3.13.0" },
-    { name = "overmind", specifier = ">=0.1.97" },
+    { name = "overmind", extras = ["tracing"], specifier = ">=0.1.120" },
     { name = "pandas", specifier = ">=2.2.0" },
     { name = "pgvector", specifier = ">=0.4.2" },
     { name = "posthog", specifier = ">=7.84.2" },
@@ -443,7 +443,7 @@ test = [
     { name = "ipykernel", specifier = ">=7.4.0" },
     { name = "jinja2", specifier = ">=3.1.0" },
     { name = "jupyter-client", specifier = ">=8.10.0" },
-    { name = "overmind", extras = ["tracing"], specifier = ">=0.1.97" },
+    { name = "overmind", extras = ["tracing"], specifier = ">=0.1.120" },
     { name = "playwright", specifier = ">=1.63.0" },
     { name = "pytest", specifier = ">=7.4.0" },
     { name = "pytest-asyncio", specifier = ">=0.21.0" },
@@ -3425,7 +3425,7 @@ wheels = [
 
 [[package]]
 name = "overmind"
-version = "0.1.97"
+version = "0.1.136"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
@@ -3437,9 +3437,9 @@ dependencies = [
     { name = "tree-sitter-typescript" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/38/37/71d61cb42c5afe800ac7483acef69972412e22a848097b43083521149372/overmind-0.1.97.tar.gz", hash = "sha256:2f7d44c333fd5c0a60a29320698e076f3f5fd50f80ba21a01681ad67f040406a", size = 379836, upload-time = "2026-10-18T15:01:21.924Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2d/75/755e32336831e5459bbbe610872b05bc42901627f948d530131c0bb179fd/overmind-0.1.136.tar.gz", hash = "sha256:3d7c64c94e8043df4832339697512610cf12f644ea44c3112cbccc71ca8f6a37", size = 369758, upload-time = "2026-12-02T15:37:19.414Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/02/9972c26b669d7ab4868a0a90b36ba9826877b7ab439973c44fefdadc4b71/overmind-0.1.97-py3-none-any.whl", hash = "sha256:53cafd6b08289131b5dd1931a36dc560521e497a34471e6ec12c9cca1986cd48", size = 263568, upload-time = "2026-10-18T15:01:19.924Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/b0/088713ad1e4892b52ef1b1191d4b0cd2700001c301c22c695c9b5a393271/overmind-0.1.136-py3-none-any.whl", hash = "sha256:78987174bf542e67489b9ac209d7b8f532b4f5d515336f829569b6dc35fef7ab", size = 238575, upload-time = "2026-12-02T15:37:17.024Z" },
 ]
 
 [package.optional-dependencies]

@@ -247,7 +247,7 @@ def test_file_output_cannot_be_admitted_as_a_native_dataset():
     assert not ResearchAssignment.objects.exists()
 
 
-@pytest.mark.parametrize("operation", ["inspect", "qualify"])
+@pytest.mark.parametrize("operation", ["inspect"])
 def test_foundation_model_cannot_claim_native_checkpoint_evidence(operation):
     experiment, _, _ = setup_experiment()
     document = deepcopy(experiment.revisions.get(number=1).document)

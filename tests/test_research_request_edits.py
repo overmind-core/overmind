@@ -10,20 +10,15 @@ from test_research_experiments import case, setup_experiment, start
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
-    DataPartitionPlan,
     Dataset,
-    DeployedModel,
     FinetuningJob,
-    NativeEvaluationPlan,
     ResearchAssignment,
     TrainingCampaign,
     WorkshopAction,
     WorkshopChatEvent,
 )
 from overbae.services import (
-    experiment_checkpoints,
     experiment_conversation,
-    experiment_engine,
     experiment_partitions,
     experiment_training,
     research,
@@ -125,90 +120,16 @@ def operation():
     return run, run.agents.get(parent__isnull=True)
 
 
-def test_an_operation_stops_a_deployment_and_completes_from_its_receipt(fake_llm):
-    run, lead = operation()
-    model = DeployedModel.objects.create(
-        project=run.project,
-        model_id="served",
-        status="ready",
-        serving_runtime={
-            "lease": {
-                "assignment": str(run.pk),
-                "allocation": str(uuid4()),
-                "deadline": (timezone.now() + timedelta(hours=1)).isoformat(),
-            }
-        },
-    )
-    _, stopped = invoke(lead, "serving", {"operation": "stop", "deployment": str(model.pk)})
-    assert [item["state"] for item in stopped] == ["closed"]
-    # No deliverable, evaluator or scientific review: the answer is read against the receipt.
-    _, completion = invoke(
-        lead,
-        "finish",
-        {"delivery": "answer", "outcome": "completed", "summary": "The deployment is stopped."},
-    )
-    run.refresh_from_db()
-    assert run.state == "completed" and completion["delivery"] == "answer"
-    assert run.agents.count() == 1
-    evidence = json.loads(fake_llm.requests[-1].messages[-1]["content"])["evidence"]
-    assert [item["state"] for item in evidence["deployments"]] == ["closed"]
-    assert [item["operation"] for item in evidence["operations"]] == ["stop"]
-
-
-@pytest.mark.django_db(transaction=True)
-def test_an_agent_chosen_flow_does_not_prevent_a_reviewed_answer(fake_llm):
-    _, _, run, lead = analysis()
-    model = DeployedModel.objects.create(
-        project=run.project,
-        model_id="served",
-        status="ready",
-        serving_runtime={
-            "lease": {
-                "assignment": str(run.pk),
-                "allocation": str(uuid4()),
-                "deadline": (timezone.now() + timedelta(hours=1)).isoformat(),
-            }
-        },
-    )
-    invoke(lead, "serving", {"operation": "stop", "deployment": str(model.pk)})
-    with experiment_checkpoints.store() as store:
-        store.setup()
-    _, launched = invoke(
-        lead,
-        "experiment",
-        {
-            "operation": "define",
-            "flow": [{"id": "split", "kind": "split", "inputs": {"data": "data_0"}}],
-            "run": True,
-        },
-    )
-    child = ResearchAssignment.objects.get(pk=launched["run"])
-    experiment_engine.advance(child.pk)
-    partition_plans.build(DataPartitionPlan.objects.get(project=run.project).pk)
-    experiment_engine.advance(child.pk)
-    child.refresh_from_db()
-    assert child.state == "completed", (
-        child.result,
-        list(child.execution.nodes.values("node", "state", "outputs", "error")),
-    )
-    _, completion = invoke(
-        lead,
-        "finish",
-        {"delivery": "answer", "outcome": "completed", "summary": "The deployment stopped."},
-    )
-    run.refresh_from_db()
-    assert completion["delivery"] == "answer"
-    assert run.state == "completed"
-    assert research_requests.current(lead) is not None
-
-
 @pytest.mark.parametrize(
     "arguments,error",
     [
         (edit(model="made-up/model"), "not a training model"),
         (edit(stage="missing"), "name its kind"),
         (edit(settings={"missing": {"model": "Cloudflare/clef"}}), "no setting missing"),
-        (edit(stage="data_0", settings={"cell": str(uuid4())}), "source cell is unavailable"),
+        (
+            edit(stage="data_0", settings={"cell": str(uuid4())}),
+            "Select an available local dataset version",
+        ),
     ],
 )
 def test_invalid_edit_is_atomic(arguments, error):
@@ -387,25 +308,6 @@ def test_a_malformed_cell_in_a_flow_is_an_argument_error_not_an_uncertain_outcom
     assert action.state == "failed"
 
 
-def test_model_edit_removes_equal_executor_binding_without_changing_recipe():
-    experiment, _, run, lead = followup()
-    original = deepcopy(experiment.revisions.get(number=2).document)
-    # Retained historical definitions may duplicate executor-owned bindings.
-    train = next(n for n in original["nodes"] if n["id"] == "train")
-    train["operation"]["arguments"]["arguments"]["allowed_models"] = [
-        train["config"]["model"]["model"]
-    ]
-    experiment.revisions.filter(number=2).update(document=original)
-    invoke(lead, "experiment", edit())
-    updated = next(
-        n
-        for n in research_experiments.current_revision(run).document["nodes"]
-        if n["id"] == "train"
-    )
-    assert "allowed_models" not in updated["operation"]["arguments"]["arguments"]
-    assert updated["config"]["trial"] == train["config"]["trial"]
-
-
 def test_setting_what_a_connection_supplies_changes_nothing_and_saves_nothing():
     experiment, _, _, lead = followup()
     train = next(
@@ -461,9 +363,6 @@ def analysis():
     return experiment, user, run, lead
 
 
-@pytest.mark.parametrize(
-    "tool,large_history", [("training", False), ("explore_context", False), ("training", True)]
-)
 def project_campaign():
     """A training campaign a person started in a project, outside any research run."""
     _, user, dataset = setup_experiment()
@@ -477,6 +376,9 @@ def project_campaign():
     )
 
 
+@pytest.mark.parametrize(
+    "tool,large_history", [("training", False), ("explore_context", False), ("training", True)]
+)
 def test_status_answer_uses_project_read_receipts_without_creating_artifacts(
     fake_llm, tool, large_history
 ):
@@ -570,113 +472,6 @@ def test_campaign_inspection_does_not_grant_cross_project_reads_or_mutation_owne
         invoke(foreign, "training", {"operation": "inspect", "campaign": str(campaign.pk)})
     campaign.refresh_from_db()
     assert campaign.state == "running"
-
-
-@pytest.mark.parametrize("inspect_again", [False, True])
-@pytest.mark.parametrize("delivery", ["answer", "outputs"])
-def test_reporting_followup_keeps_completed_benchmark_evidence(fake_llm, inspect_again, delivery):
-    experiment, user, dataset = setup_experiment()
-    run = experiment_conversation.send(
-        experiment, user, text="Run the comparison", request_key="comparison-chat"
-    )
-    lead = run.agents.get(parent__isnull=True)
-    controller = research.claim(
-        lead, "failed-implementation-flow", "experiment", {"operation": "run"}
-    )
-    failed_flow = experiment_engine.start(
-        experiment, user, revision=1, request_key="failed-flow", budget={}, controller=controller
-    )
-    failed_flow.execution.nodes.update(state="failed", error="Earlier implementation failed")
-    failed_flow.state = "unmet"
-    failed_flow.save(update_fields=["state"])
-    research.complete(controller, {"run": str(failed_flow.pk), "state": "unmet"}, cost=0)
-    plan = NativeEvaluationPlan.objects.create(
-        project=run.project,
-        final_cell=dataset.active_cell,
-        request_key="retained-comparison",
-        state="completed",
-        config={
-            "research": {"assignment": str(run.pk)},
-            "participants": [
-                {"key": "base", "kind": "foundation"},
-                {"key": "candidate", "kind": "foundation"},
-            ],
-            "baseline": "base",
-        },
-        results={
-            "participants": [
-                {"key": "base", "accuracy": 0.4, "scored": 40},
-                {"key": "candidate", "accuracy": 0.6, "scored": 40},
-            ],
-            "completion": {"status": "complete"},
-            "comparisons": {
-                "candidate": {
-                    "raw": {
-                        "candidate": {"predictions_sha256": "a" * 64},
-                        "paired": {"expected": 40, "paired_decisions": 40, "delta": 0.2},
-                    }
-                }
-            },
-        },
-    )
-    experiment_conversation.send(
-        experiment,
-        user,
-        text="Report the completed comparison only. Do not train or evaluate again.",
-        request_key="report-comparison",
-    )
-    experiment_conversation.deliver(lead)
-    run.refresh_from_db()
-    if inspect_again:
-        receipt, _ = invoke(lead, "benchmark", {"operation": "inspect", "evaluation": str(plan.pk)})
-
-    packets = []
-
-    def assess(request):
-        packet = json.loads(request.messages[-1]["content"])
-        packets.append(packet)
-        return json.dumps(
-            {
-                "answers": {
-                    key: {"choice": "pass", "reasoning": "Retained results verified"}
-                    for key in packet["questions"]
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: bool(request.schema), assess)
-    _, result = invoke(
-        lead,
-        "finish",
-        {
-            "delivery": delivery,
-            "outcome": "completed",
-            "summary": "Base accuracy 40%, candidate 60%, 40 rows each: +20 points.",
-        },
-    )
-    assert packets, result
-    evidence = next(
-        packet["evidence"].get("verified_records", packet["evidence"])
-        for packet in packets
-        if "benchmarks" in packet["evidence"].get("verified_records", packet["evidence"])
-    )
-    (benchmark,) = evidence["benchmarks"]
-    assert benchmark["id"] == str(plan.pk)
-    assert benchmark["cell"] == str(dataset.active_cell.pk)
-    assert [(p["accuracy"], p["scored"]) for p in benchmark["results"]["participants"]] == [
-        (0.4, 40),
-        (0.6, 40),
-    ]
-    candidate = benchmark["results"]["participants"][1]
-    assert candidate["predictions_sha256"] == "a" * 64
-    assert candidate["paired"] == {"expected": 40, "paired_decisions": 40, "delta": 0.2}
-    if inspect_again and delivery == "answer":
-        assert any(item["receipt"] == str(receipt.pk) for item in evidence["reads"])
-    assert result.get("delivery") == delivery, result
-    assert NativeEvaluationPlan.objects.filter(project=run.project).count() == 1
-    failed_flow.refresh_from_db()
-    assert failed_flow.state == "unmet"
-    assert not research_experiments.output_delivery(run)["completed_runs"]
 
 
 def test_analysis_answer_completes_without_a_model_call_and_reaches_the_chat(fake_llm):

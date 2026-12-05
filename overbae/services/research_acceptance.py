@@ -285,6 +285,12 @@ def facts(assignment):
             "state": campaign.state,
             "summary": campaign.summary,
             "max_trials": campaign.max_trials,
+            # The versions every run of the campaign trains and checks on.
+            "data": {
+                role: {"cell": campaign.arguments[key]}
+                for role, key in (("train", "cell"), ("development", "validation_cell"))
+                if campaign.arguments.get(key)
+            },
             "selected": None,
             "trials": [
                 {

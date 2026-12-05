@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from decimal import Decimal
 
 from asgiref.sync import sync_to_async
 from django.core.serializers.json import DjangoJSONEncoder
@@ -300,6 +301,13 @@ class ExperimentTriggerInputSerializer(serializers.Serializer):
         min_value=1, max_value=8760, required=False, allow_null=True
     )
     max_sends = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    max_spend_credits = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+    )
     capability = serializers.UUIDField(required=False, allow_null=True)
     threshold = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     configuration = TriggerConfigurationSerializer()
@@ -397,6 +405,7 @@ class ExperimentTriggerSerializer(serializers.ModelSerializer):
             "capability_name",
             "threshold",
             "max_sends",
+            "max_spend_credits",
             "sends",
             "enabled",
             "next_at",

@@ -57,7 +57,9 @@ def freeze_matrix(*, eval_set: EvalSet | None = None, capability=None, project=N
     return [row.snapshot() for row in rows.order_by("name")]
 
 
-def create_run(*, cell, mode: str, matrix: list[dict], **fields: Any) -> EvalRun:
+def create_run(
+    *, cell, mode: str, matrix: list[dict], judges: dict | None = None, **fields: Any
+) -> EvalRun:
     if cell is None:
         raise RunError("A run needs a pinned dataset version.")
     if not matrix:
@@ -73,7 +75,7 @@ def create_run(*, cell, mode: str, matrix: list[dict], **fields: Any) -> EvalRun
     params = dict(fields.pop("params", None) or {})
     capability = fields["dataset"].capability if fields["dataset"] else None
     fields["judge_context"] = {
-        **evals.judges(fields.get("judge_model", "")),
+        **(judges or evals.judges(fields.get("judge_model", ""))),
         "intent": capability.description if capability else "",
     }
     if mode == EvalRun.Mode.GENERATE and "system_prompt" not in params and capability:
@@ -123,7 +125,26 @@ def selected_rows(run: EvalRun) -> list[row_store.DatasetRow]:
 
 def seed_rows(run: EvalRun) -> int:
     """Creates the run's rows: recorded outputs are done at once, generated ones wait
-    for admission."""
+    for admission, and provided ones already exist."""
+    if run.mode == EvalRun.Mode.PROVIDED:
+        provided = set(run.rows.values_list("row_index", flat=True))
+        EvalRunRow.objects.bulk_create(
+            [
+                EvalRunRow(
+                    run=run,
+                    row_index=row.index,
+                    source_trace_id=row.source_trace_id,
+                    degraded=True,
+                    degraded_reason="no_output: the caller provided no output",
+                    state=EvalRunRow.State.DONE,
+                    finished_at=timezone.now(),
+                )
+                for row in selected_rows(run)
+                if row.index not in provided
+            ],
+            batch_size=ROW_BATCH,
+        )
+        return run.rows.count()
     run.rows.all().delete()
     run.scores.all().delete()
     now = timezone.now()

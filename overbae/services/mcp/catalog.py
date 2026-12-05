@@ -149,11 +149,10 @@ class ToolDefinition(BaseModel):
 
 
 def _compact_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Inline single-use $defs and fold nullable anyOf pairs; validation stays identical."""
+    """Inline every non-recursive $def and fold nullable anyOf pairs; validation stays
+    identical."""
     defs = schema.get("$defs", {})
-    uses = dict.fromkeys(defs, 0)
-    _count_refs(schema, uses)
-    inline = {name for name, count in uses.items() if count == 1}
+    inline = {name for name in defs if not _reaches(defs, name, name, set())}
     compacted = _compact_node({k: v for k, v in schema.items() if k != "$defs"}, defs, inline)
     shared = {name: _compact_node(defs[name], defs, inline) for name in defs if name not in inline}
     if shared:
@@ -161,16 +160,25 @@ def _compact_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return compacted
 
 
-def _count_refs(value: Any, uses: dict[str, int]) -> None:
+def _reaches(defs: dict[str, Any], start: str, target: str, seen: set[str]) -> bool:
+    """Whether the definition ``start`` refers, directly or through others, to ``target``."""
+    for name in _refs(defs.get(start)):
+        if name == target:
+            return True
+        if name not in seen:
+            seen.add(name)
+            if _reaches(defs, name, target, seen):
+                return True
+    return False
+
+
+def _refs(value: Any) -> set[str]:
     if isinstance(value, list):
-        for item in value:
-            _count_refs(item, uses)
-    elif isinstance(value, dict):
-        name = _def_name(value.get("$ref"))
-        if name in uses:
-            uses[name] += 1
-        for item in value.values():
-            _count_refs(item, uses)
+        return set().union(*(_refs(item) for item in value))
+    if isinstance(value, dict):
+        own = _def_name(value.get("$ref"))
+        return ({own} if own else set()).union(*(_refs(item) for item in value.values()))
+    return set()
 
 
 def _def_name(ref: Any) -> str | None:

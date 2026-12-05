@@ -408,10 +408,16 @@ class DatasetCreateSerializer(serializers.Serializer):
     )
     intent = serializers.ChoiceField(choices=Dataset.Intent.choices, required=False)
     source = SourceSerializer(required=False)
+    prepare = serializers.BooleanField(
+        default=False,
+        help_text="Queue the assistant's first pass, which starts once the source lands.",
+    )
 
     def validate(self, attrs):
         if not attrs.get("source") and not attrs.get("brief"):
             raise serializers.ValidationError("Describe what you want to do or add source data.")
+        if attrs.get("prepare") and not attrs.get("source"):
+            raise serializers.ValidationError({"prepare": "The first pass needs source data."})
         if (attrs.get("source") or {}).get("llm_calls") and attrs.get("intent") not in (
             Dataset.Intent.TRAIN,
             Dataset.Intent.EVAL,
@@ -440,6 +446,10 @@ class DatasetSplitCreateSerializer(serializers.Serializer):
         max_length=255, required=False, allow_null=True, default=None
     )
     deduplicate = serializers.BooleanField(default=True)
+    prepare = serializers.BooleanField(
+        default=False,
+        help_text="Queue the assistant's first pass, which starts once the source lands.",
+    )
 
 
 class DatasetPairSerializer(serializers.Serializer):

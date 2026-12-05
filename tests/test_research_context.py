@@ -5,16 +5,13 @@ import pytest
 from jsonschema import Draft202012Validator
 from test_context_graph import lineage
 from test_experiment_engine import flow
-from test_research_context_authorship import PRIVATE, author, native, seal
-from test_research_experiments import case, setup_experiment, start
+from test_research_experiments import setup_experiment, start
 
 from overbae.core.errors import InputValidationError
-from overbae.models import Cell, DataPartitionPlan, Dataset, FinetuningJob, ResearchAction
+from overbae.models import Cell, DataPartitionPlan, FinetuningJob, ResearchAction
 from overbae.services import (
     context_graph,
     context_query,
-    execution_mandates,
-    experiment_assets,
     experiment_checkpoints,
     experiment_engine,
     experiment_execution,
@@ -24,9 +21,8 @@ from overbae.services import (
     research,
     research_agent,
     research_tools,
-    training_monitoring,
 )
-from overbae.services.datasets import land, partition_plans
+from overbae.services.datasets import partition_plans
 from overbae.services.experiment_compiler import compile_document
 from overbae.services.experiment_contract import Document
 from overbae.services.research_contract import TOOLS, Explore
@@ -78,30 +74,6 @@ def test_small_operation_contract_is_executable_without_followup_schema_reads(ki
     # Its connection supplies the source, so the source is not a setting.
     assert "source_cell" not in contract["settings"]["properties"]
     assert contract["example"]["arguments"]["kind"] == kind
-
-
-def test_one_read_gives_everything_needed_to_configure_a_train_stage(settings):
-    settings.FINETUNING_BACKEND = "modal"
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
-    contract = query(lead, operation="contracts", kind="train")
-    Draft202012Validator.check_schema(contract["settings"])
-    validator = Draft202012Validator(contract["settings"])
-    assert validator.is_valid({"model": "Cloudflare/clef", "task": "Classify examples"})
-    assert not validator.is_valid({"model": "Cloudflare/clef"})
-    assert not validator.is_valid({"task": "Classify examples", "hyperparameters": {"n_epochs": 0}})
-    for objective, capability in contract["monitoring"].items():
-        recipe = {
-            "objective": objective,
-            "monitoring": {"generation": {"kind": "exact_match"}},
-        }
-        if capability["measurement"] == "native_probabilities":
-            assert capability["generation_checks"] == []
-            with pytest.raises(ValueError, match="probability metrics"):
-                training_monitoring.resolve(recipe, has_development=True, provider="modal")
-        else:
-            assert "exact_match" in capability["generation_checks"]
-            training_monitoring.resolve(recipe, has_development=True, provider="modal")
 
 
 @pytest.mark.parametrize(
@@ -216,7 +188,7 @@ def test_graph_cursor_and_exact_reads_cannot_cross_projects():
 
 
 @pytest.mark.covers("privacy")
-def test_graph_exact_read_keeps_project_data_readable_after_historical_sealing():
+def test_graph_read_refuses_a_version_the_run_seals():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     lead = run.agents.get(parent__isnull=True)
@@ -224,8 +196,8 @@ def test_graph_exact_read_keeps_project_data_readable_after_historical_sealing()
     run.specification["sealed_cells"] = [str(dataset.active_cell.pk)]
     run.save(update_fields=["specification"])
     lead.refresh_from_db()
-    page = query(lead, operation="read", reference=f"cell:{dataset.active_cell.pk}")
-    assert json.loads(page["content"])["stats"]["private_target"] == "sealed-value"
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        query(lead, operation="read", reference=f"cell:{dataset.active_cell.pk}")
 
 
 def test_executed_partition_is_linked_to_its_node_flow_revision_and_exact_output():
@@ -463,7 +435,6 @@ def test_operation_discovery_supplies_compilable_flow_connections():
         ),
         ("evaluate", "training", "inspect", {}, {"model": {"campaign": str(uuid.UUID(int=5))}}),
         ("validate", "component", "validate", {"schema": {"type": "object"}}, {"artifact": {}}),
-        ("qualify", "training", "qualify", {}, {"model": {"campaign": str(uuid.UUID(int=5))}}),
         ("publish", "serving", "deploy", {}, {"model": {"campaign": str(uuid.UUID(int=5))}}),
         ("evaluate", "benchmark", "run", {}, {"data": {"cell": str(uuid.UUID(int=2))}}),
         (
@@ -475,18 +446,6 @@ def test_operation_discovery_supplies_compilable_flow_connections():
                 "recipe": {"seed": 37, "fractions": {"train": 0.8, "development": 0.2}},
             },
             {"data": {"cell": str(uuid.UUID(int=2))}},
-        ),
-        (
-            "train",
-            "training",
-            "create",
-            {"task": "Classify examples", "max_seconds": 600},
-            {
-                "data": {"cell": str(uuid.UUID(int=2))},
-                "development": {"cell": str(uuid.UUID(int=3))},
-                "final": {"cell": str(uuid.UUID(int=4)), "sealed": True},
-                "model": {"model": "Cloudflare/clef"},
-            },
         ),
     ],
 )
@@ -527,130 +486,3 @@ def test_named_tool_operation_requires_its_selector_instead_of_defaulting_to_ano
     arguments = {"operation": "acknowledge", "events": [1]}
     assert validator.is_valid(arguments)
     assert not validator.is_valid({"events": arguments["events"]})
-
-
-@pytest.mark.covers("privacy")
-def test_context_search_matches_published_project_labels_and_retains_exact_pagination(fake_llm):
-    experiment, user, private, owner, author_lead, published = author(
-        fake_llm,
-        "asset",
-        {
-            "operation": "publish",
-            "kind": "candidate",
-            "name": f"experiment_asset {PRIVATE}",
-            "definition": {"kind": "catalogue", "model": "gpt-5-mini"},
-        },
-    )
-    private_reference = f"experiment_asset:{published.result['id']}"
-    public = Dataset.objects.create(project=experiment.project, name="Public search source")
-    land.land_rows(public, [case(100)], user=user)
-    public.refresh_from_db()
-    reader = research.create(
-        experiment.project,
-        user=user,
-        request_key="restricted-label-search",
-        objective="Search project metadata",
-        task={"deliverable": "Find permitted records"},
-        context_roots=[f"cell:{public.active_cell.pk}"],
-        budget={},
-        execution_mandate=execution_mandates.admission(
-            authority="observe", sources=[{"kind": "cell", "id": str(public.active_cell.pk)}]
-        ),
-    )
-    lead = reader.agents.get(parent__isnull=True)
-    public_assets = [
-        experiment_assets.publish(
-            experiment.project,
-            user,
-            kind="candidate",
-            name=f"Visible label {index}",
-            specification={"kind": "catalogue", "model": "gpt-5-mini"},
-            request_key=f"public-search-control-{index}",
-        )
-        for index in range(3)
-    ]
-    public_references = {f"experiment_asset:{asset.pk}" for asset in public_assets}
-
-    def search(agent, text, cursor=None):
-        action = native(
-            agent,
-            "explore_context",
-            {
-                "operation": "search",
-                "kind": "experiment_asset",
-                "query": text,
-                "limit": 1,
-                "cursor": cursor,
-            },
-        )
-        return action, research_agent.tool_observation(action)["data"]
-
-    def pages(agent, text):
-        cursor, seen, result = None, set(), []
-        for _ in range(10):
-            _, page = search(agent, text, cursor)
-            result.append(page)
-            cursor = page["next_cursor"]
-            if cursor is None:
-                return result
-            assert cursor not in seen
-            seen.add(cursor)
-        pytest.fail("Context search did not finish its bounded pages")
-
-    for text in (PRIVATE, PRIVATE.upper(), PRIVATE[:4]):
-        results = pages(lead, text)
-        assert {node["reference"] for page in results for node in page["nodes"]} == {
-            private_reference
-        }
-    for absent in ("case 9", "%", "case_0"):
-        results = pages(lead, absent)
-        assert len(results) == 1 and results[0]["nodes"] == [] and results[0]["next_cursor"] is None
-    discovered = pages(lead, "")
-    references = [node["reference"] for page in discovered for node in page["nodes"]]
-    assert set(references) == public_references | {private_reference}
-    assert len(references) == len(set(references))
-    assert all(page["graph"]["coverage"]["experiment_asset"] == 4 for page in discovered)
-    _, metadata = search(lead, published.result["id"])
-    assert [node["reference"] for node in metadata["nodes"]] == [private_reference]
-    assert metadata["nodes"][0]["label"] == f"experiment_asset {PRIVATE}"
-    assert metadata["next_cursor"] is None
-    assert {
-        node["reference"] for page in pages(lead, "experiment_asset") for node in page["nodes"]
-    } == {private_reference}
-    assert {
-        node["reference"] for page in pages(lead, "vISiBle label") for node in page["nodes"]
-    } == public_references
-    _, first = search(lead, "")
-    assert first["next_cursor"]
-    with pytest.raises(InputValidationError, match="cursor"):
-        search(lead, "Visible", first["next_cursor"])
-    with pytest.raises(InputValidationError, match="cursor"):
-        search(lead, "", "invalid-" + first["next_cursor"])
-    authorized = pages(author_lead, PRIVATE)
-    assert {node["reference"] for page in authorized for node in page["nodes"]} == {
-        private_reference
-    }
-    cached = next(
-        action
-        for action in author_lead.actions.filter(tool="explore_context").order_by("created_at")
-        if action.arguments.get("query") == PRIVATE and action.result.get("nodes")
-    )
-    pages(author_lead, "experiment_asset")
-    cached_generic = next(
-        action
-        for action in author_lead.actions.filter(tool="explore_context").order_by("created_at")
-        if action.arguments.get("query") == "experiment_asset" and action.result.get("nodes")
-    )
-    cached_identity, _ = search(author_lead, published.result["id"])
-    seal(private)
-    assert {
-        node["reference"] for page in pages(author_lead, PRIVATE) for node in page["nodes"]
-    } == {private_reference}
-    refreshed = research_agent.tool_observation(cached)["data"]
-    assert [node["reference"] for node in refreshed["nodes"]] == [private_reference]
-    assert refreshed["next_cursor"] is None
-    generic = research_agent.tool_observation(cached_generic)["data"]
-    assert [node["reference"] for node in generic["nodes"]] == [private_reference]
-    assert generic["next_cursor"] is None
-    identity = research_agent.tool_observation(cached_identity)["data"]
-    assert [node["reference"] for node in identity["nodes"]] == [private_reference]

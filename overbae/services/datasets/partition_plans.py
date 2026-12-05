@@ -9,11 +9,12 @@ from contextlib import closing
 from pathlib import Path
 
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
+    Cell,
     DataPartitionMember,
     DataPartitionPlan,
     Dataset,
@@ -21,6 +22,7 @@ from overbae.models import (
     ResearchAction,
     WorkshopTask,
 )
+from overbae.services import research_wakes
 from overbae.services.datasets import heartbeat, land, lineage, paths, rows, store, use
 from overbae.services.datasets.examples import field_value, native_decision, prepare_native_record
 from overbae.services.datasets.partition import GROUP_ALIASES
@@ -142,7 +144,42 @@ def request_plan(project, *, name, request_key, source_cell, recipe):
     )
 
 
-def assign(cell, recipe, destination, *, progress=None):
+def related_cells(cell):
+    """The versions that hold this one's bytes: itself and the same file landed again."""
+    same = Q(pk=cell.pk) | (Q(fingerprint=cell.fingerprint) if cell.fingerprint else Q())
+    return set(
+        Cell.objects.filter(same, dataset__project_id=cell.dataset.project_id).values_list(
+            "pk", flat=True
+        )
+    )
+
+
+def held_out_keys(plan):
+    """Published final members stay sealed even when their plan never completes."""
+    members = DataPartitionMember.objects.filter(
+        plan__project_id=plan.project_id,
+        plan__source_cell_id__in=related_cells(plan.source_cell),
+        role="final",
+    )
+    keys = set()
+    for member in members.select_related("cell__dataset"):
+        if member.cell.dataset.project_id != plan.project_id:
+            raise InputValidationError("A retained final member belongs to another project")
+        rows.verify(member.cell)
+        for row in lineage.stream(member.cell):
+            keys |= row
+    return keys
+
+
+def assign(cell, recipe, destination, *, progress=None, held=frozenset()):
+    """Assign the cell's rows to roles. A row that shares a key in ``held`` goes to final:
+    what one partition sealed stays sealed in every later partition of the same data."""
+    if held and "final" not in recipe["fractions"]:
+        raise InputValidationError(
+            "An earlier partition of this data holds rows out for final evaluation. "
+            "Give this partition a final role."
+        )
+    inherited_final = 0
     parents = []
     unresolved_groups = set(recipe["group_by"])
 
@@ -194,6 +231,9 @@ def assign(cell, recipe, destination, *, progress=None):
                 for rule in recipe["holdouts"]
                 if field_value(record, rule["field"]) in rule["values"]
             }
+            if held and not keys.isdisjoint(held):
+                forced.add("final")
+                inherited_final += 1
             if len(forced) > 1:
                 raise InputValidationError("Conflicting holdout roles apply to one observation")
             label = (
@@ -276,6 +316,7 @@ def assign(cell, recipe, destination, *, progress=None):
             "groups": dict(group_counts),
             "strata": {r: dict(s) for r, s in strata.items()},
             "duplicates_removed": 0,
+            "inherited_final_rows": inherited_final,
             "overlap": {
                 "content_and_declared_groups": 0,
                 "near_duplicates": "not_checked",
@@ -338,7 +379,7 @@ def require_owner(plan):
 def build(plan_id):
     with transaction.atomic():
         plan = (
-            DataPartitionPlan.objects.select_for_update()
+            DataPartitionPlan.objects.select_for_update(of=("self",))
             .select_related("source_cell__dataset", "project")
             .get(pk=plan_id)
         )
@@ -352,7 +393,9 @@ def build(plan_id):
             plan.save(update_fields=["state", "error", "attempt", "lease_until", "updated_at"])
             return
         plan.state, plan.error = "running", ""
-        plan.save()
+        plan.save(
+            update_fields=["state", "error", "attempt", "attempts", "lease_until", "updated_at"]
+        )
     owned = DataPartitionPlan.objects.filter(pk=plan.pk, attempt=plan.attempt)
     beat = heartbeat.hold(owned, owner=f"partition plan {plan.pk}")
 
@@ -380,7 +423,9 @@ def build(plan_id):
         with tempfile.TemporaryDirectory(dir=directory) as temporary:
             work = Path(temporary)
 
-            report = assign(plan.source_cell, plan.recipe, work, progress=progress)
+            report = assign(
+                plan.source_cell, plan.recipe, work, progress=progress, held=held_out_keys(plan)
+            )
             progress("writing", 0, plan.source_cell.rows)
             streams = {
                 role: (work / f"{role}.jsonl").open("w") for role in plan.recipe["fractions"]
@@ -404,9 +449,11 @@ def build(plan_id):
             finally:
                 for stream in streams.values():
                     stream.close()
-            # Members land while the plan is locked, after one more check that its owner may
-            # still prepare data: a revoked owner publishes nothing.
+            # Members, the assignment file and completion land in one transaction while the
+            # plan and its project are locked: a revoked owner, a stop or a failure publishes
+            # nothing, and related partitions publish one at a time.
             with transaction.atomic():
+                Project.objects.select_for_update().get(pk=plan.project_id)
                 current = (
                     DataPartitionPlan.objects.select_for_update(of=("self",))
                     .select_related("source_cell__dataset")
@@ -415,68 +462,84 @@ def build(plan_id):
                 if current.state != "running" or current.attempt != plan.attempt:
                     raise InputValidationError("Partition construction was stopped")
                 require_owner(current)
+                held = held_out_keys(current)
+                if any(
+                    not row_keys.isdisjoint(held)
+                    for role, records in inherited.items()
+                    if role != "final"
+                    for row_keys in records
+                ):
+                    raise InputValidationError(
+                        "Final row identities changed while this partition was prepared. "
+                        "Rebuild the partition before publishing its members."
+                    )
                 for role in plan.recipe["fractions"]:
                     progress("preparing_member", 0, report["counts"][role], role=role)
-                    # A worker whose plan was taken over stops before it lands anything.
-                    if not owned.filter(state="running").exists():
-                        return
                     existing = (
                         plan.members.select_related("cell__dataset").filter(role=role).first()
                     )
                     if existing:
                         rows.verify(existing.cell)
-                        continue
-                    with transaction.atomic():
-                        dataset_id = uuid.uuid5(plan.pk, role)
-                        dataset, _ = Dataset.objects.get_or_create(
-                            pk=dataset_id,
-                            defaults={
-                                "project": plan.project,
-                                "name": f"{plan.name[: 252 - len(role)]} · {role}",
-                                "brief": plan.source_cell.dataset.brief,
-                                "intent": "eval" if role in {"calibration", "final"} else "train",
-                                "state": Dataset.State.LANDING,
-                            },
-                        )
-                        with (work / f"{role}.jsonl").open() as source:
-                            land.commit(
-                                dataset,
-                                land.Landing(
-                                    prepared_member_rows(source, role),
-                                    inherited=inherited[role],
-                                    spec={
-                                        "partition_plan": str(plan.pk),
-                                        "role": role,
-                                        "source_cell": str(plan.source_cell_id),
-                                        "fingerprint": plan.source_fingerprint,
-                                    },
-                                ),
-                                infer_capability=False,
+                        existing_keys = list(lineage.stream(existing.cell))
+                        if len(existing_keys) != len(inherited[role]) or any(
+                            not expected <= actual
+                            or (role != "final" and not actual.isdisjoint(held))
+                            for expected, actual in zip(inherited[role], existing_keys, strict=True)
+                        ):
+                            raise InputValidationError(
+                                "A retained partition member differs from the prepared assignment"
                             )
-                        member, _ = DataPartitionMember.objects.get_or_create(
-                            plan=plan, role=role, defaults={"cell": dataset.active_cell}
+                        continue
+                    dataset, _ = Dataset.objects.get_or_create(
+                        pk=uuid.uuid5(plan.pk, role),
+                        defaults={
+                            "project": plan.project,
+                            "name": f"{plan.name[: 252 - len(role)]} · {role}",
+                            "brief": plan.source_cell.dataset.brief,
+                            "intent": "eval" if role in {"calibration", "final"} else "train",
+                            "state": Dataset.State.LANDING,
+                        },
+                    )
+                    with (work / f"{role}.jsonl").open() as source:
+                        land.commit(
+                            dataset,
+                            land.Landing(
+                                prepared_member_rows(source, role),
+                                inherited=inherited[role],
+                                spec={
+                                    "partition_plan": str(plan.pk),
+                                    "role": role,
+                                    "source_cell": str(plan.source_cell_id),
+                                    "fingerprint": plan.source_fingerprint,
+                                },
+                            ),
+                            infer_capability=False,
                         )
-            assignment_path = directory / "assignments.jsonl"
-            (work / "assignments.jsonl").replace(assignment_path)
-            report["assignments_sha256"] = store.file_sha256(assignment_path)
-            report["fingerprint"] = plan.source_fingerprint
-            report["progress"] = {
-                "stage": "completed",
-                "completed": plan.source_cell.rows,
-                "total": plan.source_cell.rows,
-                "updated_at": timezone.now().isoformat(),
-            }
-        require_owner(plan)
-        if not owned.filter(state="running").update(
-            state="completed", report=report, error="", updated_at=timezone.now()
-        ):
-            raise InputValidationError("Partition construction was stopped")
+                    DataPartitionMember.objects.get_or_create(
+                        plan=plan, role=role, defaults={"cell": dataset.active_cell}
+                    )
+                assignment_path = directory / "assignments.jsonl"
+                (work / "assignments.jsonl").replace(assignment_path)
+                report["assignments_sha256"] = store.file_sha256(assignment_path)
+                report["fingerprint"] = plan.source_fingerprint
+                report["progress"] = {
+                    "stage": "completed",
+                    "completed": plan.source_cell.rows,
+                    "total": plan.source_cell.rows,
+                    "updated_at": timezone.now().isoformat(),
+                }
+                require_owner(plan)
+                if not owned.filter(state="running").update(
+                    state="completed", report=report, error="", updated_at=timezone.now()
+                ):
+                    raise InputValidationError("Partition construction was stopped")
     except Exception as exc:
         owned.exclude(state="cancelled").update(
             state="failed", error=str(exc)[:1000], updated_at=timezone.now()
         )
     finally:
         beat.set()
+        research_wakes.native_request(plan.request_key)
 
 
 def describe(plan):

@@ -863,7 +863,9 @@ def admit_inputs(agent, base, document):
                 item["source"]["cell"] for item in research_tools.input_partitions(agent.assignment)
             }
         if cell not in partitioned:
-            research_tools.source_cell(agent.assignment, cell)
+            # A data stage names a version; the stage that reads its rows is checked, so a
+            # final holdout can be named for a Qualify stage.
+            research_tools.source_cell(agent.assignment, cell, platform_reads=True)
 
 
 def agent_operation(action, request):

@@ -56,9 +56,7 @@ def criteria(project, request):
             definition["matrix"],
             {
                 "judge_model": definition["judge_model"],
-                "evaluation_context": {
-                    "suite": str(suite.pk),
-                    "runtime": definition["runtime"],
+                "judges": {
                     "decision_model": definition["decision_model"],
                     "explanation_models": definition["explanation_models"],
                 },
@@ -184,7 +182,7 @@ def protocol(cell, request, matrix, fields, selected):
             if candidate["participant"]["key"] == request.baseline
         ),
         "judge": fields.get("judge_model", ""),
-        "context": fields.get("evaluation_context", {}),
+        "judges": fields.get("judges", {}),
         "runtime": experiment_assets.scoring_identity(),
         "capability": str(cell.dataset.capability_id or ""),
     }
@@ -285,18 +283,12 @@ def start(action, request, cell):
         ).select_related("cell"):
             if job.cell is not None:
                 use.check_held_out(job.cell, cell)
-    if context := fields.get("evaluation_context"):
-        capability = cell.dataset.capability
-        fields["evaluation_context"] = {
-            **context,
-            "capability": str(capability.pk) if capability else None,
-            "fallback_intent": capability.description if capability else "",
-        }
     cell = check_data(cell, freeze=True)
     cohort = []
     for participant, candidate in zip(request.participants, selected, strict=True):
         try:
             run = runs.create_run(
+                project=assignment.project,
                 cell=cell,
                 mode=EvalRun.Mode.GENERATE,
                 matrix=matrix,

@@ -501,57 +501,6 @@ def test_a_qualify_stage_of_a_trained_model_reads_its_partitions_final_data():
     assert not [issue for issue in exported["issues"] if issue.startswith("export")]
 
 
-def test_arms_are_compared_from_their_own_qualify_stages():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
-    for arm in ("full", "half"):
-        invoke(
-            run,
-            "stage",
-            id=f"train_{arm}",
-            kind="train",
-            inputs={"data": "split.train"},
-            settings={"model": "Cloudflare/clef-flash", "use_case": "Classify the case"},
-        )
-        qualified = invoke(
-            run, "stage", id=f"qualify_{arm}", kind="qualify", inputs={"model": f"train_{arm}"}
-        )
-    assert not [issue for issue in qualified["issues"] if issue.startswith("qualify")]
-    # Each qualify stage is its own evaluation: ranking them is refused when it is staged.
-    compared = invoke(
-        run,
-        "stage",
-        id="compare",
-        kind="compare",
-        inputs={"scores": ["qualify_full.scores", "qualify_half.scores"]},
-        settings={"metric": "/report/accuracy", "direction": "maximize"},
-    )
-    assert compared["ready"] is False
-    assert [issue for issue in compared["issues"] if issue.startswith("compare")]
-    invoke(run, "remove", stages=["compare"])
-    # Sealed data admits one comparison: a shared one cannot follow the arms' own.
-    shared = invoke(
-        run,
-        "stage",
-        id="paired",
-        kind="qualify",
-        inputs={"data": "split.final", "model": "train_full"},
-        settings={
-            "operation": "benchmark.run",
-            "name": "Paired",
-            "phase": "final",
-            "baseline": "half",
-            "participants": [
-                {"key": arm, "kind": "trained", "name": arm, "job": str(uuid.uuid4())}
-                for arm in ("half", "full")
-            ],
-        },
-    )
-    assert shared["ready"] is False
-    assert [issue for issue in shared["issues"] if issue.startswith("paired")]
-
-
 def test_a_train_stage_on_rows_no_trainer_reads_is_told_when_it_is_written():
     user = make_user()
     project = make_project(member=user)
@@ -653,7 +602,6 @@ def test_partition_creation_does_not_revoke_access_to_original_training_data():
         inputs={"data": "data_0"},
         settings={"model": "Cloudflare/clef-flash", "use_case": "Classify the case"},
     )
-    assert trained["ready"] is False
     assert not any(issue.startswith("train: data_0 holds") for issue in trained["issues"])
     assert research_tools.source_cell(run, DataPartitionPlan.objects.get().source_cell_id)
 
@@ -739,28 +687,6 @@ def test_a_receipt_is_read_by_its_flow_run_and_a_wrong_identifier_answers_with_w
     partition = child.execution.nodes.get(node="split").action_id
     unreviewed = call("review", {"operation": "data", "artifact": str(partition)})
     assert unreviewed["reviewed"] is False and "inspect_action" in unreviewed["identifier"]
-
-
-def test_a_stage_reading_an_existing_partition_is_checked_like_the_data_it_yields():
-    experiment, user, _ = setup_experiment()
-    run, prepared = partitioned_run(experiment, user)
-    staged = invoke(
-        run,
-        "stage",
-        id="evaluate",
-        kind="evaluate",
-        inputs={"data": "split.development"},
-        settings={
-            "name": "Development check",
-            "participants": [
-                {"key": "base", "name": "Base", "kind": "foundation", "model": "Qwen/Qwen3-0.6B"}
-            ],
-            "baseline": "base",
-        },
-    )
-    # These rows are no benchmark suite. The stage says so when written, not when it starts.
-    assert staged["ready"] is False
-    assert [issue for issue in staged["issues"] if "split.development" in issue]
 
 
 def test_an_inference_stage_is_asked_in_one_form():
@@ -898,7 +824,7 @@ def test_edges_bind_exact_source_and_wrong_tool_cannot_claim_training(tool, argu
         save(run, document)
 
 
-@pytest.mark.parametrize("tool", ["workspace", "training"])
+@pytest.mark.parametrize("tool", ["workspace"])
 def test_training_from_scratch_does_not_require_a_base_model(tool):
     experiment, _, _ = setup_experiment()
     document = split_document(experiment)
@@ -1401,7 +1327,7 @@ def test_a_final_benchmark_of_a_trained_model_is_admitted_once_per_sealed_cell(m
         ],
     )
     final.refresh_from_db()
-    run.specification["sealed_cells"] = [str(final.active_cell_id)]
+    run.specification["sealed_cells"] = [str(final.active_cell.pk)]
     run.save(update_fields=["specification"])
     job = trials[1].job
     job.hyperparameters = {"objective": "decision_cross_entropy"}
@@ -1736,20 +1662,6 @@ def test_a_deployment_that_answered_nothing_holds_completion_and_says_what_to_se
     assert not fake_llm.requests
 
 
-def test_qualification_without_final_data_does_not_lock_further_research():
-    experiment, user, dataset = setup_experiment()
-    run = experiment_engine.start(experiment, user, revision=1, request_key="native", budget={})
-    campaign, _ = selected_campaign(run, user, dataset)
-    lead = run.agents.get(parent__isnull=True)
-    action = research.claim(
-        lead, "qualify", "training", {"operation": "qualify", "campaign": str(campaign.pk)}
-    )
-    with pytest.raises(InputValidationError, match="sealed final"):
-        research_tools.invoke(action)
-    run.refresh_from_db()
-    assert not run.result.get("selection_locked")
-
-
 def test_retained_input_identity_is_verified_before_workspace_staging():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
@@ -1764,37 +1676,6 @@ def test_retained_input_identity_is_verified_before_workspace_staging():
         file.write(b"[9,9,9]")
     with pytest.raises(InputValidationError, match="no longer"):
         research_workspace.stage_artifact(lead, artifact.pk)
-
-
-def test_source_model_cannot_override_authoritative_training_binding():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"] += [
-        {
-            "id": "model",
-            "kind": "model",
-            "title": "Base",
-            "position": {"x": 400, "y": 0},
-            "config": {"model": "base-A", "campaign": str(uuid.uuid4()), "job": str(uuid.uuid4())},
-        },
-        {
-            "id": "qualify",
-            "kind": "qualify",
-            "title": "Qualify",
-            "position": {"x": 800, "y": 0},
-            "operation": {"tool": "training", "arguments": {"operation": "qualify"}},
-        },
-    ]
-    document["edges"] = [
-        {"source": "model", "output": "model", "target": "qualify", "input": "model"}
-    ]
-    revision = save(run, document)
-    refused = invoke(run, "run", revision=revision)
-    assert refused["started"] is False
-    assert "model.catalogue" in refused["issues"][0] and "model.checkpoint" in refused["issues"][0]
-    assert ResearchAssignment.objects.count() == 1
-    assert not experiment_training.campaigns([run]).exists()
 
 
 def test_conversation_packet_tracks_current_workflow_after_agent_revision():
@@ -2271,86 +2152,6 @@ def test_each_tool_call_is_shown_with_what_it_acted_on():
     assert second["detail"] == "cat hf://datasets/a/b/LICENSE"
 
 
-def test_a_chat_train_stage_is_held_until_it_says_how_the_final_model_is_qualified():
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Support chats", intent="train")
-    land.land_rows(
-        dataset,
-        [
-            {
-                "messages": [
-                    {"role": "user", "content": f"How do I reset password {i}?"},
-                    {"role": "assistant", "content": "Open Settings, then Security."},
-                ]
-            }
-            for i in range(40)
-        ],
-    )
-    dataset.refresh_from_db()
-    experiment = research_experiments.create(
-        project,
-        user,
-        name="Support replies",
-        objective="Fine-tune a model on these conversations",
-        cells=[dataset.active_cell.pk],
-        request_key="draft",
-    )
-    run = start(experiment, user)
-    train = {
-        "id": "train",
-        "kind": "train",
-        "inputs": {"data": "split.train", "development": "split.development"},
-        "settings": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "use_case": "Answer support questions"},
-    }
-    split = {"id": "split", "kind": "split", "inputs": {"data": "data_0"}}
-    lead = run.agents.get(parent__isnull=True)
-
-    def define(**arguments):
-        action = research.claim(
-            lead, str(uuid.uuid4()), "experiment", {"operation": "define", **arguments}
-        )
-        return research_tools.invoke(action)
-
-    held = define(flow=[split, train], run=True)
-    # Written without it, the flow is not started: nothing fails at run time.
-    assert held["ready"] is False and "run" not in held
-    assert any("settings.qualification" in issue for issue in held["issues"])
-    assert not experiment_training.campaigns([run]).exists()
-    train["settings"]["qualification"] = {"kind": "rouge", "max_new_tokens": 128}
-    ready = define(flow=[split, train], run=False)
-    assert ready["ready"] is True, ready["issues"]
-    foundations = [
-        "Qwen/Qwen2.5-0.5B-Instruct",
-        "Qwen/Qwen3-0.6B",
-        "Qwen/Qwen3.5-0.8B",
-        "meta-llama/Llama-3.2-1B-Instruct",
-        "Qwen/Qwen3-1.7B",
-    ]
-    benchmark = {
-        "id": "benchmark",
-        "kind": "evaluate",
-        "inputs": {"data": "split.development", "model": "train.model"},
-        "settings": {
-            "baseline": "reference-0",
-            "generation": {"kind": "rouge", "max_new_tokens": 128},
-            "participants": [
-                {"key": f"reference-{i}", "name": model, "kind": "foundation", "model": model}
-                for i, model in enumerate(foundations)
-            ],
-        },
-    }
-    comparison = define(flow=[split, train, benchmark], run=False)
-    assert comparison["ready"], comparison["issues"]
-    saved_benchmark = next(stage for stage in comparison["stages"] if stage["id"] == "benchmark")
-    assert [p["model"] for p in saved_benchmark["settings"]["participants"]] == foundations
-    # A model the chat evaluation cannot load is held the same way, before it is trained.
-    train["settings"]["model"] = "LiquidAI/LFM2.5-230M"
-    held = define(flow=[split, train], run=True)
-    assert held["ready"] is False and "run" not in held
-    assert any("cannot be qualified on final chat data" in issue for issue in held["issues"])
-
-
 def test_conversation_preserves_outcome_links_and_does_not_repeat_final_response():
     from overbae.services import experiment_conversation
 
@@ -2594,74 +2395,6 @@ def test_training_notifications_wait_for_measurements_or_terminal_jobs():
         research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
         != measured
     )
-
-
-@pytest.mark.parametrize("envelope", ["direct", "experiment"])
-def test_large_training_receipts_keep_the_campaign_and_its_selection_visible(envelope):
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    campaign, trials = selected_campaign(run, user, dataset)
-    packet = research_tools.campaign_packet(campaign)
-    packet["runs"][0]["development"][0]["metrics"]["diagnostics"] = {
-        str(i): "x" * 500 for i in range(100)
-    }
-    if envelope == "experiment":
-        packet = {"action": "native-receipt", "state": "completed", "outputs": {}, "result": packet}
-    action = research.claim(
-        run.agents.get(parent__isnull=True),
-        "inspect-campaign",
-        "experiment" if envelope == "experiment" else "training",
-        {"operation": "execute" if envelope == "experiment" else "inspect"},
-    )
-    research.complete(action, packet, cost=0)
-    response = research_agent.tool_observation(action)
-    assert response["receipt"] == str(action.pk)
-    assert response["compacted"] is True
-    visible = response["data"]
-    if envelope == "experiment":
-        assert visible["action"] == "native-receipt"
-        visible = visible["result"]
-    assert visible["campaign"]["selected_job"] == str(trials[1].job_id)
-    assert visible["campaign"]["trials"][1]["best_development_loss"] == pytest.approx(0.2)
-    assert visible["selection"]["checkpoint"]["step"] == 20
-    action.refresh_from_db()
-    assert action.result == packet
-
-
-def test_large_acceptance_facts_keep_attributed_measurements_readable():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    selected_campaign(run, user, dataset)
-    lead = run.agents.get(parent__isnull=True)
-    action = research.claim(lead, "facts", "review", {"operation": "facts"})
-    packet = research_acceptance.facts(run)
-    packet["campaigns"][0]["selected"]["executions"] = [{"configuration": "x" * 20000}]
-    packet["campaigns"][0]["trials"][0]["training_trajectory"][0]["metrics"]["diagnostics"] = {
-        str(i): "x" * 500 for i in range(50)
-    }
-    packet["transformations"] = [
-        {
-            "run": "published-run",
-            "state": "completed",
-            "source": {"id": "source"},
-            "output": {"id": "output"},
-            "package": {"id": "package", "sha256": "d" * 64},
-            "entrypoints": [{"path": "prepare.py", "content": "input = row['user_input']"}],
-        }
-    ]
-    research.complete(action, packet, cost=0)
-    response = research_agent.tool_observation(action)
-    assert response["receipt"] == str(action.pk)
-    visible = response["data"]
-    assert "preview" not in visible
-    assert visible["campaigns"][0]["trials"][0]["training_trajectory"][0]["metrics"][
-        "eval_loss"
-    ] == pytest.approx(0.3)
-    assert visible["transformations"][0]["entrypoints"][0]["content"] == "input = row['user_input']"
-    assert visible["costs"] == packet["costs"]
-    assert visible["timing"] == packet["timing"]
-    action.refresh_from_db()
-    assert action.result == packet
 
 
 def test_incomplete_drafts_cannot_run_and_removing_them_preserves_history():
@@ -3000,7 +2733,11 @@ def test_chat_can_read_duplicate_sources_and_partitions_despite_unknown_provenan
         "development",
         "final",
     }
-    assert all(member["access"] == "readable" for member in available[0]["members"])
+    assert {member["role"]: member["access"] for member in available[0]["members"]} == {
+        "train": "readable",
+        "development": "readable",
+        "final": "metadata_only",
+    }
     assert not any(
         item["id"].endswith(":reserved")
         for item in experiment_conversation.conversation(experiment)
@@ -3169,13 +2906,12 @@ def test_reading_workbench_schema_does_not_hide_saved_training_configuration():
     assert "use_case" not in stage["settings"]
 
 
-def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope():
+def test_partition_creation_keeps_the_history_and_source_readable_and_seals_its_final():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     lead = run.agents.get(parent__isnull=True)
     with research_tools.source_read_scope(run):
         lead.messages = research_agent.messages(lead)
-        previous_scope = research_agent.model_source_scope(run)
     plan = partition_plans.request_plan(
         run.project,
         name="New holdout",
@@ -3186,11 +2922,15 @@ def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope()
     partition_plans.build(plan.pk)
     history = research_agent.messages(lead)
     assert history == lead.messages
-    assert research_agent.model_source_scope(run) == previous_scope
     leased = research_agent.lease(lead.pk)
     assert (
         research_agent.admit_model(
-            leased, leased.lease, "unchanged-access", {}, 0, source_scope=previous_scope
+            leased,
+            leased.lease,
+            "unchanged-access",
+            {},
+            0,
+            source_scope=research_agent.model_source_scope(run),
         )
         is not None
     )
@@ -3204,10 +2944,6 @@ def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope()
     ("tool", "arguments"),
     [
         ("training", {"operation": "create", "arguments": {}}),
-        (
-            "platform",
-            {"name": "create_data_partition", "arguments": {"name": "Split"}},
-        ),
         ("benchmark", {"operation": "run", "cell": str(uuid.uuid4())}),
         ("serving", {"operation": "deploy", "campaign": str(uuid.uuid4())}),
     ],

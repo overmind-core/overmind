@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -111,6 +112,7 @@ class TriggerReceipt(MCPModel):
     capability: UUID | None
     threshold: int | None
     max_sends: int | None
+    max_spend_credits: Decimal | None = None
     configuration: TriggerConfiguration
     enabled: bool
     sends: int

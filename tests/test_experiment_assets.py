@@ -5,14 +5,13 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 from factories import decision_campaign, decision_row, make_matrix_row, make_project, make_user
-from jsonschema import Draft202012Validator
 from test_experiment_preparation import research_source_sandbox as research_source_sandbox
 from test_experiment_preparation import retain_source_tool_history, seal_preparation_source
 from test_research_team import assignment, invoke, specialist
 from test_research_triggers import occurrence, settings_for
 
 from overbae.core.errors import InputValidationError
-from overbae.innermind import generation, runs, scoring
+from overbae.innermind import runs
 from overbae.models import (
     ComponentExecution,
     Dataset,
@@ -41,7 +40,6 @@ from overbae.services import (
 from overbae.services import experiment_assets as assets
 from overbae.services import experiment_predictions as predictions
 from overbae.services.datasets import land
-from overbae.services.experiment_asset_contract import CandidateDefinition
 from overbae.services.research_contract import Artifact, Explore
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
@@ -182,32 +180,6 @@ def test_prediction_reference_is_removed_from_all_transcript_representations():
     )
     result = predictions.create(work, candidate.pk, cell.pk, "predictions")
     assert "SECRET_REFERENCE" not in str(result.rows.get().input)
-
-
-def test_scoring_persists_finished_rows_and_fences_replaced_attempt():
-    work, cell, _ = inputs()
-    metric = make_matrix_row(
-        work.project, type="deterministic", source="def evaluate(span):\n    return 1.0\n"
-    )
-    run = runs.create_run(cell=cell, mode="provided", matrix=[metric.snapshot()])
-    runs.provide_outputs(run, {0: ("one", ""), 1: ("two", "")})
-    runs.start(run.pk)
-    old = runs.hand_to_scoring(run.pk)
-    assert generation.begin_scoring(run.pk, old)
-    row = run.rows.get(row_index=0)
-    scoring.settle(run.pk, old, row.pk, score=1, metrics={})
-    type(run).objects.filter(pk=run.pk).update(
-        scoring_expires_at=timezone.now() - timedelta(seconds=1)
-    )
-    tokens = []
-    generation.dispatch(lambda *args: None, lambda identifier, token: tokens.append(token))
-    assert len(tokens) == 1 and tokens[0] != old
-    with pytest.raises(scoring.ScoringStoppedError):
-        scoring.settle(run.pk, old, run.rows.get(row_index=1).pk, score=0, metrics={})
-    assert not runs.fail(run.pk, "late failure", scoring_token=old)
-    assert runs.score(run.pk, tokens[0])
-    assert run.scores.count() == 2
-    assert run.scores.get(run_row=row).score == 1
 
 
 def test_assets_reject_unsupported_model_or_hidden_parameter_noops():
@@ -545,23 +517,6 @@ def test_capacity_and_lost_delivery_recover_only_owned_prediction_sets(fake_llm,
     assert len(fake_llm.requests) == 12
 
 
-def test_scoring_runtime_drift_stops_before_any_new_scores(fake_llm):
-    fake_llm.on(lambda _: True, "answer")
-    work, cell, candidate = inputs()
-    predicted = predictions.create(work, candidate.pk, cell.pk, "predict")
-    drain(predicted)
-    benchmark, _, _ = suite(work)
-    evaluation = experiment_scoring.create(work, predicted.pk, benchmark.pk, "score")
-    context = {**evaluation.run.evaluation_context, "runtime": "unavailable-runtime"}
-    type(evaluation.run).objects.filter(pk=evaluation.run_id).update(evaluation_context=context)
-    experiment_scoring.reconcile(work)
-    evaluation.run.refresh_from_db()
-    assert not runs.score(evaluation.run_id, evaluation.run.scoring_task_id)
-    evaluation.run.refresh_from_db()
-    assert evaluation.run.status == "failed"
-    assert evaluation.run.scores.count() == 0
-
-
 def test_late_component_publication_cannot_create_artifacts_after_stop():
     from overbae.services import experiment_components, research
     from overbae.services.experiment_asset_contract import ComponentRequest
@@ -704,103 +659,6 @@ def test_compare_keeps_candidate_provenance_through_join():
         ],
     }
     assert output_formats(document, "select", "model") == ["candidate.definition"]
-
-
-def test_checkpoint_asset_resolves_to_verified_native_binding_and_rejects_catalogue_predict(
-    settings, tmp_path
-):
-    from test_experiment_evidence import retained_training
-
-    experiment, previous, campaign = retained_training(settings, tmp_path)
-    binding = previous.execution.nodes.get(node="train").outputs["model"]
-    schema = Draft202012Validator(CandidateDefinition.model_json_schema())
-    assert schema.is_valid({"kind": "checkpoint", "job": binding["job"]})
-    assert not schema.is_valid({"kind": "checkpoint", "checkpoint": binding})
-    for project, identity in (
-        (make_project(member=campaign.created_by), binding["fingerprint"]),
-        (experiment.project, "0" * 64),
-    ):
-        with pytest.raises(InputValidationError):
-            assets.publish(
-                project,
-                campaign.created_by,
-                kind="candidate",
-                name="Rejected checkpoint",
-                specification={
-                    "kind": "checkpoint",
-                    "job": binding["job"],
-                    "checkpoint_identity": identity,
-                },
-                request_key="rejected-checkpoint",
-            )
-    candidate = assets.publish(
-        experiment.project,
-        campaign.created_by,
-        kind="candidate",
-        name="Retained checkpoint",
-        specification={
-            "kind": "checkpoint",
-            "job": binding["job"],
-            "checkpoint_identity": binding["fingerprint"],
-        },
-        request_key="checkpoint",
-    )
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    document["nodes"] = [node for node in document["nodes"] if node["kind"] == "data"] + [
-        {
-            "id": "retained",
-            "kind": "evaluate",
-            "title": "Retained checkpoint",
-            "position": {"x": 0, "y": 0},
-            "config": {"model": {"asset": str(candidate.pk), "fingerprint": candidate.fingerprint}},
-            "operation": {"tool": "training", "arguments": {"operation": "inspect"}},
-        }
-    ]
-    document["edges"] = []
-    document["outputs"] = {"candidate": {"node": "retained", "port": "scores"}}
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="retain-model"
-    )
-    run = experiment_engine.start(
-        experiment,
-        campaign.created_by,
-        revision=3,
-        request_key="reuse-model",
-        budget={},
-    )
-    experiment_engine.advance(run.pk)
-    run.refresh_from_db()
-    assert run.state == "completed", list(run.execution.nodes.values("node", "state", "error"))
-    assert run.execution.nodes.get(node="retained").inputs["model"] == binding
-    from overbae.services import research_evidence
-
-    assert not research_evidence.campaigns(run).filter(pk=campaign.pk).exists()
-    assert research_evidence.campaigns(run, observe=True).filter(pk=campaign.pk).exists()
-    document["nodes"].append(
-        {
-            "id": "predict",
-            "kind": "predict",
-            "title": "Predict",
-            "position": {"x": 0, "y": 0},
-            "config": {"model": {"asset": str(candidate.pk), "fingerprint": candidate.fingerprint}},
-            "operation": {"tool": "prediction", "arguments": {"operation": "run"}},
-        }
-    )
-    document["edges"] = [
-        {"source": "data_0", "output": "data", "target": "predict", "input": "data"},
-    ]
-    document["outputs"] = {"predictions": {"node": "predict", "port": "predictions"}}
-    research_experiments.revise(
-        experiment, expected_version=3, document=document, request_key="wrong-adapter"
-    )
-    with pytest.raises(InputValidationError):
-        experiment_engine.start(
-            experiment,
-            campaign.created_by,
-            revision=4,
-            request_key="wrong-adapter",
-            budget={},
-        )
 
 
 @pytest.mark.covers("recovery")

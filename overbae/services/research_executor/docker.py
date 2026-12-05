@@ -19,6 +19,7 @@ from overbae.services.research_executor.launch import (
 
 USER = "10001:10001"
 RUNTIME_SOURCE = "COPY agent_runtime /opt/runtime/agent_runtime"
+LICENSE_COPY = "COPY docker/research/OPENHANDS-LICENSE /opt/runtime/OPENHANDS-LICENSE"
 
 
 class _EngineConnection(http.client.HTTPConnection):
@@ -72,13 +73,47 @@ class DockerExecutor:
         return image["Id"]
 
     def dependencies(self, release):
-        """The image's layers below the runner's own source, which a release upgrade keeps."""
-        history = self.request("GET", f"/images/{release}/history")
-        steps = [step["CreatedBy"] for step in reversed(history)]
-        source = [index for index, step in enumerate(steps) if step.startswith(RUNTIME_SOURCE)]
-        if len(source) != 1:
-            raise InputValidationError("Cannot find the runner source in the research image")
-        return hashlib.sha256("\n".join(steps[: source[0]]).encode()).hexdigest()
+        """What a release upgrade must keep: the image's layers below the runner's own source,
+        its build steps, platform and configuration. Nothing may change the environment after
+        the source is copied."""
+        image = self.request("GET", f"/images/{quote(release, safe=':')}/json")
+        history = self.request("GET", f"/images/{quote(release, safe=':')}/history")
+        layers = image["RootFS"]["Layers"]
+        steps = [step for step in reversed(history) if step.get("Size", 0) > 0]
+        boundaries = [
+            index
+            for index, step in enumerate(steps)
+            if step["CreatedBy"].startswith(RUNTIME_SOURCE)
+        ]
+        if image["Id"] != release or len(steps) != len(layers) or len(boundaries) != 1:
+            raise InputValidationError("Cannot verify the executor dependency layers")
+        boundary = boundaries[0]
+        if not boundary:
+            raise InputValidationError("The executor has no retained dependency layers")
+        if any(
+            not step["CreatedBy"].startswith((LICENSE_COPY, "WORKDIR /opt/runtime"))
+            for step in steps[boundary + 1 :]
+        ):
+            raise InputValidationError(
+                "The executor modifies its environment after copying runtime source"
+            )
+        identity = {
+            "layers": [
+                "runtime-source"
+                if index == boundary
+                else "runtime-license"
+                if step["CreatedBy"].startswith(LICENSE_COPY)
+                else layers[index]
+                for index, step in enumerate(steps)
+            ],
+            "steps": [step["CreatedBy"] for step in history],
+            "architecture": image.get("Architecture"),
+            "os": image.get("Os"),
+            "configuration": {
+                key: image["Config"].get(key) for key in ("User", "Entrypoint", "WorkingDir", "Env")
+            },
+        }
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
     def _inspect(self, launch):
         container = self.request("GET", f"/containers/{launch.name}/json", missing_ok=True)

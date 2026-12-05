@@ -26,7 +26,7 @@ from overbae.models import (
     ResearchAssignment,
     WorkshopTask,
 )
-from overbae.services import activity, operational_progress
+from overbae.services import activity, context_graph, operational_progress, research_wakes
 from overbae.services.datasets import (
     events,
     heartbeat,
@@ -41,6 +41,7 @@ from overbae.services.datasets import (
     preparation,
     rows,
     store,
+    transform_checks,
 )
 from overbae.services.datasets.pipeline_execution import Parents
 
@@ -164,6 +165,19 @@ def save_pipeline(
         if dataset:
             Dataset.objects.filter(pk=dataset.pk).update(preparation_pipeline=saved)
         return saved
+
+
+# A run or partition whose key carries one of these is authorized as that Research action's
+# or Workshop task's own work, so REST and MCP callers may not choose them.
+PLATFORM_KEY_PREFIXES = ("research:", "workshop:")
+
+
+def caller_key(request_key: str) -> str:
+    if request_key.startswith(PLATFORM_KEY_PREFIXES):
+        raise DatasetError(
+            "Request keys starting with research: or workshop: are reserved.", code="request_key"
+        )
+    return request_key
 
 
 def submit(
@@ -297,7 +311,8 @@ def submit(
             )
         if locked.state not in (Dataset.State.IDLE, Dataset.State.ERROR):
             raise DatasetError("The dataset has an operation in progress.", code="busy")
-        if recipe:
+        # A preview shows a step's output; only a publication replaces the dataset's recipe.
+        if recipe and mode == "publish":
             Dataset.objects.filter(pk=locked.pk).update(preparation_pipeline=recipe)
         run = DatasetPipelineRun.objects.create(
             dataset=locked,
@@ -318,6 +333,8 @@ def submit(
                 "source_rows": source.rows,
                 "source_columns": source.columns,
                 "revision_fingerprint": recipe.fingerprint if recipe else None,
+                # What was admitted; the worker runs only this definition.
+                **({"definition": execution_definition(recipe)} if recipe else {}),
             },
         )
         Dataset.objects.filter(pk=locked.pk).update(
@@ -404,10 +421,21 @@ def execute(run_id, *, script_executor=None):
         fail(candidate.pk, str(exc))
         return
     if candidate.pipeline_id:
+        # The package is resolved again in the run's project: bytes replaced or moved after
+        # admission fail the run before anything executes.
         try:
-            require_package(candidate.pipeline)
-        except DatasetError as exc:
-            fail(candidate.pk, exc.detail)
+            recipe = resolve_pipeline(
+                candidate.dataset.project,
+                candidate.pipeline_id,
+                parameters=candidate.specification.get("parameters") or {},
+            )
+            admitted = candidate.result.get("definition")
+            if admitted is not None and admitted != execution_definition(recipe):
+                raise DatasetError(
+                    "The executable definition differs from its admitted receipt.", code="pipeline"
+                )
+        except (DatasetError, OSError) as exc:
+            fail(candidate.pk, str(exc))
             return
         if script_executor is None:
             return
@@ -477,6 +505,7 @@ def execute(run_id, *, script_executor=None):
                 )
         checkpoint, stage = now, next_stage
         run.result = {
+            **({"definition": run.result["definition"]} if "definition" in run.result else {}),
             "stage": stage,
             "source_rows": run.source.rows,
             "started_at": started_at,
@@ -783,6 +812,14 @@ def execute(run_id, *, script_executor=None):
                 raise ValueError(
                     f"Step {node['id']} row checks failed: {json.dumps(check_results['failed'])}."
                 )
+            # A package compiled from a transform spec is checked against the spec it states.
+            compiled = transform_checks.plan(package_files) if package_files else None
+            if compiled:
+                receipt["preparation"] = transform_checks.verify(compiled, input_path, output)
+                if receipt["preparation"]["failed"]:
+                    raise ValueError(
+                        " ".join(item["detail"] for item in receipt["preparation"]["failed"])
+                    )
             if not progress(f"step_{index + 1}_measuring"):
                 return
             measured = measure.describe_frame(
@@ -828,6 +865,10 @@ def execute(run_id, *, script_executor=None):
             if not progress("publishing"):
                 return
             with transaction.atomic():
+                # The rows written here reference the project, checked when this commits. A
+                # work-starting operation holds the project's row and then reads datasets, so
+                # that row is taken first here too: in the other order the two deadlock.
+                context_graph.hold_project(run.dataset.project)
                 binding = None
                 if run.binding_id:
                     binding = DatasetPipelineBinding.objects.select_for_update().get(
@@ -925,6 +966,7 @@ def execute(run_id, *, script_executor=None):
         for path in placed:
             path.unlink(missing_ok=True)
         local_files.close()
+        research_wakes.native_request(run.request_key)
 
 
 CONSUMER_INTENTS = {
@@ -1045,6 +1087,7 @@ def fail(run_id, error, *, expired_before=None, attempt=None):
                 activity.update_task(
                     run.dataset.project_id, "dataset_preparation", run.dataset_id, "failed"
                 )
+            research_wakes.native_request(run.request_key)
             transaction.on_commit(
                 lambda: events.publish(run.dataset_id, {"type": "dataset_changed"})
             )
