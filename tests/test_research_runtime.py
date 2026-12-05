@@ -606,7 +606,7 @@ def test_the_runner_reaches_the_model_only_through_the_metered_relay(fake_llm, s
     client, agent, *_ = session()
     config = client.post("/api/internal/research/bootstrap/", {}, format="json").data
     assert config["base_url"] == "http://api.test/api/internal/research/model"
-    assert config["model"] == f"openai/{openrouter_slug(agent.model)}"
+    assert config["model"] == f"openrouter/{openrouter_slug(agent.model)}"
     assert "offline-test-key" not in json.dumps(config)
     fake_llm.on(
         lambda request: "Plan the split" in request.text,

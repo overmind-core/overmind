@@ -357,6 +357,8 @@ class FakeModal:
     dictionaries: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     sandboxes: dict[str, Any] = field(default_factory=dict)
     sandbox_create_error: Exception | None = None
+    # Raised where an image is built before a sandbox is asked for: a missing local file.
+    image_build_error: Exception | None = None
     function_spawn_acknowledger: Callable[[FakeCall], None] | None = None
     function_options_handler: Callable[[FakeFunction], None] | None = None
     sandbox_lookup_error: Exception | None = None
@@ -697,6 +699,13 @@ class FakeModal:
         monkeypatch.setattr(
             modal.Image, "from_id", lambda identity: SimpleNamespace(object_id=identity)
         )
+
+        def build(image, app):
+            if cloud.image_build_error:
+                raise cloud.image_build_error
+            return image
+
+        monkeypatch.setattr(modal.Image, "build", build)
         monkeypatch.setattr(modal, "Volume", Volume)
         monkeypatch.setattr(modal, "Function", Function)
         monkeypatch.setattr(modal, "Cls", Cls)
