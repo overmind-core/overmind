@@ -48,17 +48,19 @@ function Fixture({
   spans = [root, child],
   usage,
   receipt,
+  initialSpanId,
 }: {
   children: React.ReactNode;
   spans?: SpanRow[];
   usage?: TraceUsage;
   receipt?: TraceReceiptStep[];
+  initialSpanId?: string;
 }) {
   return (
     <TraceDataProvider
       value={{ isLoading: false, projectId: "project", receipt, spans, traceId: "trace", usage }}
     >
-      <TraceSelectionProvider>{children}</TraceSelectionProvider>
+      <TraceSelectionProvider initialSpanId={initialSpanId}>{children}</TraceSelectionProvider>
     </TraceDataProvider>
   );
 }
@@ -261,6 +263,23 @@ describe("Trace inspector", () => {
     fireEvent.click(within(waterfall).getByRole("button", { name: /Agent/ }));
     expect(screen.getByText("Run result")).toBeTruthy();
     expect(screen.queryByText("Failed lookup input")).toBeNull();
+  });
+  it("highlights the linked signal span instead of the default failed call", () => {
+    render(
+      <Fixture
+        initialSpanId="root"
+        spans={[
+          { ...root, outputs: "Linked call output" },
+          { ...child, spanType: "tool_call", statusCode: 2 },
+        ]}
+      >
+        <TracePanelNavigation />
+        <TracePanelDetail />
+      </Fixture>
+    );
+    const waterfall = screen.getByRole("region", { name: "Trace waterfall" });
+    expect(within(waterfall).getByRole("button", { name: /Agent/, pressed: true })).toBeTruthy();
+    expect(screen.getByText("Linked call output")).toBeTruthy();
   });
   it("resizes the waterfall from the keyboard and keeps the selected span", () => {
     render(

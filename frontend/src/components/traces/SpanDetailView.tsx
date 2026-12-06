@@ -257,7 +257,9 @@ function ToolCallBlock({ tc }: { tc: ToolCallItem }) {
   return (
     <div className="mt-2 min-w-0">
       <span className="font-semibold text-cat-2">{name}</span>
-      {args != null && args !== "" && <JsonBlock inline title={`${name} arguments`} value={args} />}
+      {args != null && args !== "" && (
+        <TracePayload inline title={`${name} arguments`} value={args} />
+      )}
     </div>
   );
 }
@@ -720,7 +722,8 @@ function ViewToggle({ onChange, value }: { onChange: (next: JsonView) => void; v
   );
 }
 
-function JsonBlock({
+export function TracePayload({
+  collapsible = false,
   badge,
   id,
   inline = false,
@@ -730,6 +733,7 @@ function JsonBlock({
   badge?: React.ReactNode;
   id?: string;
   inline?: boolean;
+  collapsible?: boolean;
   title: string;
   value: unknown;
 }) {
@@ -851,10 +855,15 @@ function JsonBlock({
           </Section>
         );
       }}
+      showLabel={collapsible}
       text={
-        isStringValue && view === "formatted" && !traceCodeLanguage(parsedValue) && !canMarkdown
-          ? parsedValue
-          : ""
+        collapsible
+          ? isStringValue
+            ? parsedValue
+            : prettyJson
+          : isStringValue && view === "formatted" && !traceCodeLanguage(parsedValue) && !canMarkdown
+            ? parsedValue
+            : ""
       }
     >
       {content}
@@ -1055,10 +1064,10 @@ function TraceScoresSection({ span }: { span: SpanRow }) {
                 <p className="whitespace-pre-wrap text-xs leading-5">{span.evalIntent}</p>
               </Section>
             )}
-            <JsonBlock title="Output" value={span.outputs} />
-            <JsonBlock title="Input" value={span.inputs} />
+            <TracePayload title="Output" value={span.outputs} />
+            <TracePayload title="Input" value={span.inputs} />
             {referenceKey && (
-              <JsonBlock title="Reference" value={span.spanAttributes[referenceKey]} />
+              <TracePayload title="Reference" value={span.spanAttributes[referenceKey]} />
             )}
           </ScoreRow>
         ))}
@@ -1249,10 +1258,10 @@ export function SpanDetailView({ span }: SpanDetailViewProps) {
           ))}
         </TabsList>
         <TabsContent className="mt-0 min-h-0 flex-1 px-3 py-2" value="input">
-          <JsonBlock inline title="Input" value={span.inputs} />
+          <TracePayload inline title="Input" value={span.inputs} />
         </TabsContent>
         <TabsContent className="mt-0 min-h-0 flex-1 px-3 py-2" value="output">
-          <JsonBlock
+          <TracePayload
             badge={
               span.spanAttributes?.response_type === "tool_calls" ? <ToolCallBadge /> : undefined
             }

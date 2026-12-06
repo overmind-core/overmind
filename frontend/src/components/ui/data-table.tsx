@@ -171,6 +171,7 @@ export interface DataTableProps<T> {
   banner?: ReactNode;
   className?: string;
   hidePagination?: boolean;
+  embedded?: boolean;
   rowClassName?: (row: T) => string | undefined;
   /** Row(s) backing an open detail panel: active tint + `aria-current`. */
   isRowActive?: (row: T) => boolean;
@@ -222,6 +223,7 @@ export function DataTable<T>({
   banner,
   className,
   hidePagination,
+  embedded = false,
   rowClassName,
   isRowActive,
   getGroupKey,
@@ -458,11 +460,21 @@ export function DataTable<T>({
           {errorNotice}
         </div>
       ) : showEmpty ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden",
+            !embedded && "rounded-md border border-border"
+          )}
+        >
           {emptyNode}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden",
+            !embedded && "rounded-md border border-border"
+          )}
+        >
           <Table
             aria-busy={unsettled || isLoading}
             className="table-fixed"

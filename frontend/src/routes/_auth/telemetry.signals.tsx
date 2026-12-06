@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { lazyChart } from "@/components/ui/lazy-chart";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   Select,
   SelectContent,
@@ -137,26 +138,8 @@ function SignalsPage() {
   return (
     <main className="flex h-[calc(100svh-3.5rem)] flex-col bg-background">
       <section className="grid gap-3 border-b border-border/70 bg-card px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Icon.circle className="size-4 text-muted-foreground" />
-              <h1 className="title-card text-foreground">Signals</h1>
-            </div>
-            {insights.data ? (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>{Number(insights.data.totalEvents).toLocaleString()} events</span>
-                <span>·</span>
-                <span
-                  className={insights.data.totalUnseen > 0n ? "font-medium text-foreground" : ""}
-                >
-                  {Number(insights.data.totalUnseen).toLocaleString()} unseen
-                </span>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="flex items-center gap-3">
+        <PageHeader
+          actions={
             <Select
               onValueChange={(value) =>
                 update({
@@ -176,8 +159,23 @@ function SignalsPage() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
-        </div>
+          }
+          meta={
+            insights.data ? (
+              <>
+                <span>{Number(insights.data.totalEvents).toLocaleString()} events</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={insights.data.totalUnseen > 0n ? "font-medium text-foreground" : ""}
+                >
+                  {Number(insights.data.totalUnseen).toLocaleString()} unseen
+                </span>
+              </>
+            ) : null
+          }
+          title="Signals"
+          variant="workspace"
+        />
 
         {insights.isPending ? (
           <div className="grid gap-3">
@@ -192,6 +190,17 @@ function SignalsPage() {
           <p className="text-xs text-destructive">{errorMessage(insights.error)}</p>
         ) : insightList.length > 0 ? (
           <>
+            <SignalMixChart
+              insights={insightList}
+              onSelect={(next) => {
+                update({
+                  event: undefined,
+                  signal: signalType === next ? undefined : next,
+                });
+              }}
+              selectedType={signalType}
+              showSeriesList={false}
+            />
             <div className="flex gap-2 overflow-x-auto pb-0.5">
               {insightList.map((insight) => (
                 <InsightCard
@@ -207,16 +216,6 @@ function SignalsPage() {
                 />
               ))}
             </div>
-            <SignalMixChart
-              insights={insightList}
-              onSelect={(next) => {
-                update({
-                  event: undefined,
-                  signal: signalType === next ? undefined : next,
-                });
-              }}
-              selectedType={signalType}
-            />
           </>
         ) : (
           <p className="text-xs text-muted-foreground">

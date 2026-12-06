@@ -27,6 +27,12 @@ colors:
   cat-4: "#b29ae8"
   cat-5: "#e08abf"
   cat-6: "#a4988b"
+  cat-7: "#b5c96b"
+  cat-8: "#8290eb"
+  cat-9: "#d66dd3"
+  cat-10: "#7eac78"
+  cat-11: "#b0d9e9"
+  cat-12: "#d9a6ad"
   instrument-wall: "#0e0c09"
   instrument-panel: "#151311"
   instrument-panel-edge: "#3a3633"
@@ -264,8 +270,8 @@ readout, using semantic tokens without `dark:` variants:
 
 ### Categorical
 
-Six fixed qualitative hues (`cat-1` to `cat-6`: steel blue, teal-green, cyan,
-violet, plum, warm grey) for charts that distinguish categories. They are a
+Twelve fixed qualitative hues (`cat-1` to `cat-12`: steel blue, teal-green, cyan,
+violet, plum, warm grey, olive, indigo, magenta, sage, ice blue, dusty rose) for charts that distinguish categories. They are a
 fixed set, never hash-derived per render, so a given slot is always the same
 colour across every chart.
 

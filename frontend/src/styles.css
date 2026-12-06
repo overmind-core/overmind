@@ -79,8 +79,9 @@ code {
 }
 
 @layer components {
-  /* Recharts SVGs receive a browser focus outline even after pointer clicks. */
-  .recharts-surface:focus:not(:focus-visible) {
+  /* Recharts SVGs and chart layers receive a browser focus outline after pointer clicks. */
+  .recharts-surface:focus:not(:focus-visible),
+  .recharts-zIndex-layer_300:focus:not(:focus-visible) {
     outline: none;
   }
 
@@ -578,6 +579,12 @@ code {
   --instrument-cat-4: #b29ae8;
   --instrument-cat-5: #e08abf;
   --instrument-cat-6: #a4988b;
+  --instrument-cat-7: #b5c96b;
+  --instrument-cat-8: #8290eb;
+  --instrument-cat-9: #d66dd3;
+  --instrument-cat-10: #7eac78;
+  --instrument-cat-11: #b0d9e9;
+  --instrument-cat-12: #d9a6ad;
 }
 
 @keyframes workshop-working {
@@ -699,6 +706,12 @@ code {
   --cat-4: var(--instrument-cat-4);
   --cat-5: var(--instrument-cat-5);
   --cat-6: var(--instrument-cat-6);
+  --cat-7: var(--instrument-cat-7);
+  --cat-8: var(--instrument-cat-8);
+  --cat-9: var(--instrument-cat-9);
+  --cat-10: var(--instrument-cat-10);
+  --cat-11: var(--instrument-cat-11);
+  --cat-12: var(--instrument-cat-12);
   /* A tonal step below the canvas separates the sidebar. */
   --sidebar: #080604;
   --sidebar-foreground: #f6f3ef;
@@ -796,6 +809,12 @@ code {
   --color-cat-4: var(--instrument-cat-4);
   --color-cat-5: var(--instrument-cat-5);
   --color-cat-6: var(--instrument-cat-6);
+  --color-cat-7: var(--instrument-cat-7);
+  --color-cat-8: var(--instrument-cat-8);
+  --color-cat-9: var(--instrument-cat-9);
+  --color-cat-10: var(--instrument-cat-10);
+  --color-cat-11: var(--instrument-cat-11);
+  --color-cat-12: var(--instrument-cat-12);
   --color-auth-panel: var(--auth-panel);
   --color-auth-field: var(--auth-field);
   --color-auth-field-hover: var(--auth-field-hover);

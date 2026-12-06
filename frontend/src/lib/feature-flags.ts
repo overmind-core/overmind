@@ -8,6 +8,7 @@ export const featureFlags = {
   datasets: readFlag("VITE_FEATURE_DATASETS"),
   evaluations: readFlag("VITE_FEATURE_EVALUATIONS"),
   finetuning: readFlag("VITE_FEATURE_FINETUNING"),
+  graph: readFlag("VITE_FEATURE_GRAPH"),
   inference: readFlag("VITE_FEATURE_INFERENCE"),
   mcp: readFlag("VITE_FEATURE_MCP"),
   signals: readFlag("VITE_FEATURE_SIGNALS"),

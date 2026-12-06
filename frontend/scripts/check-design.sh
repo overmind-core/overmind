@@ -15,7 +15,7 @@ report() {
   # Preserve the supplied components' geometry and typography.
   case "$name" in
     "arbitrary text-"*|"arbitrary tracking"*|"off-ramp radius"*|"arbitrary radius"*)
-      extra_exclude="$extra_exclude|ai-components/(commit-history|event-trigger|notify-when-done|trigger-list|file-import).tsx" ;;
+      extra_exclude="$extra_exclude|ai-components/(commit-history|event-trigger|notify-when-done|trigger-list|file-import).tsx|otel/signal-events-panel.tsx" ;;
   esac
   local hits
   hits=$(grep -rnE "$pattern" "$SRC" "${INCLUDE[@]}" 2>/dev/null \

@@ -44,7 +44,13 @@ type ScopeChoice = { spanId: string; scope: SignalScope } | null;
 const EMPTY_SPANS: Span[] = [];
 const EMPTY_EVENTS: SpanEvent[] = [];
 
-export function TracePanel({ traceId }: { traceId: string }) {
+export function TracePanel({
+  initialSpanId,
+  traceId,
+}: {
+  initialSpanId?: string;
+  traceId: string;
+}) {
   const trace = useQuery(traceQuery(traceId));
   const traceEvents = useQuery(traceEventsQuery(traceId));
   const traceLogs = useQuery(traceLogsQuery(traceId));
@@ -75,6 +81,7 @@ export function TracePanel({ traceId }: { traceId: string }) {
   const [activeTab, setActiveTab] = useState("io");
   const selected =
     spans.find((span) => span.spanId === pickedId) ??
+    spans.find((span) => span.spanId === initialSpanId) ??
     spans.find((span) => span.spanId === slowestId) ??
     ordered[0];
 

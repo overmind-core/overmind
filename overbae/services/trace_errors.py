@@ -1,3 +1,6 @@
+import json
+
+from overbae.innermind.evidence import read_output
 from overbae.models import Span
 
 
@@ -49,6 +52,24 @@ def captured_errors(span: Span) -> dict | None:
             event_attrs.get("exception.message"),
             event_attrs.get("exception.stacktrace"),
         )
+    # Failed tools and providers can put their error in the response rather than OTLP status.
+    try:
+        output = json.loads(read_output(span))
+    except (ValueError, TypeError):
+        output = None
+    if isinstance(output, dict):
+        error = output.get("error")
+        if error is None and isinstance(output.get("body"), dict):
+            error = output["body"].get("error")
+        if isinstance(error, str):
+            add("Output", message=error)
+        elif isinstance(error, dict):
+            add(
+                "Output",
+                error_type=error.get("type"),
+                message=error.get("message"),
+                stacktrace=error.get("stacktrace"),
+            )
     add("Status", message=span.status_message)
 
     context = {}

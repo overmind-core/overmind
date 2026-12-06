@@ -101,10 +101,12 @@ export function ExpandableContent({
   text,
   label,
   render,
+  showLabel = false,
 }: {
   children: ReactNode;
   text: string;
   label: string;
+  showLabel?: boolean;
   render?: (content: ReactNode, toggle: ReactNode) => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -118,10 +120,11 @@ export function ExpandableContent({
           aria-expanded={expanded}
           aria-label={`${expanded ? "Collapse" : "Expand"} ${label}`}
           onClick={() => setExpanded(!expanded)}
-          size="icon-xs"
+          size={showLabel ? "xs" : "icon-xs"}
           variant="ghost"
         >
           {expanded ? <Icon.collapse /> : <Icon.expand />}
+          {showLabel && (expanded ? "Collapse" : "Expand")}
         </Button>
       </TooltipTrigger>
       <TooltipContent>

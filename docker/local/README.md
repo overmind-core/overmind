@@ -1,14 +1,21 @@
 # Local workspace deployment
 
-Run the tabbed workspace from one checkout using the repository-root `docker-compose.local.yml`. All application services bind the source directories in that checkout; there are no per-file overrides or release-directory mounts. The frontend uses Vite development mode and the API reloads Python source. Restart the Research driver after changing its code.
+Run the tabbed workspace from one checkout using the repository-root `docker-compose.local.yml`. Python services bind the source directories in that checkout; there are no per-file overrides or release-directory mounts. The frontend uses Vite development mode and the API reloads Python source. Restart the Research driver after changing its code. Rebuild and recreate the collector after changing its Rust source.
 
 ```sh
-docker compose -p overmind-research-home -f docker-compose.local.yml build api
+docker compose -p overmind-research-home -f docker-compose.local.yml build api collector
 docker compose -p overmind-research-home -f docker-compose.local.yml run --rm --no-deps api python manage.py migrate --noinput
 docker compose -p overmind-research-home -f docker-compose.local.yml up -d --no-build
 ```
 
 The API is `http://localhost:8000`, MCP is `/api/mcp/`, and the Console is `http://localhost:5173`. This configuration joins the existing `overmind-oss_default` infrastructure network and retains the `overmind-research-home_data` and `overmind-research-home_frontend_node_modules` volumes. It uses the `overbae_research_home` database, Redis broker database 14, cache database 15, and the `tabbed-workspace` Temporal namespace. It does not replace the separate `overmind-oss` application stack.
+
+The telemetry collector serves Metrics, Signals and Graph through Vite's `/api.v1.`
+proxy at `http://collector:4318`. It authenticates against the same local database
+and `DJANGO_SECRET_KEY` as the API, and retains its per-project DuckDB stores in
+the `collector_data` volume. Its health endpoint is `http://localhost:4318/healthz`.
+Automated collector evaluations are disabled in this local stack. Existing
+Postgres traces are not copied into DuckDB by starting the collector.
 
 Local settings are deliberately outside Git:
 
@@ -64,6 +71,7 @@ docker compose -p overmind-research-home -f docker-compose.local.yml exec api py
 docker compose -p overmind-research-home -f docker-compose.local.yml exec api python manage.py migrate --check
 curl --fail http://localhost:8000/health
 curl --fail http://localhost:5173/ -o /dev/null
+curl --fail http://localhost:4318/healthz
 ```
 
 ## Recovery and validation

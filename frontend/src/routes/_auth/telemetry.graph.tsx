@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
+import { createFileRoute, redirect, stripSearchParams } from "@tanstack/react-router";
 
 import { ExecutionGraphCanvas } from "@/components/otel/graph/execution-graph-canvas";
 import {
@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { featureFlags } from "@/lib/feature-flags";
 import { graphClient } from "@/lib/otel-rpc/connect";
 import { errorMessage } from "@/lib/otel-rpc/error";
 import type { CodebaseContext, GraphPath } from "@/lib/otel-rpc/gen/v1/graph_pb";
@@ -33,6 +34,14 @@ import { type GraphSearch, parseGraphSearch } from "@/lib/otel-rpc/page-search";
 import { graphQuery, listPathsQuery, servicesQuery } from "@/lib/otel-rpc/queries";
 
 export const Route = createFileRoute("/_auth/telemetry/graph")({
+  beforeLoad: ({ search }) => {
+    if (!featureFlags.graph)
+      throw redirect({
+        replace: true,
+        search: { projectId: search.projectId },
+        to: "/telemetry/reporting",
+      });
+  },
   component: GraphPage,
   search: {
     middlewares: [stripSearchParams({ edges: "all", panel: "paths" })],

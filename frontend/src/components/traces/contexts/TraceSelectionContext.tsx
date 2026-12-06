@@ -33,9 +33,10 @@ export function useTraceSelection(): TraceSelectionContextValue {
 
 interface TraceSelectionProviderProps {
   children: ReactNode;
+  initialSpanId?: string;
 }
 
-export function TraceSelectionProvider({ children }: TraceSelectionProviderProps) {
+export function TraceSelectionProvider({ children, initialSpanId }: TraceSelectionProviderProps) {
   const { traceId, spans } = useTraceData();
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
@@ -55,8 +56,12 @@ export function TraceSelectionProvider({ children }: TraceSelectionProviderProps
     const failed =
       candidates.find((span) => span.statusCode === 2) ??
       spans.find((span) => span.statusCode === 2);
-    setSelectedSpanId(failed?.spanId ?? slowest.spanId);
-  }, [traceId, spans]);
+    setSelectedSpanId(
+      spans.find((span) => span.spanId === initialSpanId)?.spanId ??
+        failed?.spanId ??
+        slowest.spanId
+    );
+  }, [traceId, spans, initialSpanId]);
 
   const toggleCollapsed = useCallback((id: string) => {
     setCollapsedNodes((prev) => {

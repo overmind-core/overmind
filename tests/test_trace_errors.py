@@ -141,7 +141,7 @@ def test_spans_without_error_status_report_no_error_despite_http_status_or_excep
         project,
         trace_id=trace_id,
         status_code=0,
-        attributes={"http.response.status_code": 404},
+        attributes={"http.response.status_code": 404, "overmind.output": {"error": "Handled"}},
         events=[
             {
                 "name": "exception",
@@ -154,3 +154,38 @@ def test_spans_without_error_status_report_no_error_despite_http_status_or_excep
     assert span["error_details"] is None
     [row] = client.get("/api/traces/", {"project": str(project.pk)}).json()["results"]
     assert row["error_summary"] is None
+
+
+@pytest.mark.parametrize("text_error", [False, True])
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_failed_span_exposes_structured_output_error_without_losing_response(
+    encoded, wrapped, text_error
+):
+    project, user = make_project(), make_user()
+    make_member(user, project)
+    trace_id = uuid.uuid4().hex
+    message = "Preparation failed: " + "retained error detail " * 50
+    error = {
+        "type": "ValidationError",
+        "message": message,
+        "stacktrace": "prepare()\nValidationError",
+    }
+    payload_error = message if text_error else error
+    output = (
+        {"body": {"error": payload_error}, "status": 422} if wrapped else {"error": payload_error}
+    )
+    stored = json.dumps(output) if encoded else output
+    make_span(
+        project,
+        trace_id=trace_id,
+        status_code=2,
+        status_message="failed",
+        attributes={"overmind.output": stored},
+    )
+    client = api_key_client(user, project)
+    [span] = client.get(f"/api/traces/{trace_id}/").json()["spans"]
+    assert span["attributes"]["overmind.output"] == stored
+    expected = {"type": "", "message": message, "stacktrace": ""} if text_error else error
+    assert {"source": "Output", **expected} in span["error_details"]["records"]
+    assert message in span["error_details"]["summary"]

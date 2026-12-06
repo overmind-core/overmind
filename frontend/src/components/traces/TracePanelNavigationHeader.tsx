@@ -16,25 +16,41 @@ export function TracePanelNavigationHeader() {
   const { spans, traceStatus, usage } = useTraceData();
   const navigate = traceRouteApi.useNavigate();
   const { traceId } = traceRouteApi.useParams();
-  const { detailExpanded, session, view } = traceRouteApi.useSearch();
+  const { detailExpanded, session, view, reportingReturn } = traceRouteApi.useSearch();
   const { elapsed } = useMemo(() => traceWindow(spans), [spans]);
   const modelCalls = spans.filter((span) => span.spanType === "llm_call").length;
   const toolCalls = spans.filter((span) => span.spanType === "tool_call").length;
   const backToRun = view === "sessions" && !!session;
-  const closeLabel = backToRun ? "Back to run" : "Close trace";
+  const closeLabel = reportingReturn
+    ? "Back to reporting"
+    : backToRun
+      ? "Back to run"
+      : "Close trace";
+  const backLink = reportingReturn ? (
+    <Link
+      aria-label="Back to reporting"
+      resetScroll={false}
+      search={reportingReturn}
+      to="/telemetry/reporting"
+    >
+      <Icon.back />
+    </Link>
+  ) : (
+    <Link
+      aria-label={closeLabel}
+      resetScroll={false}
+      search={(prev) => ({ ...prev, detailExpanded: false })}
+      to=".."
+    >
+      {backToRun ? <Icon.back /> : <Icon.close />}
+    </Link>
+  );
   return (
     <header className="flex shrink-0 items-center gap-2 border-b border-border/70 bg-card px-3 py-2">
       <Tooltip>
         <TooltipTrigger asChild>
           <Button asChild size="icon-sm" variant="ghost">
-            <Link
-              aria-label={closeLabel}
-              resetScroll={false}
-              search={(prev) => ({ ...prev, detailExpanded: false })}
-              to=".."
-            >
-              {backToRun ? <Icon.back /> : <Icon.close />}
-            </Link>
+            {backLink}
           </Button>
         </TooltipTrigger>
         <TooltipContent>{closeLabel}</TooltipContent>

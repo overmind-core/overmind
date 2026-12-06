@@ -33,15 +33,22 @@ function TraceDetailPage() {
   const { data: traceQueryData, isLoading, error } = useTraceDetail(traceId, selectedProject);
   const spanList = (traceQueryData?.transformedSpans ?? []) as SpanRow[];
 
+  const backLink = search.reportingReturn ? (
+    <Link search={search.reportingReturn} to="/telemetry/reporting">
+      Back to reporting
+    </Link>
+  ) : (
+    <Link search={{ ...search, detailExpanded: false }} to="/observability">
+      {view === "sessions" && session ? "Back to run" : "Back to traces"}
+    </Link>
+  );
   if (error && !traceQueryData) {
     return (
       <div className="p-6">
         <DetailErrorState
           action={
             <Button asChild size="sm" variant="secondary">
-              <Link search={{ ...search, detailExpanded: false }} to="/observability">
-                {view === "sessions" && session ? "Back to run" : "Back to traces"}
-              </Link>
+              {backLink}
             </Button>
           }
           error={error}
@@ -63,7 +70,10 @@ function TraceDetailPage() {
 
   return (
     <TraceDataProvider value={traceData}>
-      <TraceSelectionProvider key={traceId}>
+      <TraceSelectionProvider
+        initialSpanId={search.spanId}
+        key={`${traceId}:${search.spanId ?? ""}`}
+      >
         <div className="flex h-full min-h-0 flex-col">
           {/* Rendered while loading too: the panel's only close affordance. */}
           <TracePanelNavigationHeader />

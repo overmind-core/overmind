@@ -28,6 +28,7 @@ import { Route as AuthEvaluationsIndexRouteImport } from './routes/_auth/evaluat
 import { Route as AuthDatasetsIndexRouteImport } from './routes/_auth/datasets.index'
 import { Route as AuthCapabilitiesIndexRouteImport } from './routes/_auth/capabilities.index'
 import { Route as AuthTelemetrySignalsRouteImport } from './routes/_auth/telemetry.signals'
+import { Route as AuthTelemetryReportingRouteImport } from './routes/_auth/telemetry.reporting'
 import { Route as AuthTelemetryMetricsRouteImport } from './routes/_auth/telemetry.metrics'
 import { Route as AuthTelemetryGraphRouteImport } from './routes/_auth/telemetry.graph'
 import { Route as AuthTelemetryTraceIdRouteImport } from './routes/_auth/telemetry.$traceId'
@@ -133,6 +134,11 @@ const AuthTelemetrySignalsRoute = AuthTelemetrySignalsRouteImport.update({
   path: '/signals',
   getParentRoute: () => AuthTelemetryRoute,
 } as any)
+const AuthTelemetryReportingRoute = AuthTelemetryReportingRouteImport.update({
+  id: '/reporting',
+  path: '/reporting',
+  getParentRoute: () => AuthTelemetryRoute,
+} as any)
 const AuthTelemetryMetricsRoute = AuthTelemetryMetricsRouteImport.update({
   id: '/metrics',
   path: '/metrics',
@@ -210,6 +216,7 @@ export interface FileRoutesByFullPath {
   '/telemetry/$traceId': typeof AuthTelemetryTraceIdRoute
   '/telemetry/graph': typeof AuthTelemetryGraphRoute
   '/telemetry/metrics': typeof AuthTelemetryMetricsRoute
+  '/telemetry/reporting': typeof AuthTelemetryReportingRoute
   '/telemetry/signals': typeof AuthTelemetrySignalsRoute
   '/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/datasets/': typeof AuthDatasetsIndexRoute
@@ -239,6 +246,7 @@ export interface FileRoutesByTo {
   '/telemetry/$traceId': typeof AuthTelemetryTraceIdRoute
   '/telemetry/graph': typeof AuthTelemetryGraphRoute
   '/telemetry/metrics': typeof AuthTelemetryMetricsRoute
+  '/telemetry/reporting': typeof AuthTelemetryReportingRoute
   '/telemetry/signals': typeof AuthTelemetrySignalsRoute
   '/capabilities': typeof AuthCapabilitiesIndexRoute
   '/datasets': typeof AuthDatasetsIndexRoute
@@ -271,6 +279,7 @@ export interface FileRoutesById {
   '/_auth/telemetry/$traceId': typeof AuthTelemetryTraceIdRoute
   '/_auth/telemetry/graph': typeof AuthTelemetryGraphRoute
   '/_auth/telemetry/metrics': typeof AuthTelemetryMetricsRoute
+  '/_auth/telemetry/reporting': typeof AuthTelemetryReportingRoute
   '/_auth/telemetry/signals': typeof AuthTelemetrySignalsRoute
   '/_auth/capabilities/': typeof AuthCapabilitiesIndexRoute
   '/_auth/datasets/': typeof AuthDatasetsIndexRoute
@@ -303,6 +312,7 @@ export interface FileRouteTypes {
     | '/telemetry/$traceId'
     | '/telemetry/graph'
     | '/telemetry/metrics'
+    | '/telemetry/reporting'
     | '/telemetry/signals'
     | '/capabilities/'
     | '/datasets/'
@@ -332,6 +342,7 @@ export interface FileRouteTypes {
     | '/telemetry/$traceId'
     | '/telemetry/graph'
     | '/telemetry/metrics'
+    | '/telemetry/reporting'
     | '/telemetry/signals'
     | '/capabilities'
     | '/datasets'
@@ -363,6 +374,7 @@ export interface FileRouteTypes {
     | '/_auth/telemetry/$traceId'
     | '/_auth/telemetry/graph'
     | '/_auth/telemetry/metrics'
+    | '/_auth/telemetry/reporting'
     | '/_auth/telemetry/signals'
     | '/_auth/capabilities/'
     | '/_auth/datasets/'
@@ -517,6 +529,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthTelemetrySignalsRouteImport
       parentRoute: typeof AuthTelemetryRoute
     }
+    '/_auth/telemetry/reporting': {
+      id: '/_auth/telemetry/reporting'
+      path: '/reporting'
+      fullPath: '/telemetry/reporting'
+      preLoaderRoute: typeof AuthTelemetryReportingRouteImport
+      parentRoute: typeof AuthTelemetryRoute
+    }
     '/_auth/telemetry/metrics': {
       id: '/_auth/telemetry/metrics'
       path: '/metrics'
@@ -605,6 +624,7 @@ interface AuthTelemetryRouteChildren {
   AuthTelemetryTraceIdRoute: typeof AuthTelemetryTraceIdRoute
   AuthTelemetryGraphRoute: typeof AuthTelemetryGraphRoute
   AuthTelemetryMetricsRoute: typeof AuthTelemetryMetricsRoute
+  AuthTelemetryReportingRoute: typeof AuthTelemetryReportingRoute
   AuthTelemetrySignalsRoute: typeof AuthTelemetrySignalsRoute
   AuthTelemetryIndexRoute: typeof AuthTelemetryIndexRoute
 }
@@ -613,6 +633,7 @@ const AuthTelemetryRouteChildren: AuthTelemetryRouteChildren = {
   AuthTelemetryTraceIdRoute: AuthTelemetryTraceIdRoute,
   AuthTelemetryGraphRoute: AuthTelemetryGraphRoute,
   AuthTelemetryMetricsRoute: AuthTelemetryMetricsRoute,
+  AuthTelemetryReportingRoute: AuthTelemetryReportingRoute,
   AuthTelemetrySignalsRoute: AuthTelemetrySignalsRoute,
   AuthTelemetryIndexRoute: AuthTelemetryIndexRoute,
 }

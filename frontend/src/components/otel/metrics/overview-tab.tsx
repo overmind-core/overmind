@@ -1,22 +1,13 @@
 import { useMemo } from "react";
 
 import { useQuery } from "@tanstack/react-query";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 
+import { MonitorChartCard } from "@/components/finetuning/monitor-chart-card";
+import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icons";
+import { lazyChart } from "@/components/ui/lazy-chart";
 import {
   Select,
   SelectContent,
@@ -24,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import type { GraphSeries } from "@/components/ui/series-chart";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage } from "@/lib/otel-rpc/error";
 import type { MetricsSearch } from "@/lib/otel-rpc/page-search";
@@ -53,13 +45,19 @@ type BucketPoint = {
   costUsd: number | null;
 };
 
-const AXIS_TICK = { fill: "var(--foreground)", fontSize: 11 };
-const GRID_STROKE = "var(--foreground)";
+const SeriesChart = lazyChart(
+  () => import("@/components/ui/series-chart").then((module) => ({ default: module.SeriesChart })),
+  { minHeight: 180 }
+);
 
 export function OverviewTab({
+  embedded = false,
   search,
   update,
+  timeWindow,
 }: {
+  embedded?: boolean;
+  timeWindow?: { startMs: number; endMs: number };
   search: MetricsSearch;
   update: (patch: Partial<MetricsSearch>) => void;
 }) {
@@ -67,13 +65,15 @@ export function OverviewTab({
   const model = search.model ?? "";
   const range = search.range ?? "all";
 
-  const services = useQuery(servicesQuery());
-  const models = useQuery(modelsQuery());
+  const services = useQuery({ ...servicesQuery(), enabled: !embedded });
+  const models = useQuery({ ...modelsQuery(), enabled: !embedded });
   const telemetry = useQuery(
     telemetryMetricsQuery({
+      endTimeNs: timeWindow ? BigInt(timeWindow.endMs) * 1_000_000n : undefined,
       model: model || undefined,
       range,
       service: service || undefined,
+      startTimeNs: timeWindow ? BigInt(timeWindow.startMs) * 1_000_000n : undefined,
     })
   );
 
@@ -94,116 +94,118 @@ export function OverviewTab({
     }));
   }, [data]);
 
-  const spanMs = useMemo(() => {
-    if (chartData.length < 2) return 0;
-    return (chartData[chartData.length - 1]?.ts ?? 0) - (chartData[0]?.ts ?? 0);
-  }, [chartData]);
-
   const hasMeasuredCost = useMemo(() => chartData.some((b) => b.costUsd !== null), [chartData]);
   const hasFilters = Boolean(service || model);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            onValueChange={(value) => update({ service: value === "__all__" ? undefined : value })}
-            value={service || "__all__"}
-          >
-            <SelectTrigger className="w-44 text-xs">
-              <SelectValue placeholder="All services" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">All services</SelectItem>
-              {(services.data?.serviceNames ?? []).map((name) => (
-                <SelectItem key={name} value={name}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+    <div className={embedded ? "" : "flex min-h-0 flex-1 flex-col overflow-y-auto"}>
+      {!embedded && (
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              onValueChange={(value) =>
+                update({ service: value === "__all__" ? undefined : value })
+              }
+              value={service || "__all__"}
+            >
+              <SelectTrigger className="w-44 text-xs">
+                <SelectValue placeholder="All services" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">All services</SelectItem>
+                {(services.data?.serviceNames ?? []).map((name) => (
+                  <SelectItem key={name} value={name}>
+                    <ModelProviderChip compact model={name} />
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-          <Select
-            onValueChange={(value) => update({ model: value === "__all__" ? undefined : value })}
-            value={model || "__all__"}
-          >
-            <SelectTrigger className="w-52 text-xs">
-              <SelectValue placeholder="All models" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">All models</SelectItem>
-              {(models.data?.models ?? []).map((name) => (
-                <SelectItem key={name} value={name}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <Select
+              onValueChange={(value) => update({ model: value === "__all__" ? undefined : value })}
+              value={model || "__all__"}
+            >
+              <SelectTrigger className="w-52 text-xs">
+                <SelectValue placeholder="All models" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">All models</SelectItem>
+                {(models.data?.models ?? []).map((name) => (
+                  <SelectItem key={name} value={name}>
+                    <ModelProviderChip compact model={name} />
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-          {hasFilters ? (
+            {hasFilters ? (
+              <Button
+                className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                onClick={() => {
+                  update({ model: undefined, service: undefined });
+                }}
+                size="xs"
+                type="button"
+                variant="secondary"
+              >
+                <Icon.close className="size-3.5" />
+                Clear
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {data && data.bucketSeconds > 0n ? (
+              <span className="hidden text-xs text-muted-foreground sm:inline">
+                {formatBucketStep(data.bucketSeconds)} buckets
+              </span>
+            ) : null}
+
+            <div className="inline-flex items-center rounded-sm border border-border bg-background p-0.5">
+              {METRICS_RANGES.map((item) => {
+                const active = range === item.value;
+                return (
+                  <button
+                    aria-pressed={active}
+                    className={`rounded-xs px-2.5 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:bg-wash-subtle hover:text-foreground"
+                    }`}
+                    key={item.value}
+                    onClick={() => update({ range: item.value === "all" ? undefined : item.value })}
+                    type="button"
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <Button
-              className="gap-1 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                update({ model: undefined, service: undefined });
-              }}
-              size="xs"
+              className="gap-1.5 text-xs"
+              disabled={telemetry.isFetching}
+              onClick={() => void telemetry.refetch()}
+              size="sm"
               type="button"
               variant="secondary"
             >
-              <Icon.close className="size-3.5" />
-              Clear
+              <Icon.refresh className="size-3.5" />
+              Refresh
             </Button>
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {data && data.bucketSeconds > 0n ? (
-            <span className="hidden text-xs text-muted-foreground sm:inline">
-              {formatBucketStep(data.bucketSeconds)} buckets
-            </span>
-          ) : null}
-
-          <div className="inline-flex items-center rounded-sm border border-border bg-background p-0.5">
-            {METRICS_RANGES.map((item) => {
-              const active = range === item.value;
-              return (
-                <button
-                  className={`rounded-xs px-2.5 py-1 text-xs font-medium transition-colors ${
-                    active
-                      ? "bg-foreground text-background"
-                      : "text-muted-foreground hover:bg-wash-subtle hover:text-foreground"
-                  }`}
-                  key={item.value}
-                  onClick={() => update({ range: item.value === "all" ? undefined : item.value })}
-                  type="button"
-                >
-                  {item.label}
-                </button>
-              );
-            })}
           </div>
-
-          <Button
-            className="gap-1.5 text-xs"
-            disabled={telemetry.isFetching}
-            onClick={() => void telemetry.refetch()}
-            size="sm"
-            type="button"
-            variant="secondary"
-          >
-            <Icon.refresh className={`size-3.5 ${telemetry.isFetching ? "" : ""}`} />
-            Refresh
-          </Button>
         </div>
-      </div>
+      )}
 
       {telemetry.isPending ? (
-        <div className="grid gap-4 p-4">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-            {Array.from({ length: 5 }, (_, i) => (
-              <Skeleton className="h-24 w-full" key={i} />
-            ))}
-          </div>
+        <div className={embedded ? "grid gap-4" : "grid gap-4 p-4"}>
+          {!embedded && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+              {Array.from({ length: 5 }, (_, i) => (
+                <Skeleton className="h-24 w-full" key={i} />
+              ))}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {Array.from({ length: 4 }, (_, i) => (
               <Skeleton className="h-64 w-full" key={i} />
@@ -222,356 +224,145 @@ export function OverviewTab({
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 p-4">
-          {/* Top KPI Strip */}
-          <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-            <KpiCard
-              label="Traces & Spans"
-              sub={`${Number(data.totalSpans).toLocaleString()} spans`}
-              value={formatCompact(data.totalTraces)}
-            />
-            <KpiCard
-              label="Error Rate"
-              sub={`${Number(data.errorSpans).toLocaleString()} error spans`}
-              value={formatRatePercent(data.errorRate)}
-              valueClass={
-                data.errorRate >= 0.05
-                  ? "text-destructive"
-                  : data.errorRate > 0
-                    ? "text-warning"
-                    : "text-success"
+        <div className={embedded ? "grid gap-4" : "grid gap-4 p-4"}>
+          {!embedded && (
+            <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+              <KpiCard
+                label="Traces & Spans"
+                sub={`${Number(data.totalSpans).toLocaleString()} spans`}
+                value={formatCompact(data.totalTraces)}
+              />
+              <KpiCard
+                label="Error Rate"
+                sub={`${Number(data.errorSpans).toLocaleString()} error spans`}
+                value={formatRatePercent(data.errorRate)}
+                valueClass={
+                  data.errorRate >= 0.05
+                    ? "text-destructive"
+                    : data.errorRate > 0
+                      ? "text-warning"
+                      : "text-success"
+                }
+              />
+              <KpiCard
+                label="Latency (P95)"
+                sub={`P50 ${formatDurationMs(data.p50DurationMs)} · P99 ${formatDurationMs(data.p99DurationMs)}`}
+                value={formatDurationMs(data.p95DurationMs)}
+              />
+              <KpiCard
+                label="Token Throughput"
+                sub={`In ${formatCompact(data.totalInputTokens)} · Out ${formatCompact(data.totalOutputTokens)}`}
+                value={formatCompact(data.totalTokens)}
+              />
+              <KpiCard
+                label="Measured Cost"
+                sub={
+                  data.totalCostUsd !== undefined
+                    ? `Avg ${formatDurationMs(data.avgDurationMs)} / span`
+                    : "No measured cost"
+                }
+                value={formatUsd(data.totalCostUsd)}
+              />
+            </section>
+          )}
+
+          <section className="grid grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-2">
+            <MetricTrend
+              axisFormatter={formatCompact}
+              data={chartData}
+              headline={
+                embedded
+                  ? {
+                      detail: `${Number(data.errorSpans).toLocaleString()} error spans`,
+                      label: "Error rate",
+                      tone:
+                        data.errorRate >= 0.05
+                          ? "text-destructive"
+                          : data.errorRate > 0
+                            ? "text-warning"
+                            : "text-success",
+                      value: formatRatePercent(data.errorRate),
+                    }
+                  : undefined
               }
+              help="Spans, traces and error spans recorded in each time bucket."
+              series={[
+                { color: "var(--cat-1)", id: "spans", name: "Spans" },
+                { color: "var(--cat-3)", id: "traces", name: "Traces" },
+                { color: "var(--destructive)", id: "errors", name: "Errors" },
+              ]}
+              title="Requests & errors"
+              valueFormatter={(value) => value.toLocaleString()}
             />
-            <KpiCard
-              label="Latency (P95)"
-              sub={`P50 ${formatDurationMs(data.p50DurationMs)} · P99 ${formatDurationMs(data.p99DurationMs)}`}
-              value={formatDurationMs(data.p95DurationMs)}
-            />
-            <KpiCard
-              label="Token Throughput"
-              sub={`In ${formatCompact(data.totalInputTokens)} · Out ${formatCompact(data.totalOutputTokens)}`}
-              value={formatCompact(data.totalTokens)}
-            />
-            <KpiCard
-              label="Measured Cost"
-              sub={
-                data.totalCostUsd !== undefined
-                  ? `Avg ${formatDurationMs(data.avgDurationMs)} / span`
-                  : "No measured cost"
+            <MetricTrend
+              data={chartData}
+              headline={
+                embedded
+                  ? {
+                      detail: `P50 ${formatDurationMs(data.p50DurationMs)} · P99 ${formatDurationMs(data.p99DurationMs)}`,
+                      label: "P95 latency",
+                      value: formatDurationMs(data.p95DurationMs),
+                    }
+                  : undefined
               }
-              value={formatUsd(data.totalCostUsd)}
+              help="Span duration percentiles in each time bucket: p50, p95 and p99."
+              series={[
+                { color: "var(--cat-2)", id: "p50", name: "p50" },
+                { color: "var(--cat-4)", id: "p95", name: "p95" },
+                { color: "var(--cat-5)", id: "p99", name: "p99" },
+              ]}
+              title="Latency distribution"
+              valueFormatter={formatDurationMs}
             />
-          </section>
-
-          {/* 2x2 Interactive Chart Grid */}
-          <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* 1. Requests & Errors */}
-            <ChartPanel
-              legend={[
-                { color: "var(--foreground)", label: "Spans" },
-                { color: "var(--foreground)", label: "Traces" },
-                { color: "var(--foreground)", label: "Errors" },
+            <MetricTrend
+              axisFormatter={formatCompact}
+              data={chartData}
+              headline={
+                embedded
+                  ? {
+                      detail: `${formatCompact(data.totalInputTokens)} input · ${formatCompact(data.totalOutputTokens)} output`,
+                      label: "Total tokens",
+                      value: formatCompact(data.totalTokens),
+                    }
+                  : undefined
+              }
+              help="Input and output tokens recorded in each time bucket, shown as separate series."
+              series={[
+                { color: "var(--cat-1)", id: "inputTokens", name: "Input tokens" },
+                { color: "var(--cat-4)", id: "outputTokens", name: "Output tokens" },
               ]}
-              subtitle="Spans, traces, and error spans per bucket"
-              title="Requests & Errors"
-            >
-              <ResponsiveContainer height={230} width="100%">
-                <ComposedChart data={chartData} margin={{ bottom: 0, left: 0, right: 12, top: 8 }}>
-                  <CartesianGrid stroke={GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-                  <XAxis
-                    dataKey="ts"
-                    minTickGap={32}
-                    stroke="var(--foreground)"
-                    tick={AXIS_TICK}
-                    tickFormatter={(v: number) => formatBucketTick(v, spanMs)}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    axisLine={false}
-                    stroke="var(--foreground)"
-                    tick={AXIS_TICK}
-                    tickFormatter={(v: number) => formatCompact(v)}
-                    tickLine={false}
-                    width={44}
-                  />
-                  <Tooltip
-                    content={({ active, payload, label }) => (
-                      <ChartTooltip
-                        active={active}
-                        label={formatBucketFull(Number(label))}
-                        rows={
-                          payload?.map((entry) => ({
-                            color: String(entry.color ?? "var(--foreground)"),
-                            label: String(entry.name ?? ""),
-                            value: Number(entry.value ?? 0).toLocaleString(),
-                          })) ?? []
-                        }
-                      />
-                    )}
-                  />
-                  <Bar
-                    dataKey="spans"
-                    fill="var(--foreground)"
-                    fillOpacity={0.85}
-                    maxBarSize={24}
-                    name="Spans"
-                    radius={[2, 2, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="errors"
-                    fill="var(--foreground)"
-                    maxBarSize={24}
-                    name="Errors"
-                    radius={[2, 2, 0, 0]}
-                  />
-                  <Line
-                    activeDot={{ r: 3.5 }}
-                    dataKey="traces"
-                    dot={false}
-                    name="Traces"
-                    stroke="var(--foreground)"
-                    strokeWidth={1.75}
-                    type="monotone"
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </ChartPanel>
-
-            {/* 2. Latency Distribution */}
-            <ChartPanel
-              legend={[
-                { color: "var(--foreground)", label: "p50" },
-                { color: "var(--foreground)", label: "p95" },
-                { color: "var(--foreground)", label: "p99" },
-              ]}
-              subtitle="Span duration percentiles (p50 / p95 / p99)"
-              title="Latency Distribution"
-            >
-              <ResponsiveContainer height={230} width="100%">
-                <LineChart data={chartData} margin={{ bottom: 0, left: 0, right: 12, top: 8 }}>
-                  <CartesianGrid stroke={GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-                  <XAxis
-                    dataKey="ts"
-                    minTickGap={32}
-                    stroke="var(--foreground)"
-                    tick={AXIS_TICK}
-                    tickFormatter={(v: number) => formatBucketTick(v, spanMs)}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    axisLine={false}
-                    stroke="var(--foreground)"
-                    tick={AXIS_TICK}
-                    tickFormatter={(v: number) => formatDurationMs(v)}
-                    tickLine={false}
-                    width={54}
-                  />
-                  <Tooltip
-                    content={({ active, payload, label }) => (
-                      <ChartTooltip
-                        active={active}
-                        label={formatBucketFull(Number(label))}
-                        rows={
-                          payload?.map((entry) => ({
-                            color: String(entry.color ?? "var(--foreground)"),
-                            label: String(entry.name ?? ""),
-                            value: formatDurationMs(Number(entry.value ?? 0)),
-                          })) ?? []
-                        }
-                      />
-                    )}
-                  />
-                  <Line
-                    activeDot={{ r: 3.5 }}
-                    dataKey="p50"
-                    dot={false}
-                    name="p50"
-                    stroke="var(--foreground)"
-                    strokeWidth={1.75}
-                    type="monotone"
-                  />
-                  <Line
-                    activeDot={{ r: 3.5 }}
-                    dataKey="p95"
-                    dot={false}
-                    name="p95"
-                    stroke="var(--foreground)"
-                    strokeWidth={1.75}
-                    type="monotone"
-                  />
-                  <Line
-                    activeDot={{ r: 3.5 }}
-                    dataKey="p99"
-                    dot={false}
-                    name="p99"
-                    stroke="var(--foreground)"
-                    strokeDasharray="4 2"
-                    strokeWidth={1.5}
-                    type="monotone"
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </ChartPanel>
-
-            {/* 3. Tokens Over Time */}
-            <ChartPanel
-              legend={[
-                { color: "var(--foreground)", label: "Input tokens" },
-                { color: "var(--foreground)", label: "Output tokens" },
-              ]}
-              subtitle="Stacked input vs output token volume"
-              title="Tokens Over Time"
-            >
-              <ResponsiveContainer height={230} width="100%">
-                <AreaChart data={chartData} margin={{ bottom: 0, left: 0, right: 12, top: 8 }}>
-                  <defs>
-                    <linearGradient id="tokInputGrad" x1="0" x2="0" y1="0" y2="1">
-                      <stop offset="5%" stopColor="var(--foreground)" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="var(--foreground)" stopOpacity={0.02} />
-                    </linearGradient>
-                    <linearGradient id="tokOutputGrad" x1="0" x2="0" y1="0" y2="1">
-                      <stop offset="5%" stopColor="var(--foreground)" stopOpacity={0.4} />
-                      <stop offset="95%" stopColor="var(--foreground)" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke={GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-                  <XAxis
-                    dataKey="ts"
-                    minTickGap={32}
-                    stroke="var(--foreground)"
-                    tick={AXIS_TICK}
-                    tickFormatter={(v: number) => formatBucketTick(v, spanMs)}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    axisLine={false}
-                    stroke="var(--foreground)"
-                    tick={AXIS_TICK}
-                    tickFormatter={(v: number) => formatCompact(v)}
-                    tickLine={false}
-                    width={48}
-                  />
-                  <Tooltip
-                    content={({ active, payload, label }) => (
-                      <ChartTooltip
-                        active={active}
-                        label={formatBucketFull(Number(label))}
-                        rows={
-                          payload?.map((entry) => ({
-                            color: String(entry.color ?? "var(--foreground)"),
-                            label: String(entry.name ?? ""),
-                            value: Number(entry.value ?? 0).toLocaleString(),
-                          })) ?? []
-                        }
-                      />
-                    )}
-                  />
-                  <Area
-                    dataKey="inputTokens"
-                    fill="url(#tokInputGrad)"
-                    name="Input tokens"
-                    stackId="tokens"
-                    stroke="var(--foreground)"
-                    strokeWidth={1.75}
-                    type="monotone"
-                  />
-                  <Area
-                    dataKey="outputTokens"
-                    fill="url(#tokOutputGrad)"
-                    name="Output tokens"
-                    stackId="tokens"
-                    stroke="var(--foreground)"
-                    strokeWidth={1.75}
-                    type="monotone"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </ChartPanel>
-
-            {/* 4. Cost Over Time */}
-            <ChartPanel
-              legend={hasMeasuredCost ? [{ color: "var(--foreground)", label: "Cost (USD)" }] : []}
-              subtitle="Measured spend (USD) per bucket"
-              title="Cost Over Time"
-            >
-              {!hasMeasuredCost ? (
-                <div className="flex h-[230px] flex-col items-center justify-center gap-1 rounded-sm border border-dashed border-border/60 bg-background/40 text-center">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    No measured cost in selected range
-                  </p>
-                  <p className="text-xs text-muted-foreground/75">
-                    Spans without reported cost stay unknown rather than zero-filled.
-                  </p>
-                </div>
-              ) : (
-                <ResponsiveContainer height={230} width="100%">
-                  <AreaChart data={chartData} margin={{ bottom: 0, left: 0, right: 12, top: 8 }}>
-                    <defs>
-                      <linearGradient id="costUsdGrad" x1="0" x2="0" y1="0" y2="1">
-                        <stop offset="5%" stopColor="var(--foreground)" stopOpacity={0.35} />
-                        <stop offset="95%" stopColor="var(--foreground)" stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid stroke={GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-                    <XAxis
-                      dataKey="ts"
-                      minTickGap={32}
-                      stroke="var(--foreground)"
-                      tick={AXIS_TICK}
-                      tickFormatter={(v: number) => formatBucketTick(v, spanMs)}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      axisLine={false}
-                      stroke="var(--foreground)"
-                      tick={AXIS_TICK}
-                      tickFormatter={(v: number) => formatUsd(v)}
-                      tickLine={false}
-                      width={56}
-                    />
-                    <Tooltip
-                      content={({ active, payload, label }) => (
-                        <ChartTooltip
-                          active={active}
-                          label={formatBucketFull(Number(label))}
-                          rows={
-                            payload?.map((entry) => ({
-                              color: "var(--foreground)",
-                              label: String(entry.name ?? ""),
-                              value:
-                                entry.value === null || entry.value === undefined
-                                  ? "—"
-                                  : formatUsd(Number(entry.value)),
-                            })) ?? []
-                          }
-                        />
-                      )}
-                    />
-                    <Area
-                      connectNulls={false}
-                      dataKey="costUsd"
-                      fill="url(#costUsdGrad)"
-                      name="Cost (USD)"
-                      stroke="var(--foreground)"
-                      strokeWidth={1.75}
-                      type="monotone"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              )}
-            </ChartPanel>
+              title="Tokens over time"
+              valueFormatter={(value) => value.toLocaleString()}
+            />
+            <MetricTrend
+              data={hasMeasuredCost ? chartData : []}
+              emptyHint="No measured cost in selected range"
+              headline={
+                embedded
+                  ? {
+                      detail:
+                        data.totalCostUsd !== undefined
+                          ? `Avg span duration ${formatDurationMs(data.avgDurationMs)}`
+                          : "No measured cost",
+                      label: "Measured cost",
+                      value: formatUsd(data.totalCostUsd),
+                    }
+                  : undefined
+              }
+              help="Measured spend in USD per time bucket. Missing cost measurements remain gaps."
+              series={[{ color: "var(--cat-2)", id: "costUsd", name: "Cost (USD)" }]}
+              title="Cost over time"
+              valueFormatter={formatUsd}
+            />
           </section>
 
           {/* Service & Model Breakdown Tables */}
-          <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <section className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
             {/* By Service */}
-            <div className="overflow-hidden rounded-md border border-border bg-card">
+            <Card className="min-w-0 overflow-hidden">
               <div className="flex items-center justify-between border-b border-border/70 px-4 py-2.5">
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">By Service</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Click a service to filter dashboard
-                  </p>
                 </div>
                 <span className="text-xs text-muted-foreground">
                   {data.byService.length} services
@@ -596,19 +387,28 @@ export function OverviewTab({
                       const active = service === row.serviceName && row.serviceName !== "";
                       return (
                         <tr
-                          className={`transition-colors ${
-                            row.serviceName ? "cursor-pointer" : ""
-                          } ${active ? "bg-wash-raised" : "hover:bg-wash-subtle"}`}
+                          className={active ? "bg-wash-raised" : ""}
                           key={row.serviceName || "__unknown__"}
-                          onClick={() => {
-                            if (!row.serviceName) return;
-                            update({
-                              service: service === row.serviceName ? undefined : row.serviceName,
-                            });
-                          }}
                         >
                           <td className="max-w-44 truncate px-3 py-2 font-mono font-medium text-foreground">
-                            {row.serviceName || "unknown"}
+                            {row.serviceName ? (
+                              <button
+                                aria-label={`Filter by service ${row.serviceName}`}
+                                aria-pressed={active}
+                                className="grid gap-1 text-left"
+                                onClick={() =>
+                                  update({ service: active ? undefined : row.serviceName })
+                                }
+                                type="button"
+                              >
+                                <span>{row.serviceName}</span>
+                                <span className="text-xs text-muted-foreground underline underline-offset-2">
+                                  {active ? "Clear service" : "Filter by service"}
+                                </span>
+                              </button>
+                            ) : (
+                              "unknown"
+                            )}
                           </td>
                           <td className="px-2.5 py-2 text-right text-foreground">
                             {formatCompact(row.traceCount)}
@@ -645,14 +445,13 @@ export function OverviewTab({
                   </tbody>
                 </table>
               </div>
-            </div>
+            </Card>
 
             {/* By Model */}
-            <div className="overflow-hidden rounded-md border border-border bg-card">
+            <Card className="min-w-0 overflow-hidden">
               <div className="flex items-center justify-between border-b border-border/70 px-4 py-2.5">
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">By Model</h3>
-                  <p className="text-xs text-muted-foreground">Click a model to filter dashboard</p>
                 </div>
                 <span className="text-xs text-muted-foreground">{data.byModel.length} models</span>
               </div>
@@ -680,20 +479,23 @@ export function OverviewTab({
                         const errRate =
                           row.callCount > 0n ? Number(row.errorCount) / Number(row.callCount) : 0;
                         return (
-                          <tr
-                            className={`cursor-pointer transition-colors ${
-                              active ? "bg-wash-raised" : "hover:bg-wash-subtle"
-                            }`}
-                            key={row.model}
-                            onClick={() =>
-                              update({ model: model === row.model ? undefined : row.model })
-                            }
-                          >
+                          <tr className={active ? "bg-wash-raised" : ""} key={row.model}>
                             <td
                               className="max-w-52 truncate px-3 py-2 font-mono font-medium text-foreground"
                               title={row.model}
                             >
-                              {row.model}
+                              <button
+                                aria-label={`Filter metrics by ${row.model}`}
+                                aria-pressed={active}
+                                className="grid gap-1 text-left"
+                                onClick={() => update({ model: active ? undefined : row.model })}
+                                type="button"
+                              >
+                                <ModelProviderChip compact model={row.model} />
+                                <span className="text-xs text-muted-foreground underline underline-offset-2">
+                                  {active ? "Clear model" : "Filter metrics"}
+                                </span>
+                              </button>
                             </td>
                             <td className="px-2.5 py-2 text-right text-foreground">
                               {formatCompact(row.callCount)}
@@ -728,7 +530,7 @@ export function OverviewTab({
                   </table>
                 </div>
               )}
-            </div>
+            </Card>
           </section>
         </div>
       )}
@@ -748,77 +550,80 @@ function KpiCard({
   valueClass?: string;
 }) {
   return (
-    <div className="flex flex-col justify-between rounded-md border border-border bg-card px-4 py-3">
+    <Card className="flex flex-col justify-between px-4 py-3">
       <span className="text-xs font-medium  text-muted-foreground ">{label}</span>
       <span className={`mt-1.5 text-2xl font-semibold tracking-tight ${valueClass}`}>{value}</span>
       <span className="mt-1 truncate text-xs text-muted-foreground">{sub}</span>
-    </div>
+    </Card>
   );
 }
 
-function ChartPanel({
+function MetricTrend({
+  data,
   title,
-  subtitle,
-  legend,
-  children,
+  help,
+  headline,
+  series,
+  valueFormatter,
+  axisFormatter = valueFormatter,
+  emptyHint = "No measurements in selected range",
 }: {
+  data: BucketPoint[];
   title: string;
-  subtitle: string;
-  legend: { label: string; color: string }[];
-  children: React.ReactNode;
+  help: string;
+  headline?: { label: string; value: string; detail: string; tone?: string };
+  series: GraphSeries[];
+  valueFormatter: (value: number) => string;
+  axisFormatter?: (value: number) => string;
+  emptyHint?: string;
 }) {
+  const spanMs = data.length > 1 ? data[data.length - 1]!.ts - data[0]!.ts : 0;
   return (
-    <div className="flex flex-col rounded-md border border-border bg-card p-4">
-      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-          <p className="text-xs text-muted-foreground">{subtitle}</p>
-        </div>
-        {legend.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-3">
-            {legend.map((item) => (
+    <MonitorChartCard
+      emptyHint={emptyHint}
+      headerValue={
+        headline ? (
+          <div className="flex min-w-0 flex-wrap items-baseline justify-end gap-x-2 gap-y-0.5">
+            <span className="text-xs text-muted-foreground">{headline.label}</span>
+            <span
+              className={`text-lg font-semibold tabular-nums ${headline.tone ?? "text-foreground"}`}
+            >
+              {headline.value}
+            </span>
+            <span className="text-xs text-muted-foreground">{headline.detail}</span>
+          </div>
+        ) : undefined
+      }
+      help={help}
+      title={title}
+    >
+      {data.length > 0 ? (
+        <>
+          <SeriesChart
+            axisFormatter={axisFormatter}
+            data={data}
+            series={series}
+            tooltipLabelFormatter={formatBucketFull}
+            valueFormatter={valueFormatter}
+            xFormatter={(value) => formatBucketTick(value, spanMs)}
+            xKey="ts"
+          />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border/70 px-3 py-2.5">
+            {series.map((item) => (
               <span
                 className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-                key={item.label}
+                key={item.id}
               >
-                <span className="size-2 rounded-xs" style={{ backgroundColor: item.color }} />
-                {item.label}
+                <span
+                  className="size-2 shrink-0 rounded-xs"
+                  style={{ backgroundColor: item.color }}
+                />
+                {item.name}
               </span>
             ))}
           </div>
-        ) : null}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function ChartTooltip({
-  active,
-  label,
-  rows,
-}: {
-  active?: boolean;
-  label: string;
-  rows: { label: string; value: string; color: string }[];
-}) {
-  if (!active || rows.length === 0) return null;
-  return (
-    <div className="rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground">
-      <div className="mb-1.5 border-b border-border/60 pb-1 font-mono text-xs text-muted-foreground">
-        {label}
-      </div>
-      <div className="grid gap-1">
-        {rows.map((row) => (
-          <div className="flex items-center justify-between gap-4" key={row.label}>
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <span className="size-2 rounded-xs" style={{ backgroundColor: row.color }} />
-              {row.label}
-            </span>
-            <span className="font-mono font-medium text-foreground">{row.value}</span>
-          </div>
-        ))}
-      </div>
-    </div>
+        </>
+      ) : null}
+    </MonitorChartCard>
   );
 }
