@@ -55,7 +55,7 @@ def test_lfm3_warm_and_inference_boot_from_the_base_id(monkeypatch):
                 {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
             ).encode(),
         }
-        return worker, "L4_sglang_lfm3_lora"
+        return worker, "L4_vllm_lfm3_lora"
 
     monkeypatch.setattr(serving, "_make_worker", make_worker)
     monkeypatch.setattr(serving, "Journal", Mock())
@@ -81,12 +81,12 @@ def test_lfm3_warm_and_inference_boot_from_the_base_id(monkeypatch):
             "lora_rank": 16,
         },
     )
-    assert seen == ["sglang_lfm3", "sglang_lfm3"]
+    assert seen == ["vllm_lfm3", "vllm_lfm3"]
 
 
 def test_lfm3_starts_on_its_image_with_conv_targets(monkeypatch, tmp_path):
     obj = serving._BaseVLLMWorker()
-    obj.engine = "sglang_lfm3"
+    obj.engine = "vllm_lfm3"
     obj.model_path = "base"
     obj._journal = Mock()
     obj.model_name = "opaque-deployment-id"
@@ -106,10 +106,10 @@ def test_lfm3_starts_on_its_image_with_conv_targets(monkeypatch, tmp_path):
     monkeypatch.setattr(serving, "_wait_for_vllm", Mock())
     obj._startup_inner(_json=json, _os=os)
     cmd = obj._serve_command
+    assert cmd[0] == "vllm"
     assert "--enable-lora" in cmd
-    assert cmd[cmd.index("--lora-target-modules") + 1] == "all"
-    env = popen.call_args.kwargs["env"]
-    assert "overmind-lfm3" in env["PYTHONPATH"]
+    assert cmd[cmd.index("--tool-call-parser") + 1] == "qwen3_coder"
+    assert cmd[cmd.index("--reasoning-parser") + 1] == "qwen3"
 
 
 @pytest.mark.parametrize("gpu,image", sorted(pair for pair in WORKER_ALLOWED if pair[1] == "vllm"))
@@ -381,7 +381,7 @@ class _CompletionClient:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine", ["sglang", "sglang_lfm3", "vllm"])
+@pytest.mark.parametrize("engine", ["sglang", "vllm_lfm3", "vllm"])
 async def test_sglang_completion_names_the_loaded_adapter(monkeypatch, engine):
     monkeypatch.setattr("httpx.AsyncClient", _CompletionClient)
     _CompletionClient.seen = []

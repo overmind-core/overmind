@@ -413,20 +413,10 @@ def main() -> None:
     # ProcessorMixin wrapping the real tokenizer as `.tokenizer`, and TRL
     # validates eos_token against that INNER vocab — so both objects must be
     # fixed or TRL still raises on the untouched inner `<EOS_TOKEN>`.
+    from families.gpt_oss import resolve_eos
+
+    resolve_eos(tokenizer)
     _inner_tok = getattr(tokenizer, "tokenizer", tokenizer)
-    eos = getattr(_inner_tok, "eos_token", None)
-    if not eos or eos == "<EOS_TOKEN>":
-        for cand in ("<|im_end|>", "<|eot_id|>", "</s>", "<|endoftext|>", "<|return|>"):
-            tid = _inner_tok.convert_tokens_to_ids(cand)
-            if tid is not None and tid != _inner_tok.unk_token_id:
-                _inner_tok.eos_token = cand
-                if _inner_tok is not tokenizer:
-                    tokenizer.eos_token = cand
-                break
-    if _inner_tok.pad_token is None:
-        _inner_tok.pad_token = _inner_tok.eos_token
-        if _inner_tok is not tokenizer:
-            tokenizer.pad_token = _inner_tok.eos_token
     print(
         f"eos_token={_inner_tok.eos_token!r} id={_inner_tok.eos_token_id}"
         f" (processor={_inner_tok is not tokenizer})",

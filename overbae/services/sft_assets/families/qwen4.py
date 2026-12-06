@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from families import DefaultHooks
-
-_COMPAT = Path("tokenizer-compat") / "chat_template.jinja"
 
 
 class Qwen4Hooks(DefaultHooks):
@@ -23,29 +20,9 @@ class Qwen4Hooks(DefaultHooks):
         return 0.0
 
     def post_load(self, model: Any, tokenizer: Any, *, use_lora: bool) -> None:
-        # The reference tokenizer ships no jinja. The compat template is the one
-        # with {% generation %} markers, so pretok can mask the assistant span.
-        del model, use_lora
-        targets = [tokenizer]
-        inner = getattr(tokenizer, "tokenizer", None)
-        if inner is not None and inner is not tokenizer:
-            targets.append(inner)
-        if any(getattr(tok, "chat_template", None) for tok in targets):
-            return
-        root = next(
-            (
-                Path(name)
-                for tok in targets
-                if (name := getattr(tok, "name_or_path", "") or "")
-                and (Path(name) / _COMPAT).is_file()
-            ),
-            None,
-        )
-        if root is None:
-            raise RuntimeError("Qwen4 tokenizer-compat/chat_template.jinja is missing")
-        text = (root / _COMPAT).read_text(encoding="utf-8")
-        for tok in targets:
-            tok.chat_template = text
+        # Qwen4VLProcessor renders chat in Python. A Jinja chat_template, including
+        # the hub's tokenizer-compat file, makes apply_chat_template raise.
+        del model, tokenizer, use_lora
 
     def peft_kwargs(self) -> dict[str, Any]:
         # SGLang's Qwen4 module list is qkv_proj and o_proj. Split q/k/v do not load.
