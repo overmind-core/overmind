@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 import threading
-import urllib.parse
+import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +34,7 @@ def build_console(shared: Path) -> Path:
             env = {
                 **os.environ,
                 "VITE_API_BASE_URL": API_PLACEHOLDER,
+                "VITE_OTEL_RPC_URL": "",
                 "VITE_SELF_HOSTED": "true",
                 "VITE_CLERK_PUBLISHABLE_KEY": "",
                 "VITE_PUBLIC_POSTHOG_KEY": "",
@@ -59,74 +60,29 @@ class _SinglePageApp(SimpleHTTPRequestHandler):
         return super().send_head()
 
     def do_POST(self):
-        # The built console calls the collector on this origin. Journeys have no
-        # collector, and an unimplemented POST is 501, which fails the page.
+        if not self.path.startswith("/api.v1."):
+            self.send_error(404)
+            return
         length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
-        path = self.path.split("?", 1)[0]
-        if path.rsplit("/", 1)[-1] == "ListTraces":
-            self._json(self._list_traces(raw))
-            return
-        if path.startswith("/api.v1."):
-            self._json({})
-            return
-        self.send_error(501, "Unsupported method ('POST')")
-
-    def _list_traces(self, raw: bytes) -> dict:
-        try:
-            incoming = json.loads(raw) if raw else {}
-        except json.JSONDecodeError:
-            incoming = {}
-        page_size = int(incoming.get("pageSize") or 25)
-        token = str(incoming.get("pageToken") or "")
-        page = int(token) // page_size + 1 if token.isdigit() else 1
-        project = self.headers.get("X-Project-Id", "")
-        query = urllib.parse.urlencode(
-            {
-                "all_spans": "true" if incoming.get("allSpans") else "false",
-                "page": page,
-                "page_size": page_size,
-                "project": project,
-                "search": incoming.get("nameContains") or "",
-            }
+        request = urllib.request.Request(
+            self.api_url.rstrip("/") + self.path,
+            data=self.rfile.read(length),
+            headers={key: value for key, value in self.headers.items() if key.lower() != "host"},
+            method="POST",
         )
-        url = f"{self.api_url.rstrip('/')}/api/traces/?{query}"
-        headers = {"Accept": "application/json"}
-        if auth := self.headers.get("Authorization"):
-            headers["Authorization"] = auth
-        with urllib.request.urlopen(
-            urllib.request.Request(url, headers=headers), timeout=30
-        ) as resp:
-            payload = json.loads(resp.read().decode())
-        rows = []
-        for item in payload.get("results") or []:
-            rows.append(
-                {
-                    "span": {
-                        "durationNs": str(item.get("duration_ns") or 0),
-                        "name": item.get("name") or "",
-                        "parentSpanId": item.get("parent_span_id") or "",
-                        "serviceName": item.get("service_name") or "",
-                        "spanId": item.get("span_id") or "",
-                        "startTimeNs": str(item.get("start_time_ns") or 0),
-                        "statusCode": item.get("status_code") or 0,
-                        "traceId": item.get("trace_id") or "",
-                    }
-                }
+        try:
+            response = urllib.request.urlopen(request, timeout=60)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            body = response.read()
+            self.send_response(response.status)
+            self.send_header(
+                "Content-Type", response.headers.get("Content-Type", "application/json")
             )
-        return {
-            "nextPageToken": "",
-            "rows": rows,
-            "totalCount": str(payload.get("count") or len(rows)),
-        }
-
-    def _json(self, body: dict) -> None:
-        encoded = json.dumps(body).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(encoded)))
-        self.end_headers()
-        self.wfile.write(encoded)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
     def log_message(self, *_args):
         pass

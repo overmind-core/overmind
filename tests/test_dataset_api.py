@@ -11,6 +11,7 @@ from conftest import EVAL_ROWS, import_version
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from collector import seed_trace_rows
 from overbae.models import (
     Capability,
     Dataset,
@@ -59,6 +60,7 @@ def _create(client, project, rows=ROWS, **extra):
     return Dataset.objects.get(pk=res.data["id"])
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_create_from_traces_validates_the_selection_before_creating():
     project = _project()
     client = _client(project)
@@ -73,6 +75,8 @@ def test_create_from_traces_validates_the_selection_before_creating():
         end_time_ns=2,
         duration_ns=1,
     )
+
+    seed_trace_rows(project)
 
     def post(traces):
         return client.post(

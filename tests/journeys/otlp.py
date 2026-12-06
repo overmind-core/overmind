@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 
 import requests
@@ -7,11 +8,6 @@ from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans, ScopeSpans, Span, Status
 
 EXPECTATION = "The reply quotes the order id and its status."
-RUN_SIGNALS = "overbae.tasks.innermind.run_signals"
-SWEEP_SPANS = "overbae.tasks.innermind.sweep_unscored_spans"
-SWEEP_TRAJECTORIES = "overbae.tasks.innermind.score_trajectories"
-# Past the span sweep's grace period, so every beat re-drives what is still unscored.
-SWEEP_WAIT = 120
 
 
 def _attrs(**values) -> list[KeyValue]:
@@ -29,6 +25,7 @@ class Trace:
         self.root_id = uuid.uuid4().bytes[:8]
         self.capability_id = capability_id
         self.reply = reply
+        self.started = time.time_ns()
         self.tools = []
         for ok in tools:
             self.add_tool(ok)
@@ -45,8 +42,8 @@ class Trace:
             trace_id=self.trace_id,
             span_id=self.root_id,
             name="handle_ticket",
-            start_time_unix_nano=1_000,
-            end_time_unix_nano=90_000,
+            start_time_unix_nano=self.started,
+            end_time_unix_nano=self.started + 90_000,
             attributes=_attrs(
                 overmind__capability__id=self.capability_id,
                 overmind__span_type="workflow",
@@ -61,8 +58,8 @@ class Trace:
                 span_id=span_id,
                 parent_span_id=self.root_id,
                 name="lookup_order",
-                start_time_unix_nano=2_000 + i * 10_000,
-                end_time_unix_nano=9_000 + i * 10_000,
+                start_time_unix_nano=self.started + 2_000 + i * 10_000,
+                end_time_unix_nano=self.started + 9_000 + i * 10_000,
                 status=Status(code=Status.STATUS_CODE_OK if ok else Status.STATUS_CODE_ERROR),
                 attributes=_attrs(
                     overmind__capability__id=self.capability_id,
@@ -70,6 +67,7 @@ class Trace:
                     gen_ai__tool__name="lookup_order",
                     overmind__input=f'{{"order_id": "42", "attempt": {i}}}',
                     overmind__output="delivered" if ok else "",
+                    overmind__expectations=json.dumps(["The tool returns an order status."]),
                 ),
             )
             for i, (span_id, ok) in enumerate(self.tools)
@@ -90,11 +88,16 @@ class Trace:
 
 
 def score_history(rest, project_id: str, trace: Trace) -> list[dict]:
-    return rest.request(
-        "GET",
-        "/api/eval-scores/",
-        params={"project": project_id, "trace_id": trace.hex, "page_size": 100},
-    )["results"]
+    result = rest.request(
+        "POST",
+        "/api.v1.TraceService/ListTraceScores",
+        headers={"X-Project-Id": project_id},
+        json={"traceId": trace.hex},
+    )
+    return [
+        {"source_type": row["sourceType"], "source_id": row["sourceId"], **row}
+        for row in result.get("scores", [])
+    ]
 
 
 def trace_spans(rest, project_id: str, trace: Trace) -> dict[str, dict]:

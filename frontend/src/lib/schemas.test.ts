@@ -15,6 +15,11 @@ describe("schemas", () => {
       expect(tracesSearchSchema.parse({ view: "sessions" }).view).toBe("sessions");
     });
 
+    it("retains a collector signal event when navigating to its traces", () => {
+      const signal = "sig_0123456789abcdef01234567";
+      expect(tracesSearchSchema.parse({ signal_event: signal }).signal_event).toBe(signal);
+    });
+
     it("parses DRF-style filter lookups", () => {
       const result = tracesSearchSchema.parse({
         capability: "abc-123",

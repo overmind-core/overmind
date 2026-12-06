@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import warnings
@@ -19,7 +20,8 @@ from django.utils.dateparse import parse_datetime
 
 from overbae.api import overmind_attrs as oc_attrs
 from overbae.api.otlp import span_from_record
-from overbae.models import Capability, Conversation, Project, ProjectMembership, SignalEvent, Span
+from overbae.models import Capability, Conversation, Project, ProjectMembership, Span
+from overbae.services.span_pricing import stamp_span_cost
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +163,8 @@ def _span_from_collector(
     if raw.get("durationNs") is not None:
         record["duration_ns"] = int(raw["durationNs"])
     span = span_from_record(project, record)
+    if raw.get("receivedAt"):
+        span.received_at = parse_datetime(raw["receivedAt"])
     cap_id = span.attributes.get(oc_attrs.CAPABILITY_ID) or span.resource_attrs.get(
         oc_attrs.CAPABILITY_ID
     )
@@ -208,7 +212,7 @@ def fetch_traces(project_id: Any, trace_ids: Iterable[str]) -> dict[str, list[Sp
     }
     with _client(project_id) as client:
 
-        def load(tid: str) -> tuple[str, list[dict[str, Any]]]:
+        def load(tid: str) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
             data = _rpc(
                 client,
                 _RPC_GET_TRACE,
@@ -216,7 +220,13 @@ def fetch_traces(project_id: Any, trace_ids: Iterable[str]) -> dict[str, list[Sp
                 project_id=project_id,
                 allow_not_found=True,
             )
-            return tid, list((data or {}).get("spans") or [])
+            raw_spans = list((data or {}).get("spans") or [])
+            scores = (
+                _rpc(client, _RPC_LIST_SCORES, {"traceId": tid}, project_id=project_id)
+                if raw_spans
+                else {}
+            ) or {}
+            return tid, raw_spans, list(scores.get("scores") or [])
 
         if len(ids) == 1:
             raw_by_trace = [load(ids[0])]
@@ -225,10 +235,32 @@ def fetch_traces(project_id: Any, trace_ids: Iterable[str]) -> dict[str, list[Sp
                 raw_by_trace = list(pool.map(load, ids))
 
     by_trace: dict[str, list[Span]] = {}
-    for tid, raw_spans in raw_by_trace:
+    for tid, raw_spans, scores in raw_by_trace:
         if not raw_spans:
             continue
         spans = [_span_from_collector(project, item, capabilities) for item in raw_spans]
+        by_id = {span.span_id: span for span in spans}
+        for score in scores:
+            span = by_id.get(score.get("sourceId"))
+            if (
+                span is None
+                and score.get("sourceType") == "trajectory"
+                and score.get("sourceId") == tid
+            ):
+                span = next((item for item in spans if item.parent_span_id is None), None)
+            if span is None:
+                continue
+            evaluation = {"metrics": json.loads(score.get("metricsJson") or "{}")}
+            if score.get("score") is not None:
+                evaluation["score"] = score["score"]
+            attrs = span.eval_attributes or {}
+            if score.get("sourceType") == "trajectory":
+                if score.get("spanCount") is not None:
+                    evaluation["span_count"] = score["spanCount"]
+                attrs["trajectory"] = evaluation
+            elif score.get("sourceType") == "span":
+                attrs.update(evaluation)
+            span.eval_attributes = attrs
         spans.sort(key=lambda s: s.start_time_ns or 0)
         by_trace[tid] = spans
     return by_trace
@@ -355,16 +387,20 @@ def _translate_selection(
     start_gte = None
     if "start_time_ns__gte" in clean:
         start_gte = _parse_int(clean["start_time_ns__gte"], "start_time_ns__gte")
-    elif "received_at__gte" in clean:
-        start_gte = _parse_iso_ns(clean["received_at__gte"], "received_at__gte")
+    if "received_at__gte" in clean:
+        req["receivedAtMsGte"] = str(
+            _parse_iso_ns(clean["received_at__gte"], "received_at__gte") // 1_000_000
+        )
     if start_gte is not None:
         req["startTimeNsGte"] = str(start_gte)
 
     start_lte = None
     if "start_time_ns__lte" in clean:
         start_lte = _parse_int(clean["start_time_ns__lte"], "start_time_ns__lte")
-    elif "received_at__lte" in clean:
-        start_lte = _parse_iso_ns(clean["received_at__lte"], "received_at__lte")
+    if "received_at__lte" in clean:
+        req["receivedAtMsLte"] = str(
+            _parse_iso_ns(clean["received_at__lte"], "received_at__lte") // 1_000_000
+        )
     if start_lte is not None:
         req["startTimeNsLte"] = str(start_lte)
 
@@ -391,6 +427,7 @@ def _translate_selection(
     )
     if capability_id:
         req["capabilityId"] = capability_id
+        req["allSpans"] = True
     unbound = _parse_bool(clean["unbound"], "unbound") if "unbound" in clean else None
     if unbound:
         req["unboundOnly"] = True
@@ -417,14 +454,20 @@ def _translate_selection(
 
     signal_trace_ids: tuple[str, ...] | None = None
     if "signal_event" in clean:
-        event_uuid = _parse_uuid(clean["signal_event"], "signal_event")
-        event = SignalEvent.objects.filter(pk=event_uuid, project_id=project_id).first()
-        if event is None:
+        event_id = str(clean["signal_event"]).strip()
+        if not event_id or len(event_id) > 128:
+            raise ValueError("Invalid signal_event ID.")
+        events = list_signal_events(project_id, eventId=event_id, pageSize=1).get("events") or []
+        if not events:
             return _TranslatedQuery(request=req, empty=True)
-        raw_ids = event.details.get("trace_ids") or ([event.trace_id] if event.trace_id else [])
+        event = events[0]
+        raw_ids = (event.get("details") or {}).get("traceIds") or (
+            [event["traceId"]] if event.get("traceId") else []
+        )
         signal_trace_ids = tuple(str(tid) for tid in raw_ids if tid)
         if not signal_trace_ids:
             return _TranslatedQuery(request=req, empty=True)
+        req["traceIds"] = list(signal_trace_ids)
 
     return _TranslatedQuery(
         request=req,
@@ -622,6 +665,27 @@ def list_trace_page(
     return _call(project_id, _RPC_LIST_TRACES, body)
 
 
+def iter_spans(project_id: Any) -> Iterator[Span]:
+    project = Project(id=project_id)
+    token = ""
+    with _client(project_id) as client:
+        while True:
+            data = (
+                _rpc(
+                    client,
+                    _RPC_LIST_TRACES,
+                    {"allSpans": True, "pageSize": _LIST_PAGE_SIZE, "pageToken": token},
+                    project_id=project_id,
+                )
+                or {}
+            )
+            for row in data.get("rows", []):
+                yield _span_from_collector(project, row["span"], {})
+            token = data.get("nextPageToken") or ""
+            if not token:
+                return
+
+
 def list_models(project_id: Any) -> list[str]:
     data = _call(project_id, _RPC_LIST_MODELS)
     return [str(model) for model in data.get("models") or []]
@@ -762,6 +826,7 @@ def ingest_otlp_json(project_id: Any, body: dict[str, Any]) -> None:
     token = _token_for_project(project_id)
     headers = _headers(project_id, token)
     headers["Content-Type"] = "application/json"
+    headers["X-Overmind-Ingest-Sync"] = "true"
     try:
         response = httpx.post(
             f"{_base_url()}/v1/traces",
@@ -782,10 +847,10 @@ def _otlp_value(value: Any) -> dict[str, Any]:
         return {"intValue": str(value)}
     if isinstance(value, float):
         return {"doubleValue": value}
-    if isinstance(value, (dict, list)):
-        import json
-
-        return {"stringValue": json.dumps(value)}
+    if isinstance(value, dict):
+        return {"kvlistValue": {"values": _otlp_attributes(value)}}
+    if isinstance(value, list):
+        return {"arrayValue": {"values": [_otlp_value(item) for item in value]}}
     return {"stringValue": "" if value is None else str(value)}
 
 
@@ -800,7 +865,8 @@ def spans_to_otlp(spans: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     grouped: dict[str, list[dict[str, Any]]] = {}
     for span in spans:
         service = str(span.get("service_name") or "overmind")
-        attributes = dict(span.get("attributes") or {})
+        attributes = {**(span.get("usage") or {}), **(span.get("attributes") or {})}
+        stamp_span_cost(attributes, start_time_ns=int(span.get("start_time_ns") or 0))
         if span.get("span_type"):
             attributes.setdefault("overmind.span.type", span["span_type"])
         capability = span.get("capability")
@@ -821,16 +887,32 @@ def spans_to_otlp(spans: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             otlp_span["parentSpanId"] = str(span["parent_span_id"])
         if span.get("status_message"):
             otlp_span["status"]["message"] = str(span["status_message"])
-        grouped.setdefault(service, []).append(otlp_span)
+        otlp_span["events"] = [
+            {
+                "name": event.get("name", ""),
+                "timeUnixNano": str(event.get("time_unix_nano") or 0),
+                "attributes": _otlp_attributes(event.get("attributes")),
+            }
+            for event in span.get("events") or []
+        ]
+        otlp_span["links"] = [
+            {
+                "traceId": link.get("trace_id", ""),
+                "spanId": link.get("span_id", ""),
+                "attributes": _otlp_attributes(link.get("attributes")),
+            }
+            for link in span.get("links") or []
+        ]
+        resource = {**(span.get("resource_attrs") or {}), "service.name": service}
+        scope = {"name": span.get("scope_name") or "", "version": span.get("scope_version") or ""}
+        grouped.setdefault(json.dumps([resource, scope], sort_keys=True), []).append(otlp_span)
     return {
         "resourceSpans": [
             {
-                "resource": {
-                    "attributes": [{"key": "service.name", "value": {"stringValue": service}}]
-                },
-                "scopeSpans": [{"spans": items}],
+                "resource": {"attributes": _otlp_attributes(json.loads(group)[0])},
+                "scopeSpans": [{"scope": json.loads(group)[1], "spans": items}],
             }
-            for service, items in grouped.items()
+            for group, items in grouped.items()
         ]
     }
 

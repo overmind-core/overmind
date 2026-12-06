@@ -19,7 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TraceSelectionSpec } from "@/hooks/use-datasets";
-import { useTracesList } from "@/hooks/use-traces";
+import { useCollectorTracesList as useTracesList } from "@/lib/otel-rpc/observability-traces";
 
 type StatusFilter = "all" | "ok" | "error";
 

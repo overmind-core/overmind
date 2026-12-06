@@ -296,10 +296,7 @@ def mcp_succeeded(name, definition, output, context):
             return
         datasets = [item for item in output_assets(output) if item["kind"] == "dataset"]
         if len(datasets) == 1:
-            assets = datasets
-            if context.experiment is not None:
-                assets.append(asset("experiment", context.experiment.pk, context.experiment.name))
-            preparing(project_id, datasets[0]["id"], assets, **attribution)
+            preparing(project_id, datasets[0]["id"], datasets, **attribution)
             return
     if name == "cancel_finetune":
         event = Activity.objects.filter(

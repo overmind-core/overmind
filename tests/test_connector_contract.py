@@ -8,7 +8,6 @@ from typing import Any
 import httpx
 import pytest
 from django.utils import timezone
-from factories import make_connector
 from fakes.vendors import (
     BraintrustAPI,
     GalileoAPI,
@@ -17,6 +16,7 @@ from fakes.vendors import (
     support_desk_trace,
 )
 
+from collector import make_connector, seed_trace_rows
 from overbae.models import Span
 from overbae.services.connectors import get_adapter
 from overbae.services.connectors.braintrust.client import (
@@ -242,7 +242,9 @@ def test_a_live_poll_imports_each_trace_whole_as_one_unit(vendor, connected, sle
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-def test_a_backfill_walks_its_windows_then_turns_to_live_polling(vendor, connected, slept):
+def test_a_backfill_walks_its_windows_then_turns_to_live_polling(
+    vendor, connected, slept, trace_collector
+):
     _api, _steps, adapter = connected(vendor, lookback_days=2)
     state: dict = {}
     for _ in range(50):
@@ -272,7 +274,9 @@ def test_discovery_reads_the_project_the_wizard_offers_not_the_saved_one(vendor,
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-def test_a_backfill_reaches_back_only_as_far_as_the_configured_lookback(vendor, connected, slept):
+def test_a_backfill_reaches_back_only_as_far_as_the_configured_lookback(
+    vendor, connected, slept, trace_collector
+):
     _api, _steps, adapter = connected(vendor, lookback_days=2)
     earliest, state = timezone.now(), {}
     for _ in range(50):
@@ -309,7 +313,7 @@ def test_galileo_honors_saved_history_bounds_and_unbounded_history(connected, sl
 @pytest.mark.django_db
 @pytest.mark.parametrize("vendor", ["langsmith", "langfuse"])
 def test_complete_tree_repairs_a_partial_span_at_an_equal_or_absent_version(
-    vendor, connected, slept
+    vendor, connected, slept, trace_collector
 ):
     _api, _steps, adapter = connected(vendor)
     credential = adapter.credential
@@ -327,10 +331,19 @@ def test_complete_tree_repairs_a_partial_span_at_an_equal_or_absent_version(
             "eval_claimed_at": timezone.now(),
         },
     )
+    seed_trace_rows(credential.project)
     credential.sync_cursor = {"mode": "live"}
     credential.save(update_fields=["sync_cursor"])
     sync_connector_chunk(str(credential.pk))
-    stored.refresh_from_db()
+    from overbae.services.otel_collector import fetch_traces
+
+    stored = next(
+        span
+        for span in fetch_traces(credential.project_id, [expected["trace_id"]])[
+            expected["trace_id"]
+        ]
+        if span.span_id == stored.span_id
+    )
     assert stored.parent_span_id == expected["parent_span_id"]
     assert stored.span_type == expected["span_type"]
     assert not stored.attributes.get("connector.incomplete_ancestry")

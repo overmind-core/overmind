@@ -108,6 +108,7 @@ export function listRequest(search: TracesSearch, pageToken: string): ListTraces
     spanId: "",
     spanType: "",
     traceId: "",
+    traceIds: [],
     unboundOnly: false,
   };
   if (range !== "all") {

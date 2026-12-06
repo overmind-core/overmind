@@ -129,6 +129,15 @@ async fn ingests_traces_runs_signals_and_serves_signal_rpcs() {
         .iter()
         .find(|e| e["signalType"] == "secret_leak")
         .unwrap();
+    let (status, selected) = post_json(
+        &app,
+        "/api.v1.SignalService/ListSignalEvents",
+        json!({"eventId": secret_event["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(selected["totalCount"], "1");
+    assert_eq!(selected["events"][0]["id"], secret_event["id"]);
     let evidence_out = secret_event["details"]["evidence"][0]["output"]
         .as_str()
         .unwrap();
@@ -689,7 +698,13 @@ async fn serves_healthz_alongside_connect_rpcs() {
         30,
     ));
 
-    let app = server::router(trace_store, signal_store, runner, graph_store, graph_builder);
+    let app = server::router(
+        trace_store,
+        signal_store,
+        runner,
+        graph_store,
+        graph_builder,
+    );
 
     let health = app
         .clone()
@@ -817,13 +832,12 @@ async fn multi_project_isolation_single_duckdb_per_project() {
     let pool = Arc::new(server::ProjectStorePool::new(server::ProjectPoolConfig {
         data_dir: tmp_dir.clone(),
         max_open: 8,
-        ingest_buffered: false,
+        ingest_buffered: true,
         ..Default::default()
     }));
     let auth =
         controlplane::AuthRegistry::new(store.clone(), b"test-secret".to_vec(), None).unwrap();
-    let app =
-        server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
+    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
 
     let trace_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let trace_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -834,7 +848,10 @@ async fn multi_project_isolation_single_duckdb_per_project() {
         &app,
         "POST",
         "/v1/traces",
-        &[("authorization", &bearer_a)],
+        &[
+            ("authorization", &bearer_a),
+            ("x-overmind-ingest-sync", "true"),
+        ],
         Some(single_trace_export(
             trace_a,
             "1111111111111111",
@@ -849,7 +866,10 @@ async fn multi_project_isolation_single_duckdb_per_project() {
         &app,
         "POST",
         "/api/v1/traces",
-        &[("authorization", &bearer_b)],
+        &[
+            ("authorization", &bearer_b),
+            ("x-overmind-ingest-sync", "true"),
+        ],
         Some(single_trace_export(
             trace_b,
             "2222222222222222",
@@ -1232,8 +1252,7 @@ async fn auth_required_isolates_tenants_across_api_keys_and_jwts() {
         .unwrap()
         .sign_access_token(bob.user_id, 4_102_444_800)
         .unwrap();
-    let app =
-        server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
+    let app = server::multi_project_router(store.clone(), auth, Arc::clone(&pool), true);
 
     let proj_b = bob.project_id.to_string();
     let key_a = alice.raw_key.clone();

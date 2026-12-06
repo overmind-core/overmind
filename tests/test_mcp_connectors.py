@@ -11,6 +11,7 @@ from fakes.vendors import LangfuseAPI, Step
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 
+from collector import seed_trace_rows, stored_spans
 from overbae.models import (
     APIToken,
     Capability,
@@ -601,7 +602,7 @@ def test_sync_reports_recarving_when_boundary_names_changed(queued):
     assert queued == [str(connector.id)]
 
 
-def test_prepare_connector_sync_adopts_empty_key_and_wipes_on_name_change():
+def test_prepare_connector_sync_adopts_empty_key_and_wipes_on_name_change(trace_collector):
     context = mcp_context()
     connector = _connector(context)
     mapping = {"source": "observation_name", "names": ["analyze_email"]}
@@ -615,15 +616,16 @@ def test_prepare_connector_sync_adopts_empty_key_and_wipes_on_name_change():
         resource_attrs={CONNECTOR_CREDENTIAL_ID_ATTR: str(connector.id)},
     )
 
+    seed_trace_rows(context.project)
     assert prepare_connector_sync(connector) is False
     connector.refresh_from_db()
     assert connector.imported_boundary_key == boundary_import_key(mapping)
-    assert Span.objects.filter(span_id="a" * 16).exists()
+    assert [span.span_id for span in stored_spans(context.project)] == ["a" * 16]
 
     connector.capability_mapping = {"source": "observation_name", "names": ["run_invoice_agent"]}
     connector.save(update_fields=["capability_mapping", "updated_at"])
     assert prepare_connector_sync(connector) is True
-    assert not Span.objects.filter(span_id="a" * 16).exists()
+    assert not stored_spans(context.project)
     connector.refresh_from_db()
     assert connector.sync_cursor == {}
     assert connector.total_traces_imported == 0

@@ -12,6 +12,7 @@ from asgiref.sync import async_to_sync
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
+from collector import seed_trace_rows
 from overbae.core.errors import DatasetError
 from overbae.models import APIToken, Dataset, Project, ProjectMembership, Span, User
 from overbae.services.datasets import (
@@ -896,6 +897,7 @@ def test_revisions_conflicts_tenancy_and_resources():
     assert job["details"]["operation"]["event_count"] > 0
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
     project, client, context = workspace()
     destination = source(client, project, "Trace output", [{"trace_id": "seed"}])
@@ -928,12 +930,14 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
         trace_source={"filters": {"service_name": "incoming"}},
         request_key="traces",
     )["binding"]
+    seed_trace_rows(project)
     with patch("overbae.tasks.datasets.execute_pipeline.delay"):
         first = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(first.pk, script_executor=execute_fixture)
     first.refresh_from_db()
     assert first.state == "completed", first.error
-    Span.objects.filter(pk=span.pk).update(duration_ns=9000000)
+    Span.objects.filter(pk=span.pk).update(duration_ns=9000000, end_time_ns=9000001)
+    seed_trace_rows(project)
     with patch("overbae.tasks.datasets.execute_pipeline.delay"):
         second = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(second.pk, script_executor=execute_fixture)
@@ -944,6 +948,7 @@ def test_trace_binding_rebuilds_after_late_changes_and_removed_matches():
         next(store.iter_rows(paths.cell_path(destination.pk, second.output_id)))["duration_ms"] == 9
     )
     Span.objects.filter(pk=span.pk).update(service_name="removed")
+    seed_trace_rows(project)
     with patch("overbae.tasks.datasets.execute_pipeline.delay"):
         third = pipeline_bindings.advance(project, binding["id"], manual=True)
     workbench.execute(third.pk, script_executor=execute_fixture)
@@ -1112,10 +1117,14 @@ def test_real_isolated_script_execution_reproduction_and_timeout(settings, row_c
 assert not pathlib.Path('/data/media').exists()
 assert not pathlib.Path('/var/run/docker.sock').exists()
 assert not any(key in os.environ for key in ['AWS_SECRET_ACCESS_KEY', 'OPENROUTER_API_KEY', 'DATABASE_URL'])
-probe = socket.socket()
-probe.settimeout(1)
-assert probe.connect_ex(('1.1.1.1', 443)) != 0
-probe.close()
+try:
+    probe = socket.socket()
+except PermissionError:
+    pass
+else:
+    probe.settimeout(1)
+    assert probe.connect_ex(('1.1.1.1', 443)) != 0
+    probe.close()
 with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
     for line in source:
         row = json.loads(line)

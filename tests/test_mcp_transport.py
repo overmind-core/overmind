@@ -18,6 +18,7 @@ from django.db import connection, transaction
 from mcp_fixtures import EXPECTED_TOOL_NAMES, MAX_MANIFEST_BYTES, asgi_db
 from starlette.testclient import TestClient
 
+from collector import seed_trace_rows
 from overbae.models import APIToken, Capability, Project, ProjectMembership, Span, User
 from overbae.services.mcp.server import create_mcp_application
 from overbae.services.mcp.tools_projects import accessible_projects
@@ -311,6 +312,7 @@ def test_resources_and_prompts_list_over_streamable_http():
 
 
 @asgi_db
+@pytest.mark.usefixtures("trace_collector")
 def test_tool_call_exposes_complete_json_and_resource_links_to_text_only_clients():
     raw, token = _token(permission=["read"])
     capability = Capability.objects.create(
@@ -337,6 +339,8 @@ def test_tool_call_exposes_complete_json_and_resource_links_to_text_only_clients
         project=token.project,
         attributes={"genai.total_tokens": 8, "genai.cost": 0.005},
     )
+
+    seed_trace_rows(token.project)
 
     with TestClient(_application()) as client:
         response = _post(

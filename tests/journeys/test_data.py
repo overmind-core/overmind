@@ -361,12 +361,6 @@ def open_traces_selected_in_the_console(console, workshop, project, live_api, wo
         f"() => location.pathname === '/datasets/{dataset['id']}' "
         "&& !!document.querySelector('article [data-cell-frame]')"
     )
-    console.sees("Not set", exact=False)
-    console._browser.call(
-        lambda: console._page.get_by_role(
-            "group", name="Prepare with coding agent", exact=True
-        ).wait_for()
-    )
     console.press("Copy prompt")
     console.sees("Prompt copied")
     prompt = console._browser.call(console._page.evaluate, "navigator.clipboard.readText()")

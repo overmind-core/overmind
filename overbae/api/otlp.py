@@ -124,8 +124,8 @@ _GENAI_COALESCE: dict[str, tuple[str, ...]] = {
         "response_cost",
     ),
     oc_attrs.TOOL_NAME: ("gen_ai.tool.name",),
-    oc_attrs.INPUT_DATA: ("input.value",),
-    oc_attrs.OUTPUT_DATA: ("output.value",),
+    oc_attrs.INPUT_DATA: ("overmind.input", "input.value"),
+    oc_attrs.OUTPUT_DATA: ("overmind.output", "output.value"),
 }
 
 
@@ -167,7 +167,7 @@ def _normalize_scope_name(name: str) -> str:
     return (name or "").replace("@traceloop/", "@overmind/")
 
 
-# Last-resort hints for _classify_span_type, when neither an explicit tag nor a
+# Last-resort hints for classify_span_type, when neither an explicit tag nor a
 # GenAI ``execute_tool`` marker is present.
 _TOOL_NAME_HINTS: tuple[str, ...] = (
     "tool",
@@ -193,16 +193,18 @@ _OPENINFERENCE_SPAN_TYPES: dict[str, str] = {
 }
 
 
-def _classify_span_type(span_name: str, attrs: dict[str, Any]) -> str:
+def classify_span_type(span_name: str, attrs: dict[str, Any]) -> str:
     """Heuristic ``Span.SpanType`` from the span's name and attributes.
 
-    An explicit tag wins and passes through verbatim, so a future SDK enum
-    lands in the column with no server change. Everything unmatched defaults to
+    Collector call types use shorter names than the product contract. Other
+    explicit tags pass through verbatim. Everything unmatched defaults to
     ``llm_call``, which is why ``span_type=llm_call`` is not evidence of one.
     """
     explicit = attrs.get(oc_attrs.SPAN_TYPE) or attrs.get("overmind.span_type") or attrs.get("type")
     if isinstance(explicit, str) and explicit:
-        return explicit
+        return {"llm": Span.SpanType.LLM_CALL, "tool": Span.SpanType.TOOL_CALL}.get(
+            explicit, explicit
+        )
 
     oi_kind = str(attrs.get("openinference.span.kind") or "").strip().lower()
     if oi_kind in _OPENINFERENCE_SPAN_TYPES:
@@ -605,7 +607,7 @@ def _build_span(
         trace_id=span_proto.trace_id.hex(),
         parent_span_id=_parent_hex_or_none(span_proto),
         project=project,
-        span_type=_classify_span_type(span_proto.name, attrs),
+        span_type=classify_span_type(span_proto.name, attrs),
         operation=_fit("operation", _operation_from(span_proto.name or "", attrs)),
         name=_fit("name", span_proto.name or ""),
         kind=int(span_proto.kind),
@@ -795,7 +797,7 @@ def span_from_record(project: Project, record: dict[str, Any]) -> Span:
         trace_id=str(record["trace_id"]),
         parent_span_id=parent,
         project=project,
-        span_type=_classify_span_type(name, attrs),
+        span_type=classify_span_type(name, attrs),
         operation=_fit("operation", _operation_from(name, attrs)),
         name=_fit("name", name),
         kind=int(record.get("kind") or 0),

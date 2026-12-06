@@ -63,6 +63,7 @@ fn otlp_json_export() -> Value {
                     span(TRACE_A, "1111111111111111", "", "agent.run", 1_000, json!({})),
                     span(TRACE_A, "2222222222222222", "1111111111111111", "llm.chat", 2_000, json!({
                         "gen_ai.request.model": "model-a",
+                        "overmind.capability.id": "answer",
                         "gen_ai.usage.input_tokens": 10,
                         "gen_ai.usage.output_tokens": 5,
                     })),
@@ -189,10 +190,25 @@ async fn get_trace_for_unknown_id_is_not_found() {
 
 #[tokio::test]
 async fn filters_match_the_row_they_display() {
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
     let app = seeded().await;
 
     let (_, by_model) = rpc(&app, "ListTraces", json!({"model": "model-b"})).await;
     assert_eq!(span_ids(&by_model), ["1111111111111111"]);
+    let (_, selected_traces) = rpc(&app, "ListTraces", json!({"traceIds": [TRACE_A]})).await;
+    assert_eq!(span_ids(&selected_traces), ["1111111111111111"]);
+    let (_, by_capability) = rpc(&app, "ListTraces", json!({"capabilityId": "answer"})).await;
+    assert_eq!(span_ids(&by_capability), ["1111111111111111"]);
+    let (_, capability_spans) = rpc(
+        &app,
+        "ListTraces",
+        json!({"capabilityId": "answer", "allSpans": true}),
+    )
+    .await;
+    assert_eq!(span_ids(&capability_spans), ["2222222222222222"]);
 
     let (_, errors) = rpc(
         &app,
@@ -212,6 +228,34 @@ async fn filters_match_the_row_they_display() {
     )
     .await;
     assert_eq!(span_ids(&per_span), ["2222222222222222"]);
+    let (_, arrived) = rpc(
+        &app,
+        "ListTraces",
+        json!({"receivedAtMsGte": before.to_string()}),
+    )
+    .await;
+    assert_eq!(arrived["totalCount"], "2");
+    let (status, older) = rpc(
+        &app,
+        "ListTraces",
+        json!({"receivedAtMsLte": (before - 1).to_string()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{older}");
+    assert!(
+        older
+            .get("rows")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    );
+    let (status, arrived_with_model) = rpc(
+        &app,
+        "ListTraces",
+        json!({"receivedAtMsGte": before.to_string(), "model": "model-b"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{arrived_with_model}");
+    assert_eq!(span_ids(&arrived_with_model), ["1111111111111111"]);
 }
 
 #[tokio::test]

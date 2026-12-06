@@ -11,6 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from collector import seed_trace_rows
 from overbae.api.serializers import SpanSerializer, trace_usage_totals
 from overbae.models import Project, ProjectMembership, Span, User
 
@@ -144,7 +145,7 @@ def test_response_ids_decide_twins_when_both_reports_carry_one():
     assert totals["total_tokens"] == 900 + 500 + 500
 
 
-def test_one_response_keeps_every_fact_and_an_id_less_twin_stands_for_one_call():
+def test_one_response_keeps_every_fact_and_an_id_less_twin_stands_for_one_call(trace_collector):
     """Reports of one response keep its tokens, its token detail and its cost whichever
     span carries each; an ID-less framework span overlapping two responses absorbs only one."""
     client, project = _client_and_project()
@@ -193,6 +194,7 @@ def test_one_response_keeps_every_fact_and_an_id_less_twin_stands_for_one_call()
     assert totals["total_tokens"] == 700 + 500 + 500
     assert totals["total_cost"] == pytest.approx(0.03 + 0.01)
 
+    seed_trace_rows(project)
     detail = client.get(f"{TRACES_URL}{trace_id}/", {"project_id": project.id}).json()
     call = next(row for row in detail["receipt"] if row["total_cost"] == 0.03)
     assert (call["total_tokens"], call["input_tokens"], call["output_tokens"]) == (700, 500, 200)
@@ -327,12 +329,13 @@ def test_list_row_reports_trace_level_totals():
     assert row["total_cost"] == 0.015
 
 
-def test_detail_reports_the_same_totals_as_the_list():
+def test_detail_reports_the_same_totals_as_the_list(trace_collector):
     """The trace header reads ``usage`` off the detail payload — the client
     never re-derives totals from spans."""
     client, project = _client_and_project()
     trace_id = _trace_with_children(project)
 
+    seed_trace_rows(project)
     res = client.get(f"{TRACES_URL}{trace_id}/")
     assert res.status_code == 200
     usage = res.json()["usage"]
@@ -682,7 +685,7 @@ def test_no_n_plus_one_query_growth_with_more_traces():
     assert many_count == few_count
 
 
-def test_receipt_lists_each_counted_call_and_sums_to_the_trace_totals():
+def test_receipt_lists_each_counted_call_and_sums_to_the_trace_totals(trace_collector):
     client, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
     wrapper = _span(project, trace_id=trace_id, attributes={"genai.total_tokens": 330})
@@ -706,6 +709,7 @@ def test_receipt_lists_each_counted_call_and_sums_to_the_trace_totals():
         attributes={"gen_ai.request.model": "model-b", "gen_ai.usage.input_tokens": 200},
     )
 
+    seed_trace_rows(project)
     body = client.get(f"{TRACES_URL}{trace_id}/", {"project_id": project.id}).json()
 
     calls = {call["model"]: call for call in body["receipt"]}

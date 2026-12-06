@@ -26,6 +26,7 @@ vi.mock("@/client", () => ({
     capabilities: { capabilitiesList: mocks.capabilitiesList },
     traces: { tracesList: mocks.tracesList },
   },
+  resolveToken: async () => null,
 }));
 
 const PROJECT_ID = "00000000-0000-4000-8000-000000000001";
@@ -40,13 +41,23 @@ describe("TraceBulkSourcePicker", () => {
     HTMLElement.prototype.scrollIntoView = vi.fn();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mocks.capabilitiesList.mockReset().mockResolvedValue({ results: [] });
-    mocks.tracesList.mockReset().mockResolvedValue({ count: 100, results: [] });
+    mocks.tracesList.mockReset().mockResolvedValue({ rows: [], totalCount: "100" });
+    vi.stubGlobal("fetch", async (input: Request | string | URL, init?: RequestInit) => {
+      const body =
+        input instanceof Request
+          ? await input.json()
+          : JSON.parse(await new Response(init?.body).text());
+      const headers = input instanceof Request ? input.headers : new Headers(init?.headers);
+      expect(headers.get("X-Project-Id")).toBe(PROJECT_ID);
+      return Response.json(await mocks.tracesList(body));
+    });
   });
 
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("reports a ready selection scoped to its own project once the count lands", async () => {
@@ -67,8 +78,8 @@ describe("TraceBulkSourcePicker", () => {
   it("counts the selected capability before enabling its import", async () => {
     mocks.capabilitiesList.mockResolvedValue({ results: [{ id: "support", name: "Support" }] });
     mocks.tracesList.mockImplementation(async (request) => ({
-      count: request.capability === "support" ? 7 : 100,
-      results: [],
+      rows: [],
+      totalCount: request.capabilityId === "support" ? "7" : "100",
     }));
     const onChange = vi.fn();
     render(<TraceBulkSourcePicker onChange={onChange} projectId={PROJECT_ID} />, { wrapper });

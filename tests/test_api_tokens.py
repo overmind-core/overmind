@@ -249,7 +249,7 @@ def test_project_key_cannot_create_in_sibling_project(route):
 
 
 @pytest.mark.covers("tenancy")
-def test_project_key_cannot_read_sibling_trace():
+def test_project_key_cannot_read_sibling_trace(trace_collector):
     user = make_user()
     own, sibling = make_project(member=user), make_project(member=user)
     span = make_span(sibling, trace_id="1" * 32)

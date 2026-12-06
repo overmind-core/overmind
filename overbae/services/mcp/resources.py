@@ -56,6 +56,7 @@ from overbae.services import (
     inference_requests,
     model_workflows,
     operational_progress,
+    otel_collector,
     research_triggers,
     slack,
     training_monitoring,
@@ -709,13 +710,13 @@ def _capability_resource(project, value: str, uri: str) -> dict:
 
 
 def _trace_resource(project, value: str, uri: str) -> dict:
-    queryset = (
-        Span.objects.filter(project=project, trace_id=value)
-        .select_related("capability", "conversation")
-        .order_by("start_time_ns")
-    )
-    span_count = queryset.count()
-    spans = list(queryset[:MAX_INSTRUMENTATION_SPANS])
+    try:
+        traces = otel_collector.fetch_traces(project.id, [value])
+    except otel_collector.CollectorError as exc:
+        raise MCPError("collector_unavailable", "Trace collector is unavailable.") from exc
+    all_spans = traces.get(value, [])
+    span_count = len(all_spans)
+    spans = all_spans[:MAX_INSTRUMENTATION_SPANS]
     if not spans:
         raise _not_found("trace", value)
     root = next((span for span in spans if span.parent_span_id is None), spans[0])

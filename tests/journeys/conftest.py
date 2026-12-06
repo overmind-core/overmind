@@ -304,7 +304,7 @@ def browser():
 
 
 @pytest.fixture
-def console(browser, console_url, account, settings, request) -> Console:
+def console(browser, console_url, account, settings, request, trace_collector) -> Console:
     settings.CORS_ALLOW_ALL_ORIGINS = True
     user, _key = account
     console = browser.page(console_url)
@@ -323,3 +323,12 @@ def console(browser, console_url, account, settings, request) -> Console:
         console.healthy()
     finally:
         console.close()
+
+
+@pytest.fixture
+def trace_collector(transactional_db, settings, llm_url):
+    from collector import collector_server
+
+    with collector_server(llm_url=llm_url) as url:
+        settings.OTEL_URL = url
+        yield url

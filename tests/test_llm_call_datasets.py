@@ -12,13 +12,14 @@ import pytest
 from conftest import read_table
 from django.utils import timezone
 
+from collector import seed_trace_rows
 from overbae.models import Capability, Dataset, Project, Span
 from overbae.services.datasets import dispatch, paths, use
 from overbae.services.datasets.land import LandError
 from overbae.services.datasets.llm_calls import call_record, hash_split, shape
 from overbae.services.finetuning_validator import validate_rows
 
-pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("data-logic")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("data-logic")]
 
 _TOOLS = [
     {
@@ -207,6 +208,7 @@ def test_landing_settles_idle_without_a_workshop_turn(monkeypatch):
     project = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
     _call_span(project, capability, uuid.uuid4().hex[:16])
+    seed_trace_rows(project)
     dataset = dispatch.create_dataset(
         project=project,
         user=None,
@@ -241,6 +243,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
         }
     }
     _call_span(project, capability, uuid.uuid4().hex[:16])
+    seed_trace_rows(project)
     dataset = dispatch.create_dataset(
         project=project,
         user=None,
@@ -255,6 +258,7 @@ def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
     pinned = (used.fingerprint, used.rows)
 
     _call_span(project, capability, uuid.uuid4().hex[:16])
+    seed_trace_rows(project)
     dispatch.attach_source(dataset, None, source)
 
     used.refresh_from_db()
@@ -267,6 +271,7 @@ def test_error_spans_leave_the_dataset_in_error():
     project = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
     _call_span(project, capability, uuid.uuid4().hex[:16], error=True)
+    seed_trace_rows(project)
     dataset = dispatch.create_dataset(
         project=project,
         user=None,
@@ -294,6 +299,7 @@ def test_hash_split_lands_train_and_eval():
         span = _call_span(project, capability, span_id, tool=True)
         span.trace_id = span_id
         span.save(update_fields=["trace_id"])
+    seed_trace_rows(project)
     train, evaluation = dispatch.create_split(
         project=project,
         user=None,

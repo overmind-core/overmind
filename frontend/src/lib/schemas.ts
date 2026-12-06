@@ -71,7 +71,7 @@ export const tracesSearchSchema = z.object({
   /** A Conversation UUID, not a span or trace id. */
   session: z.string().optional(),
   signal: z.string().optional(),
-  signal_event: z.string().uuid().optional().catch(undefined),
+  signal_event: z.string().min(1).max(128).optional().catch(undefined),
   source: z.string().optional(),
 
   source__in: z.string().optional(),
