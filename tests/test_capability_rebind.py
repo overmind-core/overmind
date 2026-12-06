@@ -30,13 +30,13 @@ def test_backlog_binds_by_id_only_and_is_idempotent():
     capability = Capability.objects.create(project=project, name="Triage", slug="triage")
     by_id = _span(project, attributes={"overmind.capability.id": str(capability.id)})
     by_name = _span(project, attributes={"overmind.capability.name": "Triage"})
-    by_slug_as_id = _span(project, attributes={"overmind.capability.id": "triage"})
     by_span_name = _span(project, name="Triage")
+    slug_as_id = _span(project, attributes={"overmind.capability.id": "triage"})
 
     assert rebind_unbound_spans(project_id=str(project.id)) == {"bound": 1}
     by_id.refresh_from_db()
     assert by_id.capability_id == capability.id
-    for span in (by_name, by_slug_as_id, by_span_name):
+    for span in (by_name, by_span_name, slug_as_id):
         span.refresh_from_db()
         assert span.capability_id is None
 

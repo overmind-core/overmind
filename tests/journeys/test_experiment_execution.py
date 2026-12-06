@@ -13,7 +13,7 @@ pytestmark = pytest.mark.covers("recovery")
 
 
 def test_saved_flow_advances_once_on_worker_and_keeps_its_revision(
-    rest_for, worker, checkpoint_schema
+    rest_for, worker, checkpoint_schema, agent_wakes
 ):
     experiment, user = flow()
     key, _ = APIToken.create_for_user(user, project=experiment.project)

@@ -1,53 +1,31 @@
-import asyncio
-import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier, Event
 from unittest.mock import patch
-from uuid import uuid4
 
 import pytest
 from django.db import close_old_connections, connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
-from factories import make_capability, make_member, make_project, make_span, make_user
-from rest_framework.test import APIClient
-from temporalio.testing import WorkflowEnvironment
-from test_research_experiments import case, setup_experiment, start
-from test_research_request_edits import invoke
-from test_research_runtime import publish
+from factories import make_capability, make_span
+from test_research_experiments import setup_experiment, start
 from test_research_triggers import occurrence, payload, settings_for, subscription
-from test_training_campaigns import campaign_setup, decision
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
-    Cell,
-    Dataset,
-    ProjectMembership,
     ResearchAssignment,
     ResearchExperiment,
     ResearchExperimentTrigger,
     ResearchTriggerEvent,
     ResearchTriggerFire,
     Span,
-    TrainingCampaign,
 )
 from overbae.services import (
     experiment_checkpoints,
-    experiment_conversation,
     experiment_engine,
     research,
-    research_agent,
-    research_questions,
-    research_runtime,
-    research_tools,
     research_triggers,
-    training_campaigns,
 )
-from overbae.services.datasets import land, measure, paths, store
-from overbae.tasks import training_campaigns as campaign_tasks
-from tests.fakes.network_proxy import serve
-from tests.journeys.stack import restart_waiting_question
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -344,179 +322,6 @@ def test_run_burst_serializes_distinct_fires_with_a_racing_human():
         )
 
 
-@pytest.mark.covers("work-once")
-def test_publication_burst_waits_for_human_answer_and_fences_revoked_creator(fake_llm, tmp_path):
-    experiment, user, _ = setup_experiment()
-    human = experiment_conversation.send(
-        experiment, user, text="Identify the target column for this schema.", request_key="schema"
-    )
-    lead = human.agents.get(parent__isnull=True)
-    lead = research_agent.lease(lead.pk)
-    lead.sdk_conversation_id = uuid4()
-    lead.execution_epoch = 1
-    lead.save(update_fields=["sdk_conversation_id", "execution_epoch"])
-    research_runtime.initialize_contract(lead)
-    client = APIClient()
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {research_runtime.token(lead)}")
-    message = human.user_messages.get()
-    event = publish(
-        client, lead, kind="message", role="user", sender=str(message.pk), text=message.text
-    )
-    acknowledged = client.post(
-        "/api/internal/research/messages/",
-        {"message_id": str(message.pk), "event_id": event["id"]},
-        format="json",
-    )
-    assert acknowledged.status_code == 204, acknowledged.data
-    assert not research_runtime.pending_messages(lead)
-    question, _ = invoke(
-        lead,
-        "ask_user",
-        {
-            "questions": [
-                {
-                    "id": "target",
-                    "question": "Which column is the target?",
-                    "options": ["outcome", "label"],
-                }
-            ]
-        },
-    )
-    original = experiment.revisions.get(number=experiment.version).document["nodes"][0]
-    dataset = Dataset.objects.get(pk=original["config"]["dataset"])
-    settings = settings_for(experiment, kind="dataset", dataset=dataset)
-    settings["max_sends"] = None
-    healthy = ResearchExperimentTrigger.objects.get(
-        pk=research_triggers.create(experiment, user, request_key="publications", **settings)["id"]
-    )
-    revoked_user = make_user()
-    make_member(revoked_user, experiment.project)
-    revoked = ResearchExperimentTrigger.objects.get(
-        pk=research_triggers.create(
-            experiment, revoked_user, request_key="revoked-publications", **settings
-        )["id"]
-    )
-    published = []
-    for index in range(12):
-        cell = Cell.objects.create(dataset=dataset, position=index + 1)
-        path = paths.cell_path(dataset.pk, cell.pk)
-        store.write_rows(path, [case(index, answer=f"published-{index}")])
-        measure.frame(dataset, cell, path)
-        assert cell.state == "ok" and cell.published_at
-        published.append(cell)
-    matching = Barrier(2)
-
-    def match_both():
-        matching.wait(timeout=20)
-        return sum(research_triggers.match_source(item.pk) for item in (healthy, revoked))
-
-    with patch("overbae.tasks.research.fire_triggers.delay"):
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(fresh_connection, match_both) for _ in range(2)]
-            assert sum(future.result(timeout=30) for future in futures) == 24
-        for cell in published[:4]:
-            measure.frame(dataset, cell, paths.cell_path(dataset.pk, cell.pk))
-        assert research_triggers.match_source(healthy.pk) == 0
-        assert research_triggers.match_source(revoked.pk) == 0
-        assert (
-            ResearchTriggerEvent.objects.filter(
-                project=experiment.project, source_kind="dataset"
-            ).count()
-            == 12
-        )
-        assert healthy.fires.count() == revoked.fires.count() == 12
-        ordered = list(healthy.fires.order_by("received_at", "pk").values_list("pk", flat=True))
-        assert research_triggers.admit(ordered[0]).reason_code == "awaiting_answer"
-        assert not human.events.filter(kind="question_answered").exists()
-        assert research_questions.pending(human).payload["question"] == str(question.pk)
-
-        async def restart(provider_url):
-            async with await WorkflowEnvironment.start_local() as env:
-                await restart_waiting_question(env, provider_url, tmp_path, human, lead, question)
-
-        with serve(fake_llm.network) as provider_url:
-            asyncio.run(restart(provider_url))
-
-        ProjectMembership.objects.filter(project=experiment.project, user=revoked_user).delete()
-        revoked_ids = list(revoked.fires.values_list("pk", flat=True))
-
-        def revoke_from_retained_rows():
-            return [research_triggers.admit(key).state for key in revoked_ids]
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            assert (
-                pool.submit(fresh_connection, revoke_from_retained_rows).result(timeout=30)
-                == ["revoked"] * 12
-            )
-        assert not revoked.fires.filter(assignment__isnull=False).exists()
-        lead.refresh_from_db()
-        assert not research_agent.prepare(lead)
-        assert not human.events.filter(kind="question_answered").exists()
-        for _ in range(2):
-            experiment_conversation.send(
-                experiment,
-                user,
-                question=question.pk,
-                text="Use outcome",
-                request_key="human-schema-answer",
-            )
-        assert human.events.filter(kind="question_answered").count() == 1
-        assert research_questions.pending(human) is None
-        assert research_agent.prepare(lead)
-        _, response = invoke(
-            lead,
-            "finish",
-            {
-                "delivery": "answer",
-                "outcome": "completed",
-                "summary": "The selected target column is outcome.",
-            },
-        )
-        human.refresh_from_db()
-        assert human.state == "completed", response
-        other, _, _ = setup_experiment()
-        with pytest.raises(InputValidationError):
-            research_triggers.inspect(other, evidence_fire=ordered[0])
-        scope = ResearchExperiment.objects.filter(pk=experiment.pk)
-        admitted = []
-        for expected in ordered:
-            research_triggers.reconcile(experiments=scope)
-            fire = healthy.fires.get(state="admitted")
-            assert fire.pk == expected
-            admitted.append(fire.pk)
-            binding = fire.evidence["bindings"]["cell"]
-            cell = next(item for item in published if str(item.pk) == binding["id"])
-            assert binding == {"kind": "cell", "id": str(cell.pk), "fingerprint": cell.fingerprint}
-            run = fire.assignment
-            assert run.specification["task"]["event_sources"] == [binding]
-            assert research_tools.source_cell(run, cell.pk).pk == cell.pk
-            assert run.events.filter(kind="trigger_evidence").count() == 1
-            assert not run.events.filter(kind="question_answered").exists()
-            _, result = invoke(
-                run.agents.get(parent__isnull=True),
-                "finish",
-                {
-                    "delivery": "answer",
-                    "outcome": "completed",
-                    "summary": f"Publication {cell.pk} contains {cell.rows} row.",
-                },
-            )
-            run.refresh_from_db()
-            assert run.state == "completed", result
-        research_triggers.reconcile(experiments=scope)
-        assert admitted == ordered
-        assert healthy.fires.filter(state="completed").count() == 12
-        assert healthy.fires.values("assignment_id").distinct().count() == 12
-        assert revoked.fires.filter(state="revoked").count() == 12
-        healthy.refresh_from_db()
-        revoked.refresh_from_db()
-        assert healthy.sends == 12 and revoked.sends == 0
-        assert not ResearchTriggerFire.objects.filter(
-            trigger__in=[healthy, revoked], state__in=["pending", "admitted"]
-        ).exists()
-        assert human.events.filter(kind="question_answered").count() == 1
-
-
 @pytest.mark.load
 @pytest.mark.covers("capacity")
 def test_healthy_page_boundaries_do_not_create_another_failure_occurrence():
@@ -561,70 +366,6 @@ def test_healthy_page_boundaries_do_not_create_another_failure_occurrence():
     assert trigger.scans.exclude(pk__in=[first.pk, second.pk]).get().measurement_fingerprint != (
         first.measurement_fingerprint
     )
-
-
-@pytest.mark.covers("capacity")
-def test_campaign_reconciliation_reaches_a_cold_project_after_more_than_one_hundred_owners(
-    settings, tmp_path, fake_llm, monkeypatch
-):
-    advanced, decisions = [], []
-    monkeypatch.setattr(campaign_tasks.advance, "delay", lambda key: advanced.append(key))
-    monkeypatch.setattr(
-        campaign_tasks.decide, "apply_async", lambda args, **kwargs: decisions.append(args)
-    )
-    source, values = campaign_setup(settings, tmp_path)
-    hot = [source]
-    for index in range(103):
-        hot.append(
-            training_campaigns.create(
-                source.project, user=source.created_by, **{**values, "request_key": f"hot-{index}"}
-            )
-        )
-    project = make_project(member=source.created_by)
-    cold_values = {**values, "request_key": "cold"}
-    for role in ("train", "development"):
-        dataset = Dataset.objects.create(project=project, name=role, intent="train")
-        land.land_rows(
-            dataset, [decision(f"cold-{role}", index) for index in range(4)], user=source.created_by
-        )
-        dataset.refresh_from_db()
-        cold_values[f"{role}_cell"] = str(dataset.active_cell.pk)
-    cold = training_campaigns.create(project, user=source.created_by, **cold_values)
-    expected = {str(item.pk) for item in [*hot, cold]}
-    advanced.clear()
-    campaign_tasks.reconcile()
-    assert set(advanced) == expected and len(advanced) == len(expected)
-    for key in list(advanced):
-        campaign_tasks.advance(key)
-    assert {args[0] for args in decisions} == expected
-    assert len(decisions) == len(expected)
-    assert not fake_llm.requests
-    assert not TrainingCampaign.objects.filter(trials__isnull=False).exists()
-
-    advanced.clear()
-    campaign_tasks.reconcile()
-    for key in list(advanced):
-        campaign_tasks.advance(key)
-    assert len(decisions) == len(expected)
-    fake_llm.on(
-        lambda request: request.schema_name == "CampaignDecision",
-        json.dumps(
-            {
-                "action": "inspect",
-                "proposal": None,
-                "inspection": {"kind": "data", "role": "development", "offset": 0, "limit": 2},
-                "rationale": "Inspect the cold project development source",
-                "evidence": [f"campaign:{cold.pk}"],
-            }
-        ),
-    )
-    identifier, token = next(args for args in decisions if args[0] == str(cold.pk))
-    campaign_tasks.decide(identifier, token)
-    episode = cold.decisions.get()
-    assert episode.state == "completed"
-    assert len(episode.result["inspection"]["result"]["rows"]) == 2
-    assert len(fake_llm.requests) == 1
-    assert not hot[0].decisions.exists()
 
 
 @pytest.mark.django_db(transaction=True)

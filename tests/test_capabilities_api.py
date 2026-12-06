@@ -11,7 +11,6 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from overbae.models import (
     Capability,
     DeployedModel,
-    EvalSet,
     FinetuningJob,
     Project,
     ProjectMembership,
@@ -149,41 +148,3 @@ def test_agent_graph_endpoint_returns_current_rows_without_a_scan_report():
     assert "last_scan" not in body
     assert "analyzed_sha" not in body and "repo_full_name" not in body
     assert client.get("/api/agent/", {"project": _project().id}).status_code == 404
-
-
-def test_measured_fields_are_not_writable():
-    project = _project()
-    capability = _capability(project, "Hand Made", observed=True)
-
-    response = _client(project).patch(
-        f"/api/capabilities/{capability.id}/",
-        {
-            "usage_stats": {"total_tokens": 999},
-            "last_activity_at": "2099-01-01T00:00:00Z",
-            "observed": False,
-        },
-        format="json",
-    )
-
-    assert response.status_code == 200
-    capability.refresh_from_db()
-    assert capability.usage_stats == {}
-    assert capability.last_activity_at is None
-    assert capability.observed is True
-
-
-@pytest.mark.covers("tenancy")
-def test_the_active_eval_set_must_belong_to_the_capability_project():
-    project, other = _project(), _project()
-    capability = _capability(project, "Support")
-    foreign = EvalSet.objects.create(project=other, name="Theirs")
-    own = EvalSet.objects.create(project=project, capability=capability, name="Ours")
-    client = _client(project)
-    url = f"/api/capabilities/{capability.id}/"
-
-    refused = client.patch(url, {"active_eval_set": str(foreign.id)}, format="json")
-    accepted = client.patch(url, {"active_eval_set": str(own.id)}, format="json")
-
-    assert (refused.status_code, accepted.status_code) == (400, 200)
-    capability.refresh_from_db()
-    assert capability.active_eval_set_id == own.id

@@ -23,7 +23,6 @@ from overbae.models import (
 )
 from overbae.services import native_evaluation, training_plans, training_release
 from overbae.services.datasets import heartbeat, rows, use
-from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS
 from overbae.services.recommendation.candidates import dataset_total_tokens
 from overbae.services.training_contract import dataset_objective
 from overbae.services.training_forecast import forecast
@@ -86,7 +85,7 @@ def create(
     constraints = TrainingConstraints.model_validate(constraints or {}).model_dump(
         exclude_none=True
     )
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     prior = TrainingExperiment.objects.filter(project=project, request_key=request_key).first()
     if prior:
         if (
@@ -121,13 +120,8 @@ def create(
         raise InputValidationError("Select a source comparison when reusing predictions")
     if evaluation and evaluation.project_id != project.pk:
         raise InputValidationError("The evaluation protocol must belong to this project")
-    if (
-        evaluation
-        and len(evaluation.config["participants"]) + len(variants) > MAX_EVALUATION_PARTICIPANTS
-    ):
-        raise InputValidationError(
-            f"A comparison supports at most {MAX_EVALUATION_PARTICIPANTS} participants"
-        )
+    if evaluation and len(evaluation.config["participants"]) + len(variants) > 8:
+        raise InputValidationError("A comparison supports at most eight participants")
     fingerprints = {}
     boundaries = {}
     for index, variant in enumerate(variants):
@@ -188,8 +182,9 @@ def dispatch(job):
 
 @transaction.atomic
 def launch(experiment, *, user, quote_id=None):
+    # The join locks the project's row too: no-key mode, as in Project.objects.lock.
     experiment = (
-        TrainingExperiment.objects.select_for_update()
+        TrainingExperiment.objects.select_for_update(no_key=True)
         .select_related("project")
         .get(pk=experiment.pk)
     )
@@ -341,8 +336,9 @@ def request_preparation(experiment):
 
 def prepare(experiment):
     with transaction.atomic():
+        # The join locks the project's row too: no-key mode, as in Project.objects.lock.
         experiment = (
-            TrainingExperiment.objects.select_for_update()
+            TrainingExperiment.objects.select_for_update(no_key=True)
             .select_related("project")
             .get(pk=experiment.pk)
         )

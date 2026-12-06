@@ -150,7 +150,7 @@ def pipeline_download(
         response = client.get(base + "download/", timeout=60, allow_redirects=False, stream=True)
         if 300 <= response.status_code < 400:
             raise TransferError("The package endpoint redirected; no credentials were forwarded.")
-        _raise_export_for_status(response, key)
+        _raise_for_status(response)
         data = bytearray()
         for chunk in response.iter_content(65536):
             data.extend(chunk)
@@ -208,6 +208,11 @@ def _response_detail(response: requests.Response) -> str:
             return str(payload["detail"])
     text = str(getattr(response, "text", "") or "").strip()
     return text[:400] or "request failed"
+
+
+def _raise_for_status(response: requests.Response) -> None:
+    if not response.ok:
+        raise DatasetUploadError(f"HTTP {response.status_code}: {_response_detail(response)}")
 
 
 def _required_int(payload: dict[str, Any], key: str, operation: str) -> int:

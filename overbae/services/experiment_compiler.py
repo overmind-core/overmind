@@ -18,13 +18,6 @@ from overbae.services.experiment_settings import (
     Publication,
 )
 from overbae.services.research_contract import TOOLS
-from overbae.services.training_campaign_contract import (
-    CampaignBudget,
-    TrialProposal,
-    execution_schema,
-    research_schema,
-)
-from overbae.services.training_execution import validate_program
 
 
 def allow_connected_inputs(schema, paths):
@@ -42,14 +35,14 @@ def allow_connected_inputs(schema, paths):
 
 
 @cache
-def operation_schema(tool, name, *, authoring=True):
+def operation_schema(tool, name):
     schema = TOOLS[tool].schema(operation=name)
     selector = "name" if tool == "platform" else "operation"
     schema["properties"][selector] = {"const": name}
     if "describe" in schema["properties"]:
         schema["properties"]["describe"] = {"const": False}
     allow_connected_inputs(schema, experiment_interfaces.bound_arguments(tool, name))
-    return execution_schema(schema) if authoring else schema
+    return schema
 
 
 @cache
@@ -73,14 +66,13 @@ def authoring_contract():
         },
         "description": "Draft with named config.ports and no operation. Before execution publish a component asset, pin asset and fingerprint, and configure component.run; retained asset ports replace draft declarations.",
     }
-    trial = research_schema(TrialProposal)
-    trial["properties"].pop("base_model")
-    trial["required"].remove("base_model")
     schemas["train"] = {
         "type": "object",
-        "$defs": trial.pop("$defs", {}),
-        "properties": {"trial": trial},
-        "description": "Native training.create requires config.trial; base_model comes from config.model or a connected model output.",
+        "properties": {},
+        "description": "training.create starts a campaign: operation arguments.run holds the "
+        "start_finetune settings every run shares and arguments.trials the most runs. "
+        "base_model comes from config.model or a connected model output; the train and "
+        "development cells come from the connected inputs.",
     }
     return [
         {
@@ -275,18 +267,14 @@ def validate_node(node, edges, nodes):
         if (
             operation["tool"] == "training"
             and name == "create"
-            and not {"data", "model", "development"} <= incoming
+            and not {"data", "model"} <= incoming
         ):
-            raise InputValidationError(
-                "Connect training data, development data and a model before training"
-            )
-        validate_known(operation_schema(operation["tool"], name, authoring=False), args)
+            raise InputValidationError("Connect training data and a model before training")
+        validate_known(operation_schema(operation["tool"], name), args)
     if node["kind"] == "condition":
         validate_config(Condition, node["config"])
     if node["kind"] == "research":
         validate_config(Investigation, node["config"])
-    if node["kind"] == "program" and not list(references(node["config"])):
-        validate_program(files=node["config"].get("files"), manifest=node["config"].get("manifest"))
     if node["kind"] == "publish":
         publication = validate_config(Publication, node["config"])
         for check in publication.checks if publication else []:
@@ -316,16 +304,3 @@ def validate_node(node, edges, nodes):
             raise InputValidationError(
                 "Declare output files only for this component’s output ports"
             )
-    if (
-        node.get("operation")
-        and node["operation"]["tool"] == "training"
-        and node["operation"]["arguments"].get("operation") == "create"
-    ):
-        validate_config(
-            TrialProposal, {**node["config"].get("trial", {}), "base_model": "bound-model"}
-        )
-        validate_config(
-            CampaignBudget, node["operation"]["arguments"].get("arguments", {}).get("budget", {})
-        )
-        if "program" in incoming and node["config"]["trial"].get("procedure") != "authored":
-            raise InputValidationError("A connected training program requires an authored trial")

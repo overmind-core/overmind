@@ -119,7 +119,7 @@ def submit(deployment, user, request_key, payload, *, source="mcp", dedicated=No
         )
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     with transaction.atomic():
-        Project.objects.select_for_update().get(pk=deployment.project_id)
+        Project.objects.lock(deployment.project_id)
         old = recover_existing(deployment, request_key, payload)
         if old:
             return old
@@ -395,7 +395,9 @@ def finalize(request_id):
             record_inference_call(
                 request.deployment,
                 request.result.get("usage"),
-                request.result.get("latency_ms"),
+                request.result.get("latency_ms")
+                or ((request.completed_at or timezone.now()) - request.created_at).total_seconds()
+                * 1000,
                 request.is_cold,
                 request_id=request.pk,
                 outcome=request.state,

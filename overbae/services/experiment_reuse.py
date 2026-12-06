@@ -19,7 +19,7 @@ from overbae.services.experiment_interfaces import operation_key
 
 
 def reusable_operation(node):
-    if node["kind"] in {"data", "model", "program", "suite", "compare", "join", "condition"}:
+    if node["kind"] in {"data", "model", "suite", "compare", "join", "condition"}:
         return True
     if operation_key(node) in {("prediction", "run"), ("score", "run")}:
         return True
@@ -108,8 +108,6 @@ def retained(project, binding):
             fingerprint=binding.get("fingerprint"),
             state="ok",
         ).exists()
-    if binding.get("kind") == "program":
-        return True
     return measured(binding)
 
 

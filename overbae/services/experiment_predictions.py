@@ -74,7 +74,7 @@ def create(assignment, candidate_id, cell_id, request_key):
         source_cell,  # Native tools call prediction admission.
     )
 
-    Project.objects.select_for_update().get(pk=assignment.project_id)
+    Project.objects.lock(assignment.project_id)
     assignment.refresh_from_db()
     if not authorized(assignment):
         raise InputValidationError("This assignment no longer has prediction authority")
@@ -143,7 +143,7 @@ def dispatch(identifier):
     from overbae.tasks.research import predict_row  # Tasks call this service on settlement.
 
     project_id = PredictionSet.objects.values_list("project_id", flat=True).get(pk=identifier)
-    Project.objects.select_for_update().get(pk=project_id)
+    Project.objects.lock(project_id)
     predictions = (
         PredictionSet.objects.select_for_update(of=("self",))
         .select_related("assignment__created_by")

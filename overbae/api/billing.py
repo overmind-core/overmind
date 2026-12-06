@@ -24,7 +24,7 @@ from overbae.api.serializers import (
     CreditTopUpConfirmRequestSerializer,
     CreditTopUpRequestSerializer,
 )
-from overbae.models import APIToken, BillingService, BillingTelemetry, Experiment
+from overbae.models import APIToken, BillingService, BillingTelemetry
 from overbae.services.billing_ledger import account_payload
 from overbae.services.credit_purchases import (
     WEBHOOK_EVENTS,
@@ -111,44 +111,6 @@ class BillingLedgerView(generics.ListAPIView):
             )
             .order_by("-timestamp")
         )
-
-
-class BillingExperimentQuerySerializer(drf_serializers.Serializer):
-    project = drf_serializers.UUIDField()
-
-
-class BillingExperimentSerializer(drf_serializers.ModelSerializer):
-    class Meta:
-        model = Experiment
-        fields = ["id", "name"]
-        read_only_fields = fields
-
-
-class BillingExperimentsView(generics.ListAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = BillingExperimentSerializer
-    pagination_class = None
-
-    @extend_schema(
-        parameters=[BillingExperimentQuerySerializer],
-        responses=BillingExperimentSerializer(many=True),
-    )
-    def get(self, request, *args, **kwargs):
-        return self.list(request, *args, **kwargs)
-
-    def get_queryset(self):
-        if getattr(self, "swagger_fake_view", False):
-            return Experiment.objects.none()
-        query = BillingExperimentQuerySerializer(data=self.request.query_params)
-        query.is_valid(raise_exception=True)
-        rows = BillingTelemetry.objects.filter(
-            user=self.request.user, project=query.validated_data["project"]
-        )
-        if isinstance(self.request.auth, APIToken) and not self.request.auth.is_account_scoped:
-            rows = rows.filter(project_id__in=self.request.auth.allowed_project_ids())
-        return Experiment.objects.filter(
-            project_id=query.validated_data["project"], pk__in=rows.values("experiment_id")
-        ).order_by("name", "id")
 
 
 class CreditTopUpView(APIView):

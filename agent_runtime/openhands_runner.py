@@ -121,6 +121,9 @@ def run(client):
             model=config["model"],
             api_key=SecretStr(config["api_key"]),
             base_url=config["base_url"],
+            # The platform's relay serves chat completions only; the SDK would pick the
+            # Responses API for some models.
+            api_mode="chat",
             num_retries=0,
             stream=True,
         ),

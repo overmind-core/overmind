@@ -97,8 +97,6 @@ export const Icon = {
   observability: glyph("eye"),
   observabilityTitle: Eyeball,
   overmind: OvermindEyeMono,
-  panelLeftClose: glyph("arrow-bar-left"),
-  panelLeftOpen: glyph("arrow-bar-right"),
   pin: glyph("anchor"),
   play: glyph("play"),
   project: glyph("box"),

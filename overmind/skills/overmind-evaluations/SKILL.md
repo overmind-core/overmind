@@ -55,7 +55,11 @@ active set with `create_eval_set(..., activate=True)`. Revise a row with `revise
 the fields that change and `expected_updated_at` from `list_objects(kinds=["eval_row"])` or its
 `overmind://eval-rows/{id}` resource. `source` replaces the whole definition, and the resource
 returns long sources in pages: follow `source_page.next_offset` before you edit one. Prior
-definitions and set membership are retained. Preserve existing evaluation semantics unless the
+definitions and set membership are retained. For an offline benchmark that must not score live
+traffic, give `create_eval_set` `criteria` instead of `rows`: each is a Python `evaluate(span)` check or
+a judge question with its own scored answers. A set has rows or criteria, never both.
+`cancel_native_evaluation` ends a native evaluation for good; pause it instead to continue later.
+Preserve existing evaluation semantics unless the
 user asks to change them.
 
 Over a dataset, rows whose `span_type` is blank or `llm_call` score each row's
@@ -181,8 +185,10 @@ reason, and the run's `summary` (`score`, per-metric means, failures and errors,
 `trust`).
 
 `compare_evaluations` takes a candidate run; the baseline defaults to its group's
-baseline. Status is `improved`, `regressed`, `unchanged`, `added` or `removed`;
-deltas within half a point are `unchanged`.
+baseline. Each status compares rows both runs scored: `improved`, `regressed` or
+`unchanged` (deltas within half a point). The overall status is `unmeasured` when no
+row has a score in both runs; a metric's is `unmeasured` when no row has that metric
+scored in both runs, even when the overall comparison is measured.
 
 Fine-tuning before/after evaluations grade with the capability's active set unless
 given another and keep the same rows for their whole run, so confirm the set before

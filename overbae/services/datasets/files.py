@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import itertools
 import json
 import logging
 import math
@@ -19,7 +20,6 @@ import re
 import shutil
 import uuid
 from collections.abc import Iterator
-from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ import pyarrow.parquet as pq
 
 from overbae.core.errors import InputValidationError
 from overbae.services.datasets import documents, spreadsheets
+from overbae.services.datasets.store import EVIDENCE
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,15 @@ _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 UNSUPPORTED = (
     "Use a CSV, TSV, JSON, JSONL, Parquet, XLSX, PDF, DOCX, Markdown, text, PNG, JPEG or WebP file."
 )
+
+# How a delimited file or a workbook is read, as the import review sets it. An option that is
+# absent keeps the default: a sniffed separator, UTF-8, a header row, every sheet.
+DELIMITERS = {"comma": ",", "tab": "\t", "semicolon": ";", "pipe": "|"}
+ENCODING_NAMES = {"utf-8-sig": "UTF-8", "utf-16": "UTF-16", "windows-1252": "Windows-1252"}
+ENCODINGS = tuple(ENCODING_NAMES)
+PREVIEW_ROWS = 5
+PREVIEW_COLUMNS = 100
+PREVIEW_CELL_CHARS = 500
 
 # A transcript cell is far longer than the csv module's 128 KB default.
 csv.field_size_limit(MAX_UPLOAD_BYTES)
@@ -106,24 +116,40 @@ def _sniff_delimiter(sample: str, fallback: str) -> str:
         return fallback
 
 
-def _iter_delimited(fh: io.TextIOBase, delimiter: str, options=None) -> Iterator[dict[str, Any]]:
+def read_options(raw: dict | None) -> dict[str, Any]:
+    """The reading options a person chose, checked; unknown keys and values are refused."""
+    options = dict(raw or {})
+    if set(options) - {"delimiter", "encoding", "header", "sheet"}:
+        raise FileError("Unsupported file reading option.")
+    if options.get("delimiter", "comma") not in DELIMITERS:
+        raise FileError("Choose a comma, tab, semicolon or pipe separator.")
+    if options.get("encoding", "utf-8-sig") not in ENCODINGS:
+        raise FileError("Choose UTF-8, UTF-16 or Windows-1252.")
+    if not isinstance(options.get("header", True), bool):
+        raise FileError("Say whether the first row holds the column names.")
+    if not isinstance(options.get("sheet", ""), str):
+        raise FileError("Choose a sheet by its name.")
+    return options
+
+
+def _iter_delimited(
+    fh: io.TextIOBase, delimiter: str, options: dict | None = None
+) -> Iterator[dict[str, Any]]:
+    options = options or {}
     head = fh.read(64 * 1024)
     fh.seek(0)
-    options = options or {}
-    reader = csv.reader(
-        fh, delimiter=options.get("delimiter") or _sniff_delimiter(head, delimiter), strict=True
-    )
+    chosen = DELIMITERS.get(options.get("delimiter", ""))
+    reader = csv.reader(fh, delimiter=chosen or _sniff_delimiter(head, delimiter))
     try:
-        header = next(reader, None)
-        if not header:
+        first = next(reader, None)
+        if not first:
             raise FileError("The file has no header row.")
-        first = header
-        header = (
-            _clean_names(header)
-            if options.get("header", True)
-            else [f"column_{i + 1}" for i in range(len(first))]
-        )
-        for cells in reader if options.get("header", True) else chain([first], reader):
+        if options.get("header", True):
+            header, body = clean_names(first), reader
+        else:
+            header = [f"column_{index}" for index in range(1, len(first) + 1)]
+            body = itertools.chain([first], reader)
+        for cells in body:
             if not cells:
                 continue
             if len(cells) > len(header):
@@ -136,7 +162,7 @@ def _iter_delimited(fh: io.TextIOBase, delimiter: str, options=None) -> Iterator
         raise FileError(f"Row {reader.line_num} is not valid delimited text.") from exc
 
 
-def _clean_names(names: list[Any]) -> list[str]:
+def clean_names(names: list[Any]) -> list[str]:
     """Names are stripped, a blank name becomes ``column_N``, and two names
     that differ only by case are refused: the frame store matches names
     case-insensitively, so one of them would be lost."""
@@ -151,7 +177,7 @@ def _clean_names(names: list[Any]) -> list[str]:
 
 def _normalise_names(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     raw = list(dict.fromkeys(name for row in rows for name in row))
-    names = dict(zip(raw, _clean_names(raw), strict=True))
+    names = dict(zip(raw, clean_names(raw), strict=True))
     if all(k == v for k, v in names.items()):
         return rows
     return [{names[k]: v for k, v in row.items()} for row in rows]
@@ -186,14 +212,18 @@ def _coerce_numeric_columns(rows: list[dict[str, Any]]) -> None:
                 row[name] = next(it) if row[name] not in (None, "") else None
 
 
-def _open_text(path: Path, name: str, encoding="utf-8-sig") -> io.TextIOBase:
+def _open_text(path: Path, name: str, encoding: str = "utf-8-sig") -> io.TextIOBase:
     if name.endswith(".gz"):
         return io.TextIOWrapper(gzip.open(path, "rb"), encoding=encoding, newline="")
     return open(path, encoding=encoding, newline="")
 
 
 def iter_stream_rows(
-    fh: io.TextIOBase, *, filename: str, json_rows_field: str | None = None, read_options=None
+    fh: io.TextIOBase,
+    *,
+    filename: str,
+    json_rows_field: str | None = None,
+    options: dict | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Rows from an open text stream, keyed off the file extension."""
     name = (filename or "").lower().removesuffix(".gz")
@@ -202,9 +232,9 @@ def iter_stream_rows(
     elif name.endswith(".json"):
         yield from _iter_json(fh, json_rows_field)
     elif name.endswith(".tsv"):
-        yield from _iter_delimited(fh, "\t", read_options)
+        yield from _iter_delimited(fh, "\t", options)
     elif name.endswith(".csv"):
-        yield from _iter_delimited(fh, ",", read_options)
+        yield from _iter_delimited(fh, ",", options)
     else:
         raise FileError(UNSUPPORTED)
 
@@ -217,22 +247,26 @@ def _text_rows(fh: io.TextIOBase, name: str) -> list[dict[str, Any]]:
 
 
 def iter_file_rows(
-    path: Path, *, filename: str, json_rows_field: str | None = None, read_options=None
+    path: Path,
+    *,
+    filename: str,
+    json_rows_field: str | None = None,
+    sheet: str | None = None,
+    options: dict | None = None,
 ) -> Iterator[dict[str, Any]]:
-    read_options = read_options or {}
+    """``sheet`` names the one sheet of a workbook to read; ``options`` are the reading
+    options from :func:`read_options`."""
+    options = options or {}
     name = (filename or "").lower()
     if name.endswith(".xlsx"):
         try:
-            yield from spreadsheets.rows(
-                path, sheet_name=read_options.get("sheet"), header=read_options.get("header", True)
-            )
+            yield from spreadsheets.rows(path, sheet or "", header=options.get("header", True))
             return
         except spreadsheets.SpreadsheetError as exc:
             raise FileError(exc.detail) from exc
     if name.endswith(documents.SUFFIXES):
         try:
-            yield from documents.extract(path, filename=filename)[0]
-            return
+            return documents.extract(path, filename=filename)[0]
         except documents.DocumentError as exc:
             raise FileError(exc.detail) from exc
     bare = name.removesuffix(".gz")
@@ -249,36 +283,46 @@ def iter_file_rows(
             "— use JSONL for larger files."
         )
     try:
-        with _open_text(path, name, read_options.get("encoding", "utf-8-sig")) as fh:
+        with _open_text(path, name, options.get("encoding", "utf-8-sig")) as fh:
             yield from iter_stream_rows(
-                fh, filename=bare, json_rows_field=json_rows_field, read_options=read_options
+                fh, filename=bare, json_rows_field=json_rows_field, options=options
             )
     except UnicodeDecodeError as exc:
-        raise FileError("The file is not UTF-8. Save it as UTF-8 and upload it again.") from exc
+        raise FileError(not_decoded(options)) from exc
     except (gzip.BadGzipFile, EOFError) as exc:
         raise FileError("The file is not readable gzip.") from exc
 
 
+def not_decoded(options: dict) -> str:
+    name = ENCODING_NAMES[options.get("encoding", "utf-8-sig")]
+    return f"The file is not {name}. Choose its encoding in the file settings."
+
+
 class FileRows:
     def __init__(
-        self, path: Path, *, filename: str, json_rows_field: str | None = None, read_options=None
+        self,
+        path: Path,
+        *,
+        filename: str,
+        json_rows_field: str | None = None,
+        sheet: str | None = None,
+        options: dict | None = None,
     ):
-        self.path, self.filename = path, filename
-        self.json_rows_field = json_rows_field
-        self.read_options = read_options
+        self.path, self.filename, self.sheet = path, filename, sheet
+        self.json_rows_field, self.options = json_rows_field, options
         self.count = 0
         names = {}
         numeric = {}
         delimited = filename.lower().removesuffix(".gz").endswith((".csv", ".tsv"))
         for row in iter_file_rows(
-            path, filename=filename, json_rows_field=json_rows_field, read_options=read_options
+            path, filename=filename, json_rows_field=json_rows_field, sheet=sheet, options=options
         ):
             self.count += 1
             for key, value in row.items():
                 names.setdefault(key, None)
                 if delimited and value not in (None, ""):
                     numeric.setdefault(key, set()).add(type(_number(value)))
-        self.names = dict(zip(names, _clean_names(list(names)), strict=True))
+        self.names = dict(zip(names, clean_names(list(names)), strict=True))
         self.numeric = {k for k, types in numeric.items() if types in ({int}, {float})}
 
     def __len__(self):
@@ -289,7 +333,8 @@ class FileRows:
             self.path,
             filename=self.filename,
             json_rows_field=self.json_rows_field,
-            read_options=self.read_options,
+            sheet=self.sheet,
+            options=self.options,
         ):
             yield {
                 self.names[key]: (_number(value) if value not in (None, "") else None)
@@ -305,8 +350,10 @@ def inspect_upload(
     size: int,
     json_rows_field: str | None = None,
     preview: bool = False,
-    read_options=None,
+    options: dict | None = None,
 ) -> dict[str, Any]:
+    """Count the upload's rows as ``options`` read them, and keep both for its landing.
+    With ``preview``, also return the first rows, their columns and a workbook's sheets."""
     filename = upload_filename(upload_id)
     if not filename or upload_received(upload_id) != size:
         raise FileError("The upload is incomplete or has expired.")
@@ -320,58 +367,52 @@ def inspect_upload(
         record = {"bytes": size, "mtime_ns": stored_stat(path).st_mtime_ns, "rows": None}
         _inspection_path(upload_id).write_text(json.dumps(record), encoding="utf-8")
         return {"filename": filename, "bytes": size, "rows": None}
-    read_options = dict(read_options or {})
-    if set(read_options) - {"delimiter", "encoding", "header", "sheet"}:
-        raise FileError("Unsupported file reading option.")
-    if read_options.get("delimiter", ",") not in {",", "\t", ";", "|"}:
-        raise FileError("Choose a supported separator.")
-    if read_options.get("encoding", "utf-8-sig") not in {"utf-8-sig", "utf-16", "windows-1252"}:
-        raise FileError("Choose a supported encoding.")
-    if "header" in read_options and not isinstance(read_options["header"], bool):
-        raise FileError("Choose whether the first row contains headers.")
-    columns, sample, sheets = [], [], []
+    options = read_options(options)
+    sample: list[dict[str, Any]] = []
+    sheets: list[str] = []
     try:
         if bare.endswith((".csv", ".tsv")):
-            with _open_text(
-                path, filename.lower(), read_options.get("encoding", "utf-8-sig")
-            ) as stream:
-                read_options.setdefault(
-                    "delimiter",
-                    _sniff_delimiter(stream.read(65536), "\t" if bare.endswith(".tsv") else ","),
-                )
-            read_options.setdefault("encoding", "utf-8-sig")
-            read_options.setdefault("header", True)
-        if bare.endswith(".xlsx") and preview:
-            sheets = spreadsheets.sheet_names(path)
-            if sheets:
-                read_options.setdefault("sheet", sheets[0])
-            read_options.setdefault("header", True)
-        if bare.endswith(".parquet") and not preview:
+            encoding = options.setdefault("encoding", "utf-8-sig")
+            with _open_text(path, filename.lower(), encoding) as fh:
+                fallback = "\t" if bare.endswith(".tsv") else ","
+                sniffed = _sniff_delimiter(fh.read(64 * 1024), fallback)
+            options.setdefault("delimiter", {v: k for k, v in DELIMITERS.items()}[sniffed])
+            options.setdefault("header", True)
+        if bare.endswith(".xlsx"):
+            sheets = spreadsheets.sheets(path)
+            if options.get("sheet") is not None and options["sheet"] not in sheets:
+                raise FileError("The workbook has no rows on that sheet.")
+            rows = 0
+            for sheet in [options["sheet"]] if "sheet" in options else sheets:
+                for row in iter_file_rows(path, filename=filename, sheet=sheet, options=options):
+                    rows += 1
+                    if (
+                        preview
+                        and len(sample) < PREVIEW_ROWS
+                        and sheet == (options.get("sheet") or sheets[0])
+                    ):
+                        sample.append(row)
+        elif bare.endswith(".parquet") and not preview:
             rows = pq.ParquetFile(path).metadata.num_rows
         else:
+            if bare.endswith(".json") and size > JSON_ARRAY_MAX_BYTES:
+                raise FileError(
+                    f"JSON files are capped at {JSON_ARRAY_MAX_BYTES // 1024**2} MB. "
+                    "Use JSONL for larger files."
+                )
             rows = 0
             for row in iter_file_rows(
-                path, filename=filename, json_rows_field=json_rows_field, read_options=read_options
+                path, filename=filename, json_rows_field=json_rows_field, options=options
             ):
                 rows += 1
-                if preview and len(sample) < 5:
-                    row = {key: value for key, value in row.items() if key != spreadsheets.LOCATION}
-                    for key in row:
-                        if key not in columns and len(columns) < 100:
-                            columns.append(key)
-                    sample.append(
-                        {
-                            key: str(value)[:500] if value is not None else ""
-                            for key, value in row.items()
-                            if key in columns
-                        }
-                    )
+                if preview and len(sample) < PREVIEW_ROWS:
+                    sample.append(row)
     except FileError:
         raise
     except spreadsheets.SpreadsheetError as exc:
         raise FileError(exc.detail) from exc
     except UnicodeDecodeError as exc:
-        raise FileError("The file is not UTF-8. Save it as UTF-8 and upload it again.") from exc
+        raise FileError(not_decoded(options)) from exc
     except (gzip.BadGzipFile, EOFError) as exc:
         raise FileError("The file is not readable gzip.") from exc
     except (OSError, ValueError, csv.Error, pa.ArrowException) as exc:
@@ -389,15 +430,27 @@ def inspect_upload(
         "mtime_ns": stored_stat(path).st_mtime_ns,
         "rows": rows,
         "json_rows_field": json_rows_field,
-        "read_options": read_options,
+        "options": options,
     }
     _inspection_path(upload_id).write_text(json.dumps(record), encoding="utf-8")
     result = {"filename": filename, "bytes": size, "rows": rows}
     if preview:
-        result.update(
-            {"columns": columns, "preview": sample, "read_options": read_options, "sheets": sheets}
-        )
+        result |= {"options": options, "sheets": sheets, **_preview(sample)}
     return result
+
+
+def _preview(sample: list[dict[str, Any]]) -> dict[str, Any]:
+    columns = list(dict.fromkeys(key for row in sample for key in row if key != EVIDENCE))[
+        :PREVIEW_COLUMNS
+    ]
+    rows = [
+        {
+            column: "" if row.get(column) is None else str(row[column])[:PREVIEW_CELL_CHARS]
+            for column in columns
+        }
+        for row in sample
+    ]
+    return {"columns": columns, "preview": rows}
 
 
 def _inspection_path(upload_id: Any) -> Path:
@@ -444,7 +497,7 @@ def begin_upload(filename: str, *, upload_id=None, managed=False) -> tuple[str, 
     safe = safe_filename(filename)
     lowered = safe.lower()
     if lowered.endswith((".parquet.gz", ".xlsx.gz")):
-        raise FileError("Parquet and XLSX are already compressed. Upload without gzip.")
+        raise FileError("Parquet and XLSX are already compressed. Upload them without gzip.")
     if lowered.endswith(".gz") and lowered.removesuffix(".gz").endswith(documents.SUFFIXES):
         raise FileError("Upload documents without gzip compression.")
     if not lowered.removesuffix(".gz").endswith(ALLOWED_SUFFIXES):

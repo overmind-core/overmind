@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -60,6 +61,7 @@ class TriggerSettings(Contract):
     instruction: str = Field(min_length=1, max_length=8000)
     every_hours: int | None = Field(default=None, ge=1, le=8760)
     max_sends: int | None = Field(default=None, ge=1)
+    max_spend_credits: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     capability: UUID | None = None
     threshold: int | None = Field(default=None, ge=1)
     configuration: TriggerConfiguration

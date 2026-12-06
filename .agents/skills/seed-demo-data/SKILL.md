@@ -72,17 +72,4 @@ workers to re-drive seeded rows against **real providers** and spend credits:
 
 `seed_model_workflows` uses synthetic support inputs, real local exploration/partitioning and the common offline scorer. Its comparison is labelled synthetic, and its saved performance workload explicitly has no measurements. All exploration/run/partition states are terminal; the historical training group is wrapped without dispatch. Reset deletes data explorations, performance runs, training experiments, native evaluations and partition plans before protected cells/jobs. No provider adapter is called.
 
-`seed_research_experiment` adds one finished experiment on Home: a request the lead answered by saving a flow, written through the research services with no model call. It reaches `completed` inside one transaction, because a research event that commits on a running assignment wakes an agent. `reset_research_demo` removes it before `reset_training_agent_demo`, which deletes the context snapshot the run protects.
-
 The training-plan fixture is a static discovery snapshot with no baseline, pilot or selection claim. It schedules no work. Reset removes snapshots newest first, before protected partitions/cells, because a superseding snapshot protects its predecessor.
-
-The seed projects its completed records into the shared context graph and retains a clearly marked demonstration Training program/authoring episode. It creates no native execution or qualification claim. Reset removes protected Training controls, observations, episodes, executions, programs and context snapshots before jobs/projects.
-
-- Research assignments, agents, campaigns, campaign decisions and Workshop tasks
-  remain terminal before the seed commits. Campaigns must not remain selected,
-  evaluating or stopping; clear planner dispatch tokens and retain no unresolved
-  diagnostic/provider intents.
-- Experiment triggers stay disabled. Synthetic event rows are matched, fires are
-  terminal and scans are settled. Reset deletes fires, scans, mutations and events
-  before their protected trigger, assignment and experiment records. A terminal
-  parent does not make queued children or pending trigger events safe.

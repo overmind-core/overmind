@@ -4,11 +4,11 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from django.db import connection, connections, transaction
+from django.db import connections, transaction
 from django.utils import timezone
+from factories import make_project, make_user
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
-from test_training_campaigns import campaign_setup
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
@@ -29,17 +29,49 @@ from overbae.models import (
     ProjectMembership,
     Prompt,
     Span,
+    TrainingCampaign,
     User,
 )
-from overbae.services import context_graph, context_query, training_campaigns
+from overbae.services import context_graph, context_query
+from overbae.services.datasets import land
 from overbae.services.mcp.context import MCPContext
 from overbae.services.research_contract import Explore
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("lineage")]
 
 
-def test_campaign_inputs_are_discoverable_before_indexing_and_after_rebinding(settings, tmp_path):
-    campaign, values = campaign_setup(settings, tmp_path)
+def research_campaign(request_key="campaign", name="Classify the cases", project=None, user=None):
+    """A training campaign over a train and a development cell."""
+    if project is None:
+        user = make_user()
+        project = make_project(member=user)
+    cells = {}
+    for role in ("train", "development"):
+        dataset = Dataset.objects.create(project=project, name=f"Cases {role}", intent="train")
+        land.land_rows(dataset, [{"input": f"case {i}", "output": "yes"} for i in range(4)])
+        dataset.refresh_from_db()
+        cells[role] = dataset.active_cell
+    campaign = TrainingCampaign.objects.create(
+        project=project,
+        created_by=user,
+        request_key=request_key,
+        fingerprint=uuid.uuid5(project.pk, request_key).hex * 2,
+        arguments={
+            "name": name,
+            "dataset": str(cells["train"].dataset_id),
+            "cell": str(cells["train"].pk),
+            "validation_cell": str(cells["development"].pk),
+        },
+        max_trials=1,
+    )
+    return campaign, {
+        "train_cell": str(cells["train"].pk),
+        "development_cell": str(cells["development"].pk),
+    }
+
+
+def test_campaign_inputs_are_discoverable_before_indexing_and_after_rebinding():
+    campaign, values = research_campaign()
     reference = f"training_campaign:{campaign.pk}"
     train = f"cell:{values['train_cell']}"
     development = f"cell:{values['development_cell']}"
@@ -63,7 +95,7 @@ def test_campaign_inputs_are_discoverable_before_indexing_and_after_rebinding(se
         ("development", development),
     }
     node = ContextNode.objects.get(kind="training_campaign", object_id=str(campaign.pk))
-    assert node.label == campaign.specification["task"]
+    assert node.label == campaign.arguments["name"]
     assert node.facts["created_at"]
     catalogue = context_query.execute(campaign.project, Explore(operation="catalog"))
     route = next(
@@ -82,8 +114,8 @@ def test_campaign_inputs_are_discoverable_before_indexing_and_after_rebinding(se
         ),
     )
     assert any(edge["source"] == reference for edge in discovered["edges"])
-    campaign.specification["inputs"]["train"] = campaign.specification["inputs"]["development"]
-    campaign.save(update_fields=["specification"])
+    campaign.arguments["cell"] = campaign.arguments["validation_cell"]
+    campaign.save(update_fields=["arguments"])
     old = context_query.execute(
         campaign.project,
         Explore(
@@ -103,8 +135,8 @@ def test_campaign_inputs_are_discoverable_before_indexing_and_after_rebinding(se
     assert {edge["relationship"] for edge in refreshed["edges"]} == {"train", "development"}
 
 
-def test_search_returns_sparse_matches_and_paginates_campaign_creation_order(settings, tmp_path):
-    campaign, values = campaign_setup(settings, tmp_path)
+def test_search_returns_sparse_matches_and_paginates_campaign_creation_order():
+    campaign, _ = research_campaign()
     Dataset.objects.bulk_create(
         [
             Dataset(
@@ -123,10 +155,8 @@ def test_search_returns_sparse_matches_and_paginates_campaign_creation_order(set
         campaign.project, Explore(operation="search", kind="dataset", query="STRASSE", limit=1)
     )
     assert [item["reference"] for item in folded["nodes"]] == [f"dataset:{target.pk}"]
-    newer = training_campaigns.create(
-        campaign.project,
-        user=campaign.created_by,
-        **{**values, "request_key": "newer", "task": "Newer investigation"},
+    newer, _ = research_campaign(
+        "newer", "Newer investigation", project=campaign.project, user=campaign.created_by
     )
     instant = timezone.now().replace(microsecond=0)
     campaign.created_at = instant
@@ -151,39 +181,16 @@ def test_search_returns_sparse_matches_and_paginates_campaign_creation_order(set
 
 def test_shared_context_details_are_not_duplicated_for_every_relationship():
     project = Project.objects.create(name="Shared context", slug="shared-context")
-    context_graph.refresh(project, kinds=["agent"])
-    root = ContextNode.objects.create(
-        project=project,
-        kind="capability",
-        object_id="shared",
-        label="Shared",
-        fingerprint="a" * 64,
-        generation=1,
-        observed_at=timezone.now(),
-        facts={"description": "x" * 1_000_000},
+    capability = Capability.objects.create(
+        project=project, name="Shared", slug="shared", description="x" * 1_000_000
     )
     for index in range(32):
-        leaf = ContextNode.objects.create(
-            project=project,
-            kind="cell",
-            object_id=str(index),
-            label=str(index),
-            fingerprint="b" * 64,
-            generation=1,
-            observed_at=timezone.now(),
-        )
-        ContextEdge.objects.create(
-            project=project,
-            source=root,
-            target=leaf,
-            relationship="input",
-            generation=1,
-        )
+        Prompt.objects.create(capability=capability, system_prompt=str(index))
     tracemalloc.start()
     try:
         snapshot = context_graph.capture(
             project,
-            roots=["capability:shared"],
+            roots=[f"capability:{capability.pk}"],
             purpose="training",
             request_key="shared",
             depth=1,
@@ -191,8 +198,8 @@ def test_shared_context_details_are_not_duplicated_for_every_relationship():
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert len(snapshot.manifest["edges"]) == 32
-    assert len(snapshot.manifest["nodes"]) == 33
+    kinds = [node["reference"].partition(":")[0] for node in snapshot.manifest["nodes"]]
+    assert kinds.count("prompt") == 32
     assert peak < 16_000_000
 
 
@@ -414,6 +421,27 @@ def test_operational_refresh_preserves_trace_links_and_agent_snapshots_exclude_r
     )
 
 
+def test_a_query_brings_what_it_reads_up_to_date():
+    project, capability, *_ = lineage()
+    context_graph.refresh(project)
+    span = Span.objects.create(
+        project=project,
+        capability=capability,
+        span_id="fedcba9876543210",
+        trace_id="b" * 32,
+        name="Observed after the last refresh",
+    )
+    capability.description = "Updated contract"
+    capability.save(update_fields=["description"])
+    nodes = ContextNode.objects.filter(project=project)
+    context_query.execute(
+        project, Explore(operation="read", reference=f"capability:{capability.pk}")
+    )
+    assert nodes.get(kind="capability").facts["description"] == "Updated contract"
+    context_query.execute(project, Explore(operation="read", reference=f"span:{span.pk}"))
+    assert nodes.filter(kind="span", object_id=str(span.pk)).exists()
+
+
 def view(snapshot):
     return (
         sorted(
@@ -467,6 +495,40 @@ def test_a_targeted_observation_hides_a_cell_sealed_since_the_last_refresh():
     assert "secret_final_label" not in context_graph.canonical(graph)
 
 
+@pytest.mark.covers("privacy")
+@pytest.mark.parametrize("read", ["capture", "inspect"])
+def test_a_training_read_shows_a_cell_sealed_since_the_last_refresh_as_final_data(read):
+    project, _, _, cell, _, _ = lineage()
+    context_graph.refresh(project)
+    plan = DataPartitionPlan.objects.create(
+        project=project, source_cell=cell, request_key="partition"
+    )
+    DataPartitionMember.objects.create(plan=plan, role="final", cell=cell)
+    if read == "capture":
+        seen = context_graph.capture(
+            project, roots=[f"cell:{cell.pk}"], purpose="training", request_key="sealed"
+        ).manifest
+    else:
+        seen = context_graph.inspect(project, kind="cell", purpose="training")
+    exposures = {node["reference"]: node["exposure"] for node in seen["nodes"]}
+    assert exposures[f"cell:{cell.pk}"] == "final_data"
+
+
+def test_the_first_capture_in_a_project_reads_a_span_root():
+    project, capability, *_ = lineage()
+    span = Span.objects.create(
+        project=project,
+        capability=capability,
+        span_id="0123456789abcdef",
+        trace_id="c" * 32,
+        name="Before any graph",
+    )
+    snapshot = context_graph.capture(
+        project, roots=[f"span:{span.pk}"], purpose="inspection", request_key="first", depth=0
+    )
+    assert [node["reference"] for node in snapshot.manifest["nodes"]] == [f"span:{span.pk}"]
+
+
 def test_a_targeted_observation_leaves_unrelated_records_as_they_were():
     project, _, prompt, _, _, _ = lineage()
     unrelated = Dataset.objects.create(project=project, name="Unrelated")
@@ -479,7 +541,7 @@ def test_a_targeted_observation_leaves_unrelated_records_as_they_were():
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.covers("work-once")
-def test_a_refresh_takes_the_project_before_the_graph_as_work_starting_operations_do():
+def test_a_refresh_does_not_wait_for_work_that_holds_the_project():
     project = Project.objects.create(name="Lock order", slug="lock-order")
     context_graph.refresh(project)
     Dataset.objects.create(project=project, name="New since the refresh")
@@ -494,22 +556,10 @@ def test_a_refresh_takes_the_project_before_the_graph_as_work_starting_operation
 
     with transaction.atomic():
         # Home Send and every other work-starting operation: the project, then the graph.
-        Project.objects.select_for_update().get(pk=project.pk)
+        Project.objects.lock(project.pk)
         thread = threading.Thread(target=refresher)
         thread.start()
-        with connection.cursor() as cursor:
-            for _ in range(200):
-                cursor.execute(
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                    "AND datname = current_database()"
-                )
-                if cursor.fetchone()[0]:
-                    break
-                finished.wait(0.05)
-        assert not finished.is_set()
-        # The refresh waits for the project and holds nothing of the graph: taken the other
-        # way round, this lock would wait on it and it on this transaction.
+        thread.join(30)
+        assert finished.is_set()
         ContextGraph.objects.select_for_update(nowait=True).get(project=project)
-    thread.join(30)
-    assert finished.is_set()
     assert ContextNode.objects.filter(project=project, kind="dataset").count() == 1

@@ -12,6 +12,7 @@ from asgiref.sync import async_to_sync
 from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 
+from overbae.core.errors import DatasetError
 from overbae.models import APIToken, Dataset, Project, ProjectMembership, Span, User
 from overbae.services.datasets import (
     lineage,
@@ -22,7 +23,6 @@ from overbae.services.datasets import (
     store,
     workbench,
 )
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
 from tests.workshop_script_fixtures import (
@@ -36,41 +36,6 @@ from tests.workshop_script_fixtures import (
 )
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("data-logic")]
-
-
-def test_pipeline_update_rejects_revision_identity_and_returns_its_family():
-    project, _, context = workspace()
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        name="Preserve",
-        request_key="identity-source",
-        package=retained_package(project, context.user, [select_script(["value"])]),
-    )["pipeline"]
-    rejected = call_tool(
-        "save_dataset_pipeline",
-        {
-            "name": "Revised",
-            "request_key": "identity-revision",
-            "pipeline": recipe["id"],
-            "expected_revision": 1,
-            "package": recipe["package"],
-        },
-        context,
-    )
-    assert rejected.isError
-    assert recipe["pipeline_id"] in str(rejected.structuredContent["error"])
-    revised = call(
-        context,
-        "save_dataset_pipeline",
-        name="Revised",
-        request_key="identity-revision",
-        pipeline=recipe["pipeline_id"],
-        expected_revision=1,
-        package=recipe["package"],
-    )["pipeline"]
-    assert revised["revision"] == 2
-    assert revised["parent"] == recipe["id"]
 
 
 @pytest.mark.parametrize("eligible", [[True, False, True], [True, True], [False, False]])
@@ -1147,14 +1112,10 @@ def test_real_isolated_script_execution_reproduction_and_timeout(settings, row_c
 assert not pathlib.Path('/data/media').exists()
 assert not pathlib.Path('/var/run/docker.sock').exists()
 assert not any(key in os.environ for key in ['AWS_SECRET_ACCESS_KEY', 'OPENROUTER_API_KEY', 'DATABASE_URL'])
-try:
-    probe = socket.socket()
-except PermissionError:
-    pass
-else:
-    probe.settimeout(1)
-    assert probe.connect_ex(('1.1.1.1', 443)) != 0
-    probe.close()
+probe = socket.socket()
+probe.settimeout(1)
+assert probe.connect_ex(('1.1.1.1', 443)) != 0
+probe.close()
 with open(sys.argv[1]) as source, open(sys.argv[2], 'w') as output:
     for line in source:
         row = json.loads(line)

@@ -73,4 +73,4 @@ skills = [
 ]
 
 # Slugs the catalog no longer ships; `overmind init` deletes their installed copies.
-RETIRED_SKILL_SLUGS: tuple[str, ...] = ("overmind-optimiser",)
+RETIRED_SKILL_SLUGS: tuple[str, ...] = ("overmind-optimiser", "overmind-experiments")

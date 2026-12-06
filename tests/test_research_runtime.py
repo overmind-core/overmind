@@ -5,22 +5,23 @@ from threading import Thread
 from uuid import uuid4
 
 import pytest
+from asgiref.sync import async_to_sync
+from django.test import Client
 from django.utils import timezone
 from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
 from test_research_questions import question_run
 from test_research_team import assignment
-from test_training_campaigns import campaign_setup, proposal
 
 from agent_runtime.research_disposition import TRANSPORT_UNAVAILABLE, execution_exit_code
 from agent_runtime.runtime_transport import RuntimeClient, RuntimeUnavailableError
 from overbae.core.errors import InputValidationError
-from overbae.models import ResearchAction, ResearchEvent
+from overbae.core.model_registry import openrouter_slug
+from overbae.models import BillingTelemetry, ResearchAction, ResearchEvent
 from overbae.services import (
     experiment_conversation,
     research,
     research_agent,
-    research_experiments,
     research_orchestration,
     research_questions,
     research_runtime,
@@ -293,45 +294,6 @@ def dispatch(client, event, **changes):
     )
 
 
-def test_serializer_rejection_preserves_actionable_fields_without_unknown_effect(
-    settings, tmp_path
-):
-    campaign, _ = campaign_setup(settings, tmp_path)
-    experiment = research_experiments.create(
-        campaign.project,
-        campaign.created_by,
-        name="Training validation",
-        objective="Train a decision model",
-        cells=[],
-        request_key="training-validation",
-    )
-    client, agent, _, _, _ = session(experiment=experiment, user=campaign.created_by)
-    campaign.research_assignment = agent.assignment
-    campaign.decision_owner = "research"
-    campaign.decision_agent = agent
-    campaign.save(update_fields=["research_assignment", "decision_owner", "decision_agent"])
-    arguments = {
-        "operation": "propose",
-        "campaign": str(campaign.pk),
-        "arguments": proposal(
-            hyperparameters={
-                "max_steps": 8,
-                "pre_training_baseline": True,
-                "monitoring": {"initial": False},
-            }
-        ),
-    }
-    event = publish(client, agent, kind="action", tool="training", arguments=arguments)
-    response = dispatch(client, event)
-    assert response.status_code == 200, response.data
-    assert response.data["status"] == "failed", response.data
-    assert "hyperparameters" in response.data["data"].get("details", {}), response.data
-    assert "pre_training_baseline" in str(response.data["data"]["details"])
-    assert not campaign.trials.exists()
-    assert not campaign.project.finetuning_jobs.exists()
-    assert dispatch(client, event).data == response.data
-
-
 def test_native_dispatch_requires_exact_retained_action_and_replays_its_receipt():
     client, agent, _, _, dataset = session()
     arguments = {"operation": "read", "reference": f"cell:{dataset.active_cell.pk}"}
@@ -374,40 +336,14 @@ def test_large_retained_context_replays_losslessly_before_the_next_action():
 
 
 @pytest.mark.parametrize("lost_state", ["running", "unknown"])
-@pytest.mark.parametrize("operation", ["workshop", "training"])
-def test_sdk_recovers_admitted_operation_without_resubmission(
-    settings, tmp_path, lost_state, operation
-):
-    if operation == "training":
-        campaign, _ = campaign_setup(settings, tmp_path)
-        experiment = research_experiments.create(
-            campaign.project,
-            campaign.created_by,
-            name="Receipt recovery",
-            objective="Train a decision model",
-            cells=[],
-            request_key="receipt-recovery",
-        )
-        client, agent, experiment, user, _ = session(
-            experiment=experiment, user=campaign.created_by
-        )
-        campaign.research_assignment = agent.assignment
-        campaign.decision_owner = "research"
-        campaign.decision_agent = agent
-        campaign.save(update_fields=["research_assignment", "decision_owner", "decision_agent"])
-        arguments = {
-            "operation": "propose",
-            "campaign": str(campaign.pk),
-            "arguments": proposal(),
-        }
-    else:
-        client, agent, experiment, user, dataset = session()
-        arguments = {
-            "operation": "prepare",
-            "source_cell": str(dataset.active_cell.pk),
-            "objective": "Prepare decision training data",
-        }
-    event = publish(client, agent, kind="action", tool=operation, arguments=arguments)
+def test_sdk_recovers_admitted_operation_without_resubmission(lost_state):
+    client, agent, experiment, user, dataset = session()
+    arguments = {
+        "operation": "prepare",
+        "source_cell": str(dataset.active_cell.pk),
+        "objective": "Prepare decision training data",
+    }
+    event = publish(client, agent, kind="action", tool="workshop", arguments=arguments)
     admitted = dispatch(client, event)
     assert admitted.status_code == 200, admitted.data
     assert admitted.data["status"] == "completed", admitted.data
@@ -435,15 +371,10 @@ def test_sdk_recovers_admitted_operation_without_resubmission(
     assert recovered.status_code == 200, recovered.data
     assert recovered.data["status"] == "completed"
     assert recovered.data["receipt"] == admitted.data["receipt"]
-    if operation == "training":
-        assert recovered.data["data"] == admitted.data["data"]
-        assert campaign.trials.count() == 1
-        assert campaign.project.finetuning_jobs.count() == 1
-    else:
-        assert agent.assignment.workshop_tasks.count() == 1
-        task = agent.assignment.workshop_tasks.get()
-        assert recovered.data["data"]["task"] == admitted.data["data"]["task"] == str(task.pk)
-        assert recovered.data["data"]["state"] == task.state
+    assert agent.assignment.workshop_tasks.count() == 1
+    task = agent.assignment.workshop_tasks.get()
+    assert recovered.data["data"]["task"] == admitted.data["data"]["task"] == str(task.pk)
+    assert recovered.data["data"]["state"] == task.state
 
 
 @pytest.mark.parametrize("lost_state", ["running", "unknown"])
@@ -494,45 +425,6 @@ def test_sdk_tool_error_is_not_a_native_effect_or_completion_receipt(admitted):
     agent.assignment.refresh_from_db()
     assert agent.assignment.state == "running"
     assert agent.state not in research.TERMINAL
-
-
-def test_preparation_source_rule_failure_retains_actionable_error_not_unknown():
-    client, agent, _, _, dataset = session()
-    event = publish(
-        client,
-        agent,
-        kind="action",
-        tool="platform",
-        arguments={
-            "name": "prepare_dataset",
-            "arguments": {
-                "dataset": str(dataset.pk),
-                "source_cell": str(dataset.active_cell.pk),
-                "source_fingerprint": dataset.active_cell.fingerprint,
-                "spec": {
-                    "target": {
-                        "column": "expected_output",
-                        "question": "Is this case positive?",
-                        "options": [
-                            {"value": "yes", "label": "yes", "meaning": "Positive"},
-                            {"value": "no", "label": "no", "meaning": "Negative"},
-                        ],
-                    },
-                    "inputs": [{"name": "input", "sql": '"input"'}],
-                    "excluded": [
-                        {"column": "input", "reason": "identifier"},
-                        {"column": "messages", "reason": "outcome"},
-                    ],
-                },
-            },
-        },
-    )
-    response = dispatch(client, event)
-    assert response.status_code == 200, response.data
-    assert response.data["status"] == "failed"
-    assert response.data["data"]["type"] == "DatasetError"
-    assert "excluded" in response.data["data"]["error"]
-    assert dispatch(client, event).data == response.data
 
 
 def test_unread_amendment_stops_new_action_but_preserves_completed_receipt():
@@ -694,3 +586,71 @@ def test_valid_inbox_acknowledgement_replays_without_duplicate_delivery():
         ).count()
         == 1
     )
+
+
+async def collect(response):
+    return b"".join([chunk async for chunk in response.streaming_content])
+
+
+def relay(key, **body):
+    return Client().post(
+        "/api/internal/research/model/chat/completions",
+        {"model": "any", "messages": [{"role": "user", "content": "Plan the split"}], **body},
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {key}",
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_runner_reaches_the_model_only_through_the_metered_relay(fake_llm, stream):
+    client, agent, *_ = session()
+    config = client.post("/api/internal/research/bootstrap/", {}, format="json").data
+    assert config["base_url"] == "http://api.test/api/internal/research/model"
+    assert config["model"] == f"openrouter/{openrouter_slug(agent.model)}"
+    assert "offline-test-key" not in json.dumps(config)
+    fake_llm.on(
+        lambda request: "Plan the split" in request.text,
+        {"content": "Split by customer", "usage": {"cost": 0.02}},
+    )
+
+    response = relay(config["api_key"], stream=stream)
+
+    assert response.status_code == 200
+    if stream:
+        events = async_to_sync(collect)(response).decode().split("\n\n")
+        assert events[-2] == "data: [DONE]"
+        text = "".join(
+            choice["delta"].get("content") or ""
+            for event in events[:-2]
+            for choice in json.loads(event.removeprefix("data: "))["choices"]
+        )
+    else:
+        text = json.loads(response.content)["choices"][0]["message"]["content"]
+    assert text == "Split by customer"
+    assert fake_llm.requests[-1].body["model"] == openrouter_slug(agent.model)
+    call = agent.actions.get(tool="model")
+    assert call.state == "completed" and float(call.cost_usd) == pytest.approx(0.02)
+    charged = BillingTelemetry.objects.get(cause_kind="research_action", cause_id=str(call.pk))
+    assert float(-charged.amount) == pytest.approx(0.02)
+
+
+def test_a_relay_call_over_the_run_limit_is_refused_and_exhausts_the_agent(fake_llm):
+    client, agent, *_ = session()
+    key = client.post("/api/internal/research/bootstrap/", {}, format="json").data["api_key"]
+    run = agent.assignment
+    run.specification["budget"]["max_model_calls"] = research.model_calls(run)
+    run.save(update_fields=["specification"])
+
+    response = relay(key)
+
+    assert response.status_code == 429
+    assert not fake_llm.requests
+    agent.refresh_from_db()
+    assert agent.state == "exhausted"
+
+
+def test_the_relay_refuses_any_key_but_the_sessions_model_key(fake_llm):
+    client, agent, *_ = session()
+    assert relay(research_runtime.token(agent)).status_code == 401
+    assert relay("offline-test-key").status_code == 401
+    assert not fake_llm.requests

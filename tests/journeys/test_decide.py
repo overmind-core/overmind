@@ -109,18 +109,10 @@ def test_decide(
     def finetune():
         return workshop.read(f"overmind://finetunes/{job}")
 
-    until(
-        beat,
-        lambda: fake_modal.pending("prepare_"),
-        PREPARE,
-        TRAIN,
-        "overbae.tasks.training_agent.reconcile",
-    )
+    until(beat, lambda: fake_modal.pending("prepare_"), PREPARE, TRAIN)
     fake_modal.release("prepare_")
-    until(
-        beat, lambda: fake_modal.sandboxes, PREPARE, TRAIN, "overbae.tasks.training_agent.reconcile"
-    )
-    sft.release_training()
+    until(beat, lambda: fake_modal.pending("sft_"), PREPARE, TRAIN)
+    fake_modal.release("sft_")
     until(beat, lambda: finetune()["deployed_model"], PREPARE, TRAIN, DEPLOY)
     deployment = finetune()["deployed_model"]
     until(

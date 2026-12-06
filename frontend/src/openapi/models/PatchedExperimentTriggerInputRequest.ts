@@ -76,6 +76,12 @@ export interface PatchedExperimentTriggerInputRequest {
      * @type {string}
      * @memberof PatchedExperimentTriggerInputRequest
      */
+    maxSpendCredits?: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof PatchedExperimentTriggerInputRequest
+     */
     capability?: string | null;
     /**
      *
@@ -133,6 +139,7 @@ export function PatchedExperimentTriggerInputRequestFromJSONTyped(json: any, ign
         'instruction': json['instruction'] == null ? undefined : json['instruction'],
         'everyHours': json['every_hours'] == null ? undefined : json['every_hours'],
         'maxSends': json['max_sends'] == null ? undefined : json['max_sends'],
+        'maxSpendCredits': json['max_spend_credits'] == null ? undefined : json['max_spend_credits'],
         'capability': json['capability'] == null ? undefined : json['capability'],
         'threshold': json['threshold'] == null ? undefined : json['threshold'],
         '_configuration': json['configuration'] == null ? undefined : TriggerConfigurationRequestFromJSON(json['configuration']),
@@ -158,6 +165,7 @@ export function PatchedExperimentTriggerInputRequestToJSONTyped(value?: PatchedE
         'instruction': value['instruction'],
         'every_hours': value['everyHours'],
         'max_sends': value['maxSends'],
+        'max_spend_credits': value['maxSpendCredits'],
         'capability': value['capability'],
         'threshold': value['threshold'],
         'configuration': TriggerConfigurationRequestToJSON(value['_configuration']),

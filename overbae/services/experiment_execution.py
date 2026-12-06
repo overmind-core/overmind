@@ -14,7 +14,6 @@ from overbae.models import (
     DataPartitionPlan,
     DatasetPipelineRun,
     ExperimentNodeExecution,
-    NativeEvaluationPlan,
     PredictionAttempt,
     ResearchAction,
     TrainingCampaign,
@@ -26,7 +25,7 @@ from overbae.services import (
     experiment_artifacts,
     experiment_native,
     experiment_native_contract,
-    native_evaluation,
+    experiment_training,
     research,
     research_benchmarks,
     research_effects,
@@ -35,7 +34,6 @@ from overbae.services import (
     research_serving,
     research_workspace,
     serving_lease,
-    training_campaigns,
 )
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.experiment_catalog import resolved
@@ -332,10 +330,11 @@ def reconcile(action):
     elif action.tool == "training" and action.arguments.get("operation") == "create":
         replayable_admission = True
         record = TrainingCampaign.objects.filter(
-            research_assignment=action.agent.assignment, request_key=key
+            project=action.agent.assignment.project,
+            request_key=experiment_training.request_key(action.agent.assignment, action),
         ).first()
         if record:
-            result = training_campaigns.describe(record)
+            result = {"campaign": experiment_training.describe(record)}
     elif action.tool == "workspace" and action.arguments.get("operation") == "python":
         action.agent.refresh_from_db()
         # Submit deduplicates in the original kernel. A lost sandbox must not replay
@@ -541,7 +540,6 @@ def observe(action):
                     {
                         key: plan.config.get(key)
                         for key in (
-                            "generation",
                             "runtime",
                             "inference",
                             "scorer",
@@ -570,13 +568,10 @@ def observe(action):
                 else {},
             }
     if action.tool == "training":
-        identifier = action.arguments.get("campaign") or result.get("id")
+        identifier = action.arguments.get("campaign") or (result.get("campaign") or {}).get("id")
         campaign = (
-            research_evidence.campaigns(
-                assignment, observe=action.arguments.get("operation") == "inspect"
-            )
+            experiment_training.campaigns(research_evidence.owners(assignment))
             .filter(pk=identifier)
-            .select_related("selected_trial__job", "evaluation")
             .first()
             if identifier
             else None
@@ -586,7 +581,7 @@ def observe(action):
                 job_id = action.experiment_inputs.get("model", {}).get("job")
                 trial = (
                     campaign.trials.filter(
-                        job_id=job_id, job__status__in=training_campaigns.TRAINED
+                        job_id=job_id, job__status__in=experiment_training.TRAINED
                     )
                     .select_related("job")
                     .first()
@@ -680,122 +675,17 @@ def observe(action):
                         },
                     }
                 return {"state": "awaiting_output", "outputs": {}}
-            if action.arguments.get("operation") == "qualify":
-                evaluation_id = result.get("final_qualification", {}).get("id")
-                evaluation = (
-                    NativeEvaluationPlan.objects.filter(
-                        pk=evaluation_id,
-                        project=assignment.project,
-                        final_cell_id=campaign.final_cell_id,
-                    ).first()
-                    if evaluation_id
-                    else None
-                )
-                if evaluation:
-                    selected = (
-                        str(campaign.selected_trial.job_id) if campaign.selected_trial_id else None
-                    )
-                    participants = evaluation.config.get("participants", [])
-                    binding = (
-                        evaluation.config.get("research", {})
-                        .get("campaigns", {})
-                        .get(str(campaign.pk))
-                    )
-                    own = evaluation.request_key.startswith(f"campaign:{campaign.pk}:final:")
-                    valid = campaign.evaluation_id == evaluation.pk and any(
-                        participant.get("kind") == "trained"
-                        and participant.get("job") == selected
-                        and (own or participant.get("key") == binding)
-                        for participant in participants
-                    )
-                    if not valid:
-                        return {
-                            "state": "failed",
-                            "outputs": {},
-                            "error": "The qualification receipt does not bind this selected checkpoint",
-                        }
-                elif evaluation_id:
-                    return {
-                        "state": "failed",
-                        "outputs": {},
-                        "error": "The retained qualification receipt is unavailable",
-                    }
-                if evaluation and evaluation.state in {"completed", "failed", "cancelled"}:
-                    # The campaign closes on this evaluation before the stage reports it:
-                    # what runs next reads a qualified campaign, not one still evaluating.
-                    campaign = training_campaigns.settle_qualification(campaign)
-                if evaluation and evaluation.state == "completed" and campaign.state != "completed":
-                    return {
-                        "state": "failed",
-                        "outputs": {},
-                        "error": "Final qualification ended without scoring every expected example"
-                        if campaign.state == "failed"
-                        else f"The campaign is {campaign.state}; its qualification is not a result",
-                    }
-                if evaluation and evaluation.state == "completed":
-                    return {
-                        "state": "completed",
-                        "outputs": {
-                            "scores": {
-                                "kind": "scores",
-                                "evaluation": str(evaluation.pk),
-                                "campaign": str(campaign.pk),
-                                "data": str(evaluation.final_cell_id),
-                                "phase": "final",
-                                "report": evaluation.results,
-                                "protocol": context_graph.fingerprint(evaluation.config),
-                                "fingerprint": context_graph.fingerprint(
-                                    {
-                                        "config": evaluation.config,
-                                        "final_cell": str(evaluation.final_cell_id),
-                                        "results": evaluation.results,
-                                    }
-                                ),
-                            }
-                        },
-                    }
-                return {
-                    "state": evaluation.state if evaluation else "queued",
-                    "outputs": {},
-                    **(
-                        {"error": native_evaluation.failure(evaluation)}
-                        if evaluation
-                        and evaluation.state == "failed"
-                        and native_evaluation.failure(evaluation)
-                        else {}
-                    ),
-                }
-            selected_trial = (
-                result["campaign"].get("selected_trial")
-                if action.arguments.get("operation") == "select"
-                else None
-            )
-            if action.arguments.get("operation") == "select" and str(
-                action.arguments.get("arguments", {}).get("trial")
-            ) == str(selected_trial):
-                trial = campaign.trials.select_related("job").filter(pk=selected_trial).first()
-                if trial is None:
-                    return {"state": "unverified", "outputs": {}}
-                evidence = training_campaigns.selection_evidence(
-                    trial, campaign.specification["metric"]
-                )
-                if evidence["eligible"]:
-                    outputs = {
-                        "model": {
-                            "kind": "model",
-                            "campaign": str(campaign.pk),
-                            "job": str(trial.job_id),
-                            "model": trial.job.base_model,
-                            "fingerprint": evidence["checkpoint"]["identity"],
-                            "checkpoint": evidence["checkpoint"],
-                        }
-                    }
-                    return {"state": "completed", "outputs": outputs}
+            if campaign.state == "running":
+                return {"state": "running", "outputs": {}}
+            model = experiment_training.model_output(campaign)
+            if model is not None:
+                return {"state": "completed", "outputs": {"model": model}}
             return {
-                "state": campaign.state
-                if campaign.state not in {"selected", "completed"}
-                else "awaiting_output",
+                "state": "cancelled" if campaign.state == "cancelled" else "failed",
                 "outputs": {},
+                "error": experiment_training.selection(campaign).get("reason")
+                or campaign.summary
+                or f"The campaign is {campaign.state}",
             }
     if action.tool == "serving":
         if action.arguments.get("operation") in {"infer", "stop"}:
@@ -813,8 +703,8 @@ def observe(action):
                     if isinstance(item, dict)
                     and (
                         campaign
-                        and campaign.selected_trial_id
-                        and item.get("job") == str(campaign.selected_trial.job_id)
+                        and campaign.selected_id
+                        and item.get("job") == str(campaign.selected_id)
                         or item.get("deployment") == action.arguments.get("deployment")
                     )
                 ),
@@ -903,32 +793,28 @@ def arguments(node, inputs):
     elif operation["tool"] == "training":
         native = args.setdefault("arguments", {})
         if args["operation"] == "create":
+            run = native.setdefault("run", {})
             model = inputs["model"]["model"]
-            if native.get("allowed_models", [model]) != [model]:
-                raise InputValidationError("Native training must use the connected model")
-            native["allowed_models"] = [model]
-            for port, key in (("data", "train_cell"), ("development", "development_cell")):
-                if port not in inputs or "cell" not in inputs[port]:
-                    raise InputValidationError(
-                        "Native training requires published train and development inputs"
-                    )
-                if key in native and native[key] != inputs[port]["cell"]:
+            if run.get("base_model", model) != model:
+                raise InputValidationError("Training must use the connected model")
+            run["base_model"] = model
+            data = inputs.get("data") or {}
+            if "cell" not in data:
+                raise InputValidationError("Training requires a published train input")
+            for port, key in (("data", "cell"), ("development", "validation_cell")):
+                bound = inputs.get(port) or {}
+                if "cell" not in bound:
+                    continue
+                if bound.get("sealed"):
+                    raise InputValidationError("A sealed final version cannot train or validate")
+                if key in run and run[key] != bound["cell"]:
                     raise InputValidationError("Training data differs from the connected dataset")
-                native[key] = inputs[port]["cell"]
-            if inputs.get("final"):
-                if not inputs["final"].get("sealed"):
-                    raise InputValidationError(
-                        "Final qualification requires a sealed dataset binding"
-                    )
-                if native.get("final_cell", inputs["final"]["cell"]) != inputs["final"]["cell"]:
-                    raise InputValidationError(
-                        "Final data differs from the connected sealed dataset"
-                    )
-                native["final_cell"] = inputs["final"]["cell"]
-        elif args["operation"] in {"qualify", "inspect"}:
+                run[key] = bound["cell"]
+            run.setdefault("dataset", data["dataset"])
+        elif args["operation"] == "inspect":
             campaign = inputs.get("model", {}).get("campaign")
             if not campaign or args.get("campaign") not in {None, campaign}:
-                raise InputValidationError("Qualification must use the connected trained model")
+                raise InputValidationError("Inspection must use the connected trained model")
             args["campaign"] = campaign
     elif operation["tool"] == "benchmark":
         cell = inputs.get("data", {}).get("cell")
@@ -1044,14 +930,13 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
             "The connected checkpoint no longer matches its verified publication"
         )
     if (
-        tool == "training"
-        and args.get("operation") == "qualify"
-        or tool == "serving"
+        tool == "serving"
         and args.get("operation") == "deploy"
-    ) and not (
-        research_evidence.experiment_campaigns(assignment)
-        .filter(pk=args.get("campaign"), selected_trial__job_id=model.get("job"))
-        .exists()
+        and not (
+            research_evidence.experiment_campaigns(assignment)
+            .filter(pk=args.get("campaign"), selected_id=model.get("job"))
+            .exists()
+        )
     ):
         raise InputValidationError(
             "The connected checkpoint must be the campaign's selected candidate"
@@ -1068,23 +953,6 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
         )
     ):
         raise InputValidationError("The benchmark must include the connected trained checkpoint")
-    if tool == "training" and args.get("operation") == "qualify" and inputs.get("data"):
-        campaign = (
-            research_evidence.experiment_campaigns(assignment)
-            .select_related("final_cell")
-            .filter(pk=args.get("campaign"))
-            .first()
-        )
-        data = inputs["data"]
-        if (
-            campaign is None
-            or campaign.final_cell_id is None
-            or data.get("cell") != str(campaign.final_cell_id)
-            or data.get("fingerprint") != campaign.final_cell.fingerprint
-        ):
-            raise InputValidationError(
-                "Qualification requires the campaign's exact sealed final dataset version"
-            )
     if tool == "training" and args.get("operation") == "inspect":
         campaign = (
             research_evidence.campaigns(assignment, observe=True)
@@ -1104,44 +972,14 @@ def validate_native_bindings(assignment, tool, args, inputs, *, project=None):
             raise InputValidationError(
                 "Development measurement requires this run's retained trial and its exact development data"
             )
-        selected = training_campaigns.selection_evidence(trial, campaign.specification["metric"])
+        selected = experiment_training.handoff(trial.job)
         if (
-            not selected["eligible"]
+            selected["state"] != "ready"
             or inputs["model"].get("fingerprint") != selected["checkpoint"]["identity"]
         ):
             raise InputValidationError(
                 "Development measurement requires the connected verified checkpoint"
             )
-    if (
-        tool == "training"
-        and args.get("campaign")
-        and args["operation"] not in {"qualify", "inspect"}
-    ):
-        campaign = assignment.campaigns.filter(pk=args["campaign"]).first()
-        if campaign is None:
-            raise InputValidationError("Use this run's training campaign")
-        bound = campaign.specification["inputs"]
-        for port, role in (("data", "train"), ("development", "development")):
-            if (
-                inputs.get(port, {}).get("cell") != bound[role]["cell"]
-                or inputs[port].get("fingerprint") != bound[role]["fingerprint"]
-            ):
-                raise InputValidationError(
-                    "Campaign inputs differ from the connected dataset versions"
-                )
-        model = inputs["model"]["model"]
-        if model not in campaign.specification["allowed_models"]:
-            raise InputValidationError("Campaign model differs from the connected model")
-        if (
-            args["operation"] == "select"
-            and not campaign.trials.filter(
-                pk=args.get("arguments", {}).get("trial"), job__base_model=model
-            ).exists()
-        ):
-            raise InputValidationError("Selected trial differs from the connected model")
-        proposed = args.get("arguments", {}).get("base_model")
-        if proposed and proposed != model:
-            raise InputValidationError("Trial model differs from the connected model")
     if (
         tool == "serving"
         and args.get("deployment")

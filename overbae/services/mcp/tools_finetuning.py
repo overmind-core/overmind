@@ -11,10 +11,12 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import Q
+from pydantic import ValidationError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from overbae.api.serializers import CapabilitySerializer
-from overbae.core.errors import InputValidationError
+from overbae.api.training_agent import TrainingAgentSerializer, TrainingControlSerializer
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.modal.decision_catalog import get as decision_catalog_model
 from overbae.modal.decision_catalog import options as decision_model_options
 from overbae.models import (
@@ -25,13 +27,20 @@ from overbae.models import (
     DeployedModel,
     EvalSet,
     FinetuningJob,
+    TrainingCampaign,
+    TrainingControl,
 )
-from overbae.services import inference_requests, native_evaluation, training_monitoring
+from overbae.services import (
+    inference_requests,
+    native_evaluation,
+    training_agent,
+    training_campaigns,
+    training_monitoring,
+)
 from overbae.services.capabilities import identity
 from overbae.services.datasets import review
 from overbae.services.datasets import use as dataset_use
 from overbae.services.datasets.contract import public_intent
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.rows import RowStoreError
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_mcp import FineTuneDispatchError, launch_finetune
@@ -48,8 +57,11 @@ from overbae.services.mcp.contracts.common import JobReceipt
 from overbae.services.mcp.contracts.finetuning import (
     CancelFinetuneInput,
     CancelFinetuneOutput,
+    CancelTrainingCampaignInput,
     CheckFinetuneReadinessInput,
     CheckFinetuneReadinessOutput,
+    ControlTrainingInput,
+    ControlTrainingOutput,
     DecisionModelsInput,
     DecisionModelsOutput,
     DeployFinetuneInput,
@@ -80,6 +92,8 @@ from overbae.services.mcp.contracts.finetuning import (
     StartDecisionJobOutput,
     StartFinetuneInput,
     StartFinetuneOutput,
+    StartTrainingCampaignInput,
+    TrainingCampaignOutput,
 )
 from overbae.services.mcp.contracts.inference import (
     GetModelSwapPromptInput,
@@ -100,7 +114,7 @@ from overbae.services.recommendation import estimate_for_hyperparams, find_catal
 from overbae.services.training_cancellation import cancel as cancel_training
 from overbae.services.training_contract import contract, selection_record
 from overbae.services.training_policies import profile_options
-from overbae.services.training_preparation import begin_preparation
+from overbae.services.training_preparation import begin_preparation, retry_preparation
 from overbae.tasks.training_preparation import inspect_preparation
 
 _SENSITIVE_KEYS = frozenset(
@@ -268,8 +282,8 @@ def _matrix_readiness(
     if eval_set is None:
         return FineTuneMatrixReadiness(ready=False)
     rows = [
-        {"id": row["name"], "name": row["name"], "type": row["type"]}
-        for row in eval_set.matrix_snapshot()
+        {"id": str(row.id), "name": row.name, "type": row.type}
+        for row in eval_set.rows.filter(enabled=True).order_by("name")
     ]
     eval_set_data = FineTuneEvalSetReadiness(
         id=str(eval_set.id),
@@ -665,6 +679,11 @@ def _start_sync(
     hyperparameters = {
         **hyperparameters,
         "monitoring": monitoring_policy(payload, cell, has_development=payload.validation_enabled),
+        **(
+            {"execution_limits": payload.execution_limits}
+            if payload.execution_limits is not None
+            else {}
+        ),
     }
 
     catalog_entry = model_entry
@@ -1020,7 +1039,6 @@ def _prepare_training_sync(payload, context):
             payload.base_model,
             payload.context_length,
             user=context.user,
-            retry_failed=payload.retry_failed,
             validation_cell=(
                 mcp_cell(validation, payload.validation_cell) or validation.active_cell
             )
@@ -1028,13 +1046,13 @@ def _prepare_training_sync(payload, context):
             else None,
             training_type=payload.training_type,
         )
+        if payload.retry_failed and prep.state == "failed":
+            prep = retry_preparation(prep)
     except (InputValidationError, DatasetError) as exc:
         raise MCPError("preparation_invalid", exc.detail) from exc
     if prep.state == "queued":
         inspect_preparation.delay(str(prep.id))
-    training_job = prep.training_jobs.filter(
-        status__in=[FinetuningJob.Status.PREPROCESSING, FinetuningJob.Status.AWAITING_LAUNCH]
-    ).order_by("created_at").first() or prep.training_jobs.earliest("created_at")
+    training_job = prep.current_training_job()
     identity = getattr(training_job, "decision_job", None)
     return PrepareTrainingOutput(
         training_job=FineTuneJobReference(
@@ -1111,7 +1129,10 @@ def inspect_training_progress_sync(payload, context):
                 job, payload.check, offset=payload.offset, limit=payload.limit
             )
             if payload.check
-            else training_monitoring.overview(job, offset=payload.offset, limit=payload.limit)
+            else {
+                **training_monitoring.overview(job, offset=payload.offset, limit=payload.limit),
+                "agent": TrainingAgentSerializer(training_agent.detail(job)).data,
+            }
         )
     except (ValueError, training_monitoring.TrainingValidationRun.DoesNotExist) as exc:
         raise MCPError(
@@ -1140,6 +1161,70 @@ def cancel_finetune_sync(payload, context):
         warning=job.error_message or "",
         resource=resource_link("finetunes", str(job.id), "Training run"),
     )
+
+
+def control_training_sync(payload, context):
+    job = _resolve_finetune(context, str(payload.job))
+    try:
+        control = training_agent.request(
+            job,
+            operation=payload.operation,
+            arguments=payload.arguments,
+            reason=payload.reason,
+            request_key=payload.request_key,
+            author=TrainingControl.Author.PERSON,
+            user=context.user,
+        )
+    except InputValidationError as exc:
+        raise MCPError("training_change_refused", exc.detail) from exc
+    return ControlTrainingOutput(
+        summary=f"{control.operation.replace('_', ' ').capitalize()} {control.state}; "
+        "the trainer applies it at its next step and reports the step back.",
+        control=json.loads(
+            json.dumps(TrainingControlSerializer(control).data, cls=DjangoJSONEncoder)
+        ),
+        resource=resource_link("finetunes", str(job.id), "Training run"),
+    )
+
+
+def _campaign_output(campaign, summary):
+    return TrainingCampaignOutput(
+        summary=summary,
+        campaign=json.loads(
+            json.dumps(training_campaigns.describe(campaign), cls=DjangoJSONEncoder)
+        ),
+        resource=resource_link("jobs", f"training_campaign/{campaign.pk}", "Training campaign"),
+    )
+
+
+def start_training_campaign_sync(payload, context):
+    if "request_key" in payload.run:
+        raise MCPError("invalid_input", "Give the campaign's request_key, not the run's.")
+    try:
+        StartFinetuneInput.model_validate(payload.run)
+        campaign = training_campaigns.start(
+            context.project,
+            context.user,
+            arguments=payload.run,
+            max_trials=payload.trials,
+            request_key=payload.request_key,
+        )
+    except ValidationError as exc:
+        raise MCPError(
+            "invalid_input", "The run arguments are not valid start_finetune input."
+        ) from exc
+    except InputValidationError as exc:
+        raise MCPError("training_campaign_refused", exc.detail) from exc
+    return _campaign_output(
+        campaign, f"Campaign of up to {campaign.max_trials} runs started; poll get_job."
+    )
+
+
+def cancel_training_campaign_sync(payload, context):
+    campaign = TrainingCampaign.objects.filter(project=context.project, pk=payload.campaign).first()
+    if campaign is None:
+        raise MCPError("resource_not_found", "The training campaign was not found.")
+    return _campaign_output(training_campaigns.cancel(campaign), "Campaign cancelled.")
 
 
 def register_finetuning_tools(catalog) -> None:
@@ -1171,6 +1256,45 @@ def register_finetuning_tools(catalog) -> None:
             "free",
             "sync",
             {"overmind:read"},
+        ),
+        (
+            "control_training",
+            "Change a running training job",
+            "Change a running Modal training job within its limits: set the peak learning rate or clip norm, save a checkpoint, reload a retained checkpoint's weights, finish with the best checkpoint, or stop. Applied at the next step boundary; read the applied step back with inspect_training_progress. A retry with the same request_key returns the same change.",
+            ControlTrainingInput,
+            ControlTrainingOutput,
+            control_training_sync,
+            False,
+            True,
+            "gpu",
+            "sync",
+            {"overmind:train"},
+        ),
+        (
+            "start_training_campaign",
+            "Start a training campaign",
+            "Train up to `trials` runs of one dataset version. After each run ends the training agent plans the next learning rate and epochs from the measured runs, or stops; the campaign keeps the run with the lowest development loss. Poll get_job with kind training_campaign. Check readiness and cost first.",
+            StartTrainingCampaignInput,
+            TrainingCampaignOutput,
+            start_training_campaign_sync,
+            False,
+            True,
+            "gpu",
+            "job",
+            {"overmind:train"},
+        ),
+        (
+            "cancel_training_campaign",
+            "Cancel a training campaign",
+            "End a training campaign and cancel its running run. Finished runs and their evidence remain.",
+            CancelTrainingCampaignInput,
+            TrainingCampaignOutput,
+            cancel_training_campaign_sync,
+            False,
+            True,
+            "free",
+            "sync",
+            {"overmind:train"},
         ),
         (
             "cancel_finetune",

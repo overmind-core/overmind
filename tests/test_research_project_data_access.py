@@ -162,7 +162,7 @@ def test_completion_preserves_explicit_incomplete_lineage_beyond_inspection_limi
         assert any(item.get("partition") == str(plan.pk) for item in records)
 
 
-def test_project_data_remains_readable_after_partitioning_and_missing_preparation_metadata():
+def test_project_data_stays_readable_after_partitioning_except_the_final_holdout():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     plan = partition_plans.request_plan(
@@ -178,7 +178,10 @@ def test_project_data_remains_readable_after_partitioning_and_missing_preparatio
     original.save(update_fields=["review"])
     run.specification["sealed_cells"] = [str(plan.members.get(role="final").cell_id)]
     run.save(update_fields=["specification"])
-    for cell in [original, *(member.cell for member in plan.members.select_related("cell"))]:
+    final = plan.members.get(role="final").cell
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        inspect(run, final)
+    for cell in [original, *(m.cell for m in plan.members.exclude(role="final"))]:
         result = inspect(run, cell)
         assert result["access"] == "readable"
         assert len(result["rows"]) == 2
@@ -191,9 +194,11 @@ def test_project_data_remains_readable_after_partitioning_and_missing_preparatio
     assert final_identity["lineage"]["status"] == "incomplete"
     assert final_identity["lineage"]["source_cells"] == []
     partitions = research_tools.input_partitions(run)
-    assert {
-        member["role"] for member in partitions[0]["members"] if member["access"] == "readable"
-    } == {"train", "development", "final"}
+    assert {member["role"]: member["access"] for member in partitions[0]["members"]} == {
+        "train": "readable",
+        "development": "readable",
+        "final": "metadata_only",
+    }
 
 
 def test_unattached_project_data_is_readable_but_another_project_is_not():

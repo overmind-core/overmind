@@ -93,19 +93,27 @@ from overbae.api.serializers import (
     SessionSerializer,
     SpanSerializer,
     TraceDetailSerializer,
+    conversation_usage_totals,
+    trace_receipt,
     trace_status,
+    trace_usage_totals,
 )
 from overbae.api.span_ordering import (
     annotate_sessions_for_ordering,
     annotate_spans_for_ordering,
     llm_model_sql,
 )
+from overbae.api.training_agent import (
+    TrainingAgentSerializer,
+    TrainingControlRequestSerializer,
+    TrainingControlSerializer,
+)
 from overbae.api.training_monitoring import (
     TrainingEvidenceSerializer,
     TrainingMonitoringQuerySerializer,
     TrainingMonitoringSerializer,
 )
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
     APIToken,
     BillingTelemetry,
@@ -122,12 +130,12 @@ from overbae.models import (
     ProjectInvite,
     ProjectMembership,
     Span,
+    TrainingControl,
     User,
 )
 from overbae.services import feedback as feedback_service
 from overbae.services import native_evaluation as native_evaluation_service
-from overbae.services import training_monitoring
-from overbae.services.datasets.lifecycle import DatasetError
+from overbae.services import training_agent, training_monitoring
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_checkpoints import (
     CheckpointArchiveError,
@@ -140,11 +148,6 @@ from overbae.services.inference_metrics import (
     model_activity,
     model_metrics,
     recent_traffic_annotations,
-)
-from overbae.services.trace_usage import (
-    conversation_usage_totals,
-    trace_receipt,
-    trace_usage_totals,
 )
 from overbae.services.training_cancellation import cancel as cancel_training
 from overbae.services.training_preparation import (
@@ -180,6 +183,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Project.objects.none()
+        # A deactivated project is hidden here as it is from MCP.
         return (
             Project.objects.filter(
                 id__in=project_ids_for(self.request.user, self.request.auth), is_active=True
@@ -802,6 +806,15 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
             return
         FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
 
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        # A run still working holds a GPU and meters it; deleting the row would orphan both.
+        # Read under the row lock: a retry may have queued it since the page loaded.
+        held = FinetuningJob.objects.select_for_update().get(pk=instance.pk)
+        if not held.is_terminal and held.status != FinetuningJob.Status.AWAITING_LAUNCH:
+            raise drf_serializers.ValidationError({"detail": "Cancel the run before deleting it."})
+        held.delete()
+
     @extend_schema(
         summary="List training runs — whole runs per page",
         description=(
@@ -971,6 +984,31 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
                 "The requested training evidence is unavailable"
             ) from exc
         return Response(TrainingEvidenceSerializer(detail).data)
+
+    @extend_schema(summary="The training agent of a job", responses=TrainingAgentSerializer)
+    @action(detail=True, methods=["get"], url_path="training-agent")
+    def training_agent(self, request, id=None):
+        return Response(TrainingAgentSerializer(training_agent.detail(self.get_object())).data)
+
+    @extend_schema(
+        summary="Change a running training job",
+        request=TrainingControlRequestSerializer,
+        responses={201: TrainingControlSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="training-controls")
+    def training_controls(self, request, id=None):
+        body = TrainingControlRequestSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            control = training_agent.request(
+                self.get_object(),
+                **body.validated_data,
+                author=TrainingControl.Author.PERSON,
+                user=request.user if request.user.is_authenticated else None,
+            )
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError(exc.detail) from exc
+        return Response(TrainingControlSerializer(control).data, status=201)
 
     @extend_schema(
         summary="Cancel a finetuning job",
@@ -1630,6 +1668,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         rotated = bool(data.get("api_key") or data.get("api_secret"))
         from overbae.services.connectors import get_adapter, registered_sources
 
+        # New credentials or a new host start a sync, which writes into every import target.
+        if {"api_key", "api_secret", "base_url"} & set(data):
+            self._importing_credential()
+
         if rotated and instance.connector_type in registered_sources():
             from copy import copy
 
@@ -1650,7 +1692,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         )
         if (
             credential.auto_sync_enabled
-            and credential.active_config()
+            and credential.active_config() is not None
             and ({"api_key", "api_secret", "base_url"} & changed)
         ):
             from overbae.services.connectors.sync import enqueue_connector_sync
@@ -1658,13 +1700,13 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             enqueue_connector_sync(credential)
 
     def _importing_credential(self):
-        """For actions that write or delete imported spans: those land in the config's
-        target project, which this caller must reach too."""
-        from overbae.services.connectors.sync import import_target
+        """For actions that write or delete imported spans: those land in every project
+        the connector imports into, and this caller must reach each one."""
+        from overbae.services.connectors.sync import import_projects
 
         credential = self.get_object()
-        allowed = set(project_ids_for(self.request.user, self.request.auth))
-        if import_target(credential).pk not in allowed:
+        reachable = set(project_ids_for(self.request.user, self.request.auth))
+        if not import_projects(credential) <= reachable:
             raise PermissionDenied(
                 "This connector imports into a project this credential cannot reach."
             )
@@ -1682,7 +1724,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         try:
             enqueue_connector_sync(self._importing_credential())
         except InputValidationError as exc:
-            raise drf_serializers.ValidationError({"detail": str(exc)}) from exc
+            raise drf_serializers.ValidationError({"detail": exc.detail}) from exc
         return Response({"status": "queued"}, status=status.HTTP_202_ACCEPTED)
 
     @extend_schema(
@@ -1895,6 +1937,7 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             capability_source_error,
             relabel_connector_capabilities,
         )
+        from overbae.services.connectors.capabilities import resolve_mapping_targets
 
         credential = self._importing_credential()
         write = ConnectorCapabilityMappingWriteSerializer(data=request.data)
@@ -1903,8 +1946,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         unsupported = capability_source_error(credential.connector_type, mapping.get("source"))
         if unsupported:
             return Response({"source": [unsupported]}, status=status.HTTP_400_BAD_REQUEST)
-        if "fallback_capability_id" in mapping:
-            mapping["fallback_capability_id"] = str(mapping["fallback_capability_id"])
+        try:
+            mapping = resolve_mapping_targets(credential.project, mapping)
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError({"assignments": exc.detail}) from exc
         credential.capability_mapping = mapping
         credential.pending_capability_mapping = {}
         credential.capability_mapping_confirmed = True

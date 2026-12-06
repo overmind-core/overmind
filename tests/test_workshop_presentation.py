@@ -2,8 +2,8 @@ import pytest
 from mcp_fixtures import mcp_context
 from rest_framework.test import APIClient
 
+from overbae.core.errors import DatasetError
 from overbae.models import Cell, Dataset
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.workshop_agent import conversation, lifecycle
 from overbae.services.workshop_agent.contracts import ControlMessage, SendMessage, StartTask
 from workshop_runtime import presentation

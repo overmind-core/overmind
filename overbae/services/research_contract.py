@@ -24,12 +24,6 @@ from overbae.services.experiment_asset_contract import (
     SuiteDefinition,
 )
 from overbae.services.experiment_contract import StageKind
-from overbae.services.training_campaign_contract import (
-    CampaignDecision,
-    CampaignRequest,
-    GenerationQualification,
-    TrialProposal,
-)
 
 
 class ResearchBudget(Contract):
@@ -341,19 +335,23 @@ class History(Contract):
     limit: int = Field(default=10, ge=1, le=20)
 
 
+class TrainingRequest(Contract):
+    run: dict = Field(
+        description="The start_finetune arguments every run shares: base_model, the train "
+        "cell, validation_cell, hyperparameters, monitoring and execution_limits. The "
+        "platform sets request_key."
+    )
+    trials: int = Field(
+        default=1,
+        ge=1,
+        le=5,
+        description="The most runs. After each run the training agent plans the next "
+        "learning rate and epochs, or stops; the campaign keeps the lowest development loss.",
+    )
+
+
 class Campaign(Contract):
-    operation: Literal[
-        "create",
-        "runtime",
-        "program",
-        "propose",
-        "retry_preparation",
-        "inspect",
-        "experiment",
-        "select",
-        "qualify",
-        "stop",
-    ]
+    operation: Literal["create", "inspect", "stop"]
     campaign: UUID | None = None
     arguments: dict = Field(default_factory=dict)
     describe: bool = False
@@ -391,7 +389,6 @@ class Benchmark(Contract):
     )
     max_seconds: int = Field(default=1800, ge=180, le=14400)
     inference: InferenceSettings = Field(default_factory=InferenceSettings)
-    generation: GenerationQualification | None = None
 
     @model_validator(mode="after")
     def baseline_participant(self):
@@ -817,18 +814,6 @@ class NoArguments(Contract):
     pass
 
 
-class ProgramArguments(Contract):
-    path: str = Field(min_length=1, max_length=512)
-
-
-class TrialArguments(Contract):
-    trial: UUID
-
-
-class QualificationArguments(Contract):
-    retry: bool = False
-
-
 def platform_schema(operation=None):
     # Platform services import request contracts from this module.
     from overbae.services import research_services
@@ -899,7 +884,7 @@ TOOLS = {
     ),
     "benchmark": ToolDefinition(
         request=Benchmark,
-        description="Compare models on the same pinned dataset and scoring criteria. For chat, select eval_set or connect a published suite, and pass that selection to catalog to list OpenRouter models (search and offset are optional). Choose participants as key/name/kind=external/model for an exact OpenRouter ID, or key/name/kind=trained/job for a verified project job with a ready chat deployment. Supply one participant key as the baseline. Without an eval set, the saved native decision and generation protocols apply. Use phase=development for iteration. phase=final requires a sealed input and trusted development measurements for the same candidates, and locks further training. Stop cancels this assignment's benchmark.",
+        description="Compare models on the same pinned dataset and scoring criteria. For chat, select eval_set or connect a published suite, and pass that selection to catalog to list OpenRouter models (search and offset are optional). Choose participants as key/name/kind=external/model for an exact OpenRouter ID, or key/name/kind=trained/job for a verified project job with a ready chat deployment. Supply one participant key as the baseline. Without an eval set, the saved native decision protocol applies. Use phase=development for iteration. phase=final requires a sealed input and trusted development measurements for the same candidates, and locks further training. Stop cancels this assignment's benchmark.",
         returns="Catalogue entries, a benchmark's identity and state, or retained per-model results and failures. Admission is separate from completion.",
         operations={
             "catalog": Operation(required=(), effect="read"),
@@ -1068,22 +1053,11 @@ TOOLS = {
     ),
     "training": ToolDefinition(
         request=Campaign,
-        description="Inspect or operate a training campaign. For a saved experiment, configure a train stage with experiment(operation=stage); experiment(operation=run) owns launch. Outside a saved flow, create records the campaign and propose launches its first trial. get_model_catalog discovers supported models; inspect reads existing campaign evidence.",
-        returns="Campaign, trial, job or decision identities and measured evidence. describe is read-only; propose/experiment may admit asynchronous training.",
+        description="Train models in a training campaign. For a saved experiment, configure a train stage with experiment(operation=stage); experiment(operation=run) owns launch. Outside a saved flow, create starts a campaign of one to five runs on one dataset version: the training agent plans each later run and the campaign keeps the run with the lowest development loss. get_model_catalog discovers supported models; inspect reads a campaign's runs, checks and kept checkpoint; stop cancels it.",
+        returns="The campaign, its runs with their development checks and checkpoints, and the kept run. inspect and describe are read-only; create admits asynchronous training.",
         operations={
-            "create": Operation(payload=CampaignRequest, injected=("request_key",)),
-            "propose": Operation(
-                required=("campaign",), payload=TrialProposal, effect="submission"
-            ),
-            "experiment": Operation(required=("campaign",), payload=CampaignDecision),
-            "program": Operation(required=("campaign",), payload=ProgramArguments),
-            "select": Operation(required=("campaign",), payload=TrialArguments),
-            "retry_preparation": Operation(required=("campaign",), payload=TrialArguments),
-            "qualify": Operation(
-                required=("campaign",), payload=QualificationArguments, effect="submission"
-            ),
-            "runtime": Operation(required=("campaign",), payload=NoArguments),
-            "inspect": Operation(required=("campaign",), payload=NoArguments),
+            "create": Operation(payload=TrainingRequest, effect="submission"),
+            "inspect": Operation(required=("campaign",), payload=NoArguments, effect="read"),
             "stop": Operation(required=("campaign",), payload=NoArguments),
         },
     ),
@@ -1094,7 +1068,7 @@ TOOLS = {
     ),
     "request_access": ToolDefinition(
         request=RequestAccess,
-        description="Ask the user to open the workspace to the internet, for example to download a dataset. State the purpose, the hosts you will reach and any project connection whose credential the download needs (huggingface sets HF_TOKEN). This pauses the lead until the user approves or denies. Call alone, and only when the work needs something the project does not hold.",
+        description="Ask the user to open the workspace to the internet, for example to download a dataset. State the purpose and the hosts you will reach. This pauses the lead until the user approves or denies. Call alone, and only when the work needs something the project does not hold.",
         returns="The retained request and awaiting_answer state. The decision arrives as a user message. After approval the workspace restarts with network access for the rest of this request: files are kept and Python state is fresh.",
     ),
     "eval_set": ToolDefinition(

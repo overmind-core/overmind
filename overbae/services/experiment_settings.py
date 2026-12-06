@@ -42,7 +42,7 @@ class Condition(Contract):
 class Comparison(Contract):
     metric: str = Field(
         min_length=1,
-        description="JSON Pointer in each measured score binding: /report/eval_loss for training checks; /report/metrics/rougeL/mean for native ROUGE benchmarks. Benchmark collections expand to one report per participant and benchmark. Compare only complete measurements with the same dataset, phase and protocol.",
+        description="JSON Pointer in each measured score binding: /report/eval_loss for training checks. Benchmark collections expand to one report per participant and benchmark. Compare only complete measurements with the same dataset, phase and protocol.",
     )
     direction: Literal["minimize", "maximize"]
     minimum: float | None = Field(default=None, allow_inf_nan=False)
@@ -55,7 +55,7 @@ class Comparison(Contract):
 class Investigation(Contract):
     objective: str = Field(min_length=1, max_length=12000)
     acceptance: dict = Field(default_factory=dict)
-    outputs: list[Literal["data", "model", "scores", "program"]] = Field(min_length=1, max_length=4)
+    outputs: list[Literal["data", "model", "scores"]] = Field(min_length=1, max_length=4)
     max_seconds: int = Field(default=3600, ge=60, le=86400)
     max_model_calls: int = Field(default=40, ge=1, le=200)
 

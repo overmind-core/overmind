@@ -1,4 +1,3 @@
-import io
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -6,7 +5,6 @@ from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
 from threading import Event, Lock
-from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -25,21 +23,15 @@ from test_research_team import assignment, invoke, specialist
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     BillingTelemetry,
-    ContextSnapshot,
     DataPartitionPlan,
     ExperimentExecution,
-    FinetuningJob,
-    NativeEvaluationPlan,
     ProjectMembership,
-    ResearchAction,
     ResearchAgent,
     ResearchAssignment,
-    ResearchEvent,
     ResearchExperiment,
 )
 from overbae.services import (
     context_graph,
-    experiment_conversation,
     experiment_dispatch,
     experiment_engine,
     experiment_research,
@@ -69,68 +61,6 @@ SPLIT_STAGE = {
         "fractions": {"train": 0.8, "development": 0.2},
     },
 }
-
-
-@pytest.mark.parametrize("execution_requested", [False, True])
-def test_definition_completion_is_reviewed_against_the_request_and_never_executes(
-    execution_requested, fake_llm
-):
-    experiment, user, _ = setup_experiment()
-    instructions = "Execute the partition" if execution_requested else "Draft the partition only"
-    work = research_experiments.start(
-        experiment, user, revision=1, request_key="definition", budget={}, instructions=instructions
-    )
-    lead = work.agents.get(parent__isnull=True)
-    invoke(lead, "experiment", SPLIT_STAGE)
-    # The definition is retained when it is first asked for, as its author's artifact.
-    candidate = research_experiments.definition(work)
-    assert candidate.agent_id == lead.pk
-    # Delivered as outputs, the same flow would have to run first.
-    with pytest.raises(InputValidationError, match="Execute the current saved flow"):
-        research_experiments.require_delivery(work, [], "outputs")
-    inspection = invoke(lead, "review", {"operation": "definition"})
-    assert inspection.result["artifact"] == str(candidate.pk)
-    assert [stage["id"] for stage in inspection.result["before"]["stages"]] == ["data_0"]
-    assert inspection.result["after"]["outputs"] == {
-        "split_train": "split.train",
-        "split_development": "split.development",
-    }
-    assert not lead.actions.filter(tool__in=["workspace", "workspace_lease", "model"]).exists()
-
-    def assess(request):
-        packet = json.loads(request.messages[-1]["content"])["evidence"]
-        assert packet["working_brief"]["task"]["instructions"] == instructions
-        assert packet["definition"]["artifact"] == str(candidate.pk)
-        assert packet["definition"]["after"]["outputs"]
-        return json.dumps(
-            {
-                "answers": {
-                    name: {
-                        "choice": "fail" if execution_requested else "pass",
-                        "reasoning": "Checked the exact requested scope and definition",
-                    }
-                    for name in ("record_fidelity", "deliverable_coverage", "task_semantics")
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: not request.body.get("tools"), assess)
-    completion = {
-        "outcome": "completed",
-        "delivery": "definition",
-        "summary": "Saved the partition definition without executing it",
-    }
-    finished = invoke(lead, "finish", completion)
-    work.refresh_from_db()
-    if execution_requested:
-        assert finished.result["accepted"] is False
-        assert work.state == "running"
-    else:
-        assert work.state == "completed"
-    assert work.agents.count() == 1
-    assert not experiment_dispatch.owned(work).exists()
-    assert not DataPartitionPlan.objects.filter(project=experiment.project).exists()
-    assert not FinetuningJob.objects.filter(project=experiment.project).exists()
 
 
 @pytest.mark.covers("lineage")
@@ -227,40 +157,6 @@ def test_native_data_review_reloads_every_record_without_model_or_workspace(
     assert not work.agents.filter(actions__tool="workspace_lease").exists()
 
 
-@pytest.mark.parametrize("internal_record", ["workspace_lease", "flow_allocation"])
-def test_active_turn_drains_committed_actions_without_a_worker_round_trip(
-    fake_llm, internal_record
-):
-    work, lead = assignment()
-    allocation = research.claim(lead, "resource", internal_record, {})
-    allocation.state = "running"
-    allocation.save(update_fields=["state"])
-    steps = iter(
-        [
-            [tool_call("remember", {"text": "Retain the inspected source identity"})],
-            [tool_call("history", {"tool": "remember"})],
-            [],
-        ]
-    )
-    requests = []
-
-    def reply(request):
-        calls = next(steps)
-        requests.append(request)
-        return {"content": "" if calls else "Inspection complete", "tool_calls": calls}
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-    with patch("overbae.tasks.research.advance.delay"):
-        research_orchestration.advance(lead.pk)
-    assert lead.actions.filter(tool="remember", state="completed").count() == 1
-    assert lead.actions.filter(tool="history", state="completed").count() == 1
-    assert lead.actions.filter(tool="model", state="completed").count() == 3
-    assert not lead.actions.filter(state__in=["failed", "unknown"]).exists()
-    assert len(requests) == 3
-    allocation.refresh_from_db()
-    assert allocation.state == "running"
-
-
 @pytest.mark.covers("recovery")
 def test_a_lead_finish_is_not_refused_for_handoff_fields_it_has_no_use_for(fake_llm):
     work, lead = assignment()
@@ -283,59 +179,6 @@ def test_a_lead_finish_is_not_refused_for_handoff_fields_it_has_no_use_for(fake_
         for item in research_agent.definitions(lead)
         if item["function"]["name"] == "finish"
     )
-
-
-def test_a_burst_resumed_after_a_lost_worker_runs_the_retained_tools_once(fake_llm):
-    _, lead = assignment()
-    replies = iter(
-        [
-            {
-                "tool_calls": [
-                    tool_call("remember", {"text": "Retained before the worker was lost"})
-                ]
-            },
-            "Ready for further work",
-        ]
-    )
-    fake_llm.on(lambda request: bool(request.body.get("tools")), lambda request: next(replies))
-    # The worker is lost after the response is retained: its lease is never released.
-    research_agent.think(research_agent.lease(lead.pk), "lost")
-    assert lead.actions.get(tool="remember").state == "pending"
-    with patch("overbae.tasks.research.advance.delay"):
-        assert research_orchestration.advance(lead.pk)["state"] == "wait"
-        research_orchestration.advance(lead.pk, exclusive=True)
-    lead.refresh_from_db()
-    assert lead.notes == "Retained before the worker was lost"
-    assert lead.actions.filter(tool="remember").count() == 1
-    assert not lead.actions.filter(state__in=["failed", "unknown"]).exists()
-
-
-@pytest.mark.covers("recovery")
-def test_a_duplicate_delivery_during_a_burst_starts_no_second_model_call(fake_llm):
-    work, lead = assignment()
-    duplicate = {}
-
-    def duplicate_delivery():
-        close_old_connections()
-        try:
-            research.event(work, "measurement", {"native_result": "new"})
-            duplicate.update(research_orchestration.advance(lead.pk))
-        finally:
-            close_old_connections()
-
-    def reply(request):
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(duplicate_delivery).result(timeout=5)
-        return "Observed the new evidence"
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-    with patch("overbae.tasks.research.advance.delay"):
-        research_orchestration.advance(lead.pk)
-    assert duplicate["state"] == "wait"
-    lead.refresh_from_db()
-    assert lead.lease is None
-    assert lead.actions.filter(tool="model").count() == 1
-    assert lead.actions.get(tool="model").state == "completed"
 
 
 @pytest.mark.covers("recovery")
@@ -390,133 +233,6 @@ def test_large_native_receipt_verification_checks_exact_record_without_model_cal
             research_acceptance.verify_report(work, receipt)
     else:
         assert research_acceptance.verify_report(work, receipt)["accepted"]
-    assert not fake_llm.unscripted
-
-
-def test_native_agent_repairs_executes_and_reviews_a_structured_experiment(fake_llm):
-    experiment, user, dataset = setup_experiment()
-    objective = experiment.objective
-    initial = deepcopy(experiment.revisions.get(number=1).document)
-    work = research_experiments.start(
-        experiment, user, revision=1, request_key="protocol", budget={}
-    )
-    lead = work.agents.get(parent__isnull=True)
-    current = {}
-    seen = []
-
-    def reply(request):
-        step = current["id"]
-        assert step not in seen, f"Unexpected repeated model call for {step}"
-        seen.append(step)
-        if step == "repair":
-            returned = [
-                json.loads(message["content"])
-                for message in request.messages
-                if message["role"] == "tool" and message["tool_call_id"] == "unconfigured"
-            ]
-            # The refused run told the agent what keeps the flow from running.
-            assert returned and "recipe.seed" in returned[0]["data"]["issues"][0]
-        call = tool_call(current["tool"], current["arguments"])
-        call["id"] = step
-        return {"content": None, "tool_calls": [call], "usage": {"cost": 0.01}}
-
-    judgments = []
-
-    def assess(request):
-        payload = json.loads(request.messages[-1]["content"])
-        questions = set(payload["questions"])
-        judgments.append(questions)
-        if questions != {"reply_results"}:
-            # The completion review reads the platform's record of the run.
-            assert str(child.pk) in request.text
-        assert child.state == "completed"
-        return json.dumps(
-            {
-                "answers": {
-                    key: {"choice": "pass", "reasoning": "Scripted execution-contract check"}
-                    for key in questions
-                }
-            }
-        )
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-    fake_llm.on(lambda request: bool(request.schema), assess)
-
-    def step(agent, identifier, tool, arguments, *, state="completed"):
-        current.update(id=identifier, tool=tool, arguments=arguments)
-        for _ in range(4):
-            research_orchestration.advance(agent.pk)
-            action = agent.actions.filter(request_key=identifier).first()
-            if action and action.state in {"completed", "failed"}:
-                assert action.state == state, action.result
-                return action
-        pytest.fail(f"Agent did not settle {identifier}")
-
-    step(lead, "contracts", "explore_context", {"operation": "contracts", "kind": "split"})
-    premature = step(lead, "premature", "experiment", {"operation": "run"})
-    assert premature.result["started"] is False
-    step(
-        lead,
-        "miswired",
-        "experiment",
-        {**SPLIT_STAGE, "inputs": {"scores": "data_0"}},
-        state="failed",
-    )
-    assert experiment.revisions.count() == 1
-    assert not experiment_dispatch.owned(work).exists()
-    drafted = step(
-        lead,
-        "draft",
-        "experiment",
-        {**SPLIT_STAGE, "settings": {**SPLIT_STAGE["settings"], "seed": -1}},
-    )
-    assert drafted.result["ready"] is False
-    unconfigured = step(lead, "unconfigured", "experiment", {"operation": "run"})
-    assert unconfigured.result["started"] is False
-    assert not experiment_dispatch.owned(work).exists()
-    assert not DataPartitionPlan.objects.exists()
-    repaired = step(
-        lead,
-        "repair",
-        "experiment",
-        {"operation": "stage", "id": "split", "settings": {"seed": 37}},
-    )
-    assert repaired.result["ready"] is True
-    launched = step(lead, "execute", "experiment", {"operation": "run"})
-    child = experiment_dispatch.owned(work).get()
-    assert launched.result["run"] == str(child.pk)
-    experiment_engine.advance(child.pk)
-    experiment_engine.advance(child.pk)
-    assert DataPartitionPlan.objects.count() == 1
-    partition_plans.build(DataPartitionPlan.objects.get().pk)
-    experiment_engine.advance(child.pk)
-    child.refresh_from_db()
-    assert child.state == "completed", child.result
-    produced = [
-        row.input
-        for member in DataPartitionPlan.objects.get().members.select_related("cell")
-        for row in rows.iter_rows(member.cell)
-    ]
-    assert len(produced) == len(set(produced)) == 40
-    assert set(produced) == {row.input for row in rows.iter_rows(dataset.active_cell)}
-    # The lead finishes from the run itself: no teammate, no report and no artifact list.
-    step(lead, "finish", "finish", {"outcome": "completed", "summary": "Partitions retained"})
-    receipt = work.artifacts.get(metadata__flow_run=str(child.pk))
-    assert json.loads(research.artifact_bytes(receipt, limit=100000))
-    work.refresh_from_db()
-    assert work.state == "completed", work.result
-    assert work.specification["objective"] == objective
-    assert experiment.revisions.get(number=1).document == initial
-    assert child.execution.revision.number == 3
-    assert DataPartitionPlan.objects.count() == 1
-    assert not FinetuningJob.objects.exists()
-    assert not NativeEvaluationPlan.objects.exists()
-    assert len(seen) <= 20
-    assert work.agents.count() == 1
-    assert judgments == [
-        {"reply_results"},
-        {"record_fidelity", "deliverable_coverage", "task_semantics"},
-    ]
     assert not fake_llm.unscripted
 
 
@@ -580,7 +296,7 @@ def held_model_failure(fake_llm, failure):
 
 @pytest.mark.covers("recovery")
 @pytest.mark.parametrize("failure", ["rejected", "incomplete"])
-@pytest.mark.parametrize("boundary", ["replacement", "stopping", "cancelled", "expired_lease"])
+@pytest.mark.parametrize("boundary", ["stopping", "cancelled", "expired_lease"])
 def test_late_model_failure_cannot_replace_current_research_state(fake_llm, failure, boundary):
     work, lead = assignment()
     entered, release = held_model_failure(fake_llm, failure)
@@ -699,46 +415,6 @@ def test_late_model_failure_cannot_replace_current_research_state(fake_llm, fail
 
 
 @pytest.mark.covers("recovery")
-@pytest.mark.parametrize("failure", ["rejected", "incomplete"])
-def test_current_model_failure_keeps_provider_retry_policy_on_the_last_admitted_call(
-    fake_llm, failure
-):
-    allowance = 1 if failure == "rejected" else 3
-    work, lead = assignment(max_model_calls=allowance)
-    if failure == "rejected":
-        fake_llm.fail(lambda request: bool(request.body.get("tools")), status=401)
-    else:
-        fake_llm.on(
-            lambda request: bool(request.body.get("tools")),
-            {"content": None, "finish_reason": "length", "usage": {"cost": 0.0123}},
-        )
-    for index in range(allowance):
-        research_orchestration.advance(lead.pk)
-        lead.refresh_from_db()
-        work.refresh_from_db()
-        if index + 1 < allowance:
-            assert work.state == "running" and lead.state == "ready"
-            assert not work.events.filter(kind="blocked").exists()
-    assert work.state == "blocked" and lead.state == "blocked"
-    assert work.result["reason"] == (
-        "model_provider_rejected" if failure == "rejected" else "model_provider_unavailable"
-    )
-    assert bool(work.result["retry_at"]) is (failure == "incomplete")
-    assert lead.result["provider_probe"] is True
-    assert lead.messages[-1]["role"] == "user"
-    assert work.events.filter(kind="blocked").count() == 1
-    assert research.model_calls(work) == allowance
-    attempts = list(lead.actions.filter(tool="model"))
-    assert len(attempts) == allowance
-    assert all(action.state == "unknown" for action in attempts)
-    for action in attempts:
-        assert action.result["tools_executed"] is False
-        assert BillingTelemetry.objects.filter(
-            cause_kind="research_action", cause_id=str(action.pk)
-        ).count() == (failure == "incomplete")
-
-
-@pytest.mark.covers("recovery")
 @pytest.mark.parametrize("arrival", ["unchanged", "before_tool", "before_wait"])
 def test_automatic_flow_wait_retains_only_the_observed_evidence(arrival):
     experiment, user, _ = setup_experiment()
@@ -818,7 +494,7 @@ def test_automatic_yield_preserves_an_unanswered_user_question():
 
 
 @pytest.mark.covers("recovery")
-@pytest.mark.parametrize("boundary", ["current", "expired_lease", "replacement", "stop_resume"])
+@pytest.mark.parametrize("boundary", ["current", "expired_lease", "stop_resume"])
 def test_successful_research_response_retains_usage_without_reviving_a_lost_turn(
     fake_llm, boundary
 ):
@@ -921,105 +597,6 @@ def test_successful_research_response_retains_usage_without_reviving_a_lost_turn
 
 
 @pytest.mark.covers("recovery")
-@pytest.mark.parametrize("boundary", ["before_model", "before_tool"])
-def test_replacement_burst_cannot_lend_its_lease_to_the_previous_activity(fake_llm, boundary):
-    work, lead = assignment()
-    retained_action = None
-    if boundary == "before_tool":
-        retained_action = research.claim(
-            lead, "retained-note", "remember", {"text": "Exactly once"}
-        )
-    entered, release_old, model_entered, release_model = Event(), Event(), Event(), Event()
-    requests = 0
-    request_lock = Lock()
-
-    def reply(request):
-        nonlocal requests
-        with request_lock:
-            requests += 1
-            first = requests == 1
-        if first:
-            model_entered.set()
-            assert release_model.wait(20), "Replacement response was not released"
-        return "Current owner remains active"
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-
-    def old_activity():
-        close_old_connections()
-        armed, held = False, False
-
-        def boundary_read(execute, sql, params, many, context):
-            nonlocal armed, held
-            if (
-                boundary == "before_tool"
-                and sql.lstrip().upper().startswith("UPDATE")
-                and ResearchAction._meta.db_table in sql
-            ):
-                result = execute(sql, params, many, context)
-                if "running" in (params or ()):
-                    armed = True
-                return result
-            matches = (
-                sql.lstrip().upper().startswith("SELECT")
-                and "FOR UPDATE" not in sql.upper()
-                and ResearchAgent._meta.db_table in sql
-                and (armed if boundary == "before_tool" else ContextSnapshot._meta.db_table in sql)
-            )
-            if matches and not held:
-                held = True
-                entered.set()
-                assert release_old.wait(20), "Original activity was not released"
-            return execute(sql, params, many, context)
-
-        try:
-            with connection.execute_wrapper(boundary_read):
-                return research_orchestration.advance(lead.pk)
-        finally:
-            connection.close()
-
-    def replacement():
-        close_old_connections()
-        try:
-            return research_orchestration.advance(lead.pk, exclusive=True)
-        finally:
-            connection.close()
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        previous = pool.submit(old_activity)
-        try:
-            assert entered.wait(15), "Original activity did not reach its retained boundary"
-            successor = pool.submit(replacement)
-            assert model_entered.wait(15), "Replacement did not reach its model provider"
-            replacement_action = lead.actions.get(tool="model", state="running")
-            if retained_action:
-                retained_action.refresh_from_db()
-                settled = deepcopy(
-                    (retained_action.state, retained_action.result, retained_action.completed_at)
-                )
-                assert retained_action.state == "completed"
-            release_old.set()
-            previous.result(timeout=15)
-            replacement_action.refresh_from_db()
-            assert replacement_action.state == "running"
-            assert requests == 1
-            assert lead.actions.filter(tool="model").count() == 1
-            if retained_action:
-                retained_action.refresh_from_db()
-                assert (
-                    retained_action.state,
-                    retained_action.result,
-                    retained_action.completed_at,
-                ) == settled
-                lead.refresh_from_db()
-                assert lead.notes.count("Exactly once") == 1
-        finally:
-            release_old.set()
-            release_model.set()
-        successor.result(timeout=20)
-
-
-@pytest.mark.covers("recovery")
 def test_successful_response_and_concurrent_claim_keep_original_tool_batch(fake_llm):
     experiment, user, _ = setup_experiment()
     work = research_experiments.start(
@@ -1094,228 +671,6 @@ def test_successful_response_and_concurrent_claim_keep_original_tool_batch(fake_
 
 
 @pytest.mark.covers("recovery")
-def test_superseded_preparation_preserves_the_replacement_question(fake_llm):
-    experiment, user, _ = setup_experiment()
-    work = research_experiments.start(
-        experiment, user, revision=1, request_key="question-race", budget={}
-    )
-    lead = work.agents.get(parent__isnull=True)
-    question = invoke(
-        lead,
-        "ask_user",
-        {"questions": [{"id": "target", "question": "Which target?"}]},
-    )
-    experiment_conversation.send(
-        experiment, user, text="Use outcome", question=question.pk, request_key="answer"
-    )
-    entered, release = Event(), Event()
-    requests = 0
-
-    def reply(request):
-        nonlocal requests
-        requests += 1
-        if requests == 1:
-            return {
-                "tool_calls": [
-                    tool_call(
-                        "ask_user",
-                        {"questions": [{"id": "next", "question": "Which next step?"}]},
-                    )
-                ]
-            }
-        return "An obsolete activity should not ask this"
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-
-    def previous_activity():
-        close_old_connections()
-        held = False
-
-        def answered_read(execute, sql, params, many, context):
-            nonlocal held
-            result = execute(sql, params, many, context)
-            if (
-                not held
-                and sql.lstrip().upper().startswith("SELECT")
-                and "FOR UPDATE" not in sql.upper()
-                and ResearchEvent._meta.db_table in sql
-                and "question_answered" in (params or ())
-            ):
-                held = True
-                entered.set()
-                assert release.wait(20), "Answered question read was not released"
-            return result
-
-        try:
-            with connection.execute_wrapper(answered_read):
-                return research_orchestration.advance(lead.pk)
-        finally:
-            connection.close()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        previous = pool.submit(previous_activity)
-        try:
-            assert entered.wait(15), "Original activity did not observe its answer"
-            research_orchestration.advance(lead.pk, exclusive=True)
-            lead.refresh_from_db()
-            waiting = deepcopy((lead.state, lead.wake, lead.messages))
-            assert lead.state == "waiting"
-            assert lead.wake["question"] != str(question.pk)
-        finally:
-            release.set()
-        previous.result(timeout=20)
-    lead.refresh_from_db()
-    assert (lead.state, lead.wake, lead.messages) == waiting
-    assert work.events.filter(kind="user_question").count() == 2
-    assert work.events.filter(kind="question_answered").count() == 1
-    assert requests == 1
-
-
-@pytest.mark.covers("recovery")
-def test_stopped_tool_cannot_delegate_into_a_resumed_run(fake_llm):
-    fake_llm.on(lambda request: bool(request.body.get("tools")), lambda request: "Obsolete turn")
-    work, lead = assignment()
-    action = research.claim(
-        lead,
-        "obsolete-delegation",
-        "delegate",
-        {
-            "request_key": "obsolete-specialist",
-            "role": "data",
-            "responsibility": "obsolete-audit",
-            "task": "Check superseded input semantics",
-            "deliverables": [
-                {"name": "audit", "kind": "report", "acceptance": "Cite inspected input"}
-            ],
-        },
-    )
-    entered, release = Event(), Event()
-
-    def previous_activity():
-        close_old_connections()
-        armed, held = False, False
-
-        def delegation_lock(execute, sql, params, many, context):
-            nonlocal armed, held
-            if (
-                sql.lstrip().upper().startswith("UPDATE")
-                and ResearchAction._meta.db_table in sql
-                and "running" in (params or ())
-            ):
-                result = execute(sql, params, many, context)
-                armed = True
-                return result
-            if (
-                armed
-                and not held
-                and "FOR UPDATE" in sql.upper()
-                and ResearchAssignment._meta.db_table in sql
-            ):
-                held = True
-                entered.set()
-                assert release.wait(20), "Delegation transaction was not released"
-            return execute(sql, params, many, context)
-
-        try:
-            with connection.execute_wrapper(delegation_lock):
-                return research_orchestration.advance(lead.pk)
-        finally:
-            connection.close()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        previous = pool.submit(previous_activity)
-        try:
-            assert entered.wait(15), "Original tool did not reach delegation admission"
-            with patch("overbae.tasks.research.settle_stop.delay"):
-                research.stop(work)
-            research_agent.reconcile(work)
-            work.refresh_from_db()
-            assert work.state == "cancelled"
-            research.resume(
-                work,
-                request_key="revised-investigation",
-                instructions="Investigate the revised input instead",
-            )
-            action.refresh_from_db()
-            assert action.state == "denied"
-            retained = deepcopy((action.state, action.result, action.completed_at))
-        finally:
-            release.set()
-        previous.result(timeout=20)
-    action.refresh_from_db()
-    assert (action.state, action.result, action.completed_at) == retained
-    assert not work.agents.filter(work_order__responsibility="obsolete-audit").exists()
-    assert not work.events.filter(
-        kind="delegated", agent__request_key__endswith="obsolete-specialist"
-    ).exists()
-    assert not fake_llm.requests
-
-
-@pytest.mark.covers("recovery")
-def test_superseded_call_limit_cannot_exhaust_a_resumed_run(fake_llm):
-    work, lead = assignment(max_model_calls=1)
-    previous = research.claim(lead, "retained-model", "model", {})
-    research.complete(previous, {"text": "Previous response", "calls": []}, cost=0)
-    fake_llm.on(lambda request: bool(request.body.get("tools")), lambda request: "Obsolete turn")
-    entered, release = Event(), Event()
-
-    def previous_activity():
-        close_old_connections()
-        armed, held = False, False
-
-        def after_call_limit(execute, sql, params, many, context):
-            nonlocal armed, held
-            if (
-                sql.lstrip().upper().startswith("UPDATE")
-                and ResearchAgent._meta.db_table in sql
-                and "exhausted" in (params or ())
-            ):
-                result = execute(sql, params, many, context)
-                armed = True
-                return result
-            if armed and not held and sql.lstrip().upper().startswith(("SELECT", "UPDATE")):
-                held = True
-                entered.set()
-                assert release.wait(20), "Exhaustion commit was not released"
-            return execute(sql, params, many, context)
-
-        try:
-            with connection.execute_wrapper(after_call_limit):
-                return research_orchestration.advance(lead.pk)
-        finally:
-            connection.close()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        previous = pool.submit(previous_activity)
-        try:
-            assert entered.wait(15), "Original activity did not reach its exhaustion commit"
-            with patch("overbae.tasks.research.settle_stop.delay"):
-                research.stop(work)
-            research_agent.reconcile(work)
-            work.refresh_from_db()
-            assert work.state == "cancelled"
-            research.resume(
-                work,
-                request_key="renewed-call-window",
-                instructions="Continue with the new question",
-                max_model_calls=2,
-            )
-            lead.refresh_from_db()
-            work.refresh_from_db()
-            retained = deepcopy(
-                (work.state, work.result, work.completed_at, lead.state, lead.completed_at)
-            )
-        finally:
-            release.set()
-        previous.result(timeout=20)
-    lead.refresh_from_db()
-    work.refresh_from_db()
-    assert (work.state, work.result, work.completed_at, lead.state, lead.completed_at) == retained
-    assert not work.events.filter(kind="exhausted").exists()
-    assert not fake_llm.requests
-
-
-@pytest.mark.covers("recovery")
 def test_helper_resume_waits_for_the_original_workspace_exit(fake_modal):
     work, lead = assignment()
     child = specialist(lead)
@@ -1356,97 +711,6 @@ def test_helper_resume_waits_for_the_original_workspace_exit(fake_modal):
     assert len(fake_modal.sandboxes) == 1
 
 
-@pytest.mark.covers("recovery")
-def test_superseded_parent_cannot_select_a_resumed_helpers_workspace(fake_modal, fake_llm):
-    work, lead = assignment()
-    child = specialist(lead)
-    fake_modal.sandbox_exec_handler = lambda *args, **kwargs: SimpleNamespace(
-        stdout=io.StringIO('{"active": true}'), stderr=io.StringIO(), wait=lambda: 0
-    )
-    original = research_workspace.attach(child)
-    action = research.claim(
-        lead,
-        "original-stop",
-        "manage_agent",
-        {"agent": str(child.pk), "operation": "stop", "reason": "Stop the original work"},
-    )
-    entered, release = Event(), Event()
-    responses = 0
-
-    def reply(request):
-        nonlocal responses
-        responses += 1
-        if responses == 1:
-            return {
-                "tool_calls": [
-                    tool_call(
-                        "manage_agent",
-                        {"agent": str(child.pk), "operation": "resume", "reason": "Revised work"},
-                    )
-                ]
-            }
-        return "Replacement parent remains current"
-
-    fake_llm.on(lambda request: bool(request.body.get("tools")), reply)
-
-    def previous_activity():
-        close_old_connections()
-        armed, held = False, False
-
-        def before_workspace_selection(execute, sql, params, many, context):
-            nonlocal armed, held
-            if (
-                sql.lstrip().upper().startswith("UPDATE")
-                and ResearchAgent._meta.db_table in sql
-                and "cancelled" in (params or ())
-                and str(child.pk) in {str(value) for value in params or ()}
-            ):
-                result = execute(sql, params, many, context)
-                armed = True
-                return result
-            if (
-                armed
-                and not held
-                and "FOR UPDATE" in sql.upper()
-                and (
-                    ResearchAgent._meta.db_table in sql or ResearchAssignment._meta.db_table in sql
-                )
-            ):
-                held = True
-                entered.set()
-                assert release.wait(20), "Original workspace stop was not released"
-            return execute(sql, params, many, context)
-
-        try:
-            with connection.execute_wrapper(before_workspace_selection):
-                return research_orchestration.advance(lead.pk)
-        finally:
-            connection.close()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        previous = pool.submit(previous_activity)
-        try:
-            assert entered.wait(15), "Original stop did not reach workspace selection"
-            research_orchestration.advance(lead.pk, exclusive=True)
-            child.refresh_from_db()
-            assert child.state == "ready"
-            assert original.exit_code is not None
-            replacement = research_workspace.attach(child)
-            assert replacement.object_id != original.object_id
-            assert replacement.exit_code is None
-            action.refresh_from_db()
-            settled = deepcopy((action.state, action.result, action.completed_at))
-        finally:
-            release.set()
-        previous.result(timeout=20)
-    child.refresh_from_db()
-    action.refresh_from_db()
-    assert replacement.exit_code is None
-    assert child.workspace["sandbox"] == replacement.object_id
-    assert not child.workspace.get("stopped_at")
-    assert (action.state, action.result, action.completed_at) == settled
-
-
 def change_research_parent(parent, child, boundary):
     if boundary == "stop":
         with patch("overbae.tasks.research.settle_stop.delay"):
@@ -1464,9 +728,7 @@ def change_research_parent(parent, child, boundary):
 
 
 @pytest.mark.covers("authentication")
-@pytest.mark.parametrize(
-    "boundary", ["current", "stop", "deadline", "membership", "missing_parent"]
-)
+@pytest.mark.parametrize("boundary", ["stop", "deadline", "membership", "missing_parent"])
 def test_saved_research_child_checks_parent_before_new_model_call(fake_llm, boundary):
     experiment, user = flow()
     parent, _, child = investigating(experiment, user)

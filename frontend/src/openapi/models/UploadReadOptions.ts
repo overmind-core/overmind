@@ -13,6 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
+import type { DelimiterEnum } from './DelimiterEnum';
+import {
+    DelimiterEnumFromJSON,
+    DelimiterEnumFromJSONTyped,
+    DelimiterEnumToJSON,
+    DelimiterEnumToJSONTyped,
+} from './DelimiterEnum';
 import type { EncodingEnum } from './EncodingEnum';
 import {
     EncodingEnumFromJSON,
@@ -29,10 +36,10 @@ import {
 export interface UploadReadOptions {
     /**
      *
-     * @type {string}
+     * @type {DelimiterEnum}
      * @memberof UploadReadOptions
      */
-    delimiter?: string;
+    delimiter?: DelimiterEnum;
     /**
      *
      * @type {EncodingEnum}
@@ -40,13 +47,13 @@ export interface UploadReadOptions {
      */
     encoding?: EncodingEnum;
     /**
-     *
+     * Whether the first row holds the column names.
      * @type {boolean}
      * @memberof UploadReadOptions
      */
     header?: boolean;
     /**
-     *
+     * One workbook sheet; absent reads every sheet.
      * @type {string}
      * @memberof UploadReadOptions
      */
@@ -72,7 +79,7 @@ export function UploadReadOptionsFromJSONTyped(json: any, ignoreDiscriminator: b
     }
     return {
 
-        'delimiter': json['delimiter'] == null ? undefined : json['delimiter'],
+        'delimiter': json['delimiter'] == null ? undefined : DelimiterEnumFromJSON(json['delimiter']),
         'encoding': json['encoding'] == null ? undefined : EncodingEnumFromJSON(json['encoding']),
         'header': json['header'] == null ? undefined : json['header'],
         'sheet': json['sheet'] == null ? undefined : json['sheet'],
@@ -90,7 +97,7 @@ export function UploadReadOptionsToJSONTyped(value?: UploadReadOptions | null, i
 
     return {
 
-        'delimiter': value['delimiter'],
+        'delimiter': DelimiterEnumToJSON(value['delimiter']),
         'encoding': EncodingEnumToJSON(value['encoding']),
         'header': value['header'],
         'sheet': value['sheet'],

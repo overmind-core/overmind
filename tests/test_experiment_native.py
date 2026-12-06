@@ -17,7 +17,7 @@ from factories import make_connector, make_project, make_user
 from fakes.vendors import LangfuseAPI, support_desk_trace
 from test_experiment_engine import investigating
 
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import PROVIDERS
 from overbae.models import (
     Cell,
@@ -47,7 +47,6 @@ from overbae.services import (
 )
 from overbae.services.connectors import imports as connector_imports
 from overbae.services.datasets import dispatch, imports, land, partition_plans
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.workshop_agent import agent as workshop_agent
 from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.contracts import StartTask

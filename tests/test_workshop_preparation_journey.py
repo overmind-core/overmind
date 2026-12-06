@@ -9,7 +9,6 @@ from overbae.services.datasets import (
     land,
     partition_plans,
     pipeline_runner,
-    use,
     workbench,
 )
 from overbae.services.mcp.catalog import CATALOG
@@ -216,25 +215,6 @@ def test_nested_decision_errors_fail_preview_before_full_publication():
     assert result["status"] == "failed"
     assert "normalized" in result["details"]["error"]
     assert dataset.cells.count() == 1
-
-
-def test_a_published_consumer_declares_the_intent_of_a_dataset_pinned_as_a_source():
-    project, client, context = workspace()
-    dataset = source(client, project, "Pinned upload", [{"value": i} for i in range(4)])
-    # An experiment pins the version it reads before anything is prepared from it.
-    use.freeze(dataset.active_cell)
-    recipe = call(
-        context,
-        "save_dataset_pipeline",
-        name="Decisions",
-        request_key="declare",
-        package=retained_package(project, context.user, [decision_step(consumer="decision_train")]),
-    )["pipeline"]
-    result = execute(context, dataset, recipe, "declare")
-    assert result["status"] == "completed", result
-    dataset.refresh_from_db()
-    assert (dataset.intent, dataset.train_format) == ("train", "decision")
-    use.check(dataset, "train", cell=dataset.active_cell)
 
 
 def test_preparation_does_not_trust_claimed_cross_project_source():

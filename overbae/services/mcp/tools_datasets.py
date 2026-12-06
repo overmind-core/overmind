@@ -9,16 +9,17 @@ import duckdb
 from asgiref.sync import sync_to_async
 from django.conf import settings
 
+from overbae.core.errors import DatasetError
 from overbae.models import Capability, Dataset
 from overbae.services.datasets import (
     dispatch,
     imports,
+    partition_plans,
     paths,
     store,
     workbench,
 )
 from overbae.services.datasets.contract import stored_intents
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.selection import TraceSource, TraceSourceError
 from overbae.services.datasets.versions import resolve_cell
 from overbae.services.mcp.context import MCPContext
@@ -123,6 +124,10 @@ def _query_dataset_sync(payload: QueryDatasetInput, context: MCPContext) -> Quer
             raise MCPError("cell_not_found", "The cell was not found in this dataset.") from exc
         if cell.dataset_id != dataset.id:
             raise MCPError("cell_not_found", "The cell was not found in this dataset.")
+        try:
+            partition_plans.refuse_sealed([cell])
+        except partition_plans.SealedHoldoutError as exc:
+            raise MCPError("holdout_sealed", exc.detail) from None
         limit = min(payload.limit, 100)
         phases.append(("admission", time.monotonic()))
         try:

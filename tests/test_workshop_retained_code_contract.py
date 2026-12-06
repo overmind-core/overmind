@@ -4,9 +4,9 @@ from unittest.mock import patch
 import pytest
 from mcp_fixtures import call_tool
 
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetPipeline, DatasetPipelineBinding, DatasetPipelineRun
 from overbae.services.datasets import pipeline_bindings, workbench
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.contracts.workbench import SaveInput
 from tests.test_workshop_redesign import workspace
 

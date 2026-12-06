@@ -37,6 +37,8 @@ _ALLOWED_LIFECYCLE_TOOLS = frozenset(
         "retry_data_partition",
         "cancel_dataset_pipeline_run",
         "cancel_finetune",
+        "cancel_training_campaign",
+        "cancel_native_evaluation",
     }
 )
 _DESTRUCTIVE_TOOLS = frozenset({"cancel_dataset", "delete_eval_matrix_row"})
@@ -126,7 +128,6 @@ class ToolDefinition(BaseModel):
 
     def as_mcp_tool(self) -> types.Tool:
         schema = _compact_schema(self.input_model.model_json_schema(by_alias=True))
-        schema = _inline_single_use_definitions(schema)
         if self.receipt_supported:
             schema.setdefault("properties", {})["request_key"] = {
                 "type": "string",
@@ -140,72 +141,82 @@ class ToolDefinition(BaseModel):
             }
         return types.Tool(
             name=self.name,
+            title=self.title,
             description=self.description,
             inputSchema=schema,
             annotations=annotations_for(self),
         )
 
 
-def _inline_single_use_definitions(schema):
-    definitions = schema.get("$defs", {})
-    references = {}
-
-    def count(value):
-        if isinstance(value, dict):
-            if "$ref" in value:
-                references[value["$ref"]] = references.get(value["$ref"], 0) + 1
-            for child in value.values():
-                count(child)
-        elif isinstance(value, list):
-            for child in value:
-                count(child)
-
-    count(schema)
-    candidates = {
-        f"#/$defs/{name}": name for name in definitions if references.get(f"#/$defs/{name}") == 1
-    }
-    replaced = set()
-
-    def inline(value, visiting=()):
-        if isinstance(value, list):
-            return [inline(child, visiting) for child in value]
-        if not isinstance(value, dict):
-            return value
-        ref = value.get("$ref")
-        if set(value) == {"$ref"} and ref in candidates and ref not in visiting:
-            replaced.add(candidates[ref])
-            return inline(definitions[candidates[ref]], (*visiting, ref))
-        return {key: inline(child, visiting) for key, child in value.items()}
-
-    # Only replace reachable definitions; recursive and shared declarations stay intact.
-    body = inline({key: value for key, value in schema.items() if key != "$defs"})
-    retained = {name: value for name, value in definitions.items() if name not in replaced}
-    return {**body, **({"$defs": retained} if retained else {})}
+def _compact_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Inline every non-recursive $def and fold nullable anyOf pairs; validation stays
+    identical."""
+    defs = schema.get("$defs", {})
+    inline = {name for name in defs if not _reaches(defs, name, name, set())}
+    compacted = _compact_node({k: v for k, v in schema.items() if k != "$defs"}, defs, inline)
+    shared = {name: _compact_node(defs[name], defs, inline) for name in defs if name not in inline}
+    if shared:
+        compacted["$defs"] = shared
+    return compacted
 
 
-def _compact_schema(value: Any) -> Any:
+def _reaches(defs: dict[str, Any], start: str, target: str, seen: set[str]) -> bool:
+    """Whether the definition ``start`` refers, directly or through others, to ``target``."""
+    for name in _refs(defs.get(start)):
+        if name == target:
+            return True
+        if name not in seen:
+            seen.add(name)
+            if _reaches(defs, name, target, seen):
+                return True
+    return False
+
+
+def _refs(value: Any) -> set[str]:
     if isinstance(value, list):
-        return [_compact_schema(item) for item in value]
+        return set().union(*(_refs(item) for item in value))
+    if isinstance(value, dict):
+        own = _def_name(value.get("$ref"))
+        return ({own} if own else set()).union(*(_refs(item) for item in value.values()))
+    return set()
+
+
+def _def_name(ref: Any) -> str | None:
+    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+        return ref.removeprefix("#/$defs/")
+    return None
+
+
+def _compact_node(value: Any, defs: dict[str, Any], inline: set[str]) -> Any:
+    if isinstance(value, list):
+        return [_compact_node(item, defs, inline) for item in value]
     if not isinstance(value, dict):
         return value
 
-    compacted = {
-        key: _compact_schema(item)
-        for key, item in value.items()
-        if key not in _SCHEMA_NOISE_KEYS and not (key == "additionalProperties" and item is True)
-    }
+    name = _def_name(value.get("$ref"))
+    if name in inline:
+        siblings = {key: item for key, item in value.items() if key != "$ref"}
+        value = {**defs[name], **siblings}
+
+    compacted: dict[str, Any] = {}
+    for key, item in value.items():
+        if key in _SCHEMA_NOISE_KEYS or (key == "additionalProperties" and item is True):
+            continue
+        if key in {"properties", "$defs"}:
+            compacted[key] = {
+                field: _compact_node(child, defs, inline) for field, child in item.items()
+            }
+        else:
+            compacted[key] = _compact_node(item, defs, inline)
+
     any_of = compacted.get("anyOf")
-    if isinstance(any_of, list) and len(any_of) == 2:
-        null_schema = next((item for item in any_of if item == {"type": "null"}), None)
-        value_schema = next((item for item in any_of if item != {"type": "null"}), None)
-        if (
-            null_schema is not None
-            and isinstance(value_schema, dict)
-            and isinstance(value_schema.get("type"), str)
-        ):
+    if isinstance(any_of, list) and len(any_of) == 2 and {"type": "null"} in any_of:
+        value_schema = next(item for item in any_of if item != {"type": "null"})
+        if isinstance(value_schema, dict) and isinstance(value_schema.get("type"), str):
             compacted.pop("anyOf")
-            compacted.update(value_schema)
-            compacted["type"] = [value_schema["type"], "null"]
+            compacted = {**value_schema, **compacted, "type": [value_schema["type"], "null"]}
+            if "enum" in value_schema:
+                compacted["enum"] = [*value_schema["enum"], None]
     return compacted
 
 
@@ -441,10 +452,6 @@ register_workshop_agent_tools(CATALOG)
 from overbae.services.mcp.tools_context import register_context_tools  # noqa: E402
 
 register_context_tools(CATALOG)
-
-from overbae.services.mcp.tools_training_agent import register_training_agent_tools  # noqa: E402
-
-register_training_agent_tools(CATALOG)
 
 from overbae.services.mcp.tools_research import register_research_tools  # noqa: E402
 

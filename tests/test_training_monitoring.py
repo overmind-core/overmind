@@ -378,78 +378,6 @@ def test_completed_measurements_are_durable_before_slow_generation_or_checkpoint
     assert "checkpoint write interrupted" in result["error"]["message"]
 
 
-def test_development_selection_keeps_verified_initial_weights_when_training_is_worse(tmp_path):
-    rows = [{"key": str(i), "input_ids": [1, i], "labels": [-100, i]} for i in range(4)]
-    policy = resolve_policy(
-        {"selection": "development_loss", "train_sample": 0}, has_development=True, provider="modal"
-    )
-    monitor = Monitor(tmp_path, policy, rows, rows, total_steps=20, attempt=1)
-    retained = []
-
-    def checkpoint(step, metrics):
-        retained.append(step)
-        return {
-            "state": "available",
-            "identity": str(step),
-            "metrics": metrics,
-            "verification": {"reload_verified": True, "resume_supported": False},
-        }
-
-    monitor.check(0, evaluate=lambda *_: {"eval_loss": 0.3}, save_checkpoint=checkpoint)
-    monitor.check(10, evaluate=lambda *_: {"eval_loss": 0.8}, save_checkpoint=checkpoint)
-    recovered = Monitor(tmp_path, policy, rows, rows, total_steps=20, attempt=1)
-    recovered.check(0, evaluate=lambda *_: {"eval_loss": 999}, save_checkpoint=checkpoint)
-    assert retained == [0, 10]
-    assert recovered.summary()["selected_checkpoint"] == "1:0"
-    selected = next(item for item in recovered.data["checkpoints"] if item.get("selected"))
-    assert selected["verification"]["reload_verified"]
-    assert not selected["verification"]["resume_supported"]
-
-
-@pytest.mark.parametrize("selection", ["last", "development_loss"])
-def test_budget_finish_requires_a_reusable_selected_checkpoint(tmp_path, monkeypatch, selection):
-    clock = [0.0]
-    monkeypatch.setattr("time.monotonic", lambda: clock[0])
-    rows = [{"key": str(i), "input_ids": [1, i], "labels": [-100, i]} for i in range(10)]
-    policy = resolve_policy(
-        {"selection": selection, "train_sample": 0, "loss_sample": 2},
-        has_development=True,
-        provider="modal",
-    )
-    monitor = Monitor(tmp_path, policy, rows, rows, total_steps=20, attempt=1)
-
-    def evaluate(*_):
-        clock[0] += 10
-        return {"eval_loss": 0.3}
-
-    monitor.check(
-        1,
-        evaluate=evaluate,
-        save_checkpoint=lambda step, metrics: {
-            "state": "available",
-            "identity": str(step),
-            "metrics": metrics,
-            "verification": {"reload_verified": True},
-        },
-    )
-    assert not monitor.finish_for_budget(1, 0)
-    assert not monitor.finish_for_budget(2, 40)
-    assert monitor.finish_for_budget(2, 40, final=True) is (selection == "development_loss")
-    assert monitor.finish_for_budget(2, 5) is (selection == "development_loss")
-    assert monitor.summary()["selected_checkpoint"] == "1:1"
-
-
-def test_short_adaptive_run_keeps_intermediate_evidence_despite_slow_checks():
-    policy = resolve_policy(None, has_development=True, provider="modal")
-    schedule = MonitoringSchedule(policy, total_steps=60)
-    schedule.observe_step(0.2)
-    decision = schedule.completed(step=0, duration=5)
-    assert decision["next_step"] == 10
-    assert decision["adaptation"] == "run_length_cadence"
-    assert decision["conflicts"]
-    assert schedule.final_required(60)
-
-
 def test_generation_selection_probes_every_check_and_keeps_the_best_passing_checkpoint(tmp_path):
     with pytest.raises(ValueError, match="generation probe"):
         resolve_policy({"selection": "generation"}, has_development=True, provider="modal")
@@ -487,3 +415,14 @@ def test_generation_selection_probes_every_check_and_keeps_the_best_passing_chec
     checks = monitor.summary()["checks"]
     assert all(check["metrics"]["generation"]["expected"] == 4 for check in checks)
     assert monitor.summary()["selected_checkpoint"] == "1:20"
+
+
+def test_short_adaptive_run_keeps_intermediate_evidence_despite_slow_checks():
+    policy = resolve_policy(None, has_development=True, provider="modal")
+    schedule = MonitoringSchedule(policy, total_steps=60)
+    schedule.observe_step(0.2)
+    decision = schedule.completed(step=0, duration=5)
+    assert decision["next_step"] == 10
+    assert decision["adaptation"] == "run_length_cadence"
+    assert decision["conflicts"]
+    assert schedule.final_required(60)

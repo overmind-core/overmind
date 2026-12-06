@@ -1,13 +1,30 @@
-.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker sandbox check-migrations collector collector-migrate collector-test up
+.PHONY: test test-serial test-journeys test-load lint-format lint-backend lint-frontend install-hooks psql worker research-agent workshop-agent research-image sandbox check-migrations collector collector-migrate collector-test up
 
 install-hooks:
 	uv run pre-commit install
 
-# Linux prefork workers enforce execution deadlines; reconciliation has separate capacity.
+# Local celery worker (macOS). --pool=solo because forking after the httpx Modal
+# warmup copies locked mDNS/getaddrinfo state into the child and SIGSEGVs. Solo
+# is concurrency 1, so a long landing or script run blocks everything else locally.
+# -Q lists every queue: this one process stands in for the whole compose fleet.
+# Data Workshop scripts need `make sandbox` running and SANDBOX_URL=http://127.0.0.1:8080
+# with the same SANDBOX_TOKEN in .env.
 worker:
-	docker compose -p overmind-research-home -f docker-compose.local.yml up --no-deps \
-		celery-control-worker celery-io-worker celery-assistant-worker celery-traces-worker \
-		celery-batch-worker celery-landing-worker celery-interactive-worker
+	OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES \
+		uv run celery -A overbae worker -l info --pool=solo -n local@%h \
+		-Q control,io,assistant,io_traces,batch,landing,interactive
+
+# Temporal workers for research and Workshop agents; they need a Temporal server
+# (`temporal server start-dev`, or compose's `temporal` service).
+research-agent:
+	uv run python manage.py research_agent_worker
+
+workshop-agent:
+	uv run python manage.py workshop_agent_worker
+
+# The image a local research executor runs (RESEARCH_EXECUTOR=docker).
+research-image:
+	docker build -f docker/research/Dockerfile -t overmind-research:local .
 
 # Runs scripts as your own user: no isolation, local development only.
 sandbox:
@@ -82,9 +99,8 @@ test-serial: ## Run all tests serially (for debugging)
 	uv run pytest tests/ -v $(test_args)
 
 test-journeys: ## Run end-to-end journeys on the live stack (needs compose Postgres and Redis)
-	TEST_REDIS_URL=$${TEST_REDIS_URL:-redis://localhost:6379/15} OVERMIND_JOURNEY_XDIST=1 \
+	TEST_REDIS_URL=redis://localhost:6379/15 OVERMIND_JOURNEY_XDIST=1 \
 		uv run pytest tests/journeys -m 'not load' -n $(WORKERS) --maxprocesses 6 --dist loadfile -v -o console_output_style=count --durations=10 $(test_args)
 
 test-load: ## Run the capacity checks with wall-clock bounds (needs compose Postgres and Redis)
-	TEST_REDIS_URL=$${TEST_REDIS_URL:-redis://localhost:6379/15} uv run pytest tests/journeys -m load -v $(test_args)
-	env -u TEST_REDIS_URL uv run pytest tests/test_dataset_scale.py tests/test_research_capacity.py -m load -v $(test_args)
+	TEST_REDIS_URL=redis://localhost:6379/15 uv run pytest tests/journeys tests/test_dataset_scale.py -m load -v $(test_args)

@@ -308,6 +308,9 @@ class ResearchExperimentTrigger(models.Model):
     )
     threshold = models.PositiveIntegerField(null=True)
     max_sends = models.PositiveIntegerField(null=True)
+    # Unattended work stops once the credits the ledger charged to the experiment's runs since
+    # the trigger was made reach this.
+    max_spend_credits = models.DecimalField(max_digits=12, decimal_places=2, null=True)
     version = models.PositiveIntegerField(default=1)
     target = models.CharField(max_length=24, default="investigate")
     configuration = models.JSONField(default=dict)

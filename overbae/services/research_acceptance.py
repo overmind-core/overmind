@@ -27,6 +27,7 @@ from overbae.services import (
     experiment_assets,
     experiment_native,
     experiment_scoring,
+    experiment_training,
     research,
     research_benchmarks,
     research_effects,
@@ -227,9 +228,7 @@ def acceptance_partitions(assignment):
         collect(inputs)
         collect(outputs)
     for campaign in research_benchmarks.owned_campaigns(assignment):
-        collect(campaign.specification)
-        if campaign.final_cell_id:
-            cells.add(campaign.final_cell_id)
+        collect(campaign.arguments)
     for plan in research_benchmarks.plans(assignment, observe=True):
         cells.add(plan.final_cell_id)
         if plan.calibration_cell_id:
@@ -278,20 +277,19 @@ def facts(assignment):
     campaigns = []
     for campaign in (
         research_evidence.campaigns(assignment, observe=True)
-        .select_related(
-            "selected_trial__job__cell__dataset",
-            "selected_trial__job__validation_cell__dataset",
-            "evaluation",
-        )
+        .select_related("selected__cell__dataset", "selected__validation_cell__dataset")
         .order_by("pk")
     ):
         item = {
             "id": str(campaign.pk),
             "state": campaign.state,
-            "task": campaign.specification.get("task"),
+            "summary": campaign.summary,
+            "max_trials": campaign.max_trials,
+            # The versions every run of the campaign trains and checks on.
             "data": {
-                **campaign.specification.get("inputs", {}),
-                "final": str(campaign.final_cell_id) if campaign.final_cell_id else None,
+                role: {"cell": campaign.arguments[key]}
+                for role, key in (("train", "cell"), ("development", "validation_cell"))
+                if campaign.arguments.get(key)
             },
             "selected": None,
             "trials": [
@@ -303,11 +301,11 @@ def facts(assignment):
                     "train": cell_record(trial.job.cell),
                     "development": cell_record(trial.job.validation_cell),
                     "requested_training": trial.job.hyperparameters,
-                    "training_trajectory": training_campaigns.development_evidence(trial),
-                    "published_checkpoint": training_campaigns.published_checkpoint(trial.job),
-                    "selection_evidence": training_campaigns.selection_evidence(
-                        trial, campaign.specification["metric"]
-                    ),
+                    "planned_recipe": trial.recipe,
+                    "reason": trial.reason,
+                    "training_trajectory": experiment_training.development(trial.job),
+                    "checkpoint": experiment_training.checkpoint(trial.job),
+                    "best_development_loss": training_campaigns.outcome(trial.job),
                     "error": trial.job.error_message,
                     "cost": training_cost(trial.job),
                 }
@@ -316,42 +314,16 @@ def facts(assignment):
                 ).order_by("created_at")
             ],
         }
-        if campaign.selected_trial_id:
-            trial = campaign.selected_trial
-            job = trial.job
+        if campaign.selected_id:
+            job = campaign.selected
             item["selected"] = {
-                "trial": str(trial.pk),
                 "job": str(job.pk),
                 "base_model": job.base_model,
                 "train": cell_record(job.cell),
                 "development": cell_record(job.validation_cell),
                 "requested_training": job.hyperparameters,
-                "executions": [
-                    {
-                        "id": str(execution.pk),
-                        "state": execution.state,
-                        "effective_training": execution.configuration,
-                    }
-                    for execution in job.executions.order_by("created_at")
-                ],
-                "artifact_identity": job.result.get("artifact_identity"),
-                "checkpoint_selection": job.result.get("checkpoint_selection"),
-                "published_checkpoint": training_campaigns.published_checkpoint(job),
-                "selection_evidence": training_campaigns.selection_evidence(
-                    trial, campaign.specification["metric"]
-                ),
-                "training_trajectory": training_campaigns.development_evidence(trial),
-            }
-        if campaign.evaluation_id:
-            evaluation = campaign.evaluation
-            item["final_qualification"] = {
-                "id": str(evaluation.pk),
-                "state": evaluation.state,
-                "suites": evaluation.config.get("suites"),
-                "inference": evaluation.config.get("inference"),
-                "generation": evaluation.config.get("generation"),
-                "completion": evaluation.results.get("completion"),
-                "comparisons": evaluation.results.get("comparisons"),
+                "selection": experiment_training.selection(campaign),
+                "training_trajectory": experiment_training.development(job),
             }
         campaigns.append(item)
     return research_evidence.project_report(

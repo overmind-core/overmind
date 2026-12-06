@@ -13,6 +13,14 @@
  */
 
 import { mapValues } from '../runtime';
+import type { TrainingTrial } from './TrainingTrial';
+import {
+    TrainingTrialFromJSON,
+    TrainingTrialFromJSONTyped,
+    TrainingTrialToJSON,
+    TrainingTrialToJSONTyped,
+} from './TrainingTrial';
+
 /**
  *
  * @export
@@ -24,37 +32,49 @@ export interface TrainingCampaign {
      * @type {string}
      * @memberof TrainingCampaign
      */
-    readonly id: string;
+    id: string;
     /**
      *
      * @type {string}
      * @memberof TrainingCampaign
      */
-    readonly project: string;
+    state: string;
+    /**
+     *
+     * @type {number}
+     * @memberof TrainingCampaign
+     */
+    maxTrials: number;
     /**
      *
      * @type {string}
      * @memberof TrainingCampaign
      */
-    readonly state: string;
+    selectedJob: string | null;
     /**
      *
-     * @type {{ [key: string]: any; }}
+     * @type {string}
      * @memberof TrainingCampaign
      */
-    readonly record: { [key: string]: any; };
+    summary: string;
+    /**
+     *
+     * @type {Array<TrainingTrial>}
+     * @memberof TrainingCampaign
+     */
+    trials: Array<TrainingTrial>;
     /**
      *
      * @type {Date}
      * @memberof TrainingCampaign
      */
-    readonly createdAt: Date;
+    createdAt: Date;
     /**
      *
      * @type {Date}
      * @memberof TrainingCampaign
      */
-    readonly completedAt: Date | null;
+    completedAt: Date | null;
 }
 
 /**
@@ -62,9 +82,11 @@ export interface TrainingCampaign {
  */
 export function instanceOfTrainingCampaign(value: object): value is TrainingCampaign {
     if (!('id' in value) || value['id'] === undefined) return false;
-    if (!('project' in value) || value['project'] === undefined) return false;
     if (!('state' in value) || value['state'] === undefined) return false;
-    if (!('record' in value) || value['record'] === undefined) return false;
+    if (!('maxTrials' in value) || value['maxTrials'] === undefined) return false;
+    if (!('selectedJob' in value) || value['selectedJob'] === undefined) return false;
+    if (!('summary' in value) || value['summary'] === undefined) return false;
+    if (!('trials' in value) || value['trials'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
     if (!('completedAt' in value) || value['completedAt'] === undefined) return false;
     return true;
@@ -81,9 +103,11 @@ export function TrainingCampaignFromJSONTyped(json: any, ignoreDiscriminator: bo
     return {
 
         'id': json['id'],
-        'project': json['project'],
         'state': json['state'],
-        'record': json['record'],
+        'maxTrials': json['max_trials'],
+        'selectedJob': json['selected_job'],
+        'summary': json['summary'],
+        'trials': ((json['trials'] as Array<any>).map(TrainingTrialFromJSON)),
         'createdAt': (new Date(json['created_at'])),
         'completedAt': (json['completed_at'] == null ? null : new Date(json['completed_at'])),
     };
@@ -93,12 +117,20 @@ export function TrainingCampaignToJSON(json: any): TrainingCampaign {
     return TrainingCampaignToJSONTyped(json, false);
 }
 
-export function TrainingCampaignToJSONTyped(value?: Omit<TrainingCampaign, 'id'|'project'|'state'|'record'|'created_at'|'completed_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function TrainingCampaignToJSONTyped(value?: TrainingCampaign | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
 
     return {
 
+        'id': value['id'],
+        'state': value['state'],
+        'max_trials': value['maxTrials'],
+        'selected_job': value['selectedJob'],
+        'summary': value['summary'],
+        'trials': ((value['trials'] as Array<any>).map(TrainingTrialToJSON)),
+        'created_at': value['createdAt'].toISOString(),
+        'completed_at': value['completedAt'] == null ? value['completedAt'] : value['completedAt'].toISOString(),
     };
 }

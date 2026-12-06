@@ -1,10 +1,15 @@
+import hashlib
 import json
+import math
+import sqlite3
 import tempfile
 import uuid
+from collections import Counter, defaultdict
+from contextlib import closing
 from pathlib import Path
 
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from overbae.core.errors import DatasetError, InputValidationError
@@ -18,19 +23,93 @@ from overbae.models import (
     WorkshopTask,
 )
 from overbae.services import research_wakes
-from overbae.services.datasets import (
-    heartbeat,
-    land,
-    lineage,
-    partition_assignment,
-    paths,
-    preparation,
-    rows,
-    store,
-    use,
-)
-from overbae.services.datasets.examples import native_decision, prepare_native_record
-from overbae.services.datasets.partition_assignment import validate_recipe
+from overbae.services.datasets import heartbeat, land, lineage, paths, rows, store, use
+from overbae.services.datasets.examples import field_value, native_decision, prepare_native_record
+from overbae.services.datasets.partition import GROUP_ALIASES
+
+ROLES = ("train", "development", "calibration", "final")
+
+
+class SealedHoldoutError(InputValidationError):
+    """A final holdout's rows were asked for outside its one Qualify stage."""
+
+
+def sealed(cells):
+    """The final holdouts among ``cells``."""
+    return DataPartitionMember.objects.filter(role="final", cell__in=list(cells)).values_list(
+        "cell_id", flat=True
+    )
+
+
+def refuse_sealed(cells) -> None:
+    """Agents read no final holdout row: neither in a workspace, a query, an exploration nor
+    a Your system stage."""
+    found = sealed(cells).first()
+    if found is not None:
+        raise SealedHoldoutError(
+            f"Version {found} is a sealed final holdout: only a Qualify stage reads it, once."
+        )
+
+
+def validate_recipe(recipe):
+    if not isinstance(recipe, dict) or set(recipe) - {
+        "seed",
+        "fractions",
+        "group_by",
+        "stratify_by",
+        "holdouts",
+    }:
+        raise InputValidationError("Unknown partition rule")
+    fractions = recipe.get("fractions", {})
+    if (
+        not isinstance(fractions, dict)
+        or not 2 <= len(fractions) <= 4
+        or set(fractions) - set(ROLES)
+    ):
+        raise InputValidationError(
+            "Choose two to four training, development, calibration or final roles"
+        )
+    if any(
+        type(v) not in {int, float} or not math.isfinite(v) or not 0 < v < 1
+        for v in fractions.values()
+    ) or not math.isclose(sum(fractions.values()), 1, abs_tol=1e-9):
+        raise InputValidationError("Positive partition fractions must sum to one")
+    if type(recipe.get("seed")) is not int or not 0 <= recipe["seed"] <= 2**32 - 1:
+        raise InputValidationError("Supply a seed between zero and 4294967295")
+    groups = recipe.get("group_by", [])
+    if (
+        not isinstance(groups, list)
+        or len(groups) > 20
+        or any(not isinstance(x, str) or not x for x in groups)
+    ):
+        raise InputValidationError("Group fields must be a list of at most twenty names")
+    strata = recipe.get("stratify_by")
+    if strata is not None and (not isinstance(strata, str) or not strata):
+        raise InputValidationError("Stratification requires a field name")
+    holdouts = recipe.get("holdouts", [])
+    if not isinstance(holdouts, list) or len(holdouts) > 20:
+        raise InputValidationError("Supply at most twenty holdout rules")
+    for rule in holdouts:
+        if (
+            not isinstance(rule, dict)
+            or set(rule) != {"field", "values", "role"}
+            or rule["role"] not in fractions
+            or not isinstance(rule["field"], str)
+            or not rule["field"]
+            or not isinstance(rule["values"], list)
+            or not rule["values"]
+        ):
+            raise InputValidationError(
+                "A holdout requires a field, nonempty values and a selected role"
+            )
+    json.dumps(recipe, allow_nan=False)
+    return {
+        "seed": recipe["seed"],
+        "fractions": {r: fractions[r] for r in ROLES if r in fractions},
+        "group_by": sorted(set(groups)),
+        "stratify_by": strata,
+        "holdouts": holdouts,
+    }
 
 
 @transaction.atomic
@@ -38,7 +117,7 @@ def request_plan(project, *, name, request_key, source_cell, recipe):
     if source_cell.dataset.project_id != project.pk:
         raise InputValidationError("The source must belong to this project")
     recipe = validate_recipe(recipe)
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     Dataset.objects.select_for_update().get(pk=source_cell.dataset_id)
     existing = DataPartitionPlan.objects.filter(project=project, request_key=request_key).first()
     if existing:
@@ -65,77 +144,14 @@ def request_plan(project, *, name, request_key, source_cell, recipe):
     )
 
 
-def verified_plan(cell, recipe, *, exclude_partition=None):
-    candidates = (
-        DataPartitionPlan.objects.filter(
-            project_id=cell.dataset.project_id,
-            source_cell__dataset__project_id=cell.dataset.project_id,
-            source_fingerprint=cell.fingerprint,
-            source_cell__fingerprint=F("source_fingerprint"),
-            source_cell__state="ok",
-            state="completed",
-            recipe=recipe,
-        )
-        .exclude(pk=exclude_partition)
-        .select_related("source_cell__dataset")
-        .prefetch_related("members__cell__dataset")
-        .order_by("created_at")[:100]
-    )
-    for candidate in candidates:
-        members = list(candidate.members.all())
-        if (
-            {member.role for member in members} != recipe["fractions"].keys()
-            or candidate.report.get("fingerprint") != cell.fingerprint
-            or any(
-                member.cell.dataset.project_id != cell.dataset.project_id
-                or member.cell.rows != candidate.report.get("counts", {}).get(member.role)
-                for member in members
-            )
-        ):
-            continue
-        try:
-            rows.verify(candidate.source_cell)
-            for member in members:
-                rows.verify(member.cell)
-            assignment = (
-                paths.media_root() / "data-partitions" / str(candidate.pk) / "assignments.jsonl"
-            )
-            if store.file_sha256(assignment) != candidate.report.get("assignments_sha256"):
-                continue
-        except (DatasetError, OSError, ValueError, rows.RowStoreError):
-            continue
-        return candidate
-    return None
-
-
-# Marks a row that an earlier partition of the same data holds out for final evaluation.
-HELD = "_overmind_held_out"
-
-
 def related_cells(cell):
-    """Every version that holds this one's data: those a transformation connects to it,
-    upstream or downstream, and those with the same bytes, as a file uploaded again has."""
-    cells = Cell.objects.filter(dataset__project_id=cell.dataset.project_id)
-    seen = frontier = {cell.pk}
-    while frontier:
-        copied = preparation.copied_source_edges(
-            cell.dataset.project_id, frontier, both_directions=True
+    """The versions that hold this one's bytes: itself and the same file landed again."""
+    same = Q(pk=cell.pk) | (Q(fingerprint=cell.fingerprint) if cell.fingerprint else Q())
+    return set(
+        Cell.objects.filter(same, dataset__project_id=cell.dataset.project_id).values_list(
+            "pk", flat=True
         )
-        fingerprints = set(
-            cells.filter(pk__in=frontier)
-            .exclude(fingerprint="")
-            .values_list("fingerprint", flat=True)
-        )
-        found = (
-            set(cells.filter(fingerprint__in=fingerprints).values_list("pk", flat=True))
-            | {child for parent, child in copied if parent in frontier}
-            | {parent for parent, child in copied if child in frontier}
-        )
-        frontier = found - seen
-        seen = seen | frontier
-        if len(seen) > 2000:
-            raise InputValidationError("This data's lineage exceeds the partition limit")
-    return seen
+    )
 
 
 def held_out_keys(plan):
@@ -158,31 +174,155 @@ def held_out_keys(plan):
 def assign(cell, recipe, destination, *, progress=None, held=frozenset()):
     """Assign the cell's rows to roles. A row that shares a key in ``held`` goes to final:
     what one partition sealed stays sealed in every later partition of the same data."""
-    records = store.iter_rows(rows.frame_path(cell))
-    inherited = 0
-    if held:
-        if "final" not in recipe["fractions"]:
-            raise InputValidationError(
-                "An earlier partition of this data holds rows out for final evaluation. "
-                "Give this partition a final role."
+    if held and "final" not in recipe["fractions"]:
+        raise InputValidationError(
+            "An earlier partition of this data holds rows out for final evaluation. "
+            "Give this partition a final role."
+        )
+    inherited_final = 0
+    parents = []
+    unresolved_groups = set(recipe["group_by"])
+
+    def root(index):
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    with closing(sqlite3.connect(destination / "groups.sqlite")) as db, db:
+        db.execute(
+            "CREATE TABLE identities (kind TEXT, value TEXT, owner INTEGER, PRIMARY KEY(kind,value))"
+        )
+        db.execute("CREATE TABLE observations (row INTEGER PRIMARY KEY, stratum TEXT, forced TEXT)")
+        for index, (record, (_, keys)) in enumerate(
+            zip(
+                store.iter_rows(rows.frame_path(cell)),
+                lineage.with_groups(cell, recipe["group_by"]),
+                strict=True,
             )
+        ):
+            if progress and index % 10000 == 0:
+                progress("grouping", index, cell.rows)
+            parents.append(index)
+            if unresolved_groups:
+                group_kinds = {kind for kind, _ in keys if kind != "content"}
+                unresolved_groups = {
+                    field
+                    for field in unresolved_groups
+                    if GROUP_ALIASES.get(field, field) not in group_kinds
+                }
+            for field in tuple(unresolved_groups):
+                try:
+                    field_value(record, field)
+                except ValueError:
+                    continue
+                unresolved_groups.remove(field)
+            for kind, value in keys:
+                found = db.execute(
+                    "SELECT owner FROM identities WHERE kind=? AND value=?", (kind, value)
+                ).fetchone()
+                if found:
+                    a, b = root(index), root(found[0])
+                    parents[max(a, b)] = min(a, b)
+                else:
+                    db.execute("INSERT INTO identities VALUES(?,?,?)", (kind, value, index))
+            forced = {
+                rule["role"]
+                for rule in recipe["holdouts"]
+                if field_value(record, rule["field"]) in rule["values"]
+            }
+            if held and not keys.isdisjoint(held):
+                forced.add("final")
+                inherited_final += 1
+            if len(forced) > 1:
+                raise InputValidationError("Conflicting holdout roles apply to one observation")
+            label = (
+                json.dumps(field_value(record, recipe["stratify_by"]), sort_keys=True)
+                if recipe["stratify_by"]
+                else "all"
+            )
+            db.execute(
+                "INSERT INTO observations VALUES(?,?,?)", (index, label, next(iter(forced), None))
+            )
+        if unresolved_groups:
+            raise InputValidationError(
+                "Unknown partition group fields: " + ", ".join(sorted(unresolved_groups))
+            )
+        if progress:
+            progress("assigning", len(parents), cell.rows)
+        components = defaultdict(lambda: {"count": 0, "strata": Counter(), "forced": set()})
+        totals = Counter()
+        for index, label, forced in db.execute(
+            "SELECT row,stratum,forced FROM observations ORDER BY row"
+        ):
+            component = components[root(index)]
+            component["count"] += 1
+            component["strata"][label] += 1
+            totals[label] += 1
+            if forced:
+                component["forced"].add(forced)
+        fractions = recipe["fractions"]
+        if len(components) < len(fractions):
+            raise InputValidationError(
+                "Too few independent content/group clusters for the selected roles"
+            )
+        counts, group_counts = Counter(), Counter()
+        strata = {role: Counter() for role in fractions}
+        assignments = {}
+        ordered = sorted(
+            components,
+            key=lambda key: (
+                not components[key]["forced"],
+                hashlib.sha256(f"{recipe['seed']}:{key}".encode()).hexdigest(),
+            ),
+        )
+        for key in ordered:
+            component = components[key]
+            if len(component["forced"]) > 1:
+                raise InputValidationError("Related observations require conflicting holdout roles")
 
-        def marked(source):
-            nonlocal inherited
-            for row, (_, keys) in zip(
-                source, lineage.with_groups(cell, recipe["group_by"]), strict=True
-            ):
-                sealed = not keys.isdisjoint(held)
-                inherited += sealed
-                yield {**row, HELD: sealed}
+            def change(role, component=component):
+                score = 0.0
+                for label, size in component["strata"].items():
+                    target = totals[label] * fractions[role]
+                    before = strata[role][label] - target
+                    score += ((before + size) ** 2 - before**2) / max(1, target)
+                return score
 
-        records = marked(records)
-        recipe = {
-            **recipe,
-            "holdouts": [*recipe["holdouts"], {"field": HELD, "values": [True], "role": "final"}],
+            role = (
+                next(iter(component["forced"]))
+                if component["forced"]
+                else min(fractions, key=change)
+            )
+            assignments[key] = role
+            counts[role] += component["count"]
+            group_counts[role] += 1
+            strata[role].update(component["strata"])
+        if any(not counts[role] for role in fractions):
+            raise InputValidationError(
+                "Grouping and holdout rules leave an empty role; revise the fractions or rules"
+            )
+        with (destination / "assignments.jsonl").open("w") as output:
+            for index in range(len(parents)):
+                output.write(
+                    json.dumps(
+                        {"row": index, "group": root(index), "role": assignments[root(index)]}
+                    )
+                    + "\n"
+                )
+        return {
+            "source_rows": len(parents),
+            "counts": dict(counts),
+            "groups": dict(group_counts),
+            "strata": {r: dict(s) for r, s in strata.items()},
+            "duplicates_removed": 0,
+            "inherited_final_rows": inherited_final,
+            "overlap": {
+                "content_and_declared_groups": 0,
+                "near_duplicates": "not_checked",
+                "pretraining": "unknown",
+            },
         }
-    report = partition_assignment.assign(records, cell.rows, recipe, destination, progress=progress)
-    return {**report, "inherited_final_rows": inherited}
 
 
 def prepared_member_rows(source, role):
@@ -197,11 +337,13 @@ def prepared_member_rows(source, role):
 
 
 def require_owner(plan):
+    """A partition that Research or a Workshop task requested is built only while that owner
+    may still prepare data from its source."""
     if not plan.request_key.startswith(("research:", "workshop:")):
         return
-    # Research and Workshop admit partitions through this service.
-    from overbae.services import execution_mandates, research_tools
-    from overbae.services.workshop_agent import lifecycle
+    # Lazy: research and Workshop services admit partitions through this module.
+    from overbae.services import execution_mandates, research_tools  # noqa: PLC0415
+    from overbae.services.workshop_agent import lifecycle  # noqa: PLC0415
 
     if plan.source_cell.fingerprint != plan.source_fingerprint:
         raise InputValidationError("The retained partition source changed")
@@ -234,7 +376,7 @@ def require_owner(plan):
     research_tools.source_cell(action.agent.assignment, plan.source_cell_id, platform_reads=True)
 
 
-def build(plan_id, *, assignment_file=None):
+def build(plan_id):
     with transaction.atomic():
         plan = (
             DataPartitionPlan.objects.select_for_update(of=("self",))
@@ -281,21 +423,9 @@ def build(plan_id, *, assignment_file=None):
         with tempfile.TemporaryDirectory(dir=directory) as temporary:
             work = Path(temporary)
 
-            if assignment_file is None:
-                report = assign(
-                    plan.source_cell,
-                    plan.recipe,
-                    work,
-                    progress=progress,
-                    held=held_out_keys(plan),
-                )
-            else:
-                report = partition_assignment.verify(
-                    store.iter_rows(rows.frame_path(plan.source_cell)),
-                    plan.recipe,
-                    assignment_file,
-                )
-                (work / "assignments.jsonl").write_bytes(assignment_file.read_bytes())
+            report = assign(
+                plan.source_cell, plan.recipe, work, progress=progress, held=held_out_keys(plan)
+            )
             progress("writing", 0, plan.source_cell.rows)
             streams = {
                 role: (work / f"{role}.jsonl").open("w") for role in plan.recipe["fractions"]
@@ -319,15 +449,17 @@ def build(plan_id, *, assignment_file=None):
             finally:
                 for stream in streams.values():
                     stream.close()
+            # Members, the assignment file and completion land in one transaction while the
+            # plan and its project are locked: a revoked owner, a stop or a failure publishes
+            # nothing, and related partitions publish one at a time.
             with transaction.atomic():
-                # Related source aliases share final identities, so publication locks the project.
-                Project.objects.select_for_update().get(pk=plan.project_id)
+                Project.objects.lock(plan.project_id)
                 current = (
                     DataPartitionPlan.objects.select_for_update(of=("self",))
                     .select_related("source_cell__dataset")
                     .get(pk=plan.pk)
                 )
-                if current.state != "running":
+                if current.state != "running" or current.attempt != plan.attempt:
                     raise InputValidationError("Partition construction was stopped")
                 require_owner(current)
                 held = held_out_keys(current)
@@ -351,17 +483,15 @@ def build(plan_id, *, assignment_file=None):
                         existing_keys = list(lineage.stream(existing.cell))
                         if len(existing_keys) != len(inherited[role]) or any(
                             not expected <= actual
-                            or role != "final"
-                            and not actual.isdisjoint(held)
+                            or (role != "final" and not actual.isdisjoint(held))
                             for expected, actual in zip(inherited[role], existing_keys, strict=True)
                         ):
                             raise InputValidationError(
                                 "A retained partition member differs from the prepared assignment"
                             )
                         continue
-                    dataset_id = uuid.uuid5(plan.pk, role)
                     dataset, _ = Dataset.objects.get_or_create(
-                        pk=dataset_id,
+                        pk=uuid.uuid5(plan.pk, role),
                         defaults={
                             "project": plan.project,
                             "name": f"{plan.name[: 252 - len(role)]} · {role}",
@@ -412,19 +542,6 @@ def build(plan_id, *, assignment_file=None):
         research_wakes.native_request(plan.request_key)
 
 
-@transaction.atomic
-def cancel(plan):
-    current = (
-        DataPartitionPlan.objects.select_for_update(of=("self",))
-        .select_related("source_cell__dataset")
-        .get(pk=plan.pk)
-    )
-    if current.state in {"queued", "running"}:
-        current.state = "cancelled"
-        current.save(update_fields=["state", "updated_at"])
-    return current
-
-
 def describe(plan):
     return {
         "id": str(plan.pk),
@@ -447,3 +564,59 @@ def retry(plan):
         state="queued", error=""
     ):
         raise InputValidationError("Only failed partition construction can be retried")
+
+
+def verified_plan(cell, recipe, *, exclude_partition=None):
+    candidates = (
+        DataPartitionPlan.objects.filter(
+            project_id=cell.dataset.project_id,
+            source_cell__dataset__project_id=cell.dataset.project_id,
+            source_fingerprint=cell.fingerprint,
+            source_cell__fingerprint=F("source_fingerprint"),
+            source_cell__state="ok",
+            state="completed",
+            recipe=recipe,
+        )
+        .exclude(pk=exclude_partition)
+        .select_related("source_cell__dataset")
+        .prefetch_related("members__cell__dataset")
+        .order_by("created_at")[:100]
+    )
+    for candidate in candidates:
+        members = list(candidate.members.all())
+        if (
+            {member.role for member in members} != recipe["fractions"].keys()
+            or candidate.report.get("fingerprint") != cell.fingerprint
+            or any(
+                member.cell.dataset.project_id != cell.dataset.project_id
+                or member.cell.rows != candidate.report.get("counts", {}).get(member.role)
+                for member in members
+            )
+        ):
+            continue
+        try:
+            rows.verify(candidate.source_cell)
+            for member in members:
+                rows.verify(member.cell)
+            assignment = (
+                paths.media_root() / "data-partitions" / str(candidate.pk) / "assignments.jsonl"
+            )
+            if store.file_sha256(assignment) != candidate.report.get("assignments_sha256"):
+                continue
+        except (DatasetError, OSError, ValueError, rows.RowStoreError):
+            continue
+        return candidate
+    return None
+
+
+@transaction.atomic
+def cancel(plan):
+    current = (
+        DataPartitionPlan.objects.select_for_update(of=("self",))
+        .select_related("source_cell__dataset")
+        .get(pk=plan.pk)
+    )
+    if current.state in {"queued", "running"}:
+        current.state = "cancelled"
+        current.save(update_fields=["state", "updated_at"])
+    return current

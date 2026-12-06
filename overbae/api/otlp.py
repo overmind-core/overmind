@@ -9,11 +9,11 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import uuid
 import zlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from django.core.exceptions import ValidationError
 from django.db import DataError, transaction
 from django.http import HttpResponseBase, JsonResponse
 from django.utils import timezone
@@ -63,6 +63,8 @@ def _get_attr(mapping: dict[str, Any] | None, primary: str, *legacy: str) -> Any
 
 # OTel marks "no parent" with eight zero bytes.
 _EMPTY_PARENT_SPAN_ID = b"\x00" * 8
+# An end time this far ahead of the server clock is not used as the last activity.
+_CLOCK_SKEW = timedelta(minutes=5)
 
 
 def _any_value_to_python(value) -> Any:
@@ -229,16 +231,22 @@ def _operation_from(name: str, attrs: dict[str, Any]) -> str:
 
 def resolve_project_for_ingest(request, resource_attrs: dict[str, Any]) -> Project | None:
     """Project-scoped keys pin ingest; account keys and sessions resolve from attrs or membership.
-    A named project the caller cannot reach raises ``PermissionDenied``: it never falls back."""
+    A named project the caller cannot reach is refused, never replaced by another one."""
     if isinstance(request.auth, APIToken) and not request.auth.is_account_scoped:
         return request.auth.project
 
     explicit_id = _get_attr(resource_attrs, oc_attrs.PROJECT_ID, "overmind.project_id")
     if explicit_id:
         try:
-            return Project.objects.get(id=explicit_id, memberships__user=request.user)
-        except (Project.DoesNotExist, ValidationError, ValueError):
+            project_id = uuid.UUID(str(explicit_id))
+        except ValueError:
             raise PermissionDenied("Project access denied.") from None
+        project = Project.objects.filter(
+            id=project_id, id__in=project_ids_for(request.user, request.auth)
+        ).first()
+        if project is None:
+            raise PermissionDenied("Project access denied.")
+        return project
 
     membership = (
         ProjectMembership.objects.filter(user=request.user)
@@ -354,7 +362,7 @@ def _find_existing_capability_for_trace(trace_id: str, project: Project) -> Capa
     )
     if len(capability_ids) != 1:
         return None
-    return Capability.objects.filter(pk=capability_ids[0], project=project).first()
+    return Capability.objects.filter(pk=capability_ids[0], project=project).current().first()
 
 
 def _resolve_capability(
@@ -507,9 +515,11 @@ def _apply_runtime_summaries(
             capability.usage_stats = existing
             dirty = True
 
-    # ``last_activity_at`` only moves forward, so one span from a wrong clock would pin it.
-    if span.end_time_ns and span.end_time_ns <= (timezone.now().timestamp() + 300) * 1e9:
+    if span.end_time_ns:
         end_dt = datetime.fromtimestamp(span.end_time_ns / 1_000_000_000, tz=UTC)
+        # ``last_activity_at`` only moves forward: one span from a clock ahead would pin it.
+        if end_dt > timezone.now() + _CLOCK_SKEW:
+            return dirty
         if capability.last_activity_at is None or end_dt > capability.last_activity_at:
             capability.last_activity_at = end_dt
             dirty = True
@@ -537,7 +547,14 @@ def process_span(span_id: str, project_id: str | None = None):
 
     with transaction.atomic():
         capability = _resolve_capability(project, resource_attrs, overmind_tags)
-        if capability is None:
+        named = any(
+            attrs.get(key)
+            for attrs in (resource_attrs, overmind_tags)
+            for key in (oc_attrs.CAPABILITY_ID, oc_attrs.CAPABILITY_NAME)
+        )
+        # Only a span that names no capability joins its trace's: one that names another
+        # stays unbound rather than bound to the wrong one.
+        if capability is None and not named:
             capability = _find_existing_capability_for_trace(span.trace_id, project)
         if capability is not None:
             dirty = _record_cli_version(capability, span.scope_version)
@@ -627,15 +644,9 @@ def _build_spans_for_resource(
         scope_name = scope_span.scope.name
         scope_version = scope_span.scope.version
         for span_proto in scope_span.spans:
-            span = _build_span(span_proto, project, resource_attrs, scope_name, scope_version)
-            # The account key's membership fallback must never reroute native agent payloads.
-            if (
-                span.service_name == "overmind-research"
-                and ("inputs" in span.attributes or "outputs" in span.attributes)
-                and span.attributes.get("research.project.id") != str(project.id)
-            ):
-                return JsonResponse({"error": "Research payload project mismatch."}, status=403)
-            spans.append(span)
+            spans.append(
+                _build_span(span_proto, project, resource_attrs, scope_name, scope_version)
+            )
     return spans, project
 
 
@@ -814,7 +825,7 @@ def accept_spans(all_spans: list[Span]) -> dict[str, int]:
 
     One poison span must not fail the batch: exporters retry a 500 forever.
     """
-    storable = [span for span in all_spans if span.span_id.strip("0") and span.trace_id.strip("0")]
+    storable = [span for span in all_spans if _storable(span)]
     rejected = len(all_spans) - len(storable)
     all_spans = storable
     unscored: list[Span] = []
@@ -847,23 +858,40 @@ def accept_spans(all_spans: list[Span]) -> dict[str, int]:
     }
 
 
+_TEXT_FIELDS = (
+    "name",
+    "span_type",
+    "operation",
+    "status_message",
+    "service_name",
+    "scope_name",
+    "scope_version",
+)
+
+
+def _storable(span: Span) -> bool:
+    """span_id is the primary key across projects: an absent or all-zero id would make one
+    row every exporter overwrites. PostgreSQL text holds no NUL byte."""
+    return bool(
+        span.span_id.strip("0")
+        and span.trace_id.strip("0")
+        and not any("\x00" in getattr(span, field) for field in _TEXT_FIELDS)
+    )
+
+
 def _persist_storable_spans(spans: list[Span]) -> tuple[list[Span], list[Span], int]:
-    """A span PostgreSQL refuses (a NUL byte in its text) is rejected alone, not with its batch."""
+    """A span whose JSON PostgreSQL refuses (a NUL escape) is rejected alone: the batch is
+    retried in halves until only refused spans are left out."""
     try:
         with transaction.atomic():
             return _persist_owned_spans(spans)
     except DataError:
         if len(spans) == 1:
             return [], [], 1
-    kept: list[Span] = []
-    unscored: list[Span] = []
-    rejected = 0
-    for span in spans:
-        stored, pending, refused = _persist_storable_spans([span])
-        kept += stored
-        unscored += pending
-        rejected += refused
-    return kept, unscored, rejected
+    middle = len(spans) // 2
+    kept, unscored, rejected = _persist_storable_spans(spans[:middle])
+    more, pending, refused = _persist_storable_spans(spans[middle:])
+    return kept + more, unscored + pending, rejected + refused
 
 
 def _persist_owned_spans(spans: list[Span]) -> tuple[list[Span], list[Span], int]:

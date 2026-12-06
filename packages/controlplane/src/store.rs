@@ -257,6 +257,86 @@ impl PgControlPlaneStore {
         })
     }
 
+    /// Live matrix rows have no options column; the yes/partial/no scale is the default.
+    pub async fn can_spend(&self, project_id: Uuid) -> Result<bool> {
+        let stripe = std::env::var("STRIPE_SECRET_KEY")
+            .ok()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        if !stripe {
+            return Ok(true);
+        }
+        let owner: Option<i64> =
+            sqlx::query_scalar("SELECT owner_id FROM overbae_project WHERE id = $1")
+                .bind(project_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)?;
+        let Some(owner) = owner else {
+            return Ok(false);
+        };
+        let balance: Option<f64> = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount), 0)::float8 FROM overbae_billingtelemetry WHERE user_id = $1",
+        )
+        .bind(owner)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage)?;
+        Ok(balance.is_some_and(|value| value > 0.0))
+    }
+
+    pub async fn record_scoring_charge(
+        &self,
+        project_id: Uuid,
+        usd: f64,
+        kind: &str,
+        cause_id: &str,
+        resource: &str,
+        provider_ref: &str,
+        prompt_tokens: Option<i64>,
+        completion_tokens: Option<i64>,
+    ) -> Result<()> {
+        if usd <= 0.0 {
+            return Ok(());
+        }
+        let owner: Option<i64> =
+            sqlx::query_scalar("SELECT owner_id FROM overbae_project WHERE id = $1")
+                .bind(project_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage)?;
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        let key = format!("scoring:{kind}:{cause_id}:{provider_ref}");
+        let quantity = prompt_tokens.unwrap_or(0) + completion_tokens.unwrap_or(0);
+        sqlx::query(
+            "INSERT INTO overbae_billingtelemetry (
+                id, user_id, project_id, amount, timestamp, service, cause_kind, cause_id,
+                resource, quantity, unit, unit_usd, provider_ref, idempotency_key, metadata
+             ) VALUES (
+                $1, $2, $3, $4::numeric, NOW(), 'scoring', $5, $6, $7, $8::numeric, 'token',
+                $9::numeric, $10, $11, '{}'::jsonb
+             )
+             ON CONFLICT (idempotency_key) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(owner)
+        .bind(project_id)
+        .bind(-usd)
+        .bind(kind)
+        .bind(cause_id)
+        .bind(resource)
+        .bind(quantity as f64)
+        .bind(if quantity > 0 { usd / quantity as f64 } else { usd })
+        .bind(provider_ref)
+        .bind(key)
+        .execute(&self.pool)
+        .await
+        .map_err(storage)?;
+        Ok(())
+    }
+
     /// Lists all active project IDs (used by CLI batch runners).
     pub async fn list_active_project_ids(&self) -> Result<Vec<Uuid>> {
         sqlx::query_scalar(

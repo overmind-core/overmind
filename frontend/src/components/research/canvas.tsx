@@ -98,7 +98,6 @@ const stageIcons = {
   model: Icon.models,
   performance: Icon.inference,
   predict: Icon.inference,
-  program: Icon.code,
   publish: Icon.server,
   qualify: Icon.eval,
   research: Icon.agent,
@@ -126,7 +125,6 @@ const stageColors = {
   model: "text-cat-4",
   performance: "text-cat-5",
   predict: "text-cat-5",
-  program: "text-cat-1",
   publish: "text-cat-5",
   qualify: "text-cat-3",
   research: "text-cat-4",
@@ -432,13 +430,11 @@ function BlockEditor({
           </div>
         </dl>
       ) : (
-        block.kind !== "program" && (
-          <ParameterFields
-            block={block}
-            disabled={locked}
-            onChange={(parameters) => update({ parameters })}
-          />
-        )
+        <ParameterFields
+          block={block}
+          disabled={locked}
+          onChange={(parameters) => update({ parameters })}
+        />
       )}
       <InspectorDisclosure title="Notes">
         <Textarea

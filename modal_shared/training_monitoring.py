@@ -47,7 +47,10 @@ def capabilities(provider):
         "optimizer_resume": "native_latest_state_only" if provider == "modal" else "not_qualified",
         "runtime_qualification": "release_specific; CPU fixtures do not qualify GPU execution",
         "limitations": [
-            "Tool-call probes use the input-only first assistant prefix; other probes use the final supervised answer. Neither executes tools",
+            "Generation references come from the final supervised answer; tool_calls uses the "
+            "first supervised turn that calls a tool. Tools never execute",
+            "tool_calls reads Hermes, Llama and Mistral JSON calls and Qwen XML calls; a turn in "
+            "another format is unscorable",
             "Metered judges, challenge suites and declared slice sampling are not supported",
             "Monitoring overhead target is not a spend limit",
         ]
@@ -190,10 +193,8 @@ def resolve_policy(value, *, has_development, provider):
                 "tool_calls compares the first tool call; it takes no schema or labels"
             )
         policy["generation"] = generation
-    if policy["selection"] == "generation" and (
-        not generation or generation["kind"] == "classification"
-    ):
-        raise ValueError("Generation selection requires a pass-rate generation probe")
+    if policy["selection"] == "generation" and generation is None:
+        raise ValueError("Generation selection requires a generation probe")
     early = policy["early_stopping"]
     if early is not None:
         if not isinstance(early, dict) or set(early) - {"patience", "min_delta", "warmup_checks"}:
@@ -334,10 +335,10 @@ class MonitoringSchedule:
             candidate = interval = self.policy["interval_steps"]
             adaptation = "explicit_interval"
         if mode == "adaptive":
-            # The overhead fraction is a target, not permission to omit short-run evidence.
-            checkpoint_interval = max(1, self.total_steps // min(6, self.policy["max_checks"]))
-            if interval > checkpoint_interval:
-                interval, adaptation = checkpoint_interval, "run_length_cadence"
+            # The overhead fraction is a target; a short run still gets intermediate checks.
+            run_length_interval = max(1, self.total_steps // min(6, self.policy["max_checks"]))
+            if interval > run_length_interval:
+                interval, adaptation = run_length_interval, "run_length_cadence"
         self.interval_steps = interval
         self.next_step, stop_reason = step + interval, None
         conflicts = []
@@ -505,7 +506,7 @@ def _invalid_constant(value):
     raise ValueError("Non-finite JSON constant")
 
 
-def strict_json(value):
+def _json_document(value):
     return json.loads(
         value, object_pairs_hook=_json_object, parse_float=Decimal, parse_constant=_invalid_constant
     )
@@ -525,30 +526,30 @@ def _json_field(document, pointer):
     return document
 
 
-def json_equal(left, right):
+def _json_equal(left, right):
     if type(left) in {int, Decimal} and type(right) in {int, Decimal}:
         return left == right
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(
-            json_equal(left[key], right[key]) for key in left
+            _json_equal(left[key], right[key]) for key in left
         )
     if isinstance(left, list):
         return len(left) == len(right) and all(
-            json_equal(a, b) for a, b in zip(left, right, strict=True)
+            _json_equal(a, b) for a, b in zip(left, right, strict=True)
         )
     return left == right
 
 
 def score_json_fields(prediction, reference, fields):
     try:
-        expected = strict_json(reference)
+        expected = _json_document(reference)
         reference_valid = True
     except (ValueError, RecursionError):
         expected, reference_valid = None, False
     try:
-        actual = strict_json(prediction)
+        actual = _json_document(prediction)
         prediction_valid = True
     except (ValueError, RecursionError):
         actual, prediction_valid = None, False
@@ -564,7 +565,7 @@ def score_json_fields(prediction, reference, fields):
         try:
             if not prediction_valid:
                 raise ValueError("Invalid prediction")
-            passed = json_equal(_json_field(actual, pointer), target)
+            passed = _json_equal(_json_field(actual, pointer), target)
             results[pointer] = {"passed": passed, "reason": "equal" if passed else "different"}
         except (KeyError, IndexError, ValueError, RecursionError):
             results[pointer] = {"passed": False, "reason": "prediction_missing_or_invalid"}
@@ -583,7 +584,7 @@ def _tool_call(name, arguments):
     if isinstance(arguments, str):
         # Arguments that do not parse stay a string, which scores as invalid.
         with contextlib.suppress(ValueError, RecursionError):
-            arguments = strict_json(arguments)
+            arguments = _json_document(arguments)
     return {"name": name, "arguments": arguments}
 
 
@@ -617,7 +618,7 @@ def _xml_call(text):
     arguments = {}
     for key, raw in parameters:
         try:
-            arguments[key] = strict_json(raw.strip("\n"))
+            arguments[key] = _json_document(raw.strip("\n"))
         except (ValueError, RecursionError):
             arguments[key] = raw.strip("\n")
     return _tool_call(found[1], arguments)
@@ -684,7 +685,8 @@ def score_tool_call(prediction, reference):
             "name": predicted["name"] if predicted else None,
             "name_correct": name,
             "arguments_valid": valid,
-            "arguments_equal": valid and json_equal(predicted["arguments"], reference["arguments"]),
+            "arguments_equal": valid
+            and _json_equal(predicted["arguments"], reference["arguments"]),
         },
     }
 

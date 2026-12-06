@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from django.db.models import Case, CharField, Exists, OuterRef, Q, Value, When
 from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -24,8 +25,8 @@ from overbae.api.eval_serializers import (
     EvalSetSerializer,
     EvaluationContextReportSerializer,
     EvaluationContextRequestSerializer,
-    PythonValidationResultSerializer,
-    PythonValidationSerializer,
+    PythonCheckSerializer,
+    PythonSourceSerializer,
 )
 from overbae.api.evaluation_activity import (
     EvaluationActivityDatasetSerializer,
@@ -109,7 +110,17 @@ class EvalMatrixViewSet(viewsets.ModelViewSet):
 
 
 @extend_schema_view(
-    list=extend_schema(summary="List eval sets"),
+    list=extend_schema(
+        summary="List eval sets",
+        parameters=[
+            OpenApiParameter("project", OpenApiTypes.UUID, description="Only this project's sets."),
+            OpenApiParameter(
+                "capability",
+                OpenApiTypes.UUID,
+                description="This capability's sets and shared ones.",
+            ),
+        ],
+    ),
     retrieve=extend_schema(summary="Get an eval set"),
     create=extend_schema(summary="Create an eval set"),
     partial_update=extend_schema(summary="Update an eval set's name or rows"),
@@ -124,14 +135,6 @@ class EvalSetViewSet(viewsets.ModelViewSet):
     ordering_fields = ["created_at", "name"]
     lookup_field = "id"
     http_method_names = ["get", "post", "patch", "delete"]
-
-    @extend_schema(request=PythonValidationSerializer, responses=PythonValidationResultSerializer)
-    @action(detail=False, methods=["post"], url_path="validate-python")
-    def validate_python(self, request):
-        serializer = PythonValidationSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        error = deterministic.audit(serializer.validated_data["source"]) or ""
-        return Response(PythonValidationResultSerializer({"valid": not error, "error": error}).data)
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
@@ -154,6 +157,15 @@ class EvalSetViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+    @extend_schema(request=PythonSourceSerializer, responses={200: PythonCheckSerializer})
+    @action(detail=False, methods=["post"], url_path="validate-python")
+    def validate_python(self, request):
+        """Checks a criterion's Python against the evaluator rules without saving it."""
+        source = PythonSourceSerializer(data=request.data)
+        source.is_valid(raise_exception=True)
+        error = deterministic.audit(source.validated_data["source"]) or ""
+        return Response(PythonCheckSerializer({"error": error, "valid": not error}).data)
 
     def perform_destroy(self, instance):
         capability = instance.capability
@@ -408,7 +420,7 @@ class EvalRunRowViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewse
                 ),
                 pk=run_id,
             )
-            ctx["scores"] = comparison.latest_scores(run)
+            ctx["scores"] = comparison.scores_by_row(run)
         return ctx
 
 

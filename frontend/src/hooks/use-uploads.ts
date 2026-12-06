@@ -132,8 +132,8 @@ export function useDatasetUploads() {
           {
             id: uploadId,
             inspectUploadRequest: {
+              options: entry.readOptions,
               preview: true,
-              readOptions: entry.readOptions,
               size: entry.file.size,
             },
           },
@@ -198,7 +198,7 @@ export function useDatasetUploads() {
         const inspection = await apiClient.uploads.uploadsInspectCreate(
           {
             id: entry.uploadId,
-            inspectUploadRequest: { preview: true, readOptions, size: entry.file.size },
+            inspectUploadRequest: { options: readOptions, preview: true, size: entry.file.size },
           },
           { signal: controller.signal }
         );

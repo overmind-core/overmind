@@ -1,5 +1,4 @@
 from asgiref.sync import sync_to_async
-from django.conf import settings
 
 from overbae.models import MCPOAuthToken
 from overbae.services import activity
@@ -62,7 +61,8 @@ def submit_feedback(payload, context):
         },
         tell_user=(
             f"Sent feedback to Overmind: “{feedback.title}”. "
-            f"Agent feedback can be turned off in Settings: {settings.FRONTEND_URL.rstrip('/')}/settings"
+            "To stop agent feedback, connect your coding agent to Overmind again and clear "
+            "the feedback checkbox."
         ),
     )
 

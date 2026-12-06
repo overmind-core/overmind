@@ -2,7 +2,11 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { graphClient, signalClient, traceClient } from "@/lib/otel-rpc/connect";
 import type { ListSignalEventsResponse, SignalEvent } from "@/lib/otel-rpc/gen/v1/signals_pb";
-import type { ListMetricsResponse, ListTracesResponse } from "@/lib/otel-rpc/gen/v1/trace_pb";
+import type {
+  ListMetricsResponse,
+  ListTracesResponse,
+  SpanEvent,
+} from "@/lib/otel-rpc/gen/v1/trace_pb";
 import { getActiveProjectId } from "@/lib/otel-rpc/project";
 import { listRequest, type Range, type TracesSearch } from "@/lib/otel-rpc/search";
 
@@ -91,6 +95,38 @@ export type TelemetryMetricsFilters = {
   model?: string;
   range: MetricsRange;
 };
+
+const SCORE_PAGE_SIZE = 500;
+const SCORE_PAGE_CAP = 8;
+
+export function scoreEventsQuery(filters: TelemetryMetricsFilters) {
+  return queryOptions({
+    queryFn: async () => {
+      const events: SpanEvent[] = [];
+      let pageToken = "";
+      let truncated = false;
+      for (let page = 0; page < SCORE_PAGE_CAP; page++) {
+        const response = await traceClient.listEvents({
+          nameContains: "overmind.score",
+          pageSize: SCORE_PAGE_SIZE,
+          pageToken,
+          serviceNames: filters.service ? [filters.service] : [],
+          startTimeNsGte: metricsSinceNs(filters.range),
+        });
+        events.push(...response.events);
+        if (!response.nextPageToken) {
+          truncated = false;
+          break;
+        }
+        pageToken = response.nextPageToken;
+        truncated = true;
+      }
+      return { events, truncated };
+    },
+    queryKey: scopedKey("score-events", filters),
+    structuralSharing: false,
+  });
+}
 
 export function telemetryMetricsQuery(filters: TelemetryMetricsFilters) {
   return queryOptions({

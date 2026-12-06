@@ -976,9 +976,6 @@ def project_document(assignment, revision, *, base=None):
 
 
 def revision_packet_sources(revision, value):
-    # Training provenance imports revision authorship; defer the reverse dependency.
-    from overbae.services import research_training_evidence
-
     preparation = preparation_packet(revision.experiment.project_id, value)
     if preparation:
         reference, sources, _ = preparation
@@ -988,15 +985,6 @@ def revision_packet_sources(revision, value):
             sources
             if sources is not None
             else context_record_sources(revision.experiment.project_id, reference)
-        )
-    reference = research_training_evidence.experiment_source_reference(
-        revision.experiment.project_id, value
-    )
-    if reference:
-        if value.get("access") == "sealed_data":
-            return set()
-        return research_training_evidence.record_sources(
-            revision.experiment.project_id, reference, captured=value
         )
     sources = set()
     facts = {"document": revision.document, "note": revision.note}

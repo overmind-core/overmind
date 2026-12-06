@@ -52,10 +52,6 @@ def create(evaluation, *, name, request_key, workload):
         )
     qualified = {}
     for participant in native_evaluation.participants(evaluation):
-        if participant.get("adapter") == "chat":
-            raise InputValidationError(
-                "Performance measurement supports native and System One participants"
-            )
         if participant["kind"] == "external":
             qualified[participant["key"]] = {
                 "role": "final",
@@ -89,7 +85,7 @@ def create(evaluation, *, name, request_key, workload):
             or not qualified[participant["key"]]["runtime"]
         ):
             raise InputValidationError("Native qualification identity is incomplete")
-    Project.objects.select_for_update().get(pk=evaluation.project_id)
+    Project.objects.lock(evaluation.project_id)
     prior = DecisionPerformanceRun.objects.filter(
         project_id=evaluation.project_id, request_key=request_key
     ).first()
@@ -275,6 +271,7 @@ def advance(run_id):
             .select_related("evaluation__triggered_by", "evaluation__final_cell__dataset")
             .get(pk=run_id)
         )
+        # A research run that stopped marks its measurement stopping; it ends here.
         if run.state == "stopping":
             run.state = "cancelled"
             run.save(update_fields=["state", "updated_at"])

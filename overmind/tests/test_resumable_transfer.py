@@ -43,8 +43,6 @@ class TransferServer:
     def request(self, method, url, **kwargs):
         assert kwargs["allow_redirects"] is False
         self.calls.append((method, url, kwargs))
-        if method == "GET" and url.endswith("/api/datasets/dataset-1/"):
-            return Response({"state": "error", "error": "Source landing stopped; retained bytes are available."})
         if url.endswith("/api/mcp/"):
             request = kwargs["json"]
             method = request["method"]

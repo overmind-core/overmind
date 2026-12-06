@@ -16,8 +16,6 @@ def test_current_workspace_rates_drive_costs_without_historical_charges(monkeypa
             "gpu_hour_cost_h100": Decimal("7.20"),
             "cpu_hour_cost": Decimal("0.072"),
             "mem_gib_hour_cost": Decimal("0.036"),
-            "cpu_hour_cost_sandbox": Decimal("0.216"),
-            "mem_gib_hour_cost_sandbox": Decimal("0.108"),
         },
     )
     card = provider_pricing.refresh_rates()
@@ -39,20 +37,6 @@ def test_current_workspace_rates_drive_costs_without_historical_charges(monkeypa
     )
     assert result["estimated_usd"] == 0.203
     assert result["rate_card"] == card
-    sandbox = estimate_usage(
-        [
-            {
-                "usage_id": "sandbox",
-                "gpu_type": "H100",
-                "gpu_count": 1,
-                "elapsed_seconds": 100,
-                "cpu_core_seconds": 100,
-                "memory_gib_seconds": 100,
-            }
-        ],
-        sandbox=True,
-    )
-    assert sandbox["estimated_usd"] == pytest.approx(0.209)
 
 
 def test_unavailable_or_invalid_rates_do_not_fall_back_to_static_prices(monkeypatch):

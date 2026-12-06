@@ -28,7 +28,6 @@ class ProcessAPI:
             "OVERMIND_LOAD_MEDIA_ROOT": str(settings.MEDIA_ROOT),
             "SANDBOX_URL": settings.SANDBOX_URL,
             "SANDBOX_TOKEN": settings.SANDBOX_TOKEN,
-            "OVERMIND_TEST_HTTP_PROXY": getattr(settings, "OVERMIND_TEST_HTTP_PROXY", ""),
             "DATASET_QUERY_TIMEOUT_SECONDS": str(settings.DATASET_QUERY_TIMEOUT_SECONDS),
             "DATASET_QUERY_MAX_IN_FLIGHT": str(settings.DATASET_QUERY_MAX_IN_FLIGHT),
             "DATASET_QUERY_PROJECT_CONCURRENCY": str(settings.DATASET_QUERY_PROJECT_CONCURRENCY),
@@ -95,17 +94,8 @@ def drain_process_results(ledger, timeout=120):
 class ProcessWorker:
     """A separate prefork worker; macOS uses Linux to avoid unsafe library forks."""
 
-    def __init__(
-        self, settings, directory, queue="interactive", concurrency=4, startup_timeout=None
-    ):
+    def __init__(self, settings, directory, queue="interactive", concurrency=4):
         self.settings = settings
-        self.startup_timeout = (
-            startup_timeout
-            if startup_timeout is not None
-            else 60
-            if sys.platform == "darwin"
-            else 30
-        )
         self.hostname = f"capacity-{uuid.uuid4().hex}@localhost"
         self.log_path = Path(directory) / f"{queue}-worker.log"
         self.container = None
@@ -133,7 +123,6 @@ class ProcessWorker:
             "MEDIA_ROOT": str(settings.MEDIA_ROOT),
             "SANDBOX_URL": settings.SANDBOX_URL,
             "SANDBOX_TOKEN": settings.SANDBOX_TOKEN,
-            "OVERMIND_TEST_HTTP_PROXY": getattr(settings, "OVERMIND_TEST_HTTP_PROXY", ""),
         }
         self.command = [sys.executable, *arguments]
         if sys.platform == "darwin":
@@ -141,11 +130,6 @@ class ProcessWorker:
             self.command = [
                 "docker",
                 "run",
-                *(
-                    ["--label", f"overmind.load_run={os.environ['OVERMIND_LOAD_RUN_ID']}"]
-                    if os.environ.get("OVERMIND_LOAD_RUN_ID")
-                    else []
-                ),
                 "--rm",
                 "--name",
                 self.container,
@@ -158,15 +142,7 @@ class ProcessWorker:
                 "-v",
                 f"{settings.MEDIA_ROOT}:{settings.MEDIA_ROOT}",
             ]
-            for directory in (
-                "overbae",
-                "tests",
-                "sandbox",
-                "modal_shared",
-                "workshop_runtime",
-                "training_runtime",
-                "agent_runtime",
-            ):
+            for directory in ("overbae", "tests", "sandbox", "modal_shared"):
                 self.command.extend(["-v", f"{Path.cwd() / directory}:/code/{directory}:ro"])
             overrides = {
                 key: self.env[key]
@@ -177,69 +153,33 @@ class ProcessWorker:
                     "OVERMIND_LOAD_MEDIA_ROOT",
                     "MEDIA_ROOT",
                     "SANDBOX_TOKEN",
-                    "OVERMIND_TEST_HTTP_PROXY",
                 )
             }
             overrides.update(
                 PYTHONPATH="/code",
                 TEST_POSTGRES_HOST="host.docker.internal",
-                TEST_POSTGRES_PORT=str(connection.settings_dict["PORT"]),
                 TEST_REDIS_URL=os.environ["TEST_REDIS_URL"]
                 .replace("localhost", "host.docker.internal")
                 .replace("127.0.0.1", "host.docker.internal"),
                 SANDBOX_URL=settings.SANDBOX_URL.replace("127.0.0.1", "host.docker.internal"),
-                OVERMIND_TEST_HTTP_PROXY=self.env["OVERMIND_TEST_HTTP_PROXY"].replace(
-                    "127.0.0.1", "host.docker.internal"
-                ),
             )
             for key, value in overrides.items():
                 self.command.extend(["-e", f"{key}={value}"])
-            self.image = os.environ.get("RECOVERY_TEST_IMAGE") or os.environ["SANDBOX_TEST_IMAGE"]
-            self.command.extend([self.image, *arguments])
+            self.command.extend([os.environ["SANDBOX_TEST_IMAGE"], *arguments])
 
     def __enter__(self):
         self.log = self.log_path.open("w")
         self.process = subprocess.Popen(
             self.command, env=self.env, stdout=self.log, stderr=subprocess.STDOUT
         )
-        try:
-            return self.wait_ready()
-        except BaseException as failure:
-            self.__exit__(type(failure), failure, failure.__traceback__)
-            raise
-
-    def wait_ready(self):
-        started = time.monotonic()
-        deadline = started + self.startup_timeout
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if app.control.ping(destination=[self.hostname], timeout=1):
                 return self
             if self.process.poll() is not None:
                 break
-        elapsed = time.monotonic() - started
-        exit_code = self.process.poll()
-        state = {}
-        if self.container:
-            try:
-                inspection = subprocess.run(
-                    ["docker", "inspect", "--format", "{{json .State}}", self.container],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=True,
-                )
-                observed = json.loads(inspection.stdout)
-                state = {
-                    key: observed.get(key)
-                    for key in ("Running", "Status", "ExitCode", "OOMKilled", "Error")
-                }
-            except (subprocess.SubprocessError, ValueError, OSError) as error:
-                state = {"inspection_error": type(error).__name__}
-        log = self.log_path.read_text()[-8000:]
-        raise AssertionError(
-            f"Prefork worker did not start after {elapsed:.1f}s "
-            f"(exit before cleanup={exit_code}, container={state}): {log}"
-        )
+        self.__exit__(None, None, None)
+        raise AssertionError(f"Prefork worker did not start: {self.log_path.read_text()[-4000:]}")
 
     def kill_task(self, pid):
         if self.container:
@@ -270,46 +210,18 @@ class ProcessWorker:
         )
         return {key: result[key] for key in ("CPUPerc", "MemUsage", "PIDs", "BlockIO")}
 
-    def __exit__(self, _type, failure, _traceback):
-        errors = []
+    def __exit__(self, *_):
         if self.container:
-            try:
-                subprocess.run(
-                    ["docker", "stop", "-t", "15", self.container],
-                    capture_output=True,
-                    timeout=25,
-                    check=True,
-                )
-            except (subprocess.SubprocessError, OSError) as error:
-                errors.append(error)
-                try:
-                    subprocess.run(
-                        ["docker", "rm", "-f", self.container],
-                        capture_output=True,
-                        timeout=10,
-                        check=True,
-                    )
-                except (subprocess.SubprocessError, OSError) as error:
-                    errors.append(error)
-        try:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=5)
-        except (subprocess.SubprocessError, OSError) as error:
-            errors.append(error)
-        finally:
-            self.log.close()
-        if errors:
-            cleanup = ExceptionGroup("Prefork worker cleanup failed", errors)
-            if failure is None:
-                raise cleanup
-            failure.add_note(
-                "Prefork worker cleanup failed: "
-                + "; ".join(f"{type(error).__name__}: {str(error)[:500]}" for error in errors)
+            subprocess.run(
+                ["docker", "stop", "-t", "15", self.container], capture_output=True, timeout=25
             )
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=5)
+        self.log.close()
 
 
 @contextmanager

@@ -6,21 +6,14 @@ from unittest.mock import patch
 
 import pytest
 from asgiref.sync import async_to_sync
+from conftest import TRAIN_ROWS, frozen_dataset
 from django.utils import timezone
 from factories import make_user
 from fakes.modal import FakeCall
-from test_training_execution import execution_setup
 
 from modal_shared.modelfam import serve_image_key
-from overbae.core.errors import InputValidationError
-from overbae.models import APIToken, DeployedModel, FinetuningJob, TrainingCheckpoint
-from overbae.services import (
-    deployment,
-    inference_requests,
-    serving_lease,
-    training_execution,
-    training_supervisor,
-)
+from overbae.models import APIToken, DeployedModel, FinetuningJob, Project
+from overbae.services import deployment, inference_requests
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
 from overbae.tasks.inference_controller import reconcile_deployments
@@ -30,98 +23,18 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("work-once")]
 
 @pytest.fixture
 def deployed(serving):
-    job, values = execution_setup()
-    DeployedModel.objects.filter(finetuning_job=job).delete()
-    execution = training_execution.begin(job, **values)
-    execution.state = "succeeded"
-    execution.monitoring = {
-        "final_assessment": {"state": "completed", "result": {"outcome": "improved"}}
-    }
-    execution.save(update_fields=["state", "monitoring"])
-    checkpoint = TrainingCheckpoint.objects.create(
-        job=job,
-        key="1:10",
-        attempt=1,
-        step=10,
-        state="available",
-        identity="a" * 64,
-        verification={"reload_verified": True},
-        selected=True,
+    project = Project.objects.create(name="Deployment recovery")
+    dataset = frozen_dataset(project, TRAIN_ROWS, name="train", contract="train")
+    job = FinetuningJob.objects.create(
+        project=project,
+        dataset=dataset,
+        base_model="Qwen/Qwen3-8B",
+        provider="modal",
+        status="deploying",
+        remote_job_id="run:call",
+        result={"checkpoint": "preserved"},
     )
-    job.base_model = "Qwen/Qwen3-8B"
-    job.provider = "modal"
-    job.status = "deploying"
-    job.remote_job_id = "run:call"
-    job.result = {"checkpoint": "preserved", "checkpoint_selection": checkpoint.key}
-    job.save()
     return deployment.ensure_training_deployment(str(job.pk))
-
-
-def test_deployment_creation_and_retry_wait_for_terminal_monitor_assessment(deployed):
-    execution = deployed.finetuning_job.executions.get()
-    execution.monitoring = {"final_assessment": {"state": "queued"}}
-    execution.save(update_fields=["monitoring"])
-    deployed.status = "failed"
-    deployed.save(update_fields=["status"])
-    assert deployment.ensure_training_deployment(str(execution.job_id)) is None
-    with pytest.raises(InputValidationError, match="assessment_pending"):
-        deployment.retry_deployment(deployed.pk)
-    deployed.refresh_from_db()
-    assert deployed.status == "failed"
-    execution.monitoring = {
-        "final_assessment": {"state": "completed", "result": {"outcome": "inconclusive"}}
-    }
-    execution.save(update_fields=["monitoring"])
-    assert deployment.ensure_training_deployment(str(execution.job_id)).pk == deployed.pk
-    assert DeployedModel.objects.filter(finetuning_job_id=execution.job_id).count() == 1
-
-
-@pytest.mark.parametrize("checkpoint_available", [True, False])
-def test_unavailable_assessment_settles_without_deploying(
-    deployed, fake_modal, checkpoint_available
-):
-    job = deployed.finetuning_job
-    deployed.delete()
-    execution = job.executions.get()
-    execution.monitoring = {}
-    execution.limits["max_reviews"] = 0
-    execution.save(update_fields=["monitoring", "limits"])
-    if not checkpoint_available:
-        TrainingCheckpoint.objects.filter(job=job).delete()
-    retained = dict(job.result)
-    assert training_supervisor.inspect(execution) is None
-    execution.refresh_from_db()
-    assert execution.monitoring["final_assessment"]["state"] == "blocked"
-
-    reconcile_deployments()
-    job.refresh_from_db()
-    assert job.status == ("succeeded" if checkpoint_available else "failed")
-    assert job.completed_at is not None
-    assert all(job.result[key] == value for key, value in retained.items())
-    handoff = job.result["model_handoff"]
-    assert handoff["state"] == "unavailable"
-    assert handoff["reason"] == (
-        "assessment_unavailable" if checkpoint_available else "checkpoint_unverified"
-    )
-    assert not DeployedModel.objects.filter(finetuning_job=job).exists()
-    assert fake_modal.spawns() == []
-    settled_at, settled_result = job.completed_at, job.result
-    reconcile_deployments()
-    job.refresh_from_db()
-    assert (job.completed_at, job.result) == (settled_at, settled_result)
-
-
-@pytest.mark.parametrize("assessment", ["queued", "blocked"])
-def test_unfinished_handoff_preserves_active_deployment(deployed, assessment):
-    execution = deployed.finetuning_job.executions.get()
-    execution.monitoring = {"final_assessment": {"state": assessment}}
-    execution.save(update_fields=["monitoring"])
-    assert deployment.ensure_training_deployment(str(execution.job_id)) is None
-    deployed.refresh_from_db()
-    deployed.finetuning_job.refresh_from_db()
-    assert deployed.status == "queued"
-    assert deployed.finetuning_job.status == "deploying"
-    assert deployed.finetuning_job.completed_at is None
 
 
 def advance(row):
@@ -152,7 +65,6 @@ def at_stage(row, fake_modal, stage: str, **call):
 
 
 def test_replacement_worker_reconnects_to_boot_without_launching_gpu_work(deployed, fake_modal):
-    original = dict(deployed.finetuning_job.result)
     boot = warming(deployed, fake_modal)
     DeployedModel.objects.filter(pk=deployed.pk).update(
         deployment_claim=uuid.uuid4(),
@@ -165,7 +77,7 @@ def test_replacement_worker_reconnects_to_boot_without_launching_gpu_work(deploy
 
     assert deployed.status == "ready"
     assert fake_modal.spawns() == []
-    assert deployed.finetuning_job.result == original
+    assert deployed.finetuning_job.result == {"checkpoint": "preserved"}
     assert deployed.adapter_path == "/weights/.adapters/ft-test"
 
 
@@ -333,7 +245,6 @@ def test_decision_checkpoint_deploys_and_verifies_without_chat_registration(
     job.status = "deploying"
     job.hyperparameters = {"objective": "decision_cross_entropy"}
     job.result = {
-        **job.result,
         "artifact_identity": "a" * 64,
         "reload_verification": {
             "decisions": 32,
@@ -450,61 +361,6 @@ def test_retry_resets_generation_only_on_explicit_request(deployed):
     assert retried.deployment_generation != old_generation
     assert retried.deployment_attempts == 1
     assert retried.status == "queued"
-    DeployedModel.objects.filter(pk=deployed.pk).update(status="failed")
-    with pytest.raises(InputValidationError):
-        deployment.retry_deployment(deployed.pk, expected_generation=old_generation)
-    deployed.refresh_from_db()
-    assert deployed.status == "failed"
-    assert deployed.deployment_generation == retried.deployment_generation
-
-
-def test_retry_of_a_leased_decision_deployment_keeps_where_it_is_served(deployed, monkeypatch):
-    monkeypatch.setenv("MODAL_ENVIRONMENT", "serving-test")
-    lease = {
-        "assignment": str(uuid.uuid4()),
-        "allocation": "first",
-        "deadline": (timezone.now() + timedelta(hours=1)).isoformat(),
-    }
-    DeployedModel.objects.filter(pk=deployed.pk).update(
-        status="failed",
-        inference_contract="decision",
-        serving_runtime={
-            "environment": "serving-test",
-            "archive_call_id": "fc-old",
-            "lease": lease,
-        },
-    )
-    retried = deployment.retry_deployment(deployed.pk, lease={**lease, "allocation": "second"})
-    # Every later step names this environment; the previous attempt's calls are gone.
-    assert retried.serving_runtime["environment"] == "serving-test"
-    assert retried.serving_runtime["lease"]["allocation"] == "second"
-    assert "archive_call_id" not in retried.serving_runtime
-
-
-def test_a_serving_lease_counts_its_duration_from_when_the_deployment_is_ready(
-    deployed, fake_modal
-):
-    boot = warming(deployed, fake_modal)
-    admitted = timezone.now()
-    lease = {
-        "assignment": str(uuid.uuid4()),
-        "allocation": "first",
-        **serving_lease.admitted(180, admitted, admitted + timedelta(hours=4)),
-    }
-    # Three minutes of serving do not have to cover the minutes a deployment takes to start.
-    assert timezone.datetime.fromisoformat(lease["deadline"]) - admitted > timedelta(minutes=30)
-    DeployedModel.objects.filter(pk=deployed.pk).update(serving_runtime={"lease": lease})
-    boot.result = {
-        "status": 200,
-        "body": json.dumps(
-            {"choices": [{"message": {"content": "ready"}, "finish_reason": "stop"}]}
-        ),
-    }
-    boot.state = "done"
-    advance(deployed)
-    assert deployed.status == "ready"
-    serves = timezone.datetime.fromisoformat(deployed.serving_runtime["lease"]["deadline"])
-    assert timedelta(seconds=170) < serves - timezone.now() <= timedelta(seconds=180)
 
 
 def test_baseline_notifies_all_waiting_jobs_without_training_link(deployed):

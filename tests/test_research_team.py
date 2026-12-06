@@ -9,51 +9,37 @@ from datetime import timedelta
 import pytest
 from django.db import close_old_connections
 from django.utils import timezone
-from factories import make_project, make_user
+from factories import make_project, make_research_campaign, make_user
 from jsonschema import Draft202012Validator
 
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
     Dataset,
-    DatasetPipelineRun,
-    DeployedModel,
     FinetuningJob,
-    InferenceRequest,
-    NativeEvaluationPlan,
     ResearchAgent,
     TrainingCampaign,
-    TrainingPlan,
     TrainingTrial,
 )
 from overbae.services import (
     execution_mandates,
     experiment_checkpoints,
     experiment_engine,
-    inference_requests,
-    native_evaluation,
     research,
     research_acceptance,
     research_agent,
-    research_benchmarks,
     research_experiments,
-    research_orchestration,
-    research_serving,
     research_team,
     research_tools,
     research_workspace,
-    serving_lease,
 )
-from overbae.services.datasets import land, partition_plans, pipeline_packages
+from overbae.services.datasets import land, pipeline_packages
 from overbae.services.research_contract import (
     Artifact,
-    Benchmark,
     Delegate,
     EvidenceReference,
-    Serving,
     Workspace,
 )
-from tests.fakes.modal import DecisionBackend
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -189,17 +175,7 @@ def test_model_call_limit_preserves_admitted_training_until_authority_ends(stop_
     research.complete(previous, {}, cost=1)
     reservation = research.claim(lead, "admitted-training", "campaign_allocation", {}, 9)
     research.complete(reservation, {"admitted": True})
-    campaign = TrainingCampaign.objects.create(
-        project=work.project,
-        created_by=work.created_by,
-        context=work.context,
-        research_assignment=work,
-        request_key="admitted-training",
-        fingerprint="a" * 64,
-        specification={},
-        runtime={},
-        deadline=work.deadline,
-    )
+    campaign = make_research_campaign(work, "admitted-training")
     denied = research.claim(lead, "next-model", "model", {}, 2)
     assert denied.state == "denied"
     assert denied.result["reason"] == "model_call_limit"
@@ -221,76 +197,17 @@ def test_model_call_limit_preserves_admitted_training_until_authority_ends(stop_
         work = research.stop(work)
     research_agent.reconcile(work)
     campaign.refresh_from_db()
-    assert campaign.state == "stopping"
+    assert campaign.state == "cancelled"
 
 
 def test_a_stopped_run_is_released_while_its_campaign_still_winds_down():
     work, _ = assignment()
-    campaign = TrainingCampaign.objects.create(
-        project=work.project,
-        created_by=work.created_by,
-        context=work.context,
-        research_assignment=work,
-        request_key="on-a-gpu",
-        fingerprint="b" * 64,
-        specification={},
-        runtime={},
-        deadline=work.deadline,
-    )
+    campaign = make_research_campaign(work, "on-a-gpu")
     research_agent.reconcile(research.stop(work))
     work.refresh_from_db()
     campaign.refresh_from_db()
     # The campaign closes on its own record; the user does not wait for the provider.
-    assert (work.state, campaign.state) == ("cancelled", "stopping")
-
-
-def test_waiting_lead_resumes_when_evaluator_has_no_work_yet(fake_llm):
-    work, lead = assignment()
-    evaluator = work.agents.get(role="evaluation")
-    assert evaluator.state == "ready"
-    assert not research_team.ready(evaluator)
-    lead.state = "waiting"
-    lead.wake = {
-        "after": (timezone.now() - timedelta(seconds=1)).isoformat(),
-        "evidence": research_agent.evidence_identity(research_agent.evidence(lead)),
-    }
-    lead.save(update_fields=["state", "wake"])
-    fake_llm.on(
-        lambda request: bool(request.body.get("tools")), "Continue preparing the training data"
-    )
-    research_orchestration.advance(lead.pk)
-    assert lead.actions.filter(tool="model", state="completed").count() == 1
-
-
-def test_unpriced_model_does_not_stop_the_investigation(fake_llm):
-    fake_llm.catalog_models = []
-    _, lead = assignment()
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Inspect retained evidence")
-    research_orchestration.advance(lead.pk)
-    call = lead.actions.get(tool="model")
-    assert call.state == "completed"
-    assert call.reservation_usd == 0
-
-
-def test_model_observed_costs_remain_verifiable_after_reporting_adds_charges(fake_llm):
-    work, lead = assignment()
-    prior = research.claim(lead, "prior-work", "model", {})
-    research.complete(prior, {}, cost=0.125)
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Report the recorded result")
-    research_orchestration.advance(lead.pk)
-    response = lead.actions.filter(tool="model").exclude(pk=prior.pk).get()
-    snapshot = response.arguments["cost_snapshot"]
-    assert snapshot["known_recorded_usd"] == 0.125
-    assert snapshot["as_of"] == prior.completed_at.isoformat()
-    charge = research.claim(lead, "subsequent-charge", "workspace", {})
-    research.complete(charge, {}, cost=0.25)
-    evidence = research_acceptance.facts(work)
-    retained = next(
-        item for item in evidence["cost_snapshots"] if item["receipt"] == str(response.pk)
-    )
-    assert retained["costs"] == snapshot
-    assert research.recorded_costs(work)["known_recorded_usd"] >= 0.375
-    assert snapshot["all_in_actual_usd"] is None
+    assert (work.state, campaign.state) == ("cancelled", "cancelled")
 
 
 def test_stop_wins_over_a_model_admission_rejected_during_shutdown():
@@ -306,137 +223,20 @@ def test_stop_wins_over_a_model_admission_rejected_during_shutdown():
     assert work.result.get("reason") != "admission_denied"
 
 
-@pytest.mark.parametrize("job_state", [None, "running", "succeeded", "failed"])
-def test_wait_resumes_for_campaign_decisions_but_not_unchanged_active_training(fake_llm, job_state):
-    work, lead = assignment()
-    work.agents.filter(role="evaluation").update(state="waiting")
-    campaign = TrainingCampaign.objects.create(
-        project=work.project,
-        created_by=work.created_by,
-        context=work.context,
-        research_assignment=work,
-        request_key="awaiting-decision",
-        fingerprint="a" * 64,
-        specification={},
-        runtime={},
-        deadline=work.deadline,
+@pytest.mark.parametrize("job_state", ["running", "succeeded", "failed"])
+def test_a_running_campaign_keeps_its_run_waiting_until_the_campaign_ends(job_state):
+    work, _ = assignment()
+    campaign = make_research_campaign(work, "training")
+    dataset = Dataset.objects.create(project=work.project, name="Training")
+    job = FinetuningJob.objects.create(
+        project=work.project, dataset=dataset, base_model="Cloudflare/clef-flash", status=job_state
     )
-    if job_state:
-        dataset = Dataset.objects.create(project=work.project, name="Training")
-        job = FinetuningJob.objects.create(
-            project=work.project,
-            dataset=dataset,
-            base_model="Cloudflare/clef-flash",
-            status=job_state,
-        )
-        TrainingTrial.objects.create(
-            campaign=campaign,
-            job=job,
-            request_key="trial",
-            fingerprint="b" * 64,
-            proposal={},
-            reservation_usd=1,
-        )
-    lead.state = "waiting"
-    lead.wake = {
-        "after": (timezone.now() - timedelta(seconds=1)).isoformat(),
-        "evidence": research_agent.evidence_identity(research_agent.evidence(lead)),
-    }
-    lead.save(update_fields=["state", "wake"])
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Choose the next training action")
-    research_orchestration.advance(lead.pk)
-    assert lead.actions.filter(tool="model", state="completed").count() == (job_state != "running")
-    held = invoke(lead, "finish", {"outcome": "unmet", "summary": "Incomplete campaign"})
-    assert held.result["accepted"] is False
-    work.refresh_from_db()
-    assert work.state == "running"
-
-
-@pytest.mark.parametrize("status", [429, 503])
-def test_provider_outage_stops_repeated_model_calls_and_retains_unknown_cost(fake_llm, status):
-    work, lead = assignment()
-    fake_llm.fail(lambda request: bool(request.body.get("tools")), status=status)
-    for _ in range(6):
-        research_orchestration.advance(lead.pk)
-    lead.refresh_from_db()
-    work.refresh_from_db()
-    attempts = list(lead.actions.filter(tool="model").order_by("created_at"))
-    assert len(attempts) == 3
-    assert all(
-        request.body["tool_choice"] == "required"
-        for request in fake_llm.requests
-        if request.body.get("tools")
+    TrainingTrial.objects.create(campaign=campaign, index=1, job=job)
+    assert research_tools.pending_work(work)
+    TrainingCampaign.objects.filter(pk=campaign.pk).update(
+        state="completed", completed_at=timezone.now()
     )
-    assert all(action.state == "unknown" and action.cost_usd is None for action in attempts)
-    assert all(action.reservation_usd > 0 for action in attempts)
-    assert all(action.result["http_status"] == status for action in attempts)
-    assert all(action.result["retryable"] for action in attempts)
-    assert work.state == "blocked"
-    assert work.result["reason"] == "model_provider_unavailable"
-    assert lead.state == "blocked"
-    allowance = research.allowance(work)
-    assert allowance["model_calls_used"] == 3
-    assert allowance["model_calls_remaining"] == work.specification["budget"]["max_model_calls"] - 3
-
-    fake_llm.forget()
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Provider restored")
-    research_agent.reconcile(work)
-    work.refresh_from_db()
-    assert work.state == "blocked"
-    work.result["retry_at"] = (timezone.now() - timedelta(seconds=1)).isoformat()
-    work.result["selection_locked"] = True
-    work.save(update_fields=["result"])
-    research_agent.reconcile(work)
-    research_agent.reconcile(work)
-    assert work.events.filter(kind="provider_recovery").count() == 1
-    research_orchestration.advance(lead.pk)
-    lead.refresh_from_db()
-    work.refresh_from_db()
-    assert work.state == "running"
-    assert work.result["selection_locked"] is True
-    assert lead.actions.filter(tool="model", state="completed").count() == 1
-    assert lead.actions.filter(tool="model", state="unknown").count() == 3
-
-
-@pytest.mark.parametrize("status", [400, 401, 403, 422])
-def test_rejected_model_request_does_not_retry_or_cancel_admitted_work(fake_llm, status):
-    work, lead = assignment()
-    campaign = TrainingCampaign.objects.create(
-        project=work.project,
-        created_by=work.created_by,
-        context=work.context,
-        research_assignment=work,
-        request_key="admitted-training",
-        fingerprint="a" * 64,
-        specification={},
-        runtime={},
-        deadline=work.deadline,
-    )
-    fake_llm.fail(
-        lambda request: bool(request.body.get("tools")),
-        status=status,
-        message="provider echoed sensitive request content",
-    )
-    for _ in range(3):
-        research_orchestration.advance(lead.pk)
-    work.refresh_from_db()
-    assert work.state == "blocked"
-    assert work.result["reason"] == "model_provider_rejected"
-    assert work.result["retry_at"] is None
-    attempt = lead.actions.get(tool="model")
-    assert attempt.result["http_status"] == status
-    assert attempt.result["retryable"] is False
-    assert "sensitive request content" not in json.dumps(attempt.result)
-    assert attempt.cost_usd is None and attempt.reservation_usd > 0
-    research_agent.reconcile(work)
-    campaign.refresh_from_db()
-    assert campaign.state == "running"
-    assert not work.events.filter(kind="provider_recovery").exists()
-    work.deadline = timezone.now() - timedelta(seconds=1)
-    work.save(update_fields=["deadline"])
-    research_agent.reconcile(work)
-    campaign.refresh_from_db()
-    assert campaign.state == "stopping"
+    assert not research_tools.pending_work(work)
 
 
 def specialist(lead, name="data-audit", **kwargs):
@@ -595,7 +395,7 @@ def test_specialist_cannot_mutate_shared_work_even_with_unadvertised_tool(tool, 
     child = specialist(lead)
     with pytest.raises(InputValidationError, match="research lead"):
         invoke(child, tool, arguments)
-    description = invoke(child, "training", {"operation": "propose", "describe": True})
+    description = invoke(child, "training", {"operation": "create", "describe": True})
     assert "properties" in description.result
 
 
@@ -605,9 +405,8 @@ def test_specialist_cannot_mutate_shared_work_even_with_unadvertised_tool(tool, 
         ("benchmark", {"operation": "run"}, False),
         ("benchmark", {"operation": "stop"}, False),
         ("benchmark", {"operation": "inspect"}, True),
-        ("training", {"operation": "propose", "describe": True}, True),
-        ("training", {"operation": "propose"}, False),
-        ("training", {"operation": "runtime", "campaign": str(uuid.uuid4())}, True),
+        ("training", {"operation": "create", "describe": True}, True),
+        ("training", {"operation": "create"}, False),
         ("platform", {"name": "get_model_catalog"}, True),
         ("platform", {"name": "create_data_partition", "describe": True}, True),
         ("platform", {"name": "create_data_partition"}, False),
@@ -1105,18 +904,7 @@ def test_accepting_a_negative_or_unmet_assessment_cannot_qualify_a_candidate(out
 def test_evaluator_can_report_a_failed_campaign_without_qualifying_it(verdict):
     work, lead = assignment()
     evaluator = lead.children.get(role="evaluation")
-    campaign = TrainingCampaign.objects.create(
-        project=work.project,
-        created_by=work.created_by,
-        context=work.context,
-        research_assignment=work,
-        request_key="failed-training",
-        fingerprint="a" * 64,
-        specification={},
-        runtime={},
-        deadline=work.deadline,
-        state="failed",
-    )
+    campaign = make_research_campaign(work, "failed-training", state="failed")
     args = {
         "outcome": "unmet",
         "summary": "Training failed before qualification",
@@ -1127,7 +915,7 @@ def test_evaluator_can_report_a_failed_campaign_without_qualifying_it(verdict):
         # A handoff that cannot be accepted as written goes back to its author.
         returned = invoke(evaluator, "finish", args).result
         assert returned["accepted"] is False
-        assert "passed verdict requires completed" in returned["reason"]
+        assert "passed verdict requires a completed campaign" in returned["reason"]
     else:
         assessment = invoke(evaluator, "finish", args)
         assert assessment.result["verification"]["campaigns"][0]["state"] == "failed"
@@ -1183,51 +971,6 @@ def test_native_dataset_access_preserves_project_scope_and_specialist_authority(
             "platform",
             {"name": "inspect_dataset_workbench", "arguments": {"dataset": str(dataset.pk)}},
         )
-
-
-@pytest.mark.parametrize("binding", ["assignment", "evaluation", "evaluation_without_purpose"])
-def test_native_source_access_does_not_expose_sealed_rows(binding):
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Qualification")
-    cell = Cell.objects.create(
-        dataset=dataset, position=0, title="Final", state="ok", fingerprint="b" * 64
-    )
-    dataset.active = cell
-    dataset.save(update_fields=["active"])
-    work, lead = assignment(
-        project=project,
-        user=user,
-        context_roots=[f"cell:{cell.pk}"],
-        sealed_cells=[cell.pk] if binding == "assignment" else [],
-    )
-    if binding != "assignment":
-        NativeEvaluationPlan.objects.create(
-            project=project,
-            final_cell=cell,
-            config={"purpose": "final"} if binding == "evaluation" else {},
-        )
-    for tool, arguments in (
-        (
-            "platform",
-            {"name": "inspect_dataset_workbench", "arguments": {"dataset": str(dataset.pk)}},
-        ),
-        ("inspect_source", {"cell": str(cell.pk)}),
-    ):
-        seen = invoke(lead, tool, arguments).result
-        assert seen["access"] == "sealed" and seen["cell"] == str(cell.pk)
-        assert not {"rows", "schema", "runs", "preparation"} & seen.keys()
-    # A write that names sealed data runs nothing and answers the same way.
-    refused = invoke(
-        lead,
-        "platform",
-        {
-            "name": "save_dataset_pipeline",
-            "arguments": {"dataset": str(dataset.pk), "name": "Encode", "package": str(cell.pk)},
-        },
-    ).result
-    assert refused["executed"] is False and refused["access"] == "sealed"
-    assert refused["readable_partitions"] == []
 
 
 @pytest.mark.parametrize("controlled_flow", [False, True])
@@ -1307,37 +1050,6 @@ def test_native_pipeline_uses_approved_immutable_input_when_dataset_active_chang
     assert research_acceptance.transformation_facts(unrelated) == []
 
 
-def test_native_pipeline_cannot_publish_into_an_unapproved_destination():
-    user = make_user()
-    project = make_project(member=user)
-    datasets = [Dataset.objects.create(project=project, name=name) for name in ["Input", "Other"]]
-    cells = [
-        Cell.objects.create(
-            dataset=dataset, position=0, title="Source", state="ok", fingerprint=str(i) * 64
-        )
-        for i, dataset in enumerate(datasets)
-    ]
-    for dataset, cell in zip(datasets, cells, strict=True):
-        dataset.active = cell
-        dataset.save(update_fields=["active"])
-    work, lead = assignment(project=project, user=user, context_roots=[f"cell:{cells[0].pk}"])
-    with pytest.raises(InputValidationError):
-        invoke(
-            lead,
-            "platform",
-            {
-                "name": "run_dataset_pipeline",
-                "arguments": {
-                    "dataset": str(datasets[1].pk),
-                    "pipeline": str(uuid.uuid4()),
-                    "source_cell": str(cells[0].pk),
-                    "source_fingerprint": cells[0].fingerprint,
-                },
-            },
-        )
-    assert not DatasetPipelineRun.objects.filter(dataset__project=project).exists()
-
-
 def toxicity_campaign(cells):
     return {
         "operation": "create",
@@ -1357,113 +1069,6 @@ def toxicity_campaign(cells):
             "direction": "minimize",
         },
     }
-
-
-def test_native_partition_can_bind_a_plan_without_reopening_sealed_source_rows():
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(
-        project=project,
-        name="Plan input",
-        intent="train",
-        brief="The target labels the user request, not the response.",
-    )
-    land.land_rows(
-        dataset,
-        [
-            {
-                "private_stratum": f"private-case-{i}",
-                "messages": [
-                    {"role": "user", "content": f"case {i}"},
-                    {"role": "assistant", "content": "yes"},
-                ],
-            }
-            for i in range(40)
-        ],
-    )
-    dataset.refresh_from_db()
-    source = str(dataset.active_cell.pk)
-    work, lead = assignment(
-        project=project, user=user, context_roots=[f"cell:{source}"], sealed_cells=()
-    )
-    inspected = invoke(lead, "inspect_source", {"cell": source}).result
-    assert inspected["dataset"]["brief"] == dataset.brief
-    assert "messages" in {column["name"] for column in inspected["schema"]}
-    assert "input" not in {column["name"] for column in inspected["schema"]}
-    assert inspected["rows"][0]["messages"][0]["content"] == "case 0"
-    assert "input" not in inspected["rows"][0]
-    split = invoke(
-        lead,
-        "platform",
-        {
-            "name": "create_data_partition",
-            "arguments": {
-                "name": "Role split",
-                "source_cell": source,
-                "recipe": {
-                    "seed": 37,
-                    "stratify_by": "private_stratum",
-                    "fractions": {"train": 0.7, "development": 0.2, "final": 0.1},
-                },
-            },
-        },
-    ).result["workflow"]["id"]
-    partition_plans.build(split)
-    plan = invoke(
-        lead,
-        "platform",
-        {
-            "name": "save_training_plan",
-            "arguments": {
-                "name": "Native plan",
-                "source_cell": source,
-                "prepared_cell": source,
-                "partition": split,
-                "task": {
-                    "mode": "generative",
-                    "objective": "Predict case labels",
-                    "prediction_unit": "case",
-                    "target_meaning": "Contract fixture label",
-                    "allowed_inputs": ["case text"],
-                    "availability_evidence": "Text exists before prediction",
-                    "group_by": [],
-                    "slices": [],
-                    "primary_metric": "/generation/accuracy",
-                    "success_criterion": "Beat development baseline",
-                },
-            },
-        },
-    ).result["progress"]
-    assert "strata" not in plan["bindings"]["partition"]["report"]
-    assert "private-case-" not in json.dumps(plan)
-    retained = TrainingPlan.objects.get(pk=plan["id"])
-    saved_bindings = deepcopy(retained.bindings)
-    saved_identity = retained.design_identity
-    assert saved_bindings["partition"]["report"]["strata"]["final"]
-    for path in ("", "/bindings/partition/report/strata"):
-        request = {
-            "operation": "read",
-            "reference": f"training_plan:{retained.pk}",
-            "path": path,
-            "length": 6000,
-        }
-        chunks = []
-        while request:
-            read = invoke(lead, "explore_context", request).result
-            chunks.append(read["content"])
-            request = read.get("continuation")
-        content = "".join(chunks)
-        assert "private-case-" not in content
-        if not path:
-            assert "strata" not in json.loads(content)["bindings"]["partition"]["report"]
-    retained.refresh_from_db()
-    assert retained.bindings == saved_bindings
-    assert retained.design_identity == saved_identity
-    assert plan["bindings"]["source"]["cell"] == source
-    assert set(plan["bindings"]["roles"]) == {"train", "development", "final"}
-    for identifier in [source, plan["bindings"]["roles"]["final"]["cell"]]:
-        sealed = invoke(lead, "inspect_source", {"cell": identifier, "export": True}).result
-        assert sealed["access"] == "sealed" and not {"rows", "schema", "path"} & sealed.keys()
 
 
 def test_evaluator_authored_model_cannot_escape_candidate_coverage():
@@ -1491,58 +1096,6 @@ def test_unfinished_execution_cannot_be_returned_as_a_verified_finding():
         )
 
 
-def test_wait_ignores_notes_and_inbox_acknowledgement_but_wakes_on_new_message(fake_llm):
-    work, lead = assignment()
-    child = specialist(lead)
-    research.event(
-        work,
-        "agent_message",
-        {"recipient": str(child.pk), "text": "Inspect once evidence arrives"},
-        lead,
-    )
-    observed = research_agent.evidence(child)
-    invoke(child, "wait", {"seconds": 60, "reason": "Awaiting evidence"})
-    child.refresh_from_db()
-    child.notes = "Read the task"
-    child.inbox_after = work.events.latest("pk").pk
-    child.save(update_fields=["notes", "inbox_after"])
-    assert research_agent.evidence_identity(observed) == research_agent.evidence_identity(
-        research_agent.evidence(child)
-    )
-    # Even after the requested timer, the helper does not poll while its owner works.
-    child.wake["after"] = (timezone.now() - timedelta(seconds=1)).isoformat()
-    child.save(update_fields=["wake"])
-    research_orchestration.advance(child.pk)
-    assert not child.actions.filter(tool="model").exists()
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Reviewing new evidence")
-    research.event(
-        work,
-        "agent_message",
-        {"recipient": str(child.pk), "text": "New measured output available"},
-        lead,
-    )
-    research_orchestration.advance(child.pk)
-    assert child.actions.filter(tool="model", state="completed").count() == 1
-
-
-def test_independent_evaluator_does_not_duplicate_setup_but_accepts_early_review_requests(fake_llm):
-    work, lead = assignment()
-    evaluator = work.agents.get(role="evaluation")
-    research_orchestration.advance(evaluator.pk)
-    assert not evaluator.actions.exists()
-    fake_llm.on(
-        lambda request: bool(request.body.get("tools")), "Inspecting the requested contract"
-    )
-    research.event(
-        work,
-        "agent_message",
-        {"recipient": str(evaluator.pk), "text": "Review this input ambiguity before launch"},
-        lead,
-    )
-    research_orchestration.advance(evaluator.pk)
-    assert evaluator.actions.filter(tool="model", state="completed").count() == 1
-
-
 @pytest.mark.parametrize("boundary", ["deadline", "retries", "calls"])
 def test_provider_recovery_respects_original_limits(boundary):
     work, lead = assignment()
@@ -1566,240 +1119,6 @@ def test_provider_recovery_respects_original_limits(boundary):
     work.refresh_from_db()
     assert work.state == "blocked"
     assert not lead.actions.exists()
-
-
-@pytest.mark.parametrize("fault", [None, "identity", "options", "probabilities"])
-def test_research_decision_serving_uses_bounded_native_predictions(fake_modal, fault):
-    work, lead = assignment()
-    identity = "a" * 64
-    model = DeployedModel.objects.create(
-        project=work.project,
-        model_id="research-decision",
-        status="ready",
-        inference_contract="decision",
-        checkpoint_hash=identity,
-        gpu_type="H100",
-        max_model_len=512,
-        weights_path="/weights/decision",
-        serving_runtime={
-            "app": "decision-test",
-            "environment": "test",
-            "lease": {
-                "assignment": str(work.pk),
-                "allocation": str(uuid.uuid4()),
-                "environment": "test",
-                "max_requests": 1,
-                "execution_seconds": 600,
-                "deadline": (timezone.now() + timedelta(seconds=120)).isoformat(),
-            },
-        },
-    )
-    decision = {
-        "state": "A measured observation",
-        "question": "Which class?",
-        "kind": "choice",
-        "options": ["A", "B"],
-    }
-
-    def predict(requests):
-        assert requests == [decision]
-        return {
-            "model_identity": identity if fault != "identity" else "b" * 64,
-            "predictions": [
-                {
-                    "model_identity": identity,
-                    "kind": "choice",
-                    "options": ["B", "A"] if fault == "options" else ["A", "B"],
-                    "probabilities": [0.8, 0.8] if fault == "probabilities" else [0.8, 0.2],
-                }
-            ],
-            "finish_reason": "stop",
-            "usage": {"prompt_tokens": 8, "completion_tokens": 0},
-        }
-
-    fake_modal.deploy("decision-test", "DecisionEndpoint.predict", predict)
-    assert 0 < serving_lease.options(model.serving_runtime["lease"], gpu=True)["timeout"] <= 120
-    args = Serving(operation="infer", deployment=model.pk, decisions=[decision])
-    action = research.claim(lead, "decision-infer", "serving", args.model_dump(mode="json"))
-    receipt = research_serving.invoke(action, args)
-    request = InferenceRequest.objects.get(pk=receipt["id"])
-    inference_requests.advance(request.pk)
-    inference_requests.advance(request.pk)
-    request.refresh_from_db()
-    assert request.state == ("failed" if fault else "succeeded")
-    review = research_acceptance.review_inference(lead, request)
-    assert review["accepted"] is (fault is None)
-    research_serving.stop(model)
-    model.refresh_from_db()
-    with pytest.raises(InputValidationError, match="expired"):
-        serving_lease.operation(model, {"decisions": [decision]})
-
-
-@pytest.mark.parametrize("intent", ["train", "eval"])
-def test_native_prompt_benchmarks_keep_development_open_and_reject_sealed_or_foreign_data(
-    monkeypatch,
-    intent,
-):
-    monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Development", intent=intent)
-    land.land_rows(
-        dataset,
-        [
-            {
-                "input": {
-                    "decision": {
-                        "state": "Observed fact",
-                        "question": "Choose",
-                        "kind": "choice",
-                        "options": ["yes", "no"],
-                    }
-                },
-                "expected_output": {"probabilities": [1, 0]},
-            }
-        ],
-    )
-    dataset.refresh_from_db()
-    cell = dataset.active_cell
-    work, lead = assignment(
-        project=project, user=user, context_roots=[f"cell:{cell.pk}"], sealed_cells=()
-    )
-    args = Benchmark(
-        operation="run",
-        cell=cell.pk,
-        baseline="base",
-        participants=[
-            {
-                "key": "base",
-                "name": "Baseline",
-                "kind": "foundation",
-                "model": "Qwen/Qwen3.5-0.8B",
-            },
-            {
-                "key": "prompt",
-                "name": "Prompt variant",
-                "kind": "foundation",
-                "model": "Qwen/Qwen3.5-0.8B",
-                "instructions": "Use the evidence.",
-            },
-        ],
-    )
-    action = research.claim(lead, "benchmark-dev", "benchmark", args.model_dump(mode="json"))
-    work.deadline = timezone.now() + timedelta(seconds=300)
-    work.save(update_fields=["deadline"])
-    lead.assignment = work
-    action.agent = lead
-    receipt = research_tools.invoke(action)
-    plan = NativeEvaluationPlan.objects.get(pk=receipt["id"])
-    assert 180 <= plan.config["research"]["admitted_seconds"] <= 300
-    assert plan.config["research"]["requested_seconds"] == args.max_seconds
-    assert research_tools.invoke(action)["id"] == receipt["id"]
-    assert research_benchmarks.plans(work).count() == 1
-    assert research_tools.source_cell(work, cell.pk).pk == cell.pk
-    assert research_benchmarks.pending(work)
-    assert len(plan.config["resource_leases"]) == 2
-    assert float(research.allowance(work)["committed_usd"]) > 0
-    research_benchmarks.invoke(action, Benchmark(operation="stop", evaluation=plan.pk))
-    assert not research_benchmarks.pending(work)
-    _, other = assignment()
-    with pytest.raises(InputValidationError, match="this assignment"):
-        research_benchmarks.invoke(
-            research.claim(other, "foreign", "benchmark", {}),
-            Benchmark(operation="stop", evaluation=plan.pk),
-        )
-    work.specification["sealed_cells"] = [str(cell.pk)]
-    work.save(update_fields=["specification"])
-    with pytest.raises(InputValidationError, match="Sealed"):
-        research_benchmarks.invoke(research.claim(lead, "sealed", "benchmark", {}), args)
-    evaluator = work.agents.get(role="evaluation")
-    assert not research_team.permits(evaluator, "benchmark", {"operation": "run"})
-    assert research_team.permits(evaluator, "benchmark", {"operation": "inspect"})
-
-
-def test_benchmark_final_uses_frozen_developed_candidates_and_locks_iteration(
-    monkeypatch, fake_modal
-):
-    monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
-    DecisionBackend(fake_modal).install()
-    user = make_user()
-    project = make_project(member=user)
-    cells = []
-    for role in ("development", "final"):
-        dataset = Dataset.objects.create(project=project, name=role, intent="eval")
-        land.land_rows(
-            dataset,
-            [
-                {
-                    "input": {
-                        "decision": {
-                            "state": role + " observation",
-                            "question": "Choose",
-                            "kind": "choice",
-                            "options": ["yes", "no"],
-                        }
-                    },
-                    "expected_output": {"probabilities": [1, 0]},
-                }
-            ],
-        )
-        dataset.refresh_from_db()
-        cells.append(dataset.active_cell)
-    work, lead = assignment(
-        project=project,
-        user=user,
-        context_roots=[f"cell:{cells[0].pk}"],
-        sealed_cells=[cells[1].pk],
-    )
-    participants = [
-        {
-            "key": "base",
-            "name": "Baseline",
-            "kind": "foundation",
-            "model": "Qwen/Qwen3.5-0.8B",
-            "instructions": "Read the evidence.",
-        }
-    ]
-    request = Benchmark(
-        operation="run", cell=cells[0].pk, baseline="base", participants=participants
-    )
-    action = research.claim(lead, "development", "benchmark", request.model_dump(mode="json"))
-    result = research_tools.invoke(action)
-    research.complete(action, result, cost=0)
-    plan = NativeEvaluationPlan.objects.get(pk=result["id"])
-    for _ in range(30):
-        if plan.state in {"completed", "failed", "paused"}:
-            break
-        native_evaluation.advance(plan.pk)
-        plan.refresh_from_db()
-    assert plan.state == "completed", (plan.error, plan.calls)
-    final = request.model_copy(update={"phase": "final", "cell": cells[1].pk})
-    changed = Benchmark.model_validate(
-        {
-            **final.model_dump(mode="json"),
-            "participants": [{**participants[0], "instructions": "A new untested prompt"}],
-        }
-    )
-    unmeasured = research.claim(lead, "unmeasured", "benchmark", changed.model_dump(mode="json"))
-    with pytest.raises(InputValidationError, match="development measurements"):
-        research_benchmarks.invoke(unmeasured, changed)
-    research.complete(unmeasured, {"refused": True}, state="failed", cost=0)
-    final_action = research.claim(lead, "final", "benchmark", final.model_dump(mode="json"))
-    receipt = research_benchmarks.invoke(final_action, final)
-    research.complete(final_action, receipt, cost=0)
-    work.refresh_from_db()
-    assert work.result["selection_locked"]
-    with pytest.raises(InputValidationError, match="already been admitted"):
-        research_benchmarks.invoke(
-            research.claim(lead, "repeated-final", "benchmark", final.model_dump(mode="json")),
-            final,
-        )
-    with pytest.raises(InputValidationError, match="Development is closed"):
-        research_benchmarks.invoke(research.claim(lead, "post-final", "benchmark", {}), request)
-    research_benchmarks.invoke(
-        research.claim(lead, "cancel-final", "benchmark", {}),
-        Benchmark(operation="stop", evaluation=receipt["id"]),
-    )
 
 
 def test_spent_historical_money_limit_does_not_prevent_resume_or_new_work():

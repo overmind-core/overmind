@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import api from "@/client";
-import { record } from "./training-history-data";
+import type { TrainingCampaign } from "@/openapi";
 
 export function useTrainingCampaign(campaign: string) {
   return useQuery({
@@ -12,8 +12,7 @@ export function useTrainingCampaign(campaign: string) {
   });
 }
 
-export function trainingJob(campaign: Record<string, unknown> | undefined, fallback: string) {
-  const trials = Array.isArray(campaign?.trials) ? campaign.trials.map(record) : [];
-  const trial = trials.find((trial) => trial.id === campaign?.selected_trial) ?? trials.at(-1);
-  return typeof trial?.job === "string" ? trial.job : fallback;
+/** The run a campaign shows: its kept run once it has one, else its newest. */
+export function trainingJob(campaign: TrainingCampaign | undefined, fallback: string) {
+  return campaign?.selectedJob ?? campaign?.trials.at(-1)?.job ?? fallback;
 }

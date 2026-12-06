@@ -59,16 +59,16 @@ export interface EvalSet {
     description?: string;
     /**
      *
-     * @type {Array<EvalCriterion>}
-     * @memberof EvalSet
-     */
-    criteria?: Array<EvalCriterion> | null;
-    /**
-     *
      * @type {Array<string>}
      * @memberof EvalSet
      */
     rows?: Array<string>;
+    /**
+     *
+     * @type {Array<EvalCriterion>}
+     * @memberof EvalSet
+     */
+    criteria?: Array<EvalCriterion> | null;
     /**
      *
      * @type {boolean}
@@ -117,8 +117,8 @@ export function EvalSetFromJSONTyped(json: any, ignoreDiscriminator: boolean): E
         'capability': json['capability'] == null ? undefined : json['capability'],
         'name': json['name'],
         'description': json['description'] == null ? undefined : json['description'],
-        'criteria': json['criteria'] == null ? undefined : ((json['criteria'] as Array<any>).map(EvalCriterionFromJSON)),
         'rows': json['rows'] == null ? undefined : json['rows'],
+        'criteria': json['criteria'] == null ? undefined : ((json['criteria'] as Array<any>).map(EvalCriterionFromJSON)),
         'isActive': json['is_active'],
         'createdAt': (new Date(json['created_at'])),
         'updatedAt': (new Date(json['updated_at'])),
@@ -140,7 +140,7 @@ export function EvalSetToJSONTyped(value?: Omit<EvalSet, 'id'|'is_active'|'creat
         'capability': value['capability'],
         'name': value['name'],
         'description': value['description'],
-        'criteria': value['criteria'] == null ? undefined : ((value['criteria'] as Array<any>).map(EvalCriterionToJSON)),
         'rows': value['rows'],
+        'criteria': value['criteria'] == null ? undefined : ((value['criteria'] as Array<any>).map(EvalCriterionToJSON)),
     };
 }

@@ -16,7 +16,7 @@ def measure(run_id):
 @shared_task(name="overbae.tasks.decision_performance.reconcile")
 def reconcile():
     runs = DecisionPerformanceRun.objects.filter(
-        Q(state="queued") | (Q(state__in=["running", "stopping"]) & heartbeat.lapsed())
+        Q(state="queued") | (Q(state="running") & heartbeat.lapsed())
     )
     for run_id in runs.values_list("pk", flat=True).iterator():
         measure.delay(str(run_id))

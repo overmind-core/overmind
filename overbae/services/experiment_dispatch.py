@@ -6,12 +6,12 @@ from overbae.services import (
     context_graph,
     experiment_engine,
     experiment_operator,
+    experiment_training,
     research,
     research_benchmarks,
     research_evidence,
     research_science,
     research_team,
-    training_campaigns,
 )
 from overbae.services.research_contract import Artifact
 
@@ -212,8 +212,6 @@ def reconcile_run(assignment, run, *, stopping=False):
     allocation = assignment.agents.get(parent__isnull=True).actions.get(
         request_key=f"flow-allocation:{run.specification['task']['controller_action']}"
     )
-    for campaign in run.campaigns.filter(state__in=["stopping", "stopped"]):
-        training_campaigns.settle_unstarted(campaign)
     if allocation.cost_usd is None and unsubmitted(run):
         allocation.cost_usd = 0
         allocation.save(update_fields=["cost_usd"])
@@ -278,7 +276,7 @@ def unsubmitted(run):
         return False
     pipelines, partitions = research_tools.owned_work(run)
     return not (
-        run.campaigns.exists()
+        experiment_training.campaigns([run.pk]).exists()
         or research_benchmarks.plans(run).exists()
         or pipelines.exists()
         or partitions.exists()

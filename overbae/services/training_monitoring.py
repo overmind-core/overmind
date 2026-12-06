@@ -17,28 +17,10 @@ from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_monitoring import capabilities as provider_capabilities
 from modal_shared.training_monitoring import fingerprint, resolve_policy
 from overbae.models import FinetuningJob, TrainingCheckpoint, TrainingValidationRun
-from overbae.services import (
-    operational_progress,
-    research_wakes,
-    training_experience,
-    training_quality,
-)
+from overbae.services import operational_progress, training_experience, training_quality
 from overbae.services.training_release import for_job as job_release
 
 TERMINAL = {"completed", "failed", "interrupted", "skipped"}
-
-
-def capabilities(provider, objective):
-    available = provider_capabilities(provider)
-    if objective in DECISION_OBJECTIVES:
-        available["generation_checks"] = []
-    available["selection"] = ["last", "development_loss"] if available["loss_metrics"] else ["last"]
-    if available["generation_checks"]:
-        available["selection"].append("generation")
-    available["measurement"] = (
-        "native_probabilities" if objective in DECISION_OBJECTIVES else "assistant_tokens"
-    )
-    return available
 
 
 @transaction.atomic
@@ -71,10 +53,10 @@ def save_plan(job, plan):
     )
 
 
-def frozen_probe(job, probe):
+def probe_rows(job, probe, *, offset=0, limit=25):
     saved = (job.progress or {}).get("monitoring_manifest")
     if not saved:
-        return None
+        return {"available": False, "count": 0, "items": [], "next_offset": None}
     with default_storage.open(saved["path"], "rb") as stream:
         plan = json.load(stream)
     if fingerprint({"policy": plan["policy"], "probes": plan["probes"]}) != saved["identity"]:
@@ -82,29 +64,6 @@ def frozen_probe(job, probe):
     selected = plan["probes"].get(probe)
     if not selected:
         raise ValueError("This probe was not requested")
-    return selected
-
-
-def probe_membership(job, probe, *, sample_fingerprint):
-    try:
-        selected = frozen_probe(job, probe)
-        if not selected or selected["fingerprint"] != sample_fingerprint:
-            return None
-        identities = selected["identities"]
-        if fingerprint(identities) != sample_fingerprint or selected["indices"] != [
-            item["index"] for item in identities
-        ]:
-            return None
-        # Materialization retains the immutable development selection's order and duplicates.
-        return fingerprint(selected["indices"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def probe_rows(job, probe, *, offset=0, limit=25):
-    selected = frozen_probe(job, probe)
-    if selected is None:
-        return {"available": False, "count": 0, "items": [], "next_offset": None}
     rows = selected["identities"]
     return {
         "available": True,
@@ -112,7 +71,7 @@ def probe_rows(job, probe, *, offset=0, limit=25):
         "items": rows[offset : offset + limit],
         "next_offset": offset + limit if offset + limit < len(rows) else None,
         "sha256": selected["fingerprint"],
-        "metadata": job.progress["monitoring_manifest"]["probes"][probe],
+        "metadata": saved["probes"][probe],
     }
 
 
@@ -125,18 +84,13 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None):
             value = {} if has_development else {"mode": "off"}
         if not isinstance(value, dict):
             raise ValueError("monitoring must be an object")
-        # The trainer measures the untrained model unless told not to, and refuses a policy
-        # whose initial check disagrees with that.
-        baseline = hyperparameters.get("pre_training_baseline", True)
-        if type(baseline) is not bool:
-            raise ValueError("pre_training_baseline must be a boolean")
-        if "initial" in value and value["initial"] != baseline:
-            raise ValueError(
-                "monitoring.initial is the pre-training baseline check and follows "
-                f"pre_training_baseline, which is {str(baseline).lower()}. Set "
-                "pre_training_baseline to change it and leave monitoring.initial out."
-            )
-        value["initial"] = baseline
+        baseline = hyperparameters.get("pre_training_baseline")
+        if baseline is not None:
+            if type(baseline) is not bool:
+                raise ValueError("pre_training_baseline must be a boolean")
+            if "initial" in value and value["initial"] != baseline:
+                raise ValueError("monitoring.initial conflicts with pre_training_baseline")
+            value["initial"] = baseline
         checkpoint = hyperparameters.get("checkpoint_policy")
         if checkpoint:
             if "selection" in value and value["selection"] != checkpoint["selection"]:
@@ -144,14 +98,8 @@ def resolve(hyperparameters, *, has_development, provider, monitoring=None):
             value["selection"] = checkpoint["selection"]
     policy = resolve_policy(value, has_development=has_development, provider=provider)
     generation = policy["generation"]
-    if (
-        generation
-        and generation["kind"]
-        not in capabilities(provider, hyperparameters.get("objective"))["generation_checks"]
-    ):
-        if native:
-            raise ValueError("Native decisions use probability metrics, not generation probes")
-        raise ValueError(f"{provider} generation evidence collection is not qualified; use Modal")
+    if generation and native:
+        raise ValueError("Native decisions use probability metrics, not generation probes")
     if generation and generation["kind"] == "json_schema":
         schema = generation["schema"]
         try:
@@ -213,6 +161,7 @@ def _record_check(job, check):
 @transaction.atomic
 def ingest(job, payload):
     FinetuningJob.objects.select_for_update().get(pk=job.pk)
+    reviewable = []
     for record in payload.get("checks", []):
         state = record["state"]
         if state not in TERMINAL | {"running", "queued"}:
@@ -274,20 +223,18 @@ def ingest(job, payload):
         check, _ = TrainingValidationRun.objects.update_or_create(
             job=job, key=record["key"], defaults=values
         )
+        if (
+            state == "completed"
+            and previous_state != "completed"
+            and record["stream"] == "development"
+            and record["step"] > 0
+        ):
+            reviewable.append(str(check.pk))
         _record_check(job, check)
         training_experience.check_received(
             job, check, previous_state, previous_delivery, timing=payload
         )
         check.save(update_fields=["facts"])
-        if (
-            record["stream"] == "development"
-            and state in TERMINAL
-            and (
-                previous_state != state
-                or check.receipt_fingerprint != previous_delivery.get("fingerprint")
-            )
-        ):
-            research_wakes.training(job.pk)
         if examples_data is not None:
             check.evidence.save(
                 f"{check.id}-{artifact['sha256']}.json",
@@ -323,6 +270,13 @@ def ingest(job, payload):
                 verification=record.get("verification", {}),
                 selected=record.get("selected", False),
             )
+    # Cyclic: the agent stops runs through training_cancellation, which imports this module.
+    from overbae.services import training_agent  # noqa: PLC0415
+    from overbae.tasks.training_agent import review_check  # noqa: PLC0415
+
+    training_agent.receive(job, payload.get("controls", []))
+    for check_id in reviewable:
+        transaction.on_commit(lambda check_id=check_id: review_check.delay(check_id), robust=True)
 
 
 @transaction.atomic
@@ -354,7 +308,7 @@ def _pending_evidence(job, payload):
     ]
 
 
-async def _read_evidence(environment, run_id, path, *, volume_name="overmind-sft", directory=None):
+async def _read_evidence(environment, run_id, path):
     if (
         not re.fullmatch(r"[A-Za-z0-9_-]+", run_id)
         or not path
@@ -364,11 +318,8 @@ async def _read_evidence(environment, run_id, path, *, volume_name="overmind-sft
         raise ValueError("Invalid monitoring artifact path")
     # Read the sealed artifact once; paged worker calls reread the whole file per page.
     async with asyncio.timeout(30):
-        volume = modal.Volume.from_name(volume_name, environment_name=environment)
-        chunks = [
-            chunk
-            async for chunk in volume.read_file.aio(f"{directory or f'/runs/{run_id}'}/{path}")
-        ]
+        volume = modal.Volume.from_name("overmind-sft", environment_name=environment)
+        chunks = [chunk async for chunk in volume.read_file.aio(f"/runs/{run_id}/{path}")]
     return json.loads(b"".join(chunks))
 
 
@@ -379,14 +330,8 @@ def collect(job, payload):
     release = job_release(job)
     for check in pending:
         artifact = check["artifact"]
-        source = {}
-        run_id = job.remote_job_id.split(":", 1)[0]
-        if job.remote_job_id.startswith("training:"):
-            execution = job.executions.get(generation=check["attempt"])
-            run_id = execution.submission["run_id"]
-            source = {"volume_name": execution.submission["volume"], "directory": "/workspace"}
         saved = async_to_sync(_read_evidence)(
-            release["environment"], run_id, artifact["path"], **source
+            release["environment"], job.remote_job_id.split(":", 1)[0], artifact["path"]
         )
         if saved["sha256"] != artifact["sha256"]:
             raise ValueError("Training evidence changed during collection")
@@ -576,9 +521,7 @@ def summary(job):
         .first()
     )
     generation = (check.metrics.get("generation") or {}) if check else {}
-    execution = job.executions.order_by("-generation").first()
     return {
-        "agent": execution.monitoring if execution else None,
         "policy": (job.hyperparameters or {}).get("monitoring"),
         "check_count": job.validation_runs.count(),
         "latest_decision_check": {
@@ -690,3 +633,16 @@ def examples(job, check_id, *, offset=0, limit=25):
         "next_offset": offset + limit if offset + limit < len(rows) else None,
         "sha256": check.evidence_sha256,
     }
+
+
+def capabilities(provider, objective):
+    available = provider_capabilities(provider)
+    if objective in DECISION_OBJECTIVES:
+        available["generation_checks"] = []
+    available["selection"] = ["last", "development_loss"] if available["loss_metrics"] else ["last"]
+    if available["generation_checks"]:
+        available["selection"].append("generation")
+    available["measurement"] = (
+        "native_probabilities" if objective in DECISION_OBJECTIVES else "assistant_tokens"
+    )
+    return available

@@ -817,7 +817,7 @@ def _launch_eval(
         row = existing.first()
         if row is not None:
             return row
-        if not job.eval_set.matrix_snapshot():
+        if not job.eval_set.rows.filter(enabled=True).exists():
             return FinetuningJobEval.objects.create(
                 job=job,
                 kind=kind,

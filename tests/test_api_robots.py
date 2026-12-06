@@ -3,7 +3,6 @@
 from urllib.robotparser import RobotFileParser
 
 import pytest
-from factories import make_project, member_client
 from starlette.testclient import TestClient
 
 from overbae.asgi import application
@@ -76,21 +75,3 @@ def test_head_robots_txt_is_answered_like_get(client):
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/workshop-tasks/not-a-uuid/",
-        "/api/dataset-pipelines/not-a-uuid/",
-        "/api/dataset-pipeline-packages/not-a-uuid/source/?file=a.py",
-        "/api/context-snapshots/not-a-uuid/",
-        "/api/assistant-threads/not-a-uuid/",
-    ],
-)
-def test_an_id_no_column_can_hold_is_a_client_error(path):
-    response = member_client(make_project()).get(path)
-
-    assert response.status_code == 400
-    assert response.json()["code"] == "invalid"

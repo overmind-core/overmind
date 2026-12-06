@@ -30,5 +30,5 @@ it("clears a stale syntax error after correction and indents Python with four sp
   fireEvent.keyDown(code, { key: "Tab" });
   expect(code.value).toBe("def evaluate(span):\n    return 1.0");
   await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Python validated"));
-  expect(validate).toHaveBeenLastCalledWith({ pythonValidationRequest: { source: code.value } });
+  expect(validate).toHaveBeenLastCalledWith({ pythonSourceRequest: { source: code.value } });
 });

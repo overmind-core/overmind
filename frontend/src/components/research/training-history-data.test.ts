@@ -1,53 +1,66 @@
 // covers: console-logic
 import { expect, it } from "vitest";
 
-import { TrainingExecutionFromJSON } from "@/openapi";
+import { TrainingAgentFromJSON } from "@/openapi";
 import { trainingHistory } from "./training-history-data";
 
-const execution = (state: string) =>
-  TrainingExecutionFromJSON({
+const agent = () =>
+  TrainingAgentFromJSON({
+    checkpoints: [],
+    clip_norm: null,
     controls: [
       {
-        acknowledged_at: null,
         arguments: { value: 0.00001 },
+        author: "agent",
         created_at: "2026-12-02T12:00:01Z",
-        execution: "execution",
         id: "change",
         operation: "set_learning_rate",
-        origin: "agent",
         reason: "Two comparable checks regressed",
         state: "requested",
-        verification: { state: "pending" },
+      },
+      {
+        arguments: {},
+        author: "person",
+        created_at: "2026-12-02T12:00:02Z",
+        id: "manual",
+        operation: "stop",
+        reason: "Requested from the Training job",
+        state: "applied",
       },
     ],
-    id: "execution",
-    job: "job",
-    monitoring: { final_assessment: { state } },
-    program: {},
-    state: "succeeded",
+    learning_rate: null,
+    limits: null,
+    reviews: [
+      {
+        created_at: "2026-12-02T12:00:00Z",
+        decision: "continue",
+        id: "review",
+        reason: "check",
+        state: "completed",
+        step: 40,
+        summary: "Development loss fell from 1.2 to 0.9",
+      },
+    ],
+    unavailable: null,
   });
 
-it("uses the unapplied control receipt instead of presenting a completed review as an applied change", () => {
-  const entries = trainingHistory("job", [execution("queued")]);
-  expect(entries).toHaveLength(1);
-  expect(entries[0]).toMatchObject({
+it("shows the agent's requested change as requested, not as applied", () => {
+  const entries = trainingHistory(agent());
+  const change = entries.find((entry) => entry.id === "control:change");
+  expect(change).toMatchObject({
     reason: "Two comparable checks regressed",
     state: "requested",
     title: "Change learning rate",
   });
-  expect(entries[0].details.join(" ")).toContain("0.00001");
+  expect(change?.details.join(" ")).toContain("0.00001");
 });
 
-it("shows only monitor controls for the displayed job, excluding user and guard actions", () => {
-  const current = execution("completed");
-  const agentControl = current.controls[0];
-  current.controls.push(
-    { ...agentControl, id: "manual", origin: "user" },
-    { ...agentControl, id: "health", origin: "guard" }
-  );
-  const other = { ...execution("completed"), job: "another-job" };
-  const entries = trainingHistory("job", [current, other]);
-  expect(entries.map((entry) => entry.id)).toEqual(["control:change"]);
-  expect(entries[0].author).toBe("Overmind monitor agent");
-  expect(trainingHistory("job", [other])).toEqual([]);
+it("lists the agent's reviews and changes in time order, without a person's changes", () => {
+  const entries = trainingHistory(agent());
+  expect(entries.map((entry) => entry.id)).toEqual(["review:review", "control:change"]);
+  expect(entries[0]).toMatchObject({
+    reason: "Development loss fell from 1.2 to 0.9",
+    title: "Review training at step 40",
+  });
+  expect(trainingHistory(undefined)).toEqual([]);
 });

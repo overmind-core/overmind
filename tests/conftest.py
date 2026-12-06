@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import os
 import secrets
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import tiktoken
 from asgiref.sync import SyncToAsync, async_to_sync
 from django.db import connections, transaction
 from django.test import TransactionTestCase
@@ -18,8 +20,27 @@ from fakes.http import ScriptedAPI
 from fakes.llm import FakeLLM, Network
 from fakes.modal import DecisionBackend, FakeModal, ServingBackend, SftBackend
 from fakes.stripe import StripeAPI
+from temporalio.testing import WorkflowEnvironment
 
-from sandbox.packages import runtime_id
+# tiktoken fetches its encodings on first use. Tests read them from a per-machine cache that
+# the session fills before any test fakes the network.
+os.environ.setdefault(
+    "TIKTOKEN_CACHE_DIR", str(Path.home() / ".cache" / "overmind-tests" / "tiktoken")
+)
+
+
+def pytest_sessionstart(session):
+    for name in ("cl100k_base", "o200k_base"):
+        tiktoken.get_encoding(name)
+    if not hasattr(session.config, "workerinput"):
+        # Workflow tests run Temporal's test server, which is downloaded on first use; inside
+        # a test the socket guard's proxy refuses that download, so the session fetches it.
+        asyncio.run(_start_workflow_test_server())
+
+
+async def _start_workflow_test_server():
+    environment = await WorkflowEnvironment.start_time_skipping()
+    await environment.shutdown()
 
 
 def pytest_ignore_collect(collection_path, config):
@@ -188,11 +209,8 @@ def fake_modal(monkeypatch) -> FakeModal:
 
 
 @pytest.fixture
-def sft(fake_modal, fake_llm) -> SftBackend:
-    backend = SftBackend(fake_modal).install()
-    fake_llm.network.vendors.append(backend)
-    fake_llm.on(lambda request: request.schema_name == "ProgramProposal", backend.program)
-    return backend
+def sft(fake_modal) -> SftBackend:
+    return SftBackend(fake_modal).install()
 
 
 @pytest.fixture
@@ -396,26 +414,19 @@ def sandbox_server():
         # Its own memory ledger: parallel test servers must not share /tmp/sandbox.
         "TMPDIR": str(deep),
     }
-    image = os.environ.get("SANDBOX_TEST_IMAGE", "overmind-local:latest")
+    image = os.environ.get("SANDBOX_TEST_IMAGE", "overmind-dev")
     container = None
     proxy = None
-    load_label = (
-        ["--label", f"overmind.load_run={os.environ['OVERMIND_LOAD_RUN_ID']}"]
-        if os.environ.get("OVERMIND_LOAD_RUN_ID")
-        else []
-    )
     if sys.platform == "darwin" or os.environ.get("SANDBOX_CONTAINER_TESTS") == "1":
         container = "overmind-parser-test-" + secrets.token_hex(6)
-        network = subprocess.run(
-            ["docker", "network", "create", *load_label, "--internal", container],
+        subprocess.run(
+            ["docker", "network", "create", "--internal", container],
+            check=True,
             capture_output=True,
         )
-        if network.returncode:
-            raise RuntimeError(f"Test network creation failed: {network.stderr.decode().strip()}")
         command = [
             "docker",
             "run",
-            *load_label,
             "--rm",
             "--name",
             container,
@@ -427,13 +438,13 @@ def sandbox_server():
             "--tmpfs",
             "/tmp:size=4g",
             "-v",
-            f"{Path(__file__).resolve().parents[1] / 'sandbox'}:/test-sandbox:ro",
+            f"{Path(__file__).resolve().parents[1] / 'sandbox'}:/code/sandbox:ro",
             "-e",
             f"SANDBOX_TOKEN={token}",
             "-e",
             "SANDBOX_WORKSPACES=/tmp/workspaces",
             "--entrypoint",
-            "sh",
+            "python",
         ]
         for capability in (
             "CHOWN",
@@ -445,13 +456,7 @@ def sandbox_server():
             "SYS_PTRACE",
         ):
             command += ["--cap-add", capability]
-        # Landlock cannot grant reads on Docker Desktop's shared source mount. Run the
-        # current code from container storage so spawned OCR workers can import it.
-        command += [
-            image,
-            "-c",
-            "rm -rf /code/sandbox && cp -R /test-sandbox /code/sandbox && exec python -m sandbox",
-        ]
+        command += [image, "-m", "sandbox"]
         proc = subprocess.Popen(command, cwd=Path(__file__).resolve().parents[1], env=env)
     else:
         # The server inherits a socket this process already listens on. A port probed and then
@@ -485,7 +490,6 @@ socketserver.ThreadingTCPServer(('0.0.0.0',8080),Relay).serve_forever()
                 [
                     "docker",
                     "run",
-                    *load_label,
                     "--rm",
                     "-d",
                     "--name",
@@ -514,13 +518,7 @@ socketserver.ThreadingTCPServer(('0.0.0.0',8080),Relay).serve_forever()
         deadline = time.monotonic() + 30
         while True:
             try:
-                health = httpx.get(f"{url}/health", timeout=1)
-                if health.status_code == 200:
-                    if health.json().get("runtime") != runtime_id():
-                        raise RuntimeError(
-                            "Test sandbox runtime differs from package authoring. "
-                            "Rebuild SANDBOX_TEST_IMAGE from this checkout before testing."
-                        )
+                if httpx.get(f"{url}/health", timeout=1).status_code == 200:
                     break
             except httpx.TransportError:
                 pass

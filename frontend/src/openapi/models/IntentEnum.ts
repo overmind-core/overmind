@@ -14,14 +14,12 @@
 
 
 /**
- * * `explore` - Explore
  * * `train` - Train
  * * `eval` - Eval
  * * `pending` - Pending
  * @export
  */
 export const IntentEnum = {
-    explore: 'explore',
     train: 'train',
     eval: 'eval',
     pending: 'pending'

@@ -18,11 +18,11 @@ from django.utils import timezone
 
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
-from overbae.models import FinetuningJob, TrainingExecution
+from overbae.models import FinetuningJob
 from overbae.services import (
     operational_progress,
+    training_agent,
     training_monitoring,
-    training_provider,
     training_submission,
 )
 from overbae.services.finetuning_runner import get_runner
@@ -69,25 +69,6 @@ def collect_training_evidence(self, job_id):
                 raise RuntimeError(summary["collection"]["error"])
         except Exception as exc:
             raise self.retry(exc=exc, countdown=min(30 * 2**self.request.retries, 300)) from exc
-
-
-@shared_task(queue="io")
-def settle_training_publication(execution_id):
-    with acquire_task_lock(f"publication:{execution_id}", timeout=30, renew=True) as acquired:
-        if not acquired:
-            return
-        execution = TrainingExecution.objects.filter(pk=execution_id).first()
-        if execution is None:
-            return
-        training_provider.settle_publication(execution)
-        from overbae.tasks.training_campaigns import advance
-
-        for campaign_id in (
-            FinetuningJob.objects.filter(pk=execution.job_id)
-            .exclude(trial__isnull=True)
-            .values_list("trial__campaign_id", flat=True)
-        ):
-            advance.delay(str(campaign_id))
 
 
 def _training_line(row) -> str:
@@ -194,7 +175,6 @@ def _validate_jsonl_or_fail(jsonl_path: str) -> None:
 
 def _record_event(job, event_type: str, message: str = "", data: dict | None = None) -> None:
     from overbae.models import FinetuningJobEvent
-    from overbae.services import research_wakes
 
     FinetuningJobEvent.objects.create(
         job=job,
@@ -202,8 +182,6 @@ def _record_event(job, event_type: str, message: str = "", data: dict | None = N
         message=message or "",
         data=data or {},
     )
-
-    research_wakes.training(job.pk)
 
 
 def _transition(job, status: str, *, message: str = "", error: str = "") -> None:
@@ -291,6 +269,8 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
             collect_training_evidence.apply_async(kwargs={"job_id": str(job.pk)}, countdown=30)
     if snap.state in {"failed", "error", "cancelled"}:
         training_monitoring.interrupt(job, reason=snap.state)
+    if snap.state in {"succeeded", "failed", "error", "cancelled"}:
+        training_agent.expire(job)
     prev = job.progress if isinstance(job.progress, dict) else {}
     for key in (
         "judge_evals",
@@ -413,16 +393,9 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
         result_blob.update(
             objective=job.hyperparameters["objective"],
             inference_contract="typed_probabilities",
-        )
-    if native_artifact := snap.raw.get("native_artifact"):
-        result_blob.update(
-            **native_artifact,
+            **(snap.raw.get("native_artifact") or {}),
             checkpoint_selection=snap.raw.get("checkpoint_selection"),
         )
-    checkpoint_ready = bool(snap.raw.get("native_artifact")) and hasattr(job, "trial")
-    next_status = (
-        FinetuningJob.Status.SUCCEEDED if checkpoint_ready else FinetuningJob.Status.DEPLOYING
-    )
     claimed = FinetuningJob.objects.filter(
         pk=job.pk,
         status__in=(
@@ -431,8 +404,7 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
             FinetuningJob.Status.QUEUED,
         ),
     ).update(
-        status=next_status,
-        completed_at=timezone.now() if checkpoint_ready else None,
+        status=FinetuningJob.Status.DEPLOYING,
         model_weights_location=snap.weights_url,
         output_model_name=snap.output_model_name,
         progress=progress,
@@ -446,11 +418,9 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
     _record_event(
         job,
         "status_change",
-        message="Training checkpoint ready" if checkpoint_ready else "Queued for deployment",
-        data={"status": next_status},
+        message="Fine-tuning completed — deploying model",
+        data={"status": FinetuningJob.Status.DEPLOYING},
     )
-    if checkpoint_ready:
-        return {"status": "succeeded", "job_id": remote}
     try:
         from overbae.services.finetuning_eval import tick_job_evals
 
@@ -473,13 +443,14 @@ def _finalize_success(job, runner, snap, remote: str) -> dict[str, Any]:
     max_retries=0,
 )
 def run_finetuning(*, job_id: str) -> dict[str, Any]:
+    # The reconciler re-drives a submission only while nobody holds this lock.
     with acquire_task_lock(f"training_submission:{job_id}", timeout=30, renew=True) as acquired:
         if not acquired:
             return {"status": "skipped", "reason": "submission_driver_active"}
-        return _run_finetuning(job_id=job_id)
+        return _drive_submission(job_id)
 
 
-def _run_finetuning(*, job_id: str) -> dict[str, Any]:
+def _drive_submission(job_id: str) -> dict[str, Any]:
     from django.conf import settings
 
     from overbae.models import FinetuningJob
@@ -522,9 +493,6 @@ def _run_finetuning(*, job_id: str) -> dict[str, Any]:
 
     # An existing remote id means this is a re-drive — skip submission, go to polling.
     existing_remote_id = _remote_id(job)
-
-    if not existing_remote_id and job.provider_submission:
-        return {"status": "submission_unknown", "job_id": str(job.id)}
 
     if not existing_remote_id:
         try:
@@ -573,13 +541,6 @@ def _run_finetuning(*, job_id: str) -> dict[str, Any]:
                     "context_length": preparation.config["context_length"],
                 }
                 FinetuningJob.objects.filter(pk=job.pk).update(hyperparameters=job.hyperparameters)
-                from overbae.services import native_training
-
-                if native_training.author(job) is None:
-                    training_submission.record_preparation_stage(
-                        job, "authoring_training_program", "Authoring training program"
-                    )
-                    return {"status": "authoring", "job_id": str(job.pk)}
             FinetuningJob.objects.filter(pk=job.pk).update(error_message="")
             if job.status != FinetuningJob.Status.PREPARING:
                 _transition(job, FinetuningJob.Status.PREPARING, message="Preparing dataset")
@@ -655,11 +616,9 @@ def _run_finetuning(*, job_id: str) -> dict[str, Any]:
                     if training_submission.release_before_dispatch(job):
                         raise
                     training_submission.unknown(job, exc)
-                    job.refresh_from_db(fields=["status"])
-                    return {"status": job.status, "job_id": str(job.id)}
+                    return {"status": "submission_unknown", "job_id": str(job.id)}
             except training_submission.SubmissionUnresolvedError:
-                job.refresh_from_db(fields=["status"])
-                return {"status": job.status, "job_id": str(job.id)}
+                return {"status": "submission_unknown", "job_id": str(job.id)}
             finally:
                 for p in (training_path, validation_path):
                     if p and os.path.exists(p):
@@ -691,20 +650,9 @@ def _run_finetuning(*, job_id: str) -> dict[str, Any]:
                 FinetuningJob.Status.RUNNING,
                 message=f"Submitted (remote_id={result.remote_id})",
             )
-        except training_submission.SubmissionUnresolvedError:
-            job.refresh_from_db(fields=["status"])
-            return {"status": job.status, "job_id": str(job.id)}
         except Exception as exc:  # noqa: BLE001
             logger.exception("Fine-tuning submission failed for job %s", job_id)
-            with transaction.atomic():
-                current = FinetuningJob.objects.select_for_update().get(pk=job.pk)
-                if (
-                    current.status not in {"queued", "preparing"}
-                    or current.provider_submission
-                    or current.remote_job_id
-                ):
-                    return {"status": current.status, "job_id": str(current.pk)}
-                _handle_failure(current, str(exc))
+            _handle_failure(job, str(exc))
             return {"status": "failed", "error": str(exc)}
 
     # Submitted (or already had a remote id). The beat observes the FunctionCall;
@@ -788,7 +736,7 @@ def observe_finetuning_job(job) -> dict[str, Any]:
         progress["observe"] = observe
         FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
         job.progress = progress
-        if errors >= POLL_ERROR_LIMIT and not remote.startswith("training:"):
+        if errors >= POLL_ERROR_LIMIT:
             return _fail_and_cancel(job, runner, remote, f"Provider polling kept failing: {exc}")
         return {"status": "poll_error", "error": str(exc)}
 
@@ -816,9 +764,7 @@ def observe_finetuning_job(job) -> dict[str, Any]:
         _cancel_remote(runner, remote)
         return {"status": "cancelled"}
 
-    if not remote.startswith("training:") and _stalled(
-        job.progress if isinstance(job.progress, dict) else {}
-    ):
+    if _stalled(job.progress if isinstance(job.progress, dict) else {}):
         return _fail_and_cancel(job, runner, remote, "Fine-tuning stalled — no progress")
 
     return {"status": "running", "job_id": remote}
@@ -853,9 +799,7 @@ def _handle_failure(job, error: str) -> None:
             "error",
             message=f"retry {job.retry_count + 1}/{job.max_retries}: {error}",
         )
-        transaction.on_commit(
-            lambda: run_finetuning.apply_async(kwargs={"job_id": str(job.id)}, countdown=15)
-        )
+        run_finetuning(job_id=str(job.id))
         return
 
     _transition(job, FinetuningJob.Status.FAILED, error=error)

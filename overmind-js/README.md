@@ -6,7 +6,7 @@ Instrument your AI provider calls with a single `initTracing()` call. Traces are
 
 Supported providers: **OpenAI**, **Google GenAI (Gemini)**, **Anthropic**, **AWS Bedrock**.
 
-______________________________________________________________________
+---
 
 ## Installation
 
@@ -26,7 +26,7 @@ bun add @overmind-lab/trace-sdk @anthropic-ai/sdk
 npm install @overmind-lab/trace-sdk @anthropic-ai/sdk
 ```
 
-______________________________________________________________________
+---
 
 ## Quick Start
 
@@ -55,7 +55,7 @@ const response = await openai.chat.completions.create({
 });
 ```
 
-______________________________________________________________________
+---
 
 ### Google GenAI (Gemini)
 
@@ -95,7 +95,7 @@ for await (const chunk of stream) {
 
 > **Note:** Pass the entire `@google/genai` module namespace (`import * as google`) as the `googleGenAI` provider, not a single class.
 
-______________________________________________________________________
+---
 
 ### Anthropic
 
@@ -125,7 +125,7 @@ const message = await client.messages.create({
 console.log(message.content[0]);
 ```
 
-______________________________________________________________________
+---
 
 ### Multiple Providers
 
@@ -152,48 +152,47 @@ overmindClient.initTracing({
 });
 ```
 
-______________________________________________________________________
+---
 
 ## Configuration
 
 ### `OvermindClient(config)`
 
-| Option    | Type     | Required | Description                                                                                                       |
-| --------- | -------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `apiKey`  | `string` | Yes      | Your Overmind API key. Falls back to `OVERMIND_API_KEY` env var.                                                  |
-| `appName` | `string` | No       | Name of your service, shown in the dashboard. Defaults to `"overmind-js"`.                                        |
-| `baseUrl` | `string` | No       | Override the Overmind ingest endpoint. Defaults to `OVERMIND_TRACES_URL` env var or `https://api.overmindlab.ai`. |
+| Option | Type | Required | Description |
+|---|---|---|---|
+| `apiKey` | `string` | Yes | Your Overmind API key. Falls back to `OVERMIND_API_KEY` env var. |
+| `appName` | `string` | No | Name of your service, shown in the dashboard. Defaults to `"overmind-js"`. |
+| `baseUrl` | `string` | No | Override the Overmind ingest endpoint. Defaults to `OVERMIND_TRACES_URL` env var or `https://api.overmindlab.ai`. |
 
 ### `initTracing(options)`
 
-| Option             | Type                                              | Required | Description                                                                                   |
-| ------------------ | ------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
-| `enabledProviders` | `{ openai?, googleGenAI?, anthropic?, bedrock? }` | Yes      | Pass the imported provider module to monkey-patch. See quick start examples above.            |
-| `enableBatching`   | `boolean`                                         | No       | `true` to buffer spans and flush in batches (recommended for production). Defaults to `true`. |
-| `instrumentations` | `Instrumentation[]`                               | No       | Additional OpenTelemetry instrumentations to register.                                        |
-| `spanProcessors`   | `SpanProcessor[]`                                 | No       | Additional span processors (e.g. custom exporters).                                           |
+| Option | Type | Required | Description |
+|---|---|---|---|
+| `enabledProviders` | `{ openai?, googleGenAI?, anthropic?, bedrock? }` | Yes | Pass the imported provider module to monkey-patch. See quick start examples above. |
+| `enableBatching` | `boolean` | No | `true` to buffer spans and flush in batches (recommended for production). Defaults to `true`. |
+| `instrumentations` | `Instrumentation[]` | No | Additional OpenTelemetry instrumentations to register. |
+| `spanProcessors` | `SpanProcessor[]` | No | Additional span processors (e.g. custom exporters). |
 
-______________________________________________________________________
+---
 
 ## Environment Variables
 
-| Variable                 | Description                                                                               |
-| ------------------------ | ----------------------------------------------------------------------------------------- |
-| `OVERMIND_API_KEY`       | Your Overmind API key                                                                     |
-| `OVERMIND_TRACES_URL`    | Override the traces ingest base URL                                                       |
+| Variable | Description |
+|---|---|
+| `OVERMIND_API_KEY` | Your Overmind API key |
+| `OVERMIND_TRACES_URL` | Override the traces ingest base URL |
 | `DEPLOYMENT_ENVIRONMENT` | Tag traces with an environment (e.g. `production`, `staging`). Defaults to `development`. |
-| `OPENAI_API_KEY`         | Your OpenAI API key                                                                       |
-| `GOOGLE_API_KEY`         | Your Google GenAI API key                                                                 |
-| `ANTHROPIC_API_KEY`      | Your Anthropic API key                                                                    |
+| `OPENAI_API_KEY` | Your OpenAI API key |
+| `GOOGLE_API_KEY` | Your Google GenAI API key |
+| `ANTHROPIC_API_KEY` | Your Anthropic API key |
 
-______________________________________________________________________
+---
 
 ## What Gets Traced
 
 The SDK automatically captures the following for each provider:
 
 ### OpenAI
-
 - Prompts (messages) and completions
 - Model name, temperature, top-p, max tokens
 - Token usage (prompt, completion, total)
@@ -203,7 +202,6 @@ The SDK automatically captures the following for each provider:
 - Errors and latency
 
 ### Google GenAI (Gemini)
-
 - Prompts (contents) and completions
 - System instructions
 - Model name, temperature, top-p, max output tokens
@@ -213,7 +211,6 @@ The SDK automatically captures the following for each provider:
 - Errors and latency
 
 ### Anthropic
-
 - Prompts (messages) and completions
 - Model name, temperature, max tokens
 - Token usage (input, output)
@@ -221,7 +218,7 @@ The SDK automatically captures the following for each provider:
 - Tool use
 - Errors and latency
 
-______________________________________________________________________
+---
 
 ## Production Recommendations
 
@@ -236,16 +233,16 @@ overmindClient.initTracing({
 
 Use `enableBatching: false` during local development to see traces immediately.
 
-______________________________________________________________________
+---
 
 ## Resource Attributes
 
 Every trace is automatically tagged with:
 
-| Attribute                | Value                                               |
-| ------------------------ | --------------------------------------------------- |
-| `service.name`           | Value of `appName`                                  |
-| `service.version`        | SDK version                                         |
+| Attribute | Value |
+|---|---|
+| `service.name` | Value of `appName` |
+| `service.version` | SDK version |
 | `deployment.environment` | `DEPLOYMENT_ENVIRONMENT` env var or `"development"` |
-| `overmind.sdk.name`      | `overmind-js`                                       |
-| `overmind.sdk.version`   | SDK version                                         |
+| `overmind.sdk.name` | `overmind-js` |
+| `overmind.sdk.version` | SDK version |

@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -51,6 +52,9 @@ def test_cli_package_roundtrip_through_rest_services(tmp_path, monkeypatch, sett
         "__path__",
         [str(Path(__file__).parents[1] / "overmind/overmind"), *overmind.__path__],
     )
+    # The platform imports the installed SDK's config first; the CLI under test needs the
+    # checkout's.
+    monkeypatch.delitem(sys.modules, "overmind.config", raising=False)
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
     calls = []

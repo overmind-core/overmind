@@ -2,9 +2,9 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetImport
 from overbae.services.activity import update_task
-from overbae.services.datasets.lifecycle import DatasetError
 
 
 @transaction.atomic

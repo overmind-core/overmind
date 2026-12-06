@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.db import transaction
 from django.utils import timezone
 
 from overbae.services.connectors.sync import restart_connector_import
@@ -20,8 +21,8 @@ def save_sync_config(
     backfill_from: Any = _UNSET,
     backfill_to: Any = _UNSET,
 ) -> Any:
-    """Create the next config version and restart the import for it, or return the active
-    config when nothing differs."""
+    """Create the next config version and restart the import for it. A save that changes
+    nothing returns the config in force, and the import carries on."""
     from overbae.models import ConnectorSyncConfig
 
     prev = credential.active_config()
@@ -38,23 +39,24 @@ def save_sync_config(
         if backfill_to is _UNSET and prev
         else (None if backfill_to is _UNSET else backfill_to),
     }
-    # A retried or unedited save is the config already in force, not a new import.
-    if prev and all(getattr(prev, field) == value for field, value in values.items()):
+    if prev is not None and all(getattr(prev, field) == value for field, value in values.items()):
         return prev
-    config = ConnectorSyncConfig.objects.create(
-        credential=credential,
-        version=(prev.version + 1) if prev else 1,
-        effective_from=timezone.now(),
-        **values,
-    )
-
-    if prev is not None:
-        # Each save compares with the version it replaced, so concurrent saves still see
-        # a source change.
-        restart_connector_import(
-            credential, source_changed=config.source_project_id != prev.source_project_id
+    # The new version and the restart land together: a version whose import never
+    # restarted would be skipped by every later retry.
+    with transaction.atomic():
+        config = ConnectorSyncConfig.objects.create(
+            credential=credential,
+            version=(prev.version + 1) if prev else 1,
+            effective_from=timezone.now(),
+            **values,
         )
-    elif credential.auto_sync_enabled:
+        if prev is not None:
+            # Each save compares with the version it replaced, so concurrent saves still see
+            # a source change.
+            restart_connector_import(
+                credential, source_changed=config.source_project_id != prev.source_project_id
+            )
+    if prev is None and credential.auto_sync_enabled:
         # First config + auto-sync: kick a normal backfill.
         from overbae.tasks.connector_sync import sync_connector_chunk
 

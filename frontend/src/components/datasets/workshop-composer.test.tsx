@@ -189,8 +189,8 @@ it("waits for all files and landed source, then retries the same agent request w
   fireEvent.click(screen.getByRole("radio", { name: "Semicolon" }));
   await waitFor(() => expect(calls.inspect).toHaveBeenCalledTimes(3));
   expect(send.disabled).toBe(true);
-  expect(calls.inspect.mock.calls[2][0].inspectUploadRequest.readOptions).toMatchObject({
-    delimiter: ";",
+  expect(calls.inspect.mock.calls[2][0].inspectUploadRequest.options).toMatchObject({
+    delimiter: "semicolon",
   });
   fireEvent.keyDown(screen.getByRole("dialog", { name: "File settings" }), { key: "Escape" });
   fireEvent.click(await screen.findByRole("button", { name: "Continue" }));

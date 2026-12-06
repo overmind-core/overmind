@@ -36,8 +36,7 @@ class LocalSessionThrottle(SimpleRateThrottle):
     scope = "local_session"
 
     def get_cache_key(self, request, view):
-        data = request.data
-        email = str(data.get("email") or "").strip().lower() if isinstance(data, dict) else ""
+        email = str(request.data.get("email") or "").strip().lower()
         ident = hashlib.sha256(email.encode()).hexdigest() if email else self.get_ident(request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
 

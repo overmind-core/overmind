@@ -19,7 +19,6 @@ class Dataset(models.Model):
         LLM_CALLS = "llm_calls"
 
     class Intent(models.TextChoices):
-        EXPLORE = "explore"
         TRAIN = "train"
         EVAL = "eval"
         PENDING = "pending"
@@ -58,7 +57,6 @@ class Dataset(models.Model):
     intent = models.CharField(max_length=8, choices=Intent.choices, default=Intent.PENDING)
     # Which training a train dataset is for; blank until a person or a consumer decides.
     train_format = models.CharField(max_length=8, choices=TrainFormat.choices, blank=True)
-    preparation_plan = models.JSONField(default=dict, blank=True)
     preparation_pipeline = models.ForeignKey(
         "overbae.DatasetPipeline",
         on_delete=models.SET_NULL,
@@ -227,6 +225,7 @@ class Cell(models.Model):
     # [{name, type, null_rate}] of the frame.
     columns = models.JSONField(default=list, blank=True)
     fingerprint = models.CharField(max_length=64, blank=True, default="")
+    # When a pipeline run published this version: dataset-publication triggers read it.
     published_at = models.DateTimeField(null=True)
     # Exact input identity, retained even when a later cell selects an earlier parent.
     input_fingerprint = models.CharField(max_length=64, blank=True, default="")
@@ -236,8 +235,6 @@ class Cell(models.Model):
     capability_report = models.JSONField(default=dict, blank=True)
     # The numbers training planners read, and decision analytics; see measure.describe_frame.
     stats = models.JSONField(default=dict, blank=True)
-    quality_report = models.JSONField(default=dict, blank=True)
-    preparation_plan = models.JSONField(default=dict, blank=True)
     review = models.JSONField(default=dict, blank=True)
     seconds = models.FloatField(default=0.0)
     used_at = models.DateTimeField(null=True, blank=True)

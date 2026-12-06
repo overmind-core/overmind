@@ -14,17 +14,23 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { TrajectoryRunPicker } from "./TrajectoryRunPicker";
 import { TrajectoryScoresProvider, useTrajectoryRun } from "./TrajectoryRunScores";
 
-const requests: URL[] = [];
+const requests: { url: URL; body: Record<string, unknown>; raw: string }[] = [];
 const clients: QueryClient[] = [];
-const run = (traceId: string, name: string) => ({
-  duration_ns: 2e9,
-  end_time_ns: 12e9,
-  name,
-  start_time_ns: 10e9,
-  status_code: 1,
-  trace_id: traceId,
-  trace_status: "settled",
-});
+
+async function requestOf(input: string | Request | URL, init?: RequestInit) {
+  const url = new URL(
+    typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+  );
+  const initBody = init?.body;
+  const raw =
+    typeof initBody === "string"
+      ? initBody
+      : ArrayBuffer.isView(initBody)
+        ? new TextDecoder().decode(initBody)
+        : "";
+  const body = raw.startsWith("{") ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  return { body, raw, url };
+}
 
 beforeEach(() => {
   requests.length = 0;
@@ -39,29 +45,32 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: string | Request | URL) => {
-      const url = new URL(
-        typeof input === "string" ? input : input instanceof URL ? input.href : input.url
-      );
-      requests.push(url);
-      if (url.pathname.includes("eval")) return Response.json({ count: 0, results: [] });
-      if (/\/traces\/[^/]+\/$/.test(url.pathname))
+    vi.fn(async (input: string | Request | URL, init?: RequestInit) => {
+      const request = await requestOf(input, init);
+      requests.push(request);
+      if (request.url.pathname.includes("ListTraceScores")) return Response.json({ scores: [] });
+      if (request.url.pathname.includes("/traces/"))
         return Response.json({
           root: null,
           span_count: 0,
           spans: [],
-          trace_id: "trace-1",
-          trace_status: "settled",
-          usage: {},
+          trace_id: request.url.pathname.split("/").filter(Boolean).at(-1),
+          trace_status: "completed",
+          usage: { cache_read_tokens: null, model: null, total_cost: null, total_tokens: null },
         });
-      const search = url.searchParams.get("search");
-      const page = url.searchParams.get("page") ?? "1";
+      const search = typeof request.body.nameContains === "string" ? request.body.nameContains : "";
+      const page = request.body.pageToken === "25" ? "2" : "1";
       return Response.json({
-        count: search ? 1 : 200_000,
-        next: page === "1" && !search ? "http://localhost:8000/api/traces/?page=2" : null,
-        results: search
-          ? [run("old-trace-id", "An older run")]
-          : [run(`trace-${page}`, `Recent run ${page}`)],
+        nextPageToken: page === "1" && !search ? "25" : "",
+        rows: [
+          {
+            span: {
+              startTimeNs: "10000000000",
+              traceId: search ? "old-trace-id" : `trace-${page}`,
+            },
+          },
+        ],
+        totalCount: search ? "1" : "200000",
       });
     })
   );
@@ -101,14 +110,14 @@ it("searches all capability runs on the server, including runs outside the first
   expect(screen.queryByText("Map view")).toBeNull();
   expect(screen.queryByText("Follow latest run")).toBeNull();
   expect(screen.queryByText("Recent run 1")).toBeNull();
-  expect(requests[0].searchParams.get("capability")).toBe("capability-id");
-  expect(requests[0].searchParams.get("project")).toBe("project-id");
-  expect(requests[0].searchParams.get("page_size")).toBe("25");
+  expect(requests[0].url.pathname).toContain("ListTraces");
+  expect(requests[0].body.capabilityId).toBe("capability-id");
+  expect(requests[0].body.pageSize).toBe(25);
   fireEvent.change(screen.getByRole("combobox", { name: "Search runs" }), {
     target: { value: "old-trace-id" },
   });
   await screen.findByText("old-trace-id");
-  expect(requests.at(-1)?.searchParams.get("search")).toBe("old-trace-id");
+  expect(requests.at(-1)?.body.nameContains).toBe("old-trace-id");
   fireEvent.click(screen.getByText("old-trace-id"));
   expect(onSelect).toHaveBeenCalledWith("old-trace-id");
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -121,7 +130,7 @@ it("pages through bounded server results instead of loading every interaction", 
   expect(screen.getByText("200,000 runs · page 1")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Next runs" }));
   await screen.findByText("trace-2");
-  expect(requests.at(-1)?.searchParams.get("page")).toBe("2");
+  expect(requests.at(-1)?.body.pageToken).toBe("25");
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Next runs" }).hasAttribute("disabled")).toBe(true)
   );
@@ -190,9 +199,9 @@ it("pins a selected run and toggles its highlight from the row or the closed-pic
     finishRequest = resolve;
   });
   const fetch = globalThis.fetch;
-  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    return url.includes("/traces/trace-2/") ? nextTrace : fetch(input, init);
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = await requestOf(input as string | Request | URL, init);
+    return request.url.pathname.endsWith("/traces/trace-2/") ? nextTrace : fetch(input, init);
   });
   fireEvent.click(screen.getByRole("button", { name: "Select trajectory run: Run trace-1" }));
   await screen.findByText("trace-1");
@@ -210,7 +219,7 @@ it("pins a selected run and toggles its highlight from the row or the closed-pic
       spans: [],
       trace_id: "trace-2",
       trace_status: "completed",
-      usage: {},
+      usage: { cache_read_tokens: null, model: null, total_cost: null, total_tokens: null },
     })
   );
   await waitFor(() =>

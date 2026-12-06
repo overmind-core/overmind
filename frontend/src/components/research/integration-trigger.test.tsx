@@ -2,15 +2,40 @@
 // covers: console-logic
 import { useState } from "react";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { conditionOptions, EventTrigger } from "@/components/ai-components/event-trigger";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { ExperimentDocument } from "./document";
-import { benchmarkTargets, bindReleaseModel } from "./integration-trigger";
+import type { ExperimentDocument, ExperimentRecord } from "./document";
+import {
+  benchmarkTargets,
+  bindReleaseModel,
+  IntegrationTriggers,
+  spendCap,
+} from "./integration-trigger";
 
-afterEach(cleanup);
+const network = vi.hoisted(() => ({
+  events: vi.fn(),
+  list: vi.fn(),
+  preview: vi.fn(),
+  update: vi.fn(),
+}));
+vi.mock("@/client", () => ({
+  default: {
+    researchExperiments: {
+      researchExperimentsIntegrationEventsList: network.events,
+      researchExperimentsIntegrationPreviewCreate: network.preview,
+      researchExperimentsTriggersList: network.list,
+      researchExperimentsTriggersPartialUpdate: network.update,
+    },
+  },
+}));
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 const partners = [
   {
     connected: true,
@@ -166,4 +191,76 @@ it("filters family suggestions by provider without losing a saved prefix", () =>
     "future-prefix",
     "qwen",
   ]);
+});
+
+it("reads an empty spend cap as no cap and refuses one under 0.01 credits", () => {
+  expect(spendCap("")).toEqual({ valid: true, value: null });
+  expect(spendCap(" 25 ")).toEqual({ valid: true, value: "25" });
+  expect(spendCap("0").valid).toBe(false);
+});
+
+it("shows a trigger's spend cap and sends an emptied cap as no cap", async () => {
+  const trigger = {
+    _configuration: {
+      integration: { conditions: [], event: "model_added", partner: "openrouter" },
+      revision: 1,
+    },
+    enabled: true,
+    everyHours: 1,
+    id: "trigger",
+    instruction: "Run the saved benchmark",
+    kind: "integration",
+    lastSentAt: null,
+    maxSends: 3,
+    maxSpendCredits: "25.00",
+    version: 4,
+  };
+  network.events.mockResolvedValue(partners);
+  network.list.mockResolvedValue([trigger]);
+  network.preview.mockResolvedValue({ matched: 1, models: [], total: 1 });
+  network.update.mockResolvedValue(trigger);
+  const record = {
+    document: {
+      edges: [],
+      nodes: [
+        {
+          config: {
+            baseline: "base",
+            participants: [
+              { key: "base", kind: "external", model: "openai/base" },
+              { key: "new", kind: "external", model: "qwen/current" },
+            ],
+          },
+          id: "benchmark",
+          kind: "evaluate",
+          notes: "",
+          operation: null,
+          position: { x: 0, y: 0 },
+          title: "Benchmarks",
+        },
+      ],
+    },
+    id: "experiment",
+    version: 1,
+  } as unknown as ExperimentRecord;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <IntegrationTriggers disabled={false} record={record} />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+  expect(await screen.findByText("Cap 25 credits")).toBeTruthy();
+  fireEvent.click(screen.getByText("OpenRouter adds a new model"));
+  const cap = await screen.findByRole("spinbutton", { name: "Spend cap (credits)" });
+  expect((cap as HTMLInputElement).value).toBe("25.00");
+  fireEvent.change(cap, { target: { value: "" } });
+  await waitFor(() => expect(network.update).toHaveBeenCalled(), { timeout: 3000 });
+  expect(network.update.mock.lastCall?.[0].patchedExperimentTriggerInputRequest).toMatchObject({
+    expectedVersion: 4,
+    maxSends: 3,
+    maxSpendCredits: null,
+  });
+  client.clear();
 });

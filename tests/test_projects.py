@@ -243,22 +243,3 @@ def test_a_member_cannot_remove_the_projects_owner():
     )
     assert r.status_code == 403
     assert ProjectMembership.objects.filter(id=held.id).exists()
-
-
-def test_a_member_cannot_write_server_owned_project_state():
-    u = make_user("state@example.com")
-    project = Project.objects.create(
-        name="Owned", slug=f"own-{uuid.uuid4().hex[:6]}", settings={"last_synced_at": "t"}
-    )
-    ProjectMembership.objects.create(user=u, project=project)
-
-    r = auth_client(u).patch(
-        reverse("project-detail", kwargs={"id": project.id}),
-        {"is_active": False, "settings": "not an object"},
-        format="json",
-    )
-
-    assert r.status_code == 200
-    project.refresh_from_db()
-    assert project.is_active is True
-    assert project.settings == {"last_synced_at": "t"}

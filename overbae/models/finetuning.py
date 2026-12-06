@@ -25,11 +25,15 @@ class TrainingPreparation(models.Model):
     # Names the worker that started the preparation; its writes and its spawn check it.
     attempt = models.UUIDField(null=True, blank=True)
     report = models.JSONField(default=dict)
-    submission = models.JSONField(default=dict)
     error = models.TextField(blank=True, default="")
     deadline = models.DateTimeField()
     touched_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def current_training_job(self):
+        # A new request after a cancel adds a job; the cancelled one stays as history.
+        jobs = self.training_jobs.order_by("created_at")
+        return jobs.exclude(status="cancelled").first() or jobs.last()
 
 
 class TrainingExperiment(Leased):

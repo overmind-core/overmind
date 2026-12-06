@@ -40,6 +40,7 @@ from overbae.services import (
     experiment_execution,
     experiment_preflight,
     experiment_settings,
+    experiment_training,
     research,
     research_acceptance,
     research_agent,
@@ -181,7 +182,9 @@ def test_chat_attachment_grants_the_selected_canvas_source(partitioned):
     )
     run.refresh_from_db()
     assert f"cell:{final.cell_id}" in run.specification["context_roots"]
-    assert research_tools.source_cell(run, final.cell_id).pk == final.cell_id
+    # Attached for a Qualify stage; no agent reads a final holdout's rows.
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(run, final.cell_id)
 
 
 def start(experiment, user):
@@ -457,7 +460,7 @@ def test_adding_benchmark_models_only_saves_the_target_stage(fake_llm):
     ).exists()
 
 
-def test_a_train_stage_reserves_the_sealed_data_its_model_is_qualified_on():
+def test_a_qualify_stage_of_a_trained_model_reads_its_partitions_final_data():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
 
@@ -471,16 +474,12 @@ def test_a_train_stage_reserves_the_sealed_data_its_model_is_qualified_on():
         id="train",
         kind="train",
         inputs={"data": "split.train"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+        settings={"model": "Cloudflare/clef-flash", "use_case": "Classify the case"},
     )
-    # The author wires what the model learns from; the platform keeps the reservation.
     assert staged(trained, "train")["inputs"] == {
         "data": "split.train",
         "development": "split.development",
     }
-    assert staged(trained, "train")["reserved"] == {"final": "split.final"}
-    kept = invoke(run, "stage", id="train", inputs={"final": None})
-    assert kept["revision"] == trained["revision"]
     qualified = invoke(run, "stage", id="qualify", kind="qualify", inputs={"model": "train"})
     assert staged(qualified, "qualify")["inputs"] == {
         "model": "train.model",
@@ -490,7 +489,6 @@ def test_a_train_stage_reserves_the_sealed_data_its_model_is_qualified_on():
     selection = invoke(run, "stage", id="qualify", inputs={"data": "split.development"})
     assert selection["ready"] is False
     assert [issue for issue in selection["issues"] if issue.startswith("qualify")]
-    assert staged(selection, "train")["reserved"] == {"final": "split.final"}
     invoke(run, "stage", id="qualify", inputs={"data": "split.final"})
     exported = invoke(
         run,
@@ -501,91 +499,6 @@ def test_a_train_stage_reserves_the_sealed_data_its_model_is_qualified_on():
         settings={"format": "jsonl"},
     )
     assert not [issue for issue in exported["issues"] if issue.startswith("export")]
-    assert staged(exported, "train")["reserved"] == {"final": "split.final"}
-
-
-def test_arms_are_compared_from_their_own_qualify_stages():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
-    for arm in ("full", "half"):
-        invoke(
-            run,
-            "stage",
-            id=f"train_{arm}",
-            kind="train",
-            inputs={"data": "split.train"},
-            settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
-        )
-        qualified = invoke(
-            run, "stage", id=f"qualify_{arm}", kind="qualify", inputs={"model": f"train_{arm}"}
-        )
-    assert not [issue for issue in qualified["issues"] if issue.startswith("qualify")]
-    # Each qualify stage is its own evaluation: ranking them is refused when it is staged.
-    compared = invoke(
-        run,
-        "stage",
-        id="compare",
-        kind="compare",
-        inputs={"scores": ["qualify_full.scores", "qualify_half.scores"]},
-        settings={"metric": "/report/accuracy", "direction": "maximize"},
-    )
-    assert compared["ready"] is False
-    assert [issue for issue in compared["issues"] if issue.startswith("compare")]
-    invoke(run, "remove", stages=["compare"])
-    # Sealed data admits one comparison: a shared one cannot follow the arms' own.
-    shared = invoke(
-        run,
-        "stage",
-        id="paired",
-        kind="qualify",
-        inputs={"data": "split.final", "model": "train_full"},
-        settings={
-            "operation": "benchmark.run",
-            "name": "Paired",
-            "phase": "final",
-            "baseline": "half",
-            "participants": [
-                {"key": arm, "kind": "trained", "name": arm, "job": str(uuid.uuid4())}
-                for arm in ("half", "full")
-            ],
-        },
-    )
-    assert shared["ready"] is False
-    assert [issue for issue in shared["issues"] if issue.startswith("paired")]
-
-
-def test_an_arm_trained_off_the_partition_reserves_that_partitions_sealed_data():
-    user = make_user()
-    project = make_project(member=user)
-    cells = []
-    for name in ("All cases", "Half of the cases"):
-        dataset = Dataset.objects.create(project=project, name=name, intent="train")
-        land.land_rows(dataset, [case(i) for i in range(40)])
-        dataset.refresh_from_db()
-        cells.append(dataset.active_cell.pk)
-    experiment = research_experiments.create(
-        project, user, name="Arms", objective="Compare arms", cells=cells, request_key="draft"
-    )
-    run = start(experiment, user)
-    invoke(run, "stage", id="split", kind="split", inputs={"data": "data_0"})
-    settings = {"model": "Cloudflare/clef-flash", "task": "Classify the case"}
-    # An arm given other data is still selected on the partition, and qualified on its final.
-    selected = invoke(
-        run,
-        "stage",
-        id="half",
-        kind="train",
-        inputs={"data": "data_1", "development": "split.development"},
-        settings=settings,
-    )
-    # With one partition in the flow there is no other sealed data to mean.
-    alone = invoke(
-        run, "stage", id="other", kind="train", inputs={"data": "data_1"}, settings=settings
-    )
-    for result, identifier in ((selected, "half"), (alone, "other")):
-        arm = next(item for item in result["stages"] if item["id"] == identifier)
-        assert arm["reserved"] == {"final": "split.final"}
 
 
 def test_a_train_stage_on_rows_no_trainer_reads_is_told_when_it_is_written():
@@ -611,7 +524,7 @@ def test_a_train_stage_on_rows_no_trainer_reads_is_told_when_it_is_written():
         id="train",
         kind="train",
         inputs={"data": "split.train"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Predict approval"},
+        settings={"model": "Cloudflare/clef-flash", "use_case": "Predict approval"},
     )
     assert trained["ready"] is False
     assert [issue for issue in trained["issues"] if issue.startswith("train: Applications")]
@@ -639,7 +552,7 @@ def test_a_train_stage_on_a_dataset_not_declared_for_training_is_told_when_it_is
         id="train",
         kind="train",
         inputs={"data": "data_0"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+        settings={"model": "Cloudflare/clef-flash", "use_case": "Classify the case"},
     )
     assert trained["ready"] is False
     assert [issue for issue in trained["issues"] if issue.startswith("train: Uploaded is a")]
@@ -659,17 +572,17 @@ def test_a_partition_member_named_by_its_cell_names_the_partition_output():
         "stage",
         id="train",
         kind="train",
-        inputs={"data": members["train"], "final": members["final"]},
-        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+        inputs={"data": members["train"]},
+        settings={"model": "Cloudflare/clef-flash", "use_case": "Classify the case"},
     )
     stage = next(item for item in trained["stages"] if item["id"] == "train")
     assert stage["inputs"]["data"] == "split.train"
-    assert stage["reserved"] == {"final": "split.final"}
     retained = invoke(
         run, "stage", id="final-data", kind="data", settings={"cell": members["final"]}
     )
     assert any(item["id"] == "final-data" for item in retained["stages"])
-    assert str(research_tools.source_cell(run, members["final"]).pk) == members["final"]
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(run, members["final"])
     assert retained["revision"] > trained["revision"]
     assert experiment.revisions.count() == retained["revision"]
 
@@ -687,9 +600,8 @@ def test_partition_creation_does_not_revoke_access_to_original_training_data():
         id="train",
         kind="train",
         inputs={"data": "data_0"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+        settings={"model": "Cloudflare/clef-flash", "use_case": "Classify the case"},
     )
-    assert trained["ready"] is False
     assert not any(issue.startswith("train: data_0 holds") for issue in trained["issues"])
     assert research_tools.source_cell(run, DataPartitionPlan.objects.get().source_cell_id)
 
@@ -724,39 +636,10 @@ def test_a_train_stage_whose_rows_are_held_out_for_its_final_evaluation_is_told_
         id="train",
         kind="train",
         inputs={"data": "data_1", "development": "split.development"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
+        settings={"model": "Cloudflare/clef-flash", "use_case": "Classify the case"},
     )
     assert trained["ready"] is False
     assert [issue for issue in trained["issues"] if "held out for final evaluation" in issue]
-
-
-def test_a_train_stage_reserving_data_that_is_no_partitions_final_member_is_told_so():
-    user = make_user()
-    project = make_project(member=user)
-    cells = []
-    for name in ("Training rows", "Hand-made holdout"):
-        dataset = Dataset.objects.create(project=project, name=name, intent="train")
-        land.land_rows(dataset, [case(i) for i in range(40)])
-        cells.append(Dataset.objects.get(pk=dataset.pk).active_cell.pk)
-    experiment = research_experiments.create(
-        project,
-        user,
-        name="Unsealed holdout",
-        objective="Train and qualify",
-        cells=cells,
-        request_key="draft",
-    )
-    run = start(experiment, user)
-    trained = invoke(
-        run,
-        "stage",
-        id="train",
-        kind="train",
-        inputs={"data": "data_0", "final": "data_1"},
-        settings={"model": "Cloudflare/clef-flash", "task": "Classify the case"},
-    )
-    assert trained["ready"] is False
-    assert [issue for issue in trained["issues"] if "not a partition's final member" in issue]
 
 
 def partitioned_run(experiment, user):
@@ -806,28 +689,6 @@ def test_a_receipt_is_read_by_its_flow_run_and_a_wrong_identifier_answers_with_w
     assert unreviewed["reviewed"] is False and "inspect_action" in unreviewed["identifier"]
 
 
-def test_a_stage_reading_an_existing_partition_is_checked_like_the_data_it_yields():
-    experiment, user, _ = setup_experiment()
-    run, prepared = partitioned_run(experiment, user)
-    staged = invoke(
-        run,
-        "stage",
-        id="evaluate",
-        kind="evaluate",
-        inputs={"data": "split.development"},
-        settings={
-            "name": "Development check",
-            "participants": [
-                {"key": "base", "name": "Base", "kind": "foundation", "model": "Qwen/Qwen3-0.6B"}
-            ],
-            "baseline": "base",
-        },
-    )
-    # These rows are no benchmark suite. The stage says so when written, not when it starts.
-    assert staged["ready"] is False
-    assert [issue for issue in staged["issues"] if "split.development" in issue]
-
-
 def test_an_inference_stage_is_asked_in_one_form():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
@@ -852,18 +713,6 @@ def test_an_inference_stage_is_asked_in_one_form():
     assert not experiment_preflight.issues(run.project, document)
 
 
-def test_an_operation_answer_is_reviewed_with_the_flow_run_states_the_lead_is_sent():
-    experiment, user, _ = setup_experiment()
-    run, child = partitioned_run(experiment, user)
-    child.refresh_from_db()
-    evidence = research_acceptance.operation_evidence(
-        run.agents.get(parent__isnull=True), {"started_at": run.created_at}
-    )
-    assert [(item["run"], item["state"]) for item in evidence["flow_runs"]] == [
-        (str(child.pk), child.state)
-    ]
-
-
 def test_unknown_setting_is_named_without_echoing_its_value():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
@@ -874,10 +723,10 @@ def test_unknown_setting_is_named_without_echoing_its_value():
             id="train_0",
             kind="train",
             inputs={"data": "data_0"},
-            settings={"task": "Predict the label", "prompt": "private request content"},
+            settings={"use_case": "Predict the label", "prompt": "private request content"},
         )
     assert "private request content" not in str(error.value)
-    assert not run.campaigns.exists() and experiment.revisions.count() == 1
+    assert not experiment_training.campaigns([run]).exists() and experiment.revisions.count() == 1
 
 
 def test_agent_dispatches_saved_partition_and_completion_requires_its_receipt():
@@ -975,7 +824,7 @@ def test_edges_bind_exact_source_and_wrong_tool_cannot_claim_training(tool, argu
         save(run, document)
 
 
-@pytest.mark.parametrize("tool", ["workspace", "training"])
+@pytest.mark.parametrize("tool", ["workspace"])
 def test_training_from_scratch_does_not_require_a_base_model(tool):
     experiment, _, _ = setup_experiment()
     document = split_document(experiment)
@@ -1246,8 +1095,9 @@ def test_sealing_final_data_does_not_prevent_editing_its_retained_graph():
     outputs = child.execution.nodes.get(node="split").outputs
     assert outputs["final"]["sealed"]
     research_experiments.require_outputs(run)
-    for cell in (dataset.active_cell.pk, outputs["final"]["cell"]):
-        assert str(research_tools.source_cell(run, cell).pk) == str(cell)
+    assert research_tools.source_cell(run, dataset.active_cell.pk) == dataset.active_cell
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(run, outputs["final"]["cell"])
 
 
 def test_unknown_node_acknowledgement_is_reconciled_without_resubmitting():
@@ -1266,7 +1116,7 @@ def test_unknown_node_acknowledgement_is_reconciled_without_resubmitting():
 
 
 @pytest.mark.parametrize("operation", ["qualify", "inspect", "workspace"])
-def test_final_graph_data_is_readable_and_qualification_retains_exact_identity(operation):
+def test_final_graph_data_is_readable_and_keeps_its_exact_identity(operation):
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     document = split_document(experiment)
@@ -1288,32 +1138,10 @@ def test_final_graph_data_is_readable_and_qualification_retains_exact_identity(o
     receipts = experiment_engine.latest_nodes(scope)
     inputs = experiment_engine.inputs_for(scope, node, receipts)
     final = inputs["data"]
-    assert str(research_tools.source_cell(child, final["cell"]).pk) == final["cell"]
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(child, final["cell"])
     links = experiment_conversation.delivered_outputs(experiment, {"final": final})
     assert final["cell"] in str(links)
-    if operation != "qualify":
-        return
-    campaign, _ = selected_campaign(child, user, dataset)
-    campaign.final_cell_id = final["cell"]
-    campaign.save(update_fields=["final_cell"])
-    trial = campaign.selected_trial
-    inputs["model"] = {
-        "job": str(trial.job_id),
-        "campaign": str(campaign.pk),
-        "model": trial.job.base_model,
-        "fingerprint": "2" * 64,
-        "checkpoint": training_campaigns.selection_evidence(
-            trial, campaign.specification["metric"]
-        )["checkpoint"],
-    }
-    args = {"operation": "qualify", "campaign": str(campaign.pk)}
-    experiment_execution.validate_native_bindings(child, "training", args, inputs)
-    for field, value in (("cell", str(dataset.active_cell.pk)), ("fingerprint", "f" * 64)):
-        with pytest.raises(InputValidationError, match="exact sealed final"):
-            experiment_execution.validate_native_bindings(
-                child, "training", args, {**inputs, "data": {**final, field: value}}
-            )
-    assert str(research_tools.source_cell(child, final["cell"]).pk) == final["cell"]
 
 
 def test_source_query_rejects_missing_or_invalid_project():
@@ -1325,26 +1153,23 @@ def test_source_query_rejects_missing_or_invalid_project():
 
 
 def selected_campaign(run, user, dataset):
+    """A research run's completed training campaign of two runs; the second has the lower
+    development loss, so the campaign keeps it."""
+    action = research.claim(
+        run.agents.get(parent__isnull=True), "selection", "training", {"operation": "create"}
+    )
     campaign = TrainingCampaign.objects.create(
         project=run.project,
         created_by=user,
-        context=run.context,
-        request_key="selection",
+        request_key=experiment_training.request_key(run, action),
         fingerprint="a" * 64,
-        specification={
-            "metric": "eval_loss",
-            "task": "Compare retained candidates",
-            "direction": "minimize",
-            "budget": {
-                "max_cost_usd": 10,
-                "max_seconds": 3600,
-                "max_trials": 2,
-                "evaluation_reserve_usd": 1,
-            },
+        arguments={
+            "dataset": str(dataset.pk),
+            "cell": str(dataset.active_cell.pk),
+            "base_model": "Cloudflare/clef-flash",
+            "name": "Compare retained candidates",
         },
-        runtime={},
-        deadline=run.deadline,
-        research_assignment=run,
+        max_trials=2,
     )
     trials = []
     for i in range(2):
@@ -1354,6 +1179,7 @@ def selected_campaign(run, user, dataset):
             cell=dataset.active_cell,
             status="succeeded",
             base_model="Cloudflare/clef-flash",
+            request_key=f"campaign:{campaign.pk}:{i + 1}",
             result={"checkpoint_selection": "1:20"},
         )
         job.retained_checkpoints.create(
@@ -1362,6 +1188,7 @@ def selected_campaign(run, user, dataset):
             step=20,
             state="available",
             identity=str(i + 1) * 64,
+            selected=True,
             verification={"reload_verified": True},
         )
         job.validation_runs.create(
@@ -1370,21 +1197,18 @@ def selected_campaign(run, user, dataset):
             step=20,
             stream="development",
             state="completed",
-            metrics={"eval_loss": 0.2 + i * 0.1},
+            metrics={"eval_loss": 0.3 - i * 0.1},
             coverage={"expected": 4, "scored": 4},
             receipt_fingerprint="c" * 64,
         )
         trials.append(
             TrainingTrial.objects.create(
-                campaign=campaign,
-                job=job,
-                request_key=f"trial-{i}",
-                fingerprint=str(i + 1) * 64,
-                proposal={},
-                reservation_usd=0,
+                campaign=campaign, index=i + 1, job=job, reason=f"Run {i + 1}"
             )
         )
-    campaign = training_campaigns.select(campaign, trial_id=trials[1].pk)
+    training_campaigns.advance(campaign.pk)
+    campaign.refresh_from_db()
+    research.complete(action, {"campaign": experiment_training.describe(campaign)}, cost=0)
     return campaign, trials
 
 
@@ -1392,9 +1216,7 @@ def test_report_facts_retain_measurements_when_campaign_ends_without_selection()
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     campaign, trials = selected_campaign(run, user, dataset)
-    campaign.selected_trial = None
-    campaign.state = "exhausted"
-    campaign.save(update_fields=["selected_trial", "state"])
+    TrainingCampaign.objects.filter(pk=campaign.pk).update(selected=None, state="failed")
     trials[0].job.status = "failed"
     trials[0].job.save(update_fields=["status"])
 
@@ -1403,9 +1225,8 @@ def test_report_facts_retain_measurements_when_campaign_ends_without_selection()
     measured = {trial["job"]: trial for trial in record["trials"]}
     failed = measured[str(trials[0].job_id)]
     assert failed["state"] == "failed"
-    assert failed["training_trajectory"][0]["metrics"]["eval_loss"] == 0.2
-    assert failed["training_trajectory"][0]["coverage"] == {"expected": 4, "scored": 4}
-    assert measured[str(trials[1].job_id)]["published_checkpoint"]["value"] == pytest.approx(0.3)
+    assert failed["training_trajectory"][0]["metrics"]["eval_loss"] == pytest.approx(0.3)
+    assert measured[str(trials[1].job_id)]["best_development_loss"] == pytest.approx(0.2)
 
 
 @pytest.mark.parametrize("field", ["dataset", "source_cell", "source_fingerprint"])
@@ -1461,65 +1282,33 @@ def test_report_costs_exclude_reservations_and_retain_unknown_failed_attempts():
     assert later["cost_snapshots"][0]["costs"]["known_recorded_usd"] == 0.625
 
 
-def test_train_receipt_only_releases_its_exact_selected_trial():
+def test_a_train_receipt_releases_the_kept_model_once_its_campaign_completes():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     campaign, trials = selected_campaign(run, user, dataset)
-    lead = run.agents.get(parent__isnull=True)
-    for operation, trial, expected in (
-        ("propose", trials[1], False),
-        ("create", trials[1], False),
-        ("select", trials[0], False),
-        ("select", trials[1], True),
-    ):
-        action = research.claim(
-            lead,
-            str(uuid.uuid4()),
-            "training",
-            {
-                "operation": operation,
-                "campaign": str(campaign.pk),
-                "arguments": {"trial": str(trial.pk)},
-            },
-        )
-        result = (
-            {"campaign": str(campaign.pk), "trial": str(trial.pk), "job": str(trial.job_id)}
-            if operation == "propose"
-            else research_tools.campaign_packet(campaign)
-            if operation == "select"
-            else training_campaigns.describe(campaign)
-        )
-        research.complete(action, result, cost=0)
-        outputs = experiment_execution.observe(action)["outputs"]
-        assert bool(outputs) is expected
-        if expected:
-            assert outputs["model"]["fingerprint"] == "2" * 64
-            campaign.state = "running"
-            campaign.save(update_fields=["state"])
-            training_campaigns.select(campaign, trial_id=trials[0].pk)
-            assert experiment_execution.observe(action)["outputs"] == outputs
-            campaign.state = "completed"
-            campaign.save(update_fields=["state"])
-            assert experiment_execution.observe(action)["outputs"] == outputs
+    action = research.claim(
+        run.agents.get(parent__isnull=True), "train", "training", {"operation": "create"}
+    )
+    research.complete(action, {"campaign": experiment_training.describe(campaign)}, cost=0)
+    TrainingCampaign.objects.filter(pk=campaign.pk).update(state="running", selected=None)
+    assert experiment_execution.observe(action) == {"state": "running", "outputs": {}}
+    TrainingCampaign.objects.filter(pk=campaign.pk).update(
+        state="completed", selected=trials[1].job
+    )
+    model = experiment_execution.observe(action)["outputs"]["model"]
+    assert model["job"] == str(trials[1].job_id)
+    assert model["fingerprint"] == "2" * 64
+    TrainingCampaign.objects.filter(pk=campaign.pk).update(state="cancelled", selected=None)
+    observed = experiment_execution.observe(action)
+    assert observed["state"] == "cancelled"
+    assert not observed["outputs"]
 
 
-@pytest.mark.parametrize("later_run", [False, True])
-def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_qualification(
-    monkeypatch, later_run
-):
+def test_a_final_benchmark_of_a_trained_model_is_admitted_once_per_sealed_cell(monkeypatch):
     monkeypatch.setenv("MODAL_ENVIRONMENT", "test")
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
-    campaign, trials = selected_campaign(run, user, dataset)
-    if later_run:
-        # A later run of the experiment compares what a stopped earlier run trained, on the
-        # final data that run reserved.
-        ResearchAssignment.objects.filter(pk=run.pk).update(
-            state="cancelled", completed_at=timezone.now()
-        )
-        run = research_experiments.start(
-            experiment, user, revision=experiment.version, request_key="later", budget={}
-        )
+    _, trials = selected_campaign(run, user, dataset)
     final = Dataset.objects.create(project=run.project, name="Sealed decisions", intent="eval")
     land.land_rows(
         final,
@@ -1538,8 +1327,8 @@ def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_q
         ],
     )
     final.refresh_from_db()
-    campaign.final_cell = final.active_cell
-    campaign.save(update_fields=["final_cell"])
+    run.specification["sealed_cells"] = [str(final.active_cell.pk)]
+    run.save(update_fields=["specification"])
     job = trials[1].job
     job.hyperparameters = {"objective": "decision_cross_entropy"}
     job.save(update_fields=["hyperparameters"])
@@ -1550,12 +1339,7 @@ def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_q
         cell=final.active_cell.pk,
         baseline="selected",
         participants=[
-            {
-                "key": "selected",
-                "name": "Selected model",
-                "kind": "trained",
-                "job": str(job.pk),
-            }
+            {"key": "selected", "name": "Selected model", "kind": "trained", "job": str(job.pk)}
         ],
         max_seconds=300,
     )
@@ -1563,11 +1347,7 @@ def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_q
         research.claim(lead, "final-comparison", "benchmark", request.model_dump(mode="json")),
         request,
     )
-    campaign.refresh_from_db()
-    assert campaign.state == "evaluating"
-    assert str(campaign.evaluation_id) == receipt["id"]
-    training_campaigns.qualify(campaign)
-    assert NativeEvaluationPlan.objects.count() == 1
+    assert str(NativeEvaluationPlan.objects.get().pk) == receipt["id"]
     with pytest.raises(InputValidationError, match="already been admitted"):
         research_benchmarks.invoke(
             research.claim(lead, "repeat-comparison", "benchmark", request.model_dump(mode="json")),
@@ -1578,7 +1358,7 @@ def test_shared_final_benchmark_binds_selected_campaign_and_prevents_duplicate_q
 def test_development_only_study_is_reviewable_without_claiming_final_qualification():
     experiment, user, dataset = setup_experiment()
     run = investigation(experiment, user)
-    campaign, _ = selected_campaign(run, user, dataset)
+    campaign, trials = selected_campaign(run, user, dataset)
     evaluator = run.agents.get(role="evaluation")
     action = research.claim(evaluator, "review-development", "finish", {})
     request = Finish(
@@ -1588,85 +1368,10 @@ def test_development_only_study_is_reviewable_without_claiming_final_qualificati
         verification_verdict="passed",
     )
     binding = research_team.prepare_handoff(action, request)["verification"]["campaigns"][0]
-    assert binding["state"] == "selected"
-    assert binding["evaluation"] == "None"
-    campaign.final_cell = dataset.active_cell
-    campaign.save(update_fields=["final_cell"])
-    with pytest.raises(InputValidationError, match="completed qualification"):
-        research_team.prepare_handoff(action, request)
-
-
-def test_multimodel_campaign_selection_must_match_the_connected_model():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    campaign, trials = selected_campaign(run, user, dataset)
-    cell = dataset.active_cell
-    binding = {"cell": str(cell.pk), "fingerprint": cell.fingerprint}
-    campaign.specification.update(
-        inputs={"train": binding, "development": binding},
-        allowed_models=["Cloudflare/clef-flash", "Qwen/Qwen3.5-0.8B"],
-    )
-    campaign.save(update_fields=["specification"])
-    args = {
-        "operation": "select",
-        "campaign": str(campaign.pk),
-        "arguments": {"trial": str(trials[1].pk)},
-    }
-    inputs = {
-        "data": binding,
-        "development": binding,
-        "model": {"model": "Cloudflare/clef-flash"},
-    }
-    experiment_execution.validate_native_bindings(run, "training", args, inputs)
-    inputs["model"]["model"] = "Qwen/Qwen3.5-0.8B"
-    with pytest.raises(InputValidationError, match="Selected trial"):
-        experiment_execution.validate_native_bindings(run, "training", args, inputs)
-
-
-def test_final_selection_can_be_rebound_without_changing_the_qualified_candidate():
-    experiment, user, dataset = setup_experiment()
-    run = experiment_engine.start(experiment, user, revision=1, request_key="native", budget={})
-    campaign, trials = selected_campaign(run, user, dataset)
-    campaign.specification.update(
-        task="Qualify the selected candidate",
-        direction="minimize",
-        budget={
-            "max_cost_usd": 10,
-            "max_seconds": 3600,
-            "max_trials": 2,
-            "evaluation_reserve_usd": 1,
-        },
-    )
-    campaign.state = "completed"
-    campaign.save(update_fields=["state", "specification"])
-    run.result = {"selection_locked": True}
-    run.save(update_fields=["result"])
-    lead = run.agents.get(parent__isnull=True)
-    campaign.decision_owner = "research"
-    campaign.decision_agent = lead
-    campaign.save(update_fields=["decision_owner", "decision_agent"])
-    for trial in (trials[1], trials[0]):
-        action = research.claim(
-            lead,
-            str(uuid.uuid4()),
-            "training",
-            {
-                "operation": "select",
-                "campaign": str(campaign.pk),
-                "arguments": {"trial": str(trial.pk)},
-            },
-        )
-        if trial == trials[0]:
-            with pytest.raises(InputValidationError, match="locked"):
-                research_tools.invoke(action)
-        else:
-            research.complete(action, research_tools.invoke(action), cost=0)
-            assert experiment_execution.observe(action)["outputs"]["model"]["job"] == str(
-                trial.job_id
-            )
-    campaign.refresh_from_db()
-    assert campaign.selected_trial_id == trials[1].pk
-    assert campaign.state == "completed"
+    assert binding["state"] == "completed"
+    assert binding["selected_job"] == str(trials[1].job_id)
+    assert binding["model_identity"] == "2" * 64
+    assert binding["best_development_loss"] == pytest.approx(0.2)
 
 
 def test_independent_evaluator_starts_on_native_measurements():
@@ -1678,84 +1383,27 @@ def test_independent_evaluator_starts_on_native_measurements():
     assert research_team.ready(evaluator)
 
 
-def test_qualification_receipt_keeps_its_failed_attempt_after_a_retry():
+@pytest.mark.parametrize("outcome", ["unmet", "cancelled"])
+def test_a_settled_run_keeps_its_completed_campaign_and_cancels_a_running_one(outcome):
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
-    campaign, _ = selected_campaign(run, user, dataset)
-    campaign.final_cell = dataset.active_cell
-    campaign.save(update_fields=["final_cell"])
-    participants = [
-        {"key": "candidate", "kind": "trained", "job": str(campaign.selected_trial.job_id)}
-    ]
-    attempts = [
-        NativeEvaluationPlan.objects.create(
-            project=run.project,
-            final_cell=dataset.active_cell,
-            request_key=f"campaign:{campaign.pk}:final:{i}",
-            state=state,
-            config={"participants": participants},
-        )
-        for i, state in enumerate(("failed", "completed"))
-    ]
-    action = research.claim(
-        run.agents.get(parent__isnull=True),
-        "qualify",
-        "training",
-        {"operation": "qualify", "campaign": str(campaign.pk)},
-    )
-    research.complete(action, {"final_qualification": {"id": str(attempts[0].pk)}}, cost=0)
-    campaign.evaluation = attempts[1]
-    campaign.save(update_fields=["evaluation"])
-    observed = experiment_execution.observe(action)
-    assert observed["state"] == "failed" and observed["outputs"] == {}
-    action.refresh_from_db()
-    assert action.result["final_qualification"]["id"] == str(attempts[0].pk)
-
-
-def test_a_qualify_stage_completes_on_a_campaign_its_evaluation_has_closed():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    campaign, _ = selected_campaign(run, user, dataset)
-    campaign.final_cell = dataset.active_cell
-    campaign.save(update_fields=["final_cell"])
-    participants = [
-        {"key": "candidate", "kind": "trained", "job": str(campaign.selected_trial.job_id)}
-    ]
-    evaluation = NativeEvaluationPlan.objects.create(
+    kept, trials = selected_campaign(run, user, dataset)
+    running = TrainingCampaign.objects.create(
         project=run.project,
-        final_cell=dataset.active_cell,
-        request_key=f"campaign:{campaign.pk}:final:0",
-        state="completed",
-        config={"participants": participants},
-        results={"completion": {"status": "complete"}},
+        created_by=user,
+        request_key=f"research:{run.pk}:running",
+        fingerprint="b" * 64,
+        arguments={},
+        max_trials=1,
     )
-    TrainingCampaign.objects.filter(pk=campaign.pk).update(
-        evaluation=evaluation, state="evaluating"
-    )
-    action = research.claim(
-        run.agents.get(parent__isnull=True),
-        "qualify",
-        "training",
-        {"operation": "qualify", "campaign": str(campaign.pk)},
-    )
-    research.complete(action, {"final_qualification": {"id": str(evaluation.pk)}}, cost=0)
-    # The evaluation ended before the campaign recorded it: the stage closes the campaign
-    # first, so what runs next reads a qualified campaign.
-    assert experiment_execution.observe(action)["state"] == "completed"
-    campaign.refresh_from_db()
-    assert campaign.state == "completed"
-
-
-@pytest.mark.parametrize(("outcome", "kept"), [("unmet", True), ("cancelled", False)])
-def test_a_run_that_settles_unmet_keeps_the_model_it_trained(outcome, kept):
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    campaign, _ = selected_campaign(run, user, dataset)
     run.state, run.completed_at = outcome, timezone.now()
     run.save(update_fields=["state", "completed_at"])
     research_agent.reconcile(run)
-    campaign.refresh_from_db()
-    assert (campaign.state == "selected") == kept
+    kept.refresh_from_db()
+    running.refresh_from_db()
+    assert kept.state == "completed"
+    assert kept.selected_id == trials[1].job_id
+    assert running.state == "cancelled"
 
 
 def test_deployment_receipt_cannot_claim_a_later_generation():
@@ -2014,20 +1662,6 @@ def test_a_deployment_that_answered_nothing_holds_completion_and_says_what_to_se
     assert not fake_llm.requests
 
 
-def test_qualification_without_final_data_does_not_lock_further_research():
-    experiment, user, dataset = setup_experiment()
-    run = experiment_engine.start(experiment, user, revision=1, request_key="native", budget={})
-    campaign, _ = selected_campaign(run, user, dataset)
-    lead = run.agents.get(parent__isnull=True)
-    action = research.claim(
-        lead, "qualify", "training", {"operation": "qualify", "campaign": str(campaign.pk)}
-    )
-    with pytest.raises(InputValidationError, match="sealed final"):
-        research_tools.invoke(action)
-    run.refresh_from_db()
-    assert not run.result.get("selection_locked")
-
-
 def test_retained_input_identity_is_verified_before_workspace_staging():
     experiment, user, _ = setup_experiment()
     run = start(experiment, user)
@@ -2042,37 +1676,6 @@ def test_retained_input_identity_is_verified_before_workspace_staging():
         file.write(b"[9,9,9]")
     with pytest.raises(InputValidationError, match="no longer"):
         research_workspace.stage_artifact(lead, artifact.pk)
-
-
-def test_source_model_cannot_override_authoritative_training_binding():
-    experiment, user, _ = setup_experiment()
-    run = start(experiment, user)
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"] += [
-        {
-            "id": "model",
-            "kind": "model",
-            "title": "Base",
-            "position": {"x": 400, "y": 0},
-            "config": {"model": "base-A", "campaign": str(uuid.uuid4()), "job": str(uuid.uuid4())},
-        },
-        {
-            "id": "qualify",
-            "kind": "qualify",
-            "title": "Qualify",
-            "position": {"x": 800, "y": 0},
-            "operation": {"tool": "training", "arguments": {"operation": "qualify"}},
-        },
-    ]
-    document["edges"] = [
-        {"source": "model", "output": "model", "target": "qualify", "input": "model"}
-    ]
-    revision = save(run, document)
-    refused = invoke(run, "run", revision=revision)
-    assert refused["started"] is False
-    assert "model.catalogue" in refused["issues"][0] and "model.checkpoint" in refused["issues"][0]
-    assert ResearchAssignment.objects.count() == 1
-    assert not run.campaigns.exists()
 
 
 def test_conversation_packet_tracks_current_workflow_after_agent_revision():
@@ -2549,86 +2152,6 @@ def test_each_tool_call_is_shown_with_what_it_acted_on():
     assert second["detail"] == "cat hf://datasets/a/b/LICENSE"
 
 
-def test_a_chat_train_stage_is_held_until_it_says_how_the_final_model_is_qualified():
-    user = make_user()
-    project = make_project(member=user)
-    dataset = Dataset.objects.create(project=project, name="Support chats", intent="train")
-    land.land_rows(
-        dataset,
-        [
-            {
-                "messages": [
-                    {"role": "user", "content": f"How do I reset password {i}?"},
-                    {"role": "assistant", "content": "Open Settings, then Security."},
-                ]
-            }
-            for i in range(40)
-        ],
-    )
-    dataset.refresh_from_db()
-    experiment = research_experiments.create(
-        project,
-        user,
-        name="Support replies",
-        objective="Fine-tune a model on these conversations",
-        cells=[dataset.active_cell.pk],
-        request_key="draft",
-    )
-    run = start(experiment, user)
-    train = {
-        "id": "train",
-        "kind": "train",
-        "inputs": {"data": "split.train", "development": "split.development"},
-        "settings": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "task": "Answer support questions"},
-    }
-    split = {"id": "split", "kind": "split", "inputs": {"data": "data_0"}}
-    lead = run.agents.get(parent__isnull=True)
-
-    def define(**arguments):
-        action = research.claim(
-            lead, str(uuid.uuid4()), "experiment", {"operation": "define", **arguments}
-        )
-        return research_tools.invoke(action)
-
-    held = define(flow=[split, train], run=True)
-    # Written without it, the flow is not started: nothing fails at run time.
-    assert held["ready"] is False and "run" not in held
-    assert any("settings.qualification" in issue for issue in held["issues"])
-    assert not run.campaigns.exists()
-    train["settings"]["qualification"] = {"kind": "rouge", "max_new_tokens": 128}
-    ready = define(flow=[split, train], run=False)
-    assert ready["ready"] is True, ready["issues"]
-    foundations = [
-        "Qwen/Qwen2.5-0.5B-Instruct",
-        "Qwen/Qwen3-0.6B",
-        "Qwen/Qwen3.5-0.8B",
-        "meta-llama/Llama-3.2-1B-Instruct",
-        "Qwen/Qwen3-1.7B",
-    ]
-    benchmark = {
-        "id": "benchmark",
-        "kind": "evaluate",
-        "inputs": {"data": "split.development", "model": "train.model"},
-        "settings": {
-            "baseline": "reference-0",
-            "generation": {"kind": "rouge", "max_new_tokens": 128},
-            "participants": [
-                {"key": f"reference-{i}", "name": model, "kind": "foundation", "model": model}
-                for i, model in enumerate(foundations)
-            ],
-        },
-    }
-    comparison = define(flow=[split, train, benchmark], run=False)
-    assert comparison["ready"], comparison["issues"]
-    saved_benchmark = next(stage for stage in comparison["stages"] if stage["id"] == "benchmark")
-    assert [p["model"] for p in saved_benchmark["settings"]["participants"]] == foundations
-    # A model the chat evaluation cannot load is held the same way, before it is trained.
-    train["settings"]["model"] = "LiquidAI/LFM2.5-230M"
-    held = define(flow=[split, train], run=True)
-    assert held["ready"] is False and "run" not in held
-    assert any("cannot be qualified on final chat data" in issue for issue in held["issues"])
-
-
 def test_conversation_preserves_outcome_links_and_does_not_repeat_final_response():
     from overbae.services import experiment_conversation
 
@@ -2779,7 +2302,7 @@ def test_historical_run_revises_its_own_draft_without_overwriting_newer_history(
 
 
 @pytest.mark.parametrize("fault", [None, "incomplete", "different_sample"])
-def test_native_development_node_binds_measured_checks_to_selected_model(fault):
+def test_native_development_node_binds_measured_checks_to_its_trained_model(fault):
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     campaign, trials = selected_campaign(run, user, dataset)
@@ -2787,27 +2310,12 @@ def test_native_development_node_binds_measured_checks_to_selected_model(fault):
     trial.job.validation_cell = dataset.active_cell
     trial.job.save(update_fields=["validation_cell"])
     inputs = {
-        "model": {
-            "job": str(trial.job_id),
-            "campaign": str(campaign.pk),
-            "model": trial.job.base_model,
-            "fingerprint": "2" * 64,
-            "checkpoint": training_campaigns.selection_evidence(
-                trial, campaign.specification["metric"]
-            )["checkpoint"],
-        },
+        "model": experiment_training.model_output(campaign),
         "data": {"cell": str(dataset.active_cell.pk)},
     }
     node = {"operation": {"tool": "training", "arguments": {"operation": "inspect"}}}
     args = experiment_execution.arguments(node, inputs)
-    campaign.state = "running"
-    campaign.save(update_fields=["state"])
-    training_campaigns.select(campaign, trial_id=trials[0].pk)
     experiment_execution.validate_native_bindings(run, "training", args, inputs)
-    with pytest.raises(InputValidationError, match="selected candidate"):
-        experiment_execution.validate_native_bindings(
-            run, "training", {**args, "operation": "qualify"}, inputs
-        )
     with pytest.raises(InputValidationError, match="checkpoint"):
         experiment_execution.validate_native_bindings(
             run, "training", args, {**inputs, "model": {**inputs["model"], "fingerprint": "wrong"}}
@@ -2816,18 +2324,7 @@ def test_native_development_node_binds_measured_checks_to_selected_model(fault):
     action = research.claim(lead, "measured-development", "training", args)
     action.experiment_inputs = inputs
     action.save()
-    campaign.specification.update(
-        task="Verify development",
-        direction="minimize",
-        budget={
-            "max_cost_usd": 10,
-            "max_seconds": 3600,
-            "max_trials": 2,
-            "evaluation_reserve_usd": 1,
-        },
-    )
-    campaign.save(update_fields=["specification"])
-    research.complete(action, training_campaigns.describe(campaign), cost=0)
+    research.complete(action, experiment_training.describe(campaign), cost=0)
     trial.job.validation_runs.update(policy_fingerprint="a" * 64, sample_fingerprint="b" * 64)
     trial.job.validation_runs.create(
         key="1:0",
@@ -2852,7 +2349,7 @@ def test_native_development_node_binds_measured_checks_to_selected_model(fault):
         assert compared["scores"]["selected"] is None and "model" not in compared
     else:
         selected = experiment_settings.compare({"scores": [scores]}, policy)["scores"]["selected"]
-        assert selected["value"] == pytest.approx(0.3)
+        assert selected["value"] == pytest.approx(0.2)
         assert selected["input"]["checkpoint"] == {"attempt": 1, "step": 20}
         assert selected["input"]["job"] == str(trial.job_id)
     assert scores["job"] == str(trial.job_id)
@@ -2898,96 +2395,6 @@ def test_training_notifications_wait_for_measurements_or_terminal_jobs():
         research_agent.training_wake_evidence(research_agent.training_evidence(campaign))
         != measured
     )
-
-
-@pytest.mark.parametrize("envelope", ["direct", "campaign", "experiment"])
-def test_large_training_receipts_keep_exact_checkpoint_scores_visible(envelope):
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    campaign, trials = selected_campaign(run, user, dataset)
-    campaign.specification.update(
-        task="Measure candidate",
-        direction="minimize",
-        budget={
-            "max_cost_usd": 5,
-            "max_trials": 2,
-            "max_model_calls": 10,
-            "evaluation_reserve_usd": 1,
-        },
-    )
-    result = training_campaigns.describe(campaign)
-    result["runtime"]["sources"] = {f"module_{i}.py": "source\n" * 1000 for i in range(20)}
-    lead = run.agents.get(parent__isnull=True)
-    packet = result
-    if envelope != "direct":
-        packet = {
-            "campaign": result,
-            "context": {"runtime": result["runtime"]},
-            "failures": [],
-            "final_qualification": {"id": "qualification", "state": "completed"},
-        }
-    if envelope == "experiment":
-        packet = {"action": "native-receipt", "state": "completed", "outputs": {}, "result": packet}
-    action = research.claim(
-        lead,
-        "inspect-campaign",
-        "experiment" if envelope == "experiment" else "training",
-        {"operation": "execute" if envelope == "experiment" else "inspect"},
-    )
-    research.complete(action, packet, cost=0)
-    response = research_agent.tool_observation(action)
-    assert response["receipt"] == str(action.pk)
-    assert response["compacted"] is True
-    visible = response["data"]
-    if envelope == "experiment":
-        assert visible["action"] == "native-receipt"
-        visible = visible["result"]
-    if envelope != "direct":
-        assert visible["final_qualification"]["state"] == "completed"
-        visible = visible["campaign"]
-    assert visible["selected_trial"] == str(trials[1].pk)
-    assert visible["trials"][1]["selection"]["checkpoint"]["step"] == 20
-    assert visible["trials"][1]["selection"]["value"] == pytest.approx(0.3)
-    assert visible["trials"][0]["development"][0]["metrics"]["eval_loss"] == 0.2
-    action.refresh_from_db()
-    assert action.result == packet
-
-
-def test_large_acceptance_facts_keep_attributed_measurements_readable():
-    experiment, user, dataset = setup_experiment()
-    run = start(experiment, user)
-    selected_campaign(run, user, dataset)
-    lead = run.agents.get(parent__isnull=True)
-    action = research.claim(lead, "facts", "review", {"operation": "facts"})
-    packet = research_acceptance.facts(run)
-    packet["campaigns"][0]["selected"]["executions"] = [{"configuration": "x" * 20000}]
-    packet["campaigns"][0]["trials"][0]["training_trajectory"][0]["metrics"]["diagnostics"] = {
-        str(i): "x" * 500 for i in range(50)
-    }
-    packet["transformations"] = [
-        {
-            "run": "published-run",
-            "state": "completed",
-            "source": {"id": "source"},
-            "output": {"id": "output"},
-            "package": {"id": "package", "sha256": "d" * 64},
-            "entrypoints": [{"path": "prepare.py", "content": "input = row['user_input']"}],
-        }
-    ]
-    research.complete(action, packet, cost=0)
-    response = research_agent.tool_observation(action)
-    assert response["receipt"] == str(action.pk)
-    visible = response["data"]
-    assert "preview" not in visible
-    assert (
-        visible["campaigns"][0]["trials"][0]["training_trajectory"][0]["metrics"]["eval_loss"]
-        == 0.2
-    )
-    assert visible["transformations"][0]["entrypoints"][0]["content"] == "input = row['user_input']"
-    assert visible["costs"] == packet["costs"]
-    assert visible["timing"] == packet["timing"]
-    action.refresh_from_db()
-    assert action.result == packet
 
 
 def test_incomplete_drafts_cannot_run_and_removing_them_preserves_history():
@@ -3111,7 +2518,7 @@ def test_campaign_report_does_not_repeat_scientific_verification(verification_ki
         research_team.require_verification(run, [report, model])
 
 
-def test_acceptance_facts_distinguish_published_checkpoint_from_trained_endpoint():
+def test_acceptance_facts_distinguish_the_kept_checkpoint_from_the_last_check():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     _, trials = selected_campaign(run, user, dataset)
@@ -3126,8 +2533,8 @@ def test_acceptance_facts_distinguish_published_checkpoint_from_trained_endpoint
         receipt_fingerprint="d" * 64,
     )
     selected = research_acceptance.facts(run)["campaigns"][0]["selected"]
-    assert selected["published_checkpoint"]["checkpoint"]["step"] == 20
-    assert selected["published_checkpoint"]["value"] == pytest.approx(0.3)
+    assert selected["selection"]["checkpoint"]["step"] == 20
+    assert selected["selection"]["best_development_loss"] == pytest.approx(0.2)
     assert selected["training_trajectory"][-1]["step"] == 40
     assert selected["training_trajectory"][-1]["metrics"]["eval_loss"] == 0.7
 
@@ -3311,11 +2718,13 @@ def test_chat_can_read_duplicate_sources_and_partitions_despite_unknown_provenan
         item["cell"] == str(duplicate.active_cell.pk) and item["access"] == "readable"
         for item in inputs
     )
-    for cell in [
-        duplicate.active_cell,
-        source,
-        *[member.cell for member in partition.members.select_related("cell")],
-    ]:
+    for member in partition.members.select_related("cell"):
+        if member.role == "final":
+            with pytest.raises(partition_plans.SealedHoldoutError):
+                research_tools.source_cell(run, member.cell_id)
+        else:
+            assert research_tools.source_cell(run, member.cell_id) == member.cell
+    for cell in (duplicate.active_cell, source):
         assert research_tools.source_cell(run, cell.pk).pk == cell.pk
     available = research_tools.input_partitions(run)
     assert [item["partition"] for item in available] == [str(partition.pk)]
@@ -3324,7 +2733,11 @@ def test_chat_can_read_duplicate_sources_and_partitions_despite_unknown_provenan
         "development",
         "final",
     }
-    assert all(member["access"] == "readable" for member in available[0]["members"])
+    assert {member["role"]: member["access"] for member in available[0]["members"]} == {
+        "train": "readable",
+        "development": "readable",
+        "final": "metadata_only",
+    }
     assert not any(
         item["id"].endswith(":reserved")
         for item in experiment_conversation.conversation(experiment)
@@ -3380,8 +2793,13 @@ def test_nested_partition_creation_keeps_original_and_all_members_readable():
     packet = research_evidence.visible(run, {"inputs": research_tools.approved_inputs(run)})
     assert all(item["access"] == "readable" for item in packet["inputs"])
     assert not any(item.get("unavailable_partitions") for item in packet["inputs"])
-    for cell in [old_training, *[member.cell for member in later.members.select_related("cell")]]:
-        assert research_tools.source_cell(run, cell.pk).pk == cell.pk
+    assert research_tools.source_cell(run, old_training.pk) == old_training
+    for member in later.members.select_related("cell"):
+        if member.role == "final":
+            with pytest.raises(partition_plans.SealedHoldoutError):
+                research_tools.source_cell(run, member.cell_id)
+        else:
+            assert research_tools.source_cell(run, member.cell_id) == member.cell
 
 
 @pytest.mark.parametrize(
@@ -3415,7 +2833,8 @@ def test_contract_answers_remain_readable_after_the_authoring_source_is_sealed(a
     action.refresh_from_db()
     assert research_evidence.action_result(run, action) == contract
     final = plan.members.get(role="final")
-    assert research_tools.source_cell(run, final.cell_id).pk == final.cell_id
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(run, final.cell_id)
     inspection = research.claim(
         lead, "source-diagnostics", "inspect_source", {"cell": str(dataset.active_cell.pk)}
     )
@@ -3448,9 +2867,8 @@ def test_reading_workbench_schema_does_not_hide_saved_training_configuration():
     research.complete(contract, research_tools.invoke(contract), cost=0)
     settings = {
         "model": "LiquidAI/LFM2.5-230M",
-        "task": "Return the intent label",
-        "max_seconds": 1800,
-        "budget": {"max_seconds": 1800, "max_trials": 1},
+        "use_case": "Return the intent label",
+        "trials": 1,
         "hyperparameters": {"learning_rate": 0.0002, "max_steps": 900},
     }
     action = research.claim(
@@ -3464,10 +2882,10 @@ def test_reading_workbench_schema_does_not_hide_saved_training_configuration():
     inspect = research.claim(lead, "read-training", "experiment", {"operation": "inspect"})
     for response in (result, research_tools.invoke(inspect)):
         stage = next(item for item in response["stages"] if item["id"] == "train")
-        assert stage["settings"]["task"] == settings["task"]
-        assert stage["settings"]["budget"]["max_seconds"] == 1800
+        assert stage["settings"]["use_case"] == settings["use_case"]
+        assert stage["settings"]["trials"] == 1
         assert stage["settings"]["hyperparameters"] == settings["hyperparameters"]
-    assert not run.campaigns.exists()
+    assert not experiment_training.campaigns([run]).exists()
 
     receipt = ResearchEvent.objects.get(
         assignment=run, kind="authoring_sources", payload__action=str(action.pk)
@@ -3476,7 +2894,7 @@ def test_reading_workbench_schema_does_not_hide_saved_training_configuration():
     receipt.save(update_fields=["payload"])
     recovered = research_evidence.action_result(run, action)
     stage = next(item for item in recovered["stages"] if item["id"] == "train")
-    assert stage["settings"]["task"] == settings["task"]
+    assert stage["settings"]["use_case"] == settings["use_case"]
 
     foreign = Dataset.objects.create(project=make_project(), name="Unrelated", intent="train")
     land.land_rows(foreign, [case(0)])
@@ -3485,16 +2903,15 @@ def test_reading_workbench_schema_does_not_hide_saved_training_configuration():
     receipt.save(update_fields=["payload"])
     hidden = research_evidence.action_result(run, action)
     stage = next(item for item in hidden["stages"] if item["id"] == "train")
-    assert "task" not in stage["settings"]
+    assert "use_case" not in stage["settings"]
 
 
-def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope():
+def test_partition_creation_keeps_the_history_and_source_readable_and_seals_its_final():
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     lead = run.agents.get(parent__isnull=True)
     with research_tools.source_read_scope(run):
         lead.messages = research_agent.messages(lead)
-        previous_scope = research_agent.model_source_scope(run)
     plan = partition_plans.request_plan(
         run.project,
         name="New holdout",
@@ -3505,27 +2922,28 @@ def test_partition_creation_does_not_invalidate_an_admitted_model_source_scope()
     partition_plans.build(plan.pk)
     history = research_agent.messages(lead)
     assert history == lead.messages
-    assert research_agent.model_source_scope(run) == previous_scope
     leased = research_agent.lease(lead.pk)
     assert (
         research_agent.admit_model(
-            leased, leased.lease, "unchanged-access", {}, 0, source_scope=previous_scope
+            leased,
+            leased.lease,
+            "unchanged-access",
+            {},
+            0,
+            source_scope=research_agent.model_source_scope(run),
         )
         is not None
     )
     assert research_tools.source_cell(run, dataset.active_cell.pk).pk == dataset.active_cell.pk
     final = plan.members.get(role="final")
-    assert research_tools.source_cell(run, final.cell_id).pk == final.cell_id
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(run, final.cell_id)
 
 
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
         ("training", {"operation": "create", "arguments": {}}),
-        (
-            "platform",
-            {"name": "create_data_partition", "arguments": {"name": "Split"}},
-        ),
         ("benchmark", {"operation": "run", "cell": str(uuid.uuid4())}),
         ("serving", {"operation": "deploy", "campaign": str(uuid.uuid4())}),
     ],

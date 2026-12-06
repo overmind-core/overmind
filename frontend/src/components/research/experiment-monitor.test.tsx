@@ -11,6 +11,18 @@ import { ExperimentMonitor } from "./experiment-monitor";
 
 vi.mock("@/client", () => ({
   default: {
+    finetuningJobs: {
+      finetuningJobsRetrieve: async ({ id }: { id: string }) => ({
+        createdAt: new Date("2026-12-03T12:00:30Z"),
+        id,
+        status: "succeeded",
+      }),
+      finetuningJobsTrainingAgentRetrieve: async () => ({
+        checkpoints: [],
+        controls: [],
+        reviews: [],
+      }),
+    },
     researchExperiments: {
       researchExperimentsActivityRetrieve: async () => ({
         agents: [],
@@ -20,25 +32,23 @@ vi.mock("@/client", () => ({
     },
     trainingCampaigns: {
       trainingCampaignsRetrieve: async () => ({
-        record: {
-          decisions: [
-            {
-              created_at: "2026-12-03T12:01:00Z",
-              id: "decision",
-              result: {
-                action: "finish",
-                rationale: "The selected checkpoint passed reload verification",
-              },
-              state: "completed",
-            },
-          ],
-          latest_decision: {
-            result: { rationale: "The selected checkpoint passed reload verification" },
-            state: "completed",
+        completedAt: new Date("2026-12-03T12:01:00Z"),
+        createdAt: new Date("2026-12-03T12:00:10Z"),
+        id: "campaign",
+        maxTrials: 1,
+        selectedJob: "job",
+        state: "completed",
+        summary: "The kept run had the lowest development loss",
+        trials: [
+          {
+            bestDevelopmentLoss: 0.8,
+            index: 1,
+            job: "job",
+            reason: "First run",
+            recipe: {},
+            status: "succeeded",
           },
-          state: "selected",
-          trials: [],
-        },
+        ],
       }),
     },
   },
@@ -49,7 +59,7 @@ afterEach(() => {
   HTMLElement.prototype.scrollIntoView = scrollIntoView;
 });
 
-it("connects an agent's recorded decision to its selected run and canvas stage", async () => {
+it("connects a campaign's kept run to its run and canvas stage", async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   const document = {
     edges: [],
@@ -97,12 +107,12 @@ it("connects an agent's recorded decision to its selected run and canvas stage",
       </TooltipProvider>
     </QueryClientProvider>
   );
-  fireEvent.click(await screen.findByRole("button", { name: /Training monitor/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Training agent/ }));
   fireEvent.click(
-    screen.getByRole("button", { name: /Selected training result on Train candidate/ })
+    await screen.findByRole("button", { name: /Kept the best run on Train candidate/ })
   );
   expect(
-    screen.getAllByText("The selected checkpoint passed reload verification").length
+    screen.getAllByText("The kept run had the lowest development loss").length
   ).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: "View step" })).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();

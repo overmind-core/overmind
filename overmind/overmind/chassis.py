@@ -281,7 +281,7 @@ def declared_expectations(repo_root: str | Path) -> dict[str, list[dict[str, str
 
 
 def chassis(
-    root: Annotated[Path, typer.Option(help="Repository root to parse")] = Path("."),
+    root: Annotated[Path, typer.Option(help="Repository root to parse", exists=True, file_okay=False)] = Path("."),
     language: Annotated[
         str | None,
         typer.Option(help="python, typescript (JavaScript included); default: the repository's majority language"),

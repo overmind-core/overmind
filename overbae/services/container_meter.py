@@ -208,6 +208,10 @@ def charge_report(report: dict, card: dict) -> bool:
             )
         for job in charged_jobs:
             billing_ledger.mirror_job_spend(job)
+            # Cyclic: the agent stops runs through the Modal runner, which imports this module.
+            from overbae.services import training_agent  # noqa: PLC0415
+
+            training_agent.enforce_allowance(job)
         state.charged = {
             "wall": report["wall_seconds"],
             "cpu": report["cpu_core_seconds"],

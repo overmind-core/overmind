@@ -131,15 +131,15 @@ it("reads the in-progress training job from the campaign receipt before a model 
     trainingWork({
       ...receipt,
       outputs: {},
-      result: { id: "campaign", trials: [{ job: "job-1" }, { job: "job-2" }] },
+      result: { campaign: { id: "campaign", trials: [{ job: "job-1" }, { job: "job-2" }] } },
       state: "waiting",
     })
-  ).toEqual({ campaign: "campaign", job: "job-1" });
+  ).toEqual({ campaign: "campaign", job: "job-2" });
   expect(
     trainingWork({
       ...receipt,
       outputs: { model: { campaign: "selected", job: "retained", kind: "model" } },
-      result: { id: "campaign", trials: [{ job: "job-1" }] },
+      result: { campaign: { id: "campaign", trials: [{ job: "job-1" }] } },
       state: "completed",
     })
   ).toEqual({ campaign: "selected", job: "retained" });

@@ -88,7 +88,7 @@ def catalog(project):
     return options
 
 
-def qualify_participants(project, selected, *, tool_calls=False):
+def qualify_participants(project, selected):
     if not isinstance(selected, list) or not 1 <= len(selected) <= MAX_EVALUATION_PARTICIPANTS:
         raise InputValidationError(f"Choose 1 to {MAX_EVALUATION_PARTICIPANTS} model participants")
     result = []
@@ -109,13 +109,9 @@ def qualify_participants(project, selected, *, tool_calls=False):
         reference = {"key": key, "name": name, "kind": kind}
         instructions = participant.get("instructions", "")
         if instructions:
-            if tool_calls or kind == "external":
+            if kind == "external":
                 raise InputValidationError("Prompt variants require native decision participants")
             reference["instructions"] = instructions
-        if tool_calls and kind == "external":
-            raise InputValidationError(
-                "Generation qualification requires a native foundation or pinned chat checkpoint"
-            )
         if kind == "external":
             model = participant.get("model")
             served = participant.get("served_model", "")
@@ -137,14 +133,7 @@ def qualify_participants(project, selected, *, tool_calls=False):
             job = FinetuningJob.objects.filter(pk=participant["job"], project=project).first()
             if (
                 job is None
-                or (
-                    not tool_calls
-                    and (job.hyperparameters or {}).get("objective") not in DECISION_OBJECTIVES
-                )
-                or (
-                    tool_calls
-                    and (job.hyperparameters or {}).get("objective") in DECISION_OBJECTIVES
-                )
+                or (job.hyperparameters or {}).get("objective") not in DECISION_OBJECTIVES
             ):
                 raise InputValidationError("Select a native decision training job in this project")
             if participant.get("model") not in {None, job.base_model} or participant.get(

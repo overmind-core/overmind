@@ -6,7 +6,7 @@ from temporalio import activity
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from agent_runtime.research_workflow import TASK_QUEUE, ResearchAgentWorkflow
+from workflows.research import TASK_QUEUE, ResearchAgentWorkflow
 
 pytestmark = pytest.mark.covers("state-machines")
 

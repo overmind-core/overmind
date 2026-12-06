@@ -87,7 +87,7 @@ class APITokenCreateResponseSerializer(serializers.Serializer):
 
 
 def reachable_keys(request):
-    """The caller's keys; a project key manages only keys pinned to its own project."""
+    """The caller's keys. A project key manages only the project keys of its own project."""
     keys = APIToken.objects.filter(user=request.user)
     if isinstance(request.auth, APIToken) and not request.auth.is_account_scoped:
         keys = keys.filter(project_id__in=request.auth.allowed_project_ids()).exclude(

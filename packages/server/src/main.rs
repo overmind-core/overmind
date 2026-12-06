@@ -163,7 +163,7 @@ fn spawn_unified_worker(
     graph_interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
     let eval_state = EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_backend(&cfg) {
-        Ok(backend) => {
+        Ok((backend, spend)) => {
             let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
                 Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
             tracing::info!(
@@ -173,7 +173,7 @@ fn spawn_unified_worker(
                 max_spans_per_tick = cfg.max_spans_per_tick,
                 "starting unified multi-project rust eval worker"
             );
-            Some((matrix_provider, backend, cfg))
+            Some((matrix_provider, backend, cfg, spend))
         }
         Err(error) => {
             tracing::error!(?error, "failed to build eval backend");
@@ -195,7 +195,7 @@ fn spawn_unified_worker(
 
         let eval_interval = eval_state
             .as_ref()
-            .map(|(_, _, cfg)| cfg.interval)
+            .map(|(_, _, cfg, _)| cfg.interval)
             .unwrap_or_else(|| Duration::from_secs(3600));
         let mut eval_tick = tokio::time::interval_at(now + Duration::from_secs(10), eval_interval);
         eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -261,7 +261,7 @@ fn spawn_unified_worker(
                     }
                 }
                 _ = eval_tick.tick(), if eval_state.is_some() => {
-                    if let Some((ref matrix_provider, ref backend, ref cfg)) = eval_state {
+                    if let Some((ref matrix_provider, ref backend, ref cfg, ref spend)) = eval_state {
                         for ctx in pool.open_projects() {
                             if ctx.trace_store.is_invalidated() {
                                 continue;
@@ -271,6 +271,8 @@ fn spawn_unified_worker(
                                 Arc::clone(matrix_provider),
                                 Arc::clone(backend),
                                 cfg,
+                                Some(&controlplane),
+                                Some(spend),
                             )
                             .await;
                         }

@@ -29,30 +29,6 @@ import {
 export interface UploadInspection {
     /**
      *
-     * @type {Array<string>}
-     * @memberof UploadInspection
-     */
-    columns?: Array<string>;
-    /**
-     *
-     * @type {Array<{ [key: string]: string; }>}
-     * @memberof UploadInspection
-     */
-    preview?: Array<{ [key: string]: string; }>;
-    /**
-     *
-     * @type {Array<string>}
-     * @memberof UploadInspection
-     */
-    sheets?: Array<string>;
-    /**
-     *
-     * @type {UploadReadOptions}
-     * @memberof UploadInspection
-     */
-    readOptions?: UploadReadOptions;
-    /**
-     *
      * @type {string}
      * @memberof UploadInspection
      */
@@ -69,6 +45,30 @@ export interface UploadInspection {
      * @memberof UploadInspection
      */
     rows: number | null;
+    /**
+     *
+     * @type {UploadReadOptions}
+     * @memberof UploadInspection
+     */
+    options?: UploadReadOptions;
+    /**
+     *
+     * @type {Array<string>}
+     * @memberof UploadInspection
+     */
+    sheets?: Array<string>;
+    /**
+     *
+     * @type {Array<string>}
+     * @memberof UploadInspection
+     */
+    columns?: Array<string>;
+    /**
+     *
+     * @type {Array<{ [key: string]: string; }>}
+     * @memberof UploadInspection
+     */
+    preview?: Array<{ [key: string]: string; }>;
 }
 
 /**
@@ -91,13 +91,13 @@ export function UploadInspectionFromJSONTyped(json: any, ignoreDiscriminator: bo
     }
     return {
 
-        'columns': json['columns'] == null ? undefined : json['columns'],
-        'preview': json['preview'] == null ? undefined : json['preview'],
-        'sheets': json['sheets'] == null ? undefined : json['sheets'],
-        'readOptions': json['read_options'] == null ? undefined : UploadReadOptionsFromJSON(json['read_options']),
         'filename': json['filename'],
         'bytes': json['bytes'],
         'rows': json['rows'],
+        'options': json['options'] == null ? undefined : UploadReadOptionsFromJSON(json['options']),
+        'sheets': json['sheets'] == null ? undefined : json['sheets'],
+        'columns': json['columns'] == null ? undefined : json['columns'],
+        'preview': json['preview'] == null ? undefined : json['preview'],
     };
 }
 
@@ -112,12 +112,12 @@ export function UploadInspectionToJSONTyped(value?: UploadInspection | null, ign
 
     return {
 
-        'columns': value['columns'],
-        'preview': value['preview'],
-        'sheets': value['sheets'],
-        'read_options': UploadReadOptionsToJSON(value['readOptions']),
         'filename': value['filename'],
         'bytes': value['bytes'],
         'rows': value['rows'],
+        'options': UploadReadOptionsToJSON(value['options']),
+        'sheets': value['sheets'],
+        'columns': value['columns'],
+        'preview': value['preview'],
     };
 }

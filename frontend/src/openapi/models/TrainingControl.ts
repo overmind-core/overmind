@@ -13,6 +13,21 @@
  */
 
 import { mapValues } from '../runtime';
+import type { AuthorEnum } from './AuthorEnum';
+import {
+    AuthorEnumFromJSON,
+    AuthorEnumFromJSONTyped,
+    AuthorEnumToJSON,
+    AuthorEnumToJSONTyped,
+} from './AuthorEnum';
+import type { TrainingControlStateEnum } from './TrainingControlStateEnum';
+import {
+    TrainingControlStateEnumFromJSON,
+    TrainingControlStateEnumFromJSONTyped,
+    TrainingControlStateEnumToJSON,
+    TrainingControlStateEnumToJSONTyped,
+} from './TrainingControlStateEnum';
+
 /**
  *
  * @export
@@ -30,55 +45,49 @@ export interface TrainingControl {
      * @type {string}
      * @memberof TrainingControl
      */
-    readonly execution: string;
-    /**
-     *
-     * @type {string}
-     * @memberof TrainingControl
-     */
-    readonly operation: string;
+    operation: string;
     /**
      *
      * @type {any}
      * @memberof TrainingControl
      */
-    readonly arguments: any | null;
+    arguments?: any | null;
+    /**
+     *
+     * @type {AuthorEnum}
+     * @memberof TrainingControl
+     */
+    author: AuthorEnum;
+    /**
+     *
+     * @type {string}
+     * @memberof TrainingControl
+     */
+    userEmail?: string | null;
+    /**
+     *
+     * @type {string}
+     * @memberof TrainingControl
+     */
+    reason?: string;
+    /**
+     *
+     * @type {TrainingControlStateEnum}
+     * @memberof TrainingControl
+     */
+    state?: TrainingControlStateEnum;
     /**
      *
      * @type {number}
      * @memberof TrainingControl
      */
-    readonly expectedRevision: number;
-    /**
-     *
-     * @type {string}
-     * @memberof TrainingControl
-     */
-    readonly origin: string;
-    /**
-     *
-     * @type {string}
-     * @memberof TrainingControl
-     */
-    readonly reason: string;
-    /**
-     *
-     * @type {string}
-     * @memberof TrainingControl
-     */
-    readonly state: string;
+    step?: number | null;
     /**
      *
      * @type {any}
      * @memberof TrainingControl
      */
-    readonly receipt: any | null;
-    /**
-     *
-     * @type {any}
-     * @memberof TrainingControl
-     */
-    readonly verification: any | null;
+    result?: any | null;
     /**
      *
      * @type {Date}
@@ -90,25 +99,19 @@ export interface TrainingControl {
      * @type {Date}
      * @memberof TrainingControl
      */
-    readonly acknowledgedAt: Date | null;
+    resolvedAt?: Date | null;
 }
+
+
 
 /**
  * Check if a given object implements the TrainingControl interface.
  */
 export function instanceOfTrainingControl(value: object): value is TrainingControl {
     if (!('id' in value) || value['id'] === undefined) return false;
-    if (!('execution' in value) || value['execution'] === undefined) return false;
     if (!('operation' in value) || value['operation'] === undefined) return false;
-    if (!('arguments' in value) || value['arguments'] === undefined) return false;
-    if (!('expectedRevision' in value) || value['expectedRevision'] === undefined) return false;
-    if (!('origin' in value) || value['origin'] === undefined) return false;
-    if (!('reason' in value) || value['reason'] === undefined) return false;
-    if (!('state' in value) || value['state'] === undefined) return false;
-    if (!('receipt' in value) || value['receipt'] === undefined) return false;
-    if (!('verification' in value) || value['verification'] === undefined) return false;
+    if (!('author' in value) || value['author'] === undefined) return false;
     if (!('createdAt' in value) || value['createdAt'] === undefined) return false;
-    if (!('acknowledgedAt' in value) || value['acknowledgedAt'] === undefined) return false;
     return true;
 }
 
@@ -123,17 +126,16 @@ export function TrainingControlFromJSONTyped(json: any, ignoreDiscriminator: boo
     return {
 
         'id': json['id'],
-        'execution': json['execution'],
         'operation': json['operation'],
-        'arguments': json['arguments'],
-        'expectedRevision': json['expected_revision'],
-        'origin': json['origin'],
-        'reason': json['reason'],
-        'state': json['state'],
-        'receipt': json['receipt'],
-        'verification': json['verification'],
+        'arguments': json['arguments'] == null ? undefined : json['arguments'],
+        'author': AuthorEnumFromJSON(json['author']),
+        'userEmail': json['user_email'] == null ? undefined : json['user_email'],
+        'reason': json['reason'] == null ? undefined : json['reason'],
+        'state': json['state'] == null ? undefined : TrainingControlStateEnumFromJSON(json['state']),
+        'step': json['step'] == null ? undefined : json['step'],
+        'result': json['result'] == null ? undefined : json['result'],
         'createdAt': (new Date(json['created_at'])),
-        'acknowledgedAt': (json['acknowledged_at'] == null ? null : new Date(json['acknowledged_at'])),
+        'resolvedAt': json['resolved_at'] == null ? undefined : (new Date(json['resolved_at'])),
     };
 }
 
@@ -141,12 +143,21 @@ export function TrainingControlToJSON(json: any): TrainingControl {
     return TrainingControlToJSONTyped(json, false);
 }
 
-export function TrainingControlToJSONTyped(value?: Omit<TrainingControl, 'id'|'execution'|'operation'|'arguments'|'expected_revision'|'origin'|'reason'|'state'|'receipt'|'verification'|'created_at'|'acknowledged_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function TrainingControlToJSONTyped(value?: Omit<TrainingControl, 'id'|'created_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }
 
     return {
 
+        'operation': value['operation'],
+        'arguments': value['arguments'],
+        'author': AuthorEnumToJSON(value['author']),
+        'user_email': value['userEmail'],
+        'reason': value['reason'],
+        'state': TrainingControlStateEnumToJSON(value['state']),
+        'step': value['step'],
+        'result': value['result'],
+        'resolved_at': value['resolvedAt'] == null ? value['resolvedAt'] : value['resolvedAt'].toISOString(),
     };
 }

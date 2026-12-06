@@ -8,7 +8,6 @@ from typing import Literal
 from pydantic import AliasChoices, Field, field_validator
 
 from overbae.services.connectors.progress import SyncProgress
-from overbae.services.execution_mandates import SourceGrant
 from overbae.services.mcp.contracts.common import MCPModel, ResourceLinkContract
 
 ConnectorMappingSource = Literal["observation_name", "metadata", "tag", "trace_name"]
@@ -147,7 +146,6 @@ class ConnectorDetails(MCPModel):
     verified_at: datetime | None = None
     provider_capabilities: ConnectorCapabilities
     active_config: ConnectorSyncConfig | None = None
-    execution_source: SourceGrant | None = None
     capability_mapping: ConnectorCapabilityMapping
     capability_assignments: list[ConnectorCapabilityAssignment] = Field(
         default_factory=list, max_length=100

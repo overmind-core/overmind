@@ -39,6 +39,7 @@ def outsider_project_key():
 
 
 def list_routes() -> list[str]:
+    """Every registered collection that lists; a viewset of detail actions only has none."""
     return sorted(
         {f"/api/{prefix}/" for prefix, viewset, _ in router.registry if hasattr(viewset, "list")}
     )

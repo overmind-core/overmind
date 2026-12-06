@@ -20,12 +20,14 @@ from typing import Any, ClassVar
 from django.conf import settings
 
 from modal_shared.container_meter import REF_ENV
-from overbae.services import container_meter, native_training, training_provider
+from modal_shared.decisions import DECISION_OBJECTIVES
+from overbae.services import container_meter
 from overbae.services.finetuning_policy import (
     TrainingPlan,
     derive_training_plan,
     snap_context_length,
 )
+from overbae.services.training_policies import profile_options
 from overbae.services.training_preparation import ready_for_job
 from overbae.services.training_transfer import stage_data
 
@@ -775,7 +777,7 @@ class ModalRunner(BaseFinetuningRunner):
         model_cfg = self.model_config(job.base_model)
         ft_cfg = model_cfg.get("finetuning") or {}
         stats = dict((job.cell.stats if job.cell_id else None) or {})
-        hp = native_training.effective_parameters(job)
+        hp = dict(job.hyperparameters or {})
         training_kind = "full" if str(hp.get("training_type", {}).get("type")) == "Full" else "lora"
         # Exact preprocessing, not the character estimate, owns the chosen context.
         max_row_tokens = 0
@@ -786,11 +788,8 @@ class ModalRunner(BaseFinetuningRunner):
             max_row_tokens, model_max=model_max, requested=requested_ctx
         )
         gpu_type, gpu_count = self._select_training_gpu(job, context_length=early_ctx)
-        training_provider.compute_allowance(
-            training_provider.remaining_allowance(job), gpu_type=gpu_type, gpu_count=gpu_count
-        )
         plan = derive_training_plan(
-            hyperparameters=hp,
+            hyperparameters=job.hyperparameters,
             num_train_examples=int(num_examples or 0),
             dataset_stats=stats,
             params_b=float(model_cfg.get("total_params_b") or 0),
@@ -802,6 +801,14 @@ class ModalRunner(BaseFinetuningRunner):
             model_id=job.base_model,
             hidden_size=int(model_cfg.get("hidden_size") or 0),
         )
+        # Cyclic: the agent stops runs through training_cancellation, which imports this module.
+        from overbae.services import training_agent  # noqa: PLC0415
+
+        # The agent fills the settings the person left to it, inside their limits.
+        chosen = training_agent.setup(job, plan)
+        if "learning_rate" in chosen:
+            plan.learning_rate = chosen["learning_rate"]
+        clip_norm = chosen.get("clip_norm", (job.hyperparameters or {}).get("max_grad_norm"))
         for note in plan.notes:
             logger.info("ModalRunner plan (job %s): %s", job.id, note)
 
@@ -816,6 +823,7 @@ class ModalRunner(BaseFinetuningRunner):
                 "learning_rate": plan.learning_rate,
                 "warmup_ratio": plan.warmup_ratio,
                 "packing": plan.packing,
+                **({"max_grad_norm": clip_norm} if clip_norm is not None else {}),
             }
         )
 
@@ -833,6 +841,8 @@ class ModalRunner(BaseFinetuningRunner):
             env["RUNTIME_PROFILE"] = json.dumps(job.hyperparameters["runtime_profile"])
         if (job.hyperparameters or {}).get("monitoring") is not None:
             env["TRAINING_MONITORING"] = json.dumps(job.hyperparameters["monitoring"])
+        if clip_norm is not None:
+            env["MAX_GRAD_NORM"] = str(clip_norm)
         hidden = int(model_cfg.get("hidden_size") or 0)
         if hidden > 0:
             env["HIDDEN_SIZE"] = str(hidden)
@@ -911,13 +921,26 @@ class ModalRunner(BaseFinetuningRunner):
             job, "starting_training_worker", "Base model weights ready; starting training worker"
         )
 
-        remote_id = native_training.submit(
-            job,
+        # One Function per frozen train stack — see modal_shared.stacks.TRAIN_FUNCTION_NAMES.
+        from modal_shared.stacks import train_function_name  # noqa: PLC0415
+
+        function_name = train_function_name(preparation.config["stack"])
+        train_fn = modal.Function.from_name(
+            self._app_name, function_name, environment_name=env_name
+        )
+        options = {"gpu": self._gpu_string(gpu_type, gpu_count)}
+        if preparation.config["objective"] in DECISION_OBJECTIVES:
+            options["retries"] = modal.Retries(max_retries=10, initial_delay=0.0)
+        options.update(profile_options(hp))
+        training_submission.dispatching(job, run_id)
+        call = train_fn.with_options(**options).spawn(
             run_id=run_id,
-            environment={**env, REF_ENV: f"finetune_job:{job.pk}"},
+            env={**env, REF_ENV: f"finetune_job:{job.pk}"},
             gpu_type=gpu_type,
             gpu_count=gpu_count,
         )
+
+        remote_id = f"{run_id}:{call.object_id}"
         return SubmissionResult(
             remote_id=remote_id,
             run_url="",
@@ -928,8 +951,6 @@ class ModalRunner(BaseFinetuningRunner):
     def poll(self, remote_id: str) -> PollSnapshot:
         import modal  # noqa: PLC0415
 
-        if remote_id.startswith("training:"):
-            return native_training.poll(remote_id)
         run_id, call_id = self._parse_remote_id(remote_id)
 
         get_progress_fn = modal.Function.from_name(
@@ -1145,9 +1166,6 @@ class ModalRunner(BaseFinetuningRunner):
     def cancel(self, remote_id: str) -> None:
         import modal  # noqa: PLC0415
 
-        if remote_id.startswith("training:"):
-            native_training.cancel(remote_id)
-            return
         run_id, call_id = self._parse_remote_id(remote_id)
         try:
             modal.FunctionCall.from_id(call_id).cancel()
@@ -1161,8 +1179,6 @@ class ModalRunner(BaseFinetuningRunner):
         snapshot = self.poll(remote_id)
         result = []
         for i, ev in enumerate(snapshot.eval_history, start=1):
-            if remote_id.startswith("training:") and ev.get("epoch") is None:
-                continue
             epoch_float = ev.get("epoch", float(i))
             epoch_int = int(epoch_float)
             t_loss = next(
@@ -1175,7 +1191,7 @@ class ModalRunner(BaseFinetuningRunner):
             )
             result.append(
                 {
-                    "epoch": epoch_float,
+                    "epoch": i,
                     "train_loss": t_loss,
                     "valid_loss": ev.get("eval_loss"),
                 }

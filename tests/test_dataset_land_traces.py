@@ -128,6 +128,27 @@ def test_usage_sums_every_span_under_the_attribute_names_as_sent():
     assert row["model"] == "openai/gpt-5"
 
 
+def test_usage_no_span_reported_lands_unknown_not_zero():
+    project = make_project()
+    trace = uuid.uuid4().hex
+    root = _span(
+        project, trace, span_type="entry_point", attrs={"overmind.span.type": "entry_point"}
+    )
+    inn, out = _messages("a")
+    _span(
+        project,
+        trace,
+        parent=root.span_id,
+        start=NS + 10,
+        attrs={"gen_ai.input.messages": inn, "gen_ai.output.messages": out},
+    )
+    _, df = _land(project, {"trace_ids": [trace]})
+    row = df.iloc[0]
+    assert all(
+        pd.isna(row[column]) for column in ("prompt_tokens", "completion_tokens", "cost_usd")
+    )
+
+
 def test_delivered_output_wins_over_the_root_output():
     project = make_project()
     trace, root = _chat_trace(project, text="draft")
@@ -289,28 +310,3 @@ def test_unknown_and_empty_traces_are_skipped_and_nothing_matching_is_an_error()
     assert len(df) == 1
     with pytest.raises(land.LandError):
         _land(project, {"trace_ids": [uuid.uuid4().hex]})
-
-
-def test_usage_no_span_reported_lands_as_unknown_not_zero():
-    project = make_project()
-    trace = uuid.uuid4().hex
-    root = _span(project, trace, span_type="entry_point")
-    inn, out = _messages("a")
-    _span(
-        project,
-        trace,
-        parent=root.span_id,
-        start=NS + 10,
-        attrs={
-            "gen_ai.input.messages": inn,
-            "gen_ai.output.messages": out,
-            "gen_ai.request.model": "openai/gpt-5-mini",
-        },
-    )
-
-    _, df = _land(project, {"trace_ids": [trace]})
-
-    row = df.iloc[0]
-    assert pd.isna(row["prompt_tokens"])
-    assert pd.isna(row["completion_tokens"])
-    assert pd.isna(row["cost_usd"])

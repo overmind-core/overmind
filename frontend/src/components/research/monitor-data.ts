@@ -1,5 +1,6 @@
 import type { MonitorWorker } from "@/components/ai-components/swarm-roster";
-import type { ExperimentMonitorAgent, TrainingExecution } from "@/openapi";
+import { isTerminalFinetuningStatus } from "@/lib/running-jobs";
+import type { ExperimentMonitorAgent, TrainingAgent, TrainingCampaign } from "@/openapi";
 import { type ExperimentRecord, type ExperimentRun, runLabel } from "./document";
 import { record, trainingHistory } from "./training-history-data";
 
@@ -31,7 +32,7 @@ export function campaignBindings(run?: ExperimentRun): CampaignBinding[] {
   return receipts.flatMap((receipt) => {
     if (receipt.tool !== "training") return [];
     const model = receipt.outputs.model;
-    const id = text(model?.campaign) || text(record(receipt.result).id);
+    const id = text(model?.campaign) || text(record(record(receipt.result).campaign).id);
     if (!id || seen.has(id)) return [];
     seen.add(id);
     const block =
@@ -72,102 +73,91 @@ export function operatorWorkers(agents: ExperimentMonitorAgent[]): MonitorWorker
 
 export function campaignWorker(
   binding: CampaignBinding,
-  campaign: Record<string, unknown>
+  campaign: TrainingCampaign
 ): MonitorWorker {
-  const decision = record(campaign.latest_decision);
-  const result = record(decision.result);
-  const state: MonitorWorker["state"] = ["selected", "completed"].includes(text(campaign.state))
-    ? "done"
-    : ["failed", "blocked", "exhausted", "cancelled"].includes(text(campaign.state))
-      ? "failed"
-      : decision.state === "running"
-        ? "working"
-        : "waiting";
+  const latest = campaign.trials.at(-1);
+  const state: MonitorWorker["state"] =
+    campaign.state === "completed"
+      ? "done"
+      : ["failed", "cancelled"].includes(campaign.state)
+        ? "failed"
+        : latest && !isTerminalFinetuningStatus(latest.status)
+          ? "working"
+          : "waiting";
   return {
     activity:
       state === "done"
-        ? "Checkpoint selected and verified"
+        ? campaign.selectedJob
+          ? "Best run kept"
+          : "Training finished"
         : state === "failed"
           ? "Training needs attention"
           : state === "working"
-            ? "Reviewing training evidence"
-            : "Waiting for training measurements",
-    detail: text(result.rationale) || text(decision.error),
+            ? `Training run ${latest?.index} of up to ${campaign.maxTrials}`
+            : "Planning the next run",
+    detail: campaign.summary || latest?.reason || "",
     id: binding.id,
-    name: "Training monitor",
+    name: "Training agent",
     role: binding.title,
     state,
   };
 }
 
-const actionNames: Record<string, string> = {
-  conclude: "Reviewed intervention",
-  control: "Requested training correction",
-  diagnose: "Investigated training",
-  finish: "Selected training result",
-  inspect: "Inspected evidence",
-  recommend: "Recommend next action",
-  repair: "Repair training",
-  trial: "Start training trial",
-};
+/** A campaign's runs and its training agents' reviews and changes, as monitor events. */
 export function campaignEvents(
   binding: CampaignBinding,
-  campaign: Record<string, unknown>,
-  executions: TrainingExecution[]
+  campaign: TrainingCampaign,
+  runs: { job: string; createdAt?: Date; agent?: TrainingAgent }[]
 ): MonitorEvent[] {
-  const decisions = objects(campaign.decisions).filter(
-    (decision) => record(decision.result).action !== "wait"
-  );
-  const events: MonitorEvent[] = decisions.map((decision) => {
-    const result = record(decision.result);
-    return {
-      actor: binding.id,
-      at: text(decision.completed_at) || text(decision.created_at),
-      details: [
-        text(record(result.hypothesis).question),
-        text(record(result.conclusion).summary),
-      ].filter(Boolean),
-      id: `decision:${text(decision.id)}`,
-      node: binding.node,
-      reason: text(result.rationale) || text(decision.error),
-      run: binding.run,
-      state: text(decision.state),
-      title: `${actionNames[text(result.action)] || "Reviewed training"} on ${binding.title}`,
-    };
-  });
-  for (const job of new Set(executions.map((execution) => execution.job))) {
-    for (const entry of trainingHistory(job, executions)) {
-      const control = executions
-        .flatMap((execution) => execution.controls)
-        .find((control) => `control:${control.id}` === entry.id);
-      const verification = record(control?.verification);
-      const args = record(control?.arguments);
-      const evidence = [
-        typeof args.value === "number" ? `Set to ${args.value}` : "",
-        typeof verification.before === "number" && typeof verification.after === "number"
-          ? `${text(verification.metric) || "Measured value"}: ${Number(verification.before.toPrecision(4))} → ${Number(verification.after.toPrecision(4))}`
-          : "",
-        text(verification.outcome) ? `Observed ${text(verification.outcome)}` : "",
-      ].filter(Boolean);
+  const events: MonitorEvent[] = [];
+  for (const trial of campaign.trials) {
+    const run = runs.find((item) => item.job === trial.job);
+    const recipe = record(trial.recipe);
+    if (run?.createdAt)
+      events.push({
+        actor: binding.id,
+        at: run.createdAt,
+        details: [
+          typeof recipe.learning_rate === "number" ? `Learning rate ${recipe.learning_rate}` : "",
+          typeof recipe.epochs === "number" ? `${recipe.epochs} epochs` : "",
+        ].filter(Boolean),
+        evidence:
+          trial.bestDevelopmentLoss == null
+            ? []
+            : [`Best development loss ${Number(trial.bestDevelopmentLoss.toPrecision(4))}`],
+        id: `trial:${binding.id}:${trial.index}`,
+        node: binding.node,
+        reason: trial.reason,
+        run: binding.run,
+        state: trial.status,
+        title: `Start training run ${trial.index} on ${binding.title}`,
+      });
+    for (const entry of trainingHistory(run?.agent)) {
       events.push({
         actor: binding.id,
         at: entry.createdAt,
-        details: entry.details.filter(
-          (detail) =>
-            !detail.startsWith("value:") &&
-            !detail.startsWith("Verification:") &&
-            !detail.includes(" → ")
-        ),
-        evidence,
-        id: entry.id,
+        details: entry.details,
+        id: `${entry.id}:${trial.job}`,
         node: binding.node,
         reason: entry.reason,
         run: binding.run,
         state: entry.state,
-        title: `${control?.state === "applied" ? entry.title.replace(/^Change /, "Changed ") : `${entry.title} · ${entry.state}`} on ${binding.title}`,
+        title: `${entry.title} · run ${trial.index} on ${binding.title}`,
       });
     }
   }
+  if (campaign.completedAt)
+    events.push({
+      actor: binding.id,
+      at: campaign.completedAt,
+      details: [],
+      id: `campaign:${binding.id}`,
+      node: binding.node,
+      reason: campaign.summary,
+      run: binding.run,
+      state: campaign.state,
+      title: `${campaign.selectedJob ? "Kept the best run" : "Finished training"} on ${binding.title}`,
+    });
   return events;
 }
 

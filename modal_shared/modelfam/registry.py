@@ -27,6 +27,7 @@ from modal_shared.modelfam.families import (
     PHI4,
     QWEN,
     QWEN3_CODER,
+    QWEN4,
     QWEN35,
     QWEN38,
     QWEN_MM,
@@ -56,6 +57,7 @@ _FAMILIES: tuple[FamilySpec, ...] = (
     QWEN35,
     QWEN3_CODER,
     QWEN_MM,
+    QWEN4,
     QWEN,
     OLMO,
     GLM,
@@ -97,6 +99,8 @@ def serve_image_key(*blobs: str) -> str:
 def clamp_training_gpus(model_id: str, gpu_type: str, gpu_count: int) -> tuple[str, int]:
     """Honor FamilySpec.max_train_gpus. Gemma4's balanced device_map crashes."""
     spec = resolve(model_id)
+    if spec.train_gpu:
+        return spec.train_gpu, spec.max_train_gpus or gpu_count
     if spec.max_train_gpus and gpu_count > spec.max_train_gpus:
         return spec.clamped_train_gpu, spec.max_train_gpus
     return gpu_type, gpu_count

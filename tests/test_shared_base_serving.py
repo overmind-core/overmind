@@ -312,7 +312,7 @@ class _AdapterClient:
     async def __aexit__(self, *_exc):
         return None
 
-    async def post(self, url, json):
+    async def post(self, url, json, headers=None):
         _AdapterClient.posts.append((url, json))
         return Mock(status_code=200, text="")
 

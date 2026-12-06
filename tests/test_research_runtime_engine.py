@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("recovery")]
 
 
 @pytest.fixture
-def engine(monkeypatch):
+def engine(settings):
     state = {
         "containers": {},
         "images": {},
@@ -109,10 +109,11 @@ def engine(monkeypatch):
         server = ThreadingUnixStreamServer(socket, Handler)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        monkeypatch.setenv("RESEARCH_DOCKER_SOCKET", socket)
-        monkeypatch.setenv("RESEARCH_SDK_IMAGE", "sha256:" + "a" * 64)
-        monkeypatch.setenv("RESEARCH_SDK_NETWORK", "isolated-test")
-        monkeypatch.setenv("RESEARCH_SDK_API_URL", "http://api.test/api/internal/research")
+        settings.RESEARCH_EXECUTOR = "docker"
+        settings.RESEARCH_DOCKER_SOCKET = socket
+        settings.RESEARCH_DOCKER_IMAGE = "sha256:" + "a" * 64
+        settings.RESEARCH_DOCKER_NETWORK = "isolated-test"
+        settings.RESEARCH_CALLBACK_URL = "http://api.test/api/internal/research"
         try:
             yield state
         finally:
@@ -184,8 +185,9 @@ def test_runtime_upgrade_preserves_conversation_and_requires_idle_compatible_exe
     research_sdk.advance(agent.pk)
     agent.refresh_from_db()
     resumed = agent.checkpoint_manifest["launch"]
-    assert resumed["image"] == replacement
-    assert resumed["volumes"] == launch["volumes"]
+    assert resumed["release"] == replacement
+    # The volumes are named by the conversation, so the upgrade keeps the agent's state.
+    assert resumed["conversation"] == launch["conversation"]
     assert len(engine["containers"]) == 2
 
 

@@ -28,9 +28,9 @@ jobs:
       run:
         working-directory: overmind
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.11.0"
           enable-cache: true
@@ -44,12 +44,16 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: pip install packaging
 
       - name: Require overmind/pyproject.toml version above ${{ github.base_ref }}
         run: |
           git fetch --depth=1 origin "$GITHUB_BASE_REF"
+          if git diff --quiet "origin/$GITHUB_BASE_REF" HEAD -- overmind; then
+            echo "No changes under overmind/; version bump not required."
+            exit 0
+          fi
           git show "origin/$GITHUB_BASE_REF:overmind/pyproject.toml" > base-pyproject.toml
           python3 - <<'EOF'
           import sys, tomllib

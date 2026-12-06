@@ -3,10 +3,10 @@ from itertools import islice
 from django.conf import settings
 from pydantic import ValidationError
 
-from modal_shared.decisions import DECISION_OBJECTIVE, DECISION_OBJECTIVES
+from modal_shared.decisions import DECISION_OBJECTIVE
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.modal.model_registry import get_model_config_any_backend
-from overbae.models import Cell
+from overbae.models import Cell, DataPartitionMember
 from overbae.services import (
     benchmark_evaluations,
     decision_serving,
@@ -14,7 +14,6 @@ from overbae.services import (
     experiment_execution,
     experiment_interfaces,
     experiment_partitions,
-    generation_evaluation,
     native_evaluation,
     training_monitoring,
 )
@@ -24,8 +23,11 @@ from overbae.services.decision_providers import qualify_participants
 from overbae.services.experiment_compiler import compile_document, references
 from overbae.services.experiment_settings import CONTROL_SETTINGS, benchmark_participants
 from overbae.services.research_contract import Benchmark
-from overbae.services.training_campaign_contract import TrainingRecipe
-from overbae.services.training_contract import dataset_objective
+from overbae.services.training_contract import (
+    dataset_objective,
+    validate_effective_batch,
+    validate_numbers,
+)
 from sandbox import packages
 
 
@@ -193,7 +195,7 @@ def validate_resolved(project, node, inputs):
         raise InputValidationError(f"{node['id']}: {exc}") from exc
 
 
-def trainable(project, training, selecting, reserved):
+def trainable(project, training, selecting):
     """Campaign admission's checks of its data, made when the train stage is written."""
 
     def bound(source):
@@ -219,22 +221,21 @@ def trainable(project, training, selecting, reserved):
             use.check(cell.dataset, role, cell=cell, verify=False)
         return cell
 
+    def held_out(cell):
+        # The partition a model is trained or selected on holds its final data back.
+        member = (
+            DataPartitionMember.objects.filter(
+                plan__members__cell=cell, plan__project=project, role="final"
+            )
+            .select_related("cell__dataset")
+            .first()
+        )
+        return member.cell if member else None
+
     try:
         cell = admitted(training, "train")
         selected = admitted(selecting, "development")
-        held = bound(reserved)
-        if (
-            held
-            and not reserved["config"].get("sealed")
-            and not held.partition_memberships.filter(role="final", plan__project=project).exists()
-        ):
-            # The train stage refuses this binding when it launches; said here, it is
-            # corrected before anything runs.
-            raise InputValidationError(
-                f"{held.dataset.name} is not a partition's final member, so it cannot be "
-                "reserved for qualification. Connect a split's final output, or a dataset a "
-                "partition published as its final member."
-            )
+        held = (selected and held_out(selected)) or (cell and held_out(cell))
         if cell and held and not training.get("uncut"):
             use.check_held_out(cell, held)
     except DatasetError as exc:
@@ -284,9 +285,7 @@ def validate_operation(project, node, connected, *, objective=None):
                     )
         if name == "measure_serving" and connected.get("scores", {}).get("operation"):
             source_operation = connected["scores"]["operation"]
-            if source_operation["tool"] not in {"benchmark", "training"} or source_operation[
-                "arguments"
-            ].get("generation"):
+            if source_operation["tool"] not in {"benchmark", "training"}:
                 raise InputValidationError(
                     "Serving performance requires a native decision evaluation"
                 )
@@ -360,6 +359,13 @@ def validate_operation(project, node, connected, *, objective=None):
             f"{node['id']}: {selection['model']} is not a training model. Select an exact "
             "model ID from get_model_catalog."
         )
+    if operation.get("tool") == "training" and operation["arguments"].get("operation") == "create":
+        # start_finetune's own checks, said when the stage is written.
+        recipe = operation["arguments"].get("arguments", {}).get("run", {}).get("hyperparameters")
+        if isinstance(recipe, dict) and not list(references(recipe)):
+            validate_numbers(recipe)
+            if settings.FINETUNING_BACKEND == "modal":
+                validate_effective_batch(recipe)
     if (
         operation.get("tool") == "training"
         and operation["arguments"].get("operation") == "create"
@@ -370,46 +376,18 @@ def validate_operation(project, node, connected, *, objective=None):
             pk=source["config"]["cell"], dataset__project=project
         )
         objective = dataset_objective(cell)
-        trainable(project, source, connected.get("development"), connected.get("final"))
-        requested = operation["arguments"].get("arguments", {})
-        if (
-            connected.get("final")
-            and dataset_objective(cell) not in DECISION_OBJECTIVES
-            and not requested.get("qualification")
-            and not requested.get("defaults", {}).get("monitoring", {}).get("generation")
-        ):
-            # Campaign admission refuses this; said here, the flow is corrected before it runs.
-            raise InputValidationError(
-                f"{node['id']}: chat training is qualified on its final data by generation. Set "
-                'settings.qualification to {"kind": "rouge", "max_new_tokens": 256} or '
-                '{"kind": "tool_calls"}.'
-            )
-        if (
-            connected.get("final")
-            and dataset_objective(cell) not in DECISION_OBJECTIVES
-            and isinstance(selection, dict)
-            and isinstance(selection.get("model"), str)
-            and not generation_evaluation.qualifiable(selection["model"])
-        ):
-            # Campaign admission refuses this too, after the stages before it have run.
-            raise InputValidationError(
-                f"{node['id']}: {selection['model']} cannot be qualified on final chat data. "
-                "Select a model whose benchmark catalog entry lists rouge and tool_calls, or "
-                "disconnect the final input."
-            )
+        trainable(project, source, connected.get("development"))
     if (
         operation.get("tool") == "training"
         and operation["arguments"].get("operation") == "create"
         and objective is not None
     ):
-        recipe = TrainingRecipe.resolve(
-            operation["arguments"].get("arguments", {}).get("defaults", {}),
-            node["config"].get("trial", {}).get("hyperparameters", {}),
-        )
+        run = operation["arguments"].get("arguments", {}).get("run", {})
         training_monitoring.resolve(
-            {**recipe, "objective": objective},
+            {**run.get("hyperparameters", {}), "objective": objective},
             has_development="development" in connected,
             provider=settings.FINETUNING_BACKEND,
+            monitoring=run.get("monitoring"),
         )
     if operation.get("tool") == "platform" and source_known and source["kind"] == "data":
         experiment_execution.arguments(node, {"data": source["config"]})
@@ -472,10 +450,7 @@ def validate_operation(project, node, connected, *, objective=None):
                 benchmark_evaluations.check_data(cell)
             else:
                 native_evaluation.validate_suite(
-                    project,
-                    cell,
-                    purpose=arguments.get("phase", "development"),
-                    generation=arguments.get("generation"),
+                    project, cell, purpose=arguments.get("phase", "development")
                 )
         except (InputValidationError, DatasetError) as exc:
             raise InputValidationError(
@@ -506,7 +481,7 @@ def validate_operation(project, node, connected, *, objective=None):
         if request.eval_set or request.suite:
             benchmark_evaluations.prepare(project, request)
         elif known and not use_eval_set:
-            qualify_participants(project, known, tool_calls=arguments.get("generation") is not None)
+            qualify_participants(project, known)
         if model_known and model["kind"] == "model":
             experiment_execution.validate_native_bindings(
                 None,

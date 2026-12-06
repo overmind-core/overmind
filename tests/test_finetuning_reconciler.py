@@ -3,16 +3,20 @@ would queue a duplicate register_finetuned_model on every beat."""
 
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
+import redis
 from conftest import TRAIN_ROWS, frozen_dataset
 from django.utils import timezone
 
 from overbae.models.finetuning import FinetuningJob
+from overbae.tasks.finetuning import run_finetuning
 from overbae.tasks.finetuning_reconciler import _reconcile
+from overbae.tasks.utils.task_lock import acquire_task_lock
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("recovery")]
 
@@ -122,3 +126,26 @@ def test_active_modal_staging_is_not_requeued():
     job.save()
     _, sent = _run_reconcile(active_tasks=[{"id": "live-task"}])
     assert sent == []
+
+
+def test_submission_still_being_driven_is_not_requeued(settings):
+    settings.CELERY_BROKER_URL = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+    try:
+        redis.from_url(settings.CELERY_BROKER_URL).ping()
+    except redis.ConnectionError:
+        pytest.skip("Requires the test Redis service")
+    job = _job("preparing")
+    job.provider = "modal"
+    job.remote_job_id, job.celery_task_id = "", "unlisted-task"
+    job.provider_submission = {"state": "submitting", "intent_at": timezone.now().isoformat()}
+    job.save()
+    FinetuningJob.objects.filter(pk=job.pk).update(updated_at=timezone.now() - timedelta(hours=1))
+    with acquire_task_lock(f"training_submission:{job.pk}", timeout=30) as driving:
+        assert driving
+        assert run_finetuning(job_id=str(job.pk))["status"] == "skipped"
+        _, sent = _run_reconcile(active_tasks=[])
+    job.refresh_from_db()
+    assert sent == [] and job.status == "preparing"
+    assert job.provider_submission["state"] == "submitting"
+    _, sent = _run_reconcile(active_tasks=[])
+    assert sent == [("overbae.tasks.finetuning.run_finetuning", {"job_id": str(job.id)})]

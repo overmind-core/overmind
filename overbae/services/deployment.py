@@ -27,15 +27,12 @@ from overbae.models import (
     FinetuningJob,
     FinetuningJobEval,
     OperationalEvent,
-    TrainingCampaign,
-    TrainingExecution,
 )
 from overbae.services import container_meter, operational_progress, provider_progress, serving_lease
 from overbae.services.decision_serving import current_runtime
 from overbae.services.finetuning_runner import MAX_ACTIVITY_LINES
 from overbae.services.model_catalog import resolve_training_openrouter_slug
 from overbae.services.serving_context import job_serving_plan
-from overbae.services.training_artifacts import published_run_reference
 
 logger = logging.getLogger(__name__)
 
@@ -119,14 +116,10 @@ def serving_gpu(deployed: DeployedModel) -> str:
     return selected
 
 
-@transaction.atomic
 def remember_base_identity(deployed: DeployedModel | None, identity: str) -> None:
     if deployed is None or not identity:
         return
-    fresh = DeployedModel.objects.select_for_update().get(pk=deployed.pk)
-    if fresh.deployment_generation != deployed.deployment_generation:
-        return
-    runtime = dict(fresh.serving_runtime or {})
+    runtime = dict(deployed.serving_runtime or {})
     if runtime.get("base_identity") == identity:
         return
     runtime["base_identity"] = identity
@@ -182,10 +175,7 @@ def _reset(deployed: DeployedModel) -> None:
 
 
 def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | None:
-    from overbae.services import training_campaigns  # Campaign serializers import deployment.
-
     with transaction.atomic():
-        TrainingCampaign.objects.select_for_update().filter(trials__job_id=job_id).first()
         job = (
             FinetuningJob.objects.select_for_update(of=("self",))
             .select_related("project", "triggered_by", "eval_cell", "capability")
@@ -194,22 +184,7 @@ def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | No
         )
         if not job or job.status not in ("succeeded", "deploying") or not job.remote_job_id:
             return None
-        list(TrainingExecution.objects.select_for_update().filter(job=job).order_by("generation"))
-        handoff = training_campaigns.model_handoff(job)
-        deployed = DeployedModel.objects.select_for_update().filter(finetuning_job=job).first()
-        if handoff["state"] != "ready":
-            if (
-                handoff["state"] == "unavailable"
-                and job.status == "deploying"
-                and (deployed is None or deployed.status == "failed")
-            ):
-                job.status = "succeeded" if handoff["eligible"] else "failed"
-                job.completed_at = timezone.now()
-                job.result = {**job.result, "model_handoff": handoff}
-                job.error_message = f"Model handoff unavailable: {handoff['reason']}"
-                job.save(update_fields=["status", "completed_at", "result", "error_message"])
-                operational_progress.training(job)
-            return None
+        deployed = DeployedModel.objects.filter(finetuning_job=job).first()
         if deployed:
             if job.status == "deploying" and deployed.status in ("ready", "failed"):
                 DeployedModel.objects.filter(pk=deployed.pk).update(
@@ -250,7 +225,7 @@ def ensure_training_deployment(job_id: str, *, lease=None) -> DeployedModel | No
             is_lora=adapter,
             inference_contract="decision" if native else "chat",
             serving_runtime={**runtime, **({"lease": lease} if lease else {})},
-            checkpoint_hash=job.result.get("artifact_identity", ""),
+            checkpoint_hash=job.result.get("artifact_identity", "") if native else "",
             quantization="bf16" if native else "fp8",
         )
         _reset(deployed)
@@ -342,20 +317,14 @@ def stop_for_cancelled_job(job_id) -> None:
 
 
 def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> DeployedModel:
-    from overbae.services import training_campaigns  # Campaign serializers import deployment.
-
+    """``lease`` bounds a research run's deployment; ``expected_generation`` refuses a retry
+    of a deployment that changed since its caller read it."""
     with transaction.atomic():
         job_id = DeployedModel.objects.values_list("finetuning_job_id", flat=True).get(
             pk=deployment_id
         )
         if job_id:
-            TrainingCampaign.objects.select_for_update().filter(trials__job_id=job_id).first()
             FinetuningJob.objects.select_for_update().get(pk=job_id)
-            list(
-                TrainingExecution.objects.select_for_update()
-                .filter(job_id=job_id)
-                .order_by("generation")
-            )
         deployed = (
             DeployedModel.objects.select_for_update(of=("self",))
             .select_related("finetuning_job")
@@ -378,9 +347,6 @@ def retry_deployment(deployment_id, *, lease=None, expected_generation=None) -> 
             raise InputValidationError(
                 "Training job has no usable checkpoint — retry the training job first."
             )
-        handoff = training_campaigns.model_handoff(job)
-        if handoff["state"] != "ready":
-            raise InputValidationError(f"Training model is not ready: {handoff['reason']}")
         if serving_lease.policy(deployed):
             previous = serving_lease.policy(deployed)
             if (
@@ -439,7 +405,7 @@ def _launch_archive(deployed: DeployedModel) -> None:
         serving_lease.require_open(deployed)
         call_id = _bounded(
             function.spawn.aio,
-            remote_id=published_run_reference(job),
+            remote_id=job.remote_job_id,
             user_id=str(job.triggered_by_id) if job.triggered_by_id else "",
             job_id=str(job.id),
             job_result=job.result if isinstance(job.result, dict) else {},
@@ -491,7 +457,7 @@ def _remote_operation(deployed: DeployedModel):
         return modal.Function.from_name(
             "overmind-register", "sync_modal_checkpoint_to_s3", environment_name=env
         ), {
-            "remote_id": published_run_reference(job),
+            "remote_id": job.remote_job_id,
             "user_id": str(job.triggered_by_id) if job.triggered_by_id else "",
             "job_id": str(job.id),
             "job_result": job.result if isinstance(job.result, dict) else {},
@@ -502,14 +468,14 @@ def _remote_operation(deployed: DeployedModel):
             return modal.Function.from_name(
                 runtime["app"], "publish", environment_name=runtime["environment"]
             ), {
-                "remote_id": published_run_reference(job),
+                "remote_id": job.remote_job_id,
                 "artifact_identity": deployed.checkpoint_hash,
             }
         if job and serves_as_adapter(job):
             return modal.Function.from_name(
                 "overmind-register", "publish_adapter", environment_name=env
             ), {
-                "remote_id": published_run_reference(job),
+                "remote_id": job.remote_job_id,
                 "cache_key": deployed.model_id,
                 "base_model": base,
                 "user_id": str(job.triggered_by_id) if job.triggered_by_id else "",
@@ -526,7 +492,7 @@ def _remote_operation(deployed: DeployedModel):
                 "params_b": float(cfg.get("total_params_b") or 0),
             }
         return server.register, {
-            "remote_job_id": published_run_reference(job),
+            "remote_job_id": job.remote_job_id,
             "model_id": deployed.model_id,
             "provider": job.provider,
             "user_id": str(job.triggered_by_id) if job.triggered_by_id else "",

@@ -45,7 +45,7 @@ it("validates Python without creating an evaluation", async () => {
   await waitFor(() =>
     expect(screen.getByRole("status").textContent).toBe("Imports are not allowed")
   );
-  expect(validate).toHaveBeenCalledWith({ pythonValidationRequest: { source: "import os" } });
+  expect(validate).toHaveBeenCalledWith({ pythonSourceRequest: { source: "import os" } });
   expect(create).not.toHaveBeenCalled();
 });
 

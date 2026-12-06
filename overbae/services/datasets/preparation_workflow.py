@@ -5,6 +5,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import (
     Activity,
     Cell,
@@ -16,7 +17,6 @@ from overbae.models import (
     WorkshopTask,
 )
 from overbae.services import activity
-from overbae.services.datasets.lifecycle import DatasetError
 
 IDLE_LIMIT = timedelta(hours=24)
 logger = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ def describe(preparation):
 @transaction.atomic
 def start(dataset, context, request_key):
     # Serialize request keys across datasets and starts/finishes on this dataset.
-    Project.objects.select_for_update().get(pk=dataset.project_id)
+    Project.objects.lock(dataset.project_id)
     dataset = Dataset.objects.select_for_update().get(pk=dataset.pk)
     existing = DatasetPreparation.objects.filter(
         project_id=dataset.project_id, request_key=request_key

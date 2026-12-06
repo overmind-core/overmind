@@ -88,29 +88,18 @@ def test_an_account_key_naming_a_project_it_cannot_reach_is_refused(named):
     user = make_user()
     own, foreign = make_project(member=user), make_project()
     project_id = str(foreign.id) if named == "another tenant's project" else named
+    resource = Resource(
+        attributes=[KeyValue(key="overmind.project.id", value=AnyValue(string_value=project_id))]
+    )
+    span = ProtoSpan(
+        trace_id=bytes.fromhex(uuid.uuid4().hex),
+        span_id=bytes.fromhex(uuid.uuid4().hex[:16]),
+        name="run",
+        start_time_unix_nano=1_000,
+        end_time_unix_nano=9_000,
+    )
     request = ExportTraceServiceRequest(
-        resource_spans=[
-            ResourceSpans(
-                resource=Resource(
-                    attributes=[
-                        KeyValue(key="overmind.project.id", value=AnyValue(string_value=project_id))
-                    ]
-                ),
-                scope_spans=[
-                    ScopeSpans(
-                        spans=[
-                            ProtoSpan(
-                                trace_id=bytes.fromhex(uuid.uuid4().hex),
-                                span_id=bytes.fromhex(uuid.uuid4().hex[:16]),
-                                name="run",
-                                start_time_unix_nano=1_000,
-                                end_time_unix_nano=9_000,
-                            )
-                        ]
-                    )
-                ],
-            )
-        ]
+        resource_spans=[ResourceSpans(resource=resource, scope_spans=[ScopeSpans(spans=[span])])]
     )
 
     response = api_key_client(user).post(

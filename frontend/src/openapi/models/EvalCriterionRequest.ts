@@ -36,7 +36,8 @@ import {
 } from './OutputEnum';
 
 /**
- *
+ * One benchmark criterion: Python graded by ``evaluate(span)``, or a judge question
+ * with its own answers and their scores.
  * @export
  * @interface EvalCriterionRequest
  */

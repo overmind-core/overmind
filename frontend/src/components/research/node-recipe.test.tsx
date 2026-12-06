@@ -13,7 +13,7 @@ import { NodeRecipe } from "./node-recipe";
 
 const retrieve = vi.hoisted(() => vi.fn());
 vi.mock("@/client", () => ({
-  default: { trainingCampaigns: { trainingCampaignsRetrieve: retrieve } },
+  default: { finetuningJobs: { finetuningJobsRetrieve: retrieve } },
 }));
 afterEach(() => {
   cleanup();
@@ -21,22 +21,25 @@ afterEach(() => {
 });
 
 const block = toEditorBlock({
-  config: {
-    model: { model: "base" },
-    trial: { hyperparameters: { weight_decay: 0.1 }, max_seconds: 600, name: "Candidate" },
-  },
+  config: { model: { model: "base" } },
   id: "train",
   kind: "train",
   notes: "",
   operation: {
-    arguments: { arguments: { metric: "/eval_loss" }, operation: "create" },
+    arguments: {
+      arguments: {
+        run: { hyperparameters: { weight_decay: 0.1 }, name: "Candidate" },
+        trials: 2,
+      },
+      operation: "create",
+    },
     tool: "training",
   },
   position: { x: 0, y: 0 },
   title: "Train",
 });
 
-it("edits multiple recipe fields in the draft without changing the operation or silently copying defaults", () => {
+it("edits multiple recipe fields in the campaign's run settings without silently copying defaults", () => {
   const change = vi.fn();
   function Harness() {
     const [value, setValue] = useState(block);
@@ -69,22 +72,24 @@ it("edits multiple recipe fields in the draft without changing the operation or 
   fireEvent.change(rate, { target: { value: "0.0002" } });
   fireEvent.blur(rate);
   const edited = change.mock.lastCall![0];
-  expect(JSON.parse(edited.parameters)).toEqual({
-    model: { model: "base" },
-    trial: {
-      hyperparameters: { learning_rate: 0.0002, n_epochs: 4, weight_decay: 0.1 },
-      max_seconds: 600,
-      name: "Candidate",
+  expect(JSON.parse(edited.arguments)).toEqual({
+    arguments: {
+      run: {
+        hyperparameters: { learning_rate: 0.0002, n_epochs: 4, weight_decay: 0.1 },
+        name: "Candidate",
+      },
+      trials: 2,
     },
+    operation: "create",
   });
-  expect(edited.arguments).toBe(block.arguments);
+  expect(edited.parameters).toBe(block.parameters);
   expect(Object.fromEntries(nodeFacts(edited))).toMatchObject({
     Epochs: "4",
     "Learning rate": "0.0002",
   });
   fireEvent.change(screen.getByRole("spinbutton", { name: "Epochs" }), { target: { value: "" } });
   fireEvent.blur(screen.getByRole("spinbutton", { name: "Epochs" }));
-  expect(JSON.parse(change.mock.lastCall![0].parameters).trial.hyperparameters).toEqual({
+  expect(JSON.parse(change.mock.lastCall![0].arguments).arguments.run.hyperparameters).toEqual({
     learning_rate: 0.0002,
     weight_decay: 0.1,
   });
@@ -92,15 +97,12 @@ it("edits multiple recipe fields in the draft without changing the operation or 
   client.clear();
 });
 
-it("shows only the executed trial's measured recipe and keeps historical settings read-only", async () => {
-  retrieve.mockResolvedValue({
-    record: {
-      trials: [
-        { accepted_recipe: { learning_rate: 0.0001, n_epochs: 3 }, job: "retained" },
-        { accepted_recipe: { learning_rate: 0.1, n_epochs: 8 }, job: "later" },
-      ],
-    },
-  });
+it("shows the recipe the shown run executed and keeps historical settings read-only", async () => {
+  retrieve.mockImplementation(async ({ id }: { id: string }) => ({
+    hyperparameters:
+      id === "retained" ? { learning_rate: 0.0001, n_epochs: 3 } : { learning_rate: 0.1 },
+    id,
+  }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const receipt = {
     current: true,
@@ -109,7 +111,7 @@ it("shows only the executed trial's measured recipe and keeps historical setting
   render(
     <QueryClientProvider client={client}>
       <NodeRecipe
-        block={{ ...block, parameters: JSON.stringify({ trial: { hyperparameters: {} } }) }}
+        block={{ ...block, arguments: JSON.stringify({ arguments: {}, operation: "create" }) }}
         locked
         onChange={vi.fn()}
         receipt={receipt}

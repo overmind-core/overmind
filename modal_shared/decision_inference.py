@@ -29,9 +29,9 @@ def prepare_requests(
         if digest != record["input_sha256"]:
             raise ValueError("Benchmark input checksum differs")
         identity = {"key": key, "input_sha256": digest}
-        # Keep the source identity for paired scoring; the frozen participant records the prompt.
         if instructions:
-            request = {**request, "question": instructions + "\n\n" + request["question"]}
+            # The input keeps its own identity, so prompt variants pair on the same rows.
+            request = {**request, "question": f"{instructions}\n\n{request['question']}"}
         try:
             prepared = encoder.request(request)
         except ValueError as exc:

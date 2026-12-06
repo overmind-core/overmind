@@ -14,7 +14,6 @@ from typing import Any
 
 from overbae.models import Span
 from overbae.models.traces import is_tool_operation
-from overbae.services.trace_usage import span_total_tokens
 from overbae.services.transcripts import chatml
 from overbae.services.transcripts.envelope import MAX_EXPECTATIONS, extract_envelope
 from overbae.services.transcripts.span_evidence import unwrap_payload
@@ -157,9 +156,8 @@ def read_expectations(attributes: dict) -> list[str]:
         value = [value]
     if isinstance(value, (list, tuple)):
         # Each one is a judge call the platform pays for; events are capped the same way.
-        return [item.strip() for item in value if isinstance(item, str) and item.strip()][
-            :MAX_EXPECTATIONS
-        ]
+        texts = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        return texts[:MAX_EXPECTATIONS]
     expect = first_text(attributes, "overmind.expect", "expect")
     return [expect] if expect else []
 
@@ -204,7 +202,7 @@ def number(values: dict | None, *keys: str) -> float | None:
 
 
 def tokens(span: Span) -> float | None:
-    return span_total_tokens(span.usage)
+    return number(span.usage, *chatml.TOTAL_TOKEN_KEYS, "gen_ai.usage.total_tokens")
 
 
 def cost(span: Span) -> float | None:

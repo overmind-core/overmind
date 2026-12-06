@@ -1,7 +1,7 @@
 from uuid import UUID
 
+from overbae.core.errors import DatasetError
 from overbae.models import Cell
-from overbae.services.datasets.lifecycle import DatasetError
 
 
 def resolve_cell(dataset, reference, *, ran_only=False):

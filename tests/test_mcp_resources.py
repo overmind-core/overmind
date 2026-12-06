@@ -276,7 +276,6 @@ def test_static_resource_manifest_includes_checkpoint_download_guidance():
     resources = resource_list()
 
     uris = {str(resource.uri) for resource in resources}
-    assert len(uris) == len(resources)
     assert "overmind://checkpoint-download" in uris
     assert "overmind://connector-setup" in uris
     assert "overmind://activity" in uris

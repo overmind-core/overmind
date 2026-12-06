@@ -9,7 +9,6 @@ from overbae.models import (
     ResearchAgent,
     ResearchAssignment,
     ResearchWake,
-    TrainingCampaign,
 )
 
 
@@ -76,13 +75,8 @@ def native_request(request_key):
 
 
 def evaluation(plan):
-    identifiers = set(
-        TrainingCampaign.objects.filter(evaluation=plan).values_list(
-            "research_assignment_id", flat=True
-        )
-    )
-    identifiers.add(plan.config.get("research", {}).get("assignment"))
-    for identifier in identifiers - {None}:
+    identifier = plan.config.get("research", {}).get("assignment")
+    if identifier:
         request(identifier)
 
 
@@ -110,18 +104,3 @@ def notify(assignment):
             pk=identifier, project_id=assignment.project_id
         ).exists():
             request(identifier)
-
-
-def training(job_id):
-    for owner in TrainingCampaign.objects.filter(trials__job_id=job_id).select_related(
-        "research_assignment"
-    ):
-        campaign(owner.pk)
-        if owner.research_assignment_id:
-            notify(owner.research_assignment)
-
-
-def campaign(identifier):
-    from overbae.tasks.training_campaigns import advance  # Domain writes deliver after commit.
-
-    transaction.on_commit(lambda: advance.delay(str(identifier)), robust=True)

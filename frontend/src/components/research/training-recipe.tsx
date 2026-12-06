@@ -1,33 +1,33 @@
-import { useQuery } from "@tanstack/react-query";
-
-import api from "@/client";
-import { Button } from "@/components/ui/button";
+import { useFinetuningJobQuery } from "@/hooks/use-finetuning";
 import { FactChips } from "./asset-chip";
+import { useTrainingCampaign } from "./training-campaign";
 
+/** The recipe a campaign's run trained with, and why the campaign chose it. */
 export function TrainingRecipe({ campaign, job }: { campaign: string; job: string }) {
-  const query = useQuery({
-    queryFn: () => api.trainingCampaigns.trainingCampaignsRetrieve({ id: campaign }),
-    queryKey: ["training-campaign", campaign],
-    staleTime: 30_000,
-  });
-  if (query.isPending)
+  const owner = useTrainingCampaign(campaign);
+  const run = useFinetuningJobQuery(job);
+  if (run.isPending)
     return <p className="text-xs text-muted-foreground">Loading executed recipe…</p>;
-  if (query.isError)
-    return (
-      <Button onClick={() => void query.refetch()} size="xs" variant="outline">
-        Retry recipe
-      </Button>
-    );
-  const trials = query.data.record.trials as
-    | { job: string; accepted_recipe?: Record<string, unknown> }[]
-    | undefined;
-  const recipe = trials?.find((trial) => trial.job === job)?.accepted_recipe;
-  if (!recipe) return null;
+  const trial = owner.data?.trials.find((item) => item.job === job);
+  const recipe = (run.data?.hyperparameters ?? {}) as Record<string, unknown>;
   const fields = [
     ["Epochs", recipe.n_epochs],
     ["Learning rate", recipe.learning_rate],
     ["Batch size", recipe.batch_size],
     ["Context", recipe.context_length],
   ].filter(([, value]) => typeof value === "number");
-  return <FactChips facts={fields.map(([label, value]) => [String(label), String(value)])} />;
+  return (
+    <div className="space-y-1">
+      {owner.data && trial && (
+        <p className="text-xs text-muted-foreground">
+          Run {trial.index} of up to {owner.data.maxTrials}
+          {owner.data.selectedJob === job ? " · Kept run" : ""}
+          {trial.reason ? ` · ${trial.reason}` : ""}
+        </p>
+      )}
+      {fields.length > 0 && (
+        <FactChips facts={fields.map(([label, value]) => [String(label), String(value)])} />
+      )}
+    </div>
+  );
 }

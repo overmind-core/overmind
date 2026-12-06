@@ -8,6 +8,8 @@ import { TriggerList } from "@/components/ai-components/trigger-list";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { LoadingState } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/notify";
 import {
@@ -63,6 +65,18 @@ export function bindReleaseModel(document: ExperimentDocument, target: string, p
   return next;
 }
 
+/** The cap as the API takes it: a decimal string of at least 0.01 credits, or null for none. */
+export function spendCap(text: string): { value: string | null; valid: boolean } {
+  const trimmed = text.trim();
+  if (!trimmed) return { valid: true, value: null };
+  const amount = Number(trimmed);
+  return { valid: Number.isFinite(amount) && amount >= 0.01, value: trimmed };
+}
+
+export function capLabel(cap: string | null | undefined) {
+  return cap == null ? undefined : `Cap ${Number(cap)} credits`;
+}
+
 export function IntegrationTriggers({
   record,
   disabled,
@@ -84,6 +98,7 @@ export function IntegrationTriggers({
           instruction: trigger.instruction,
           kind: "integration",
           maxSends: trigger.maxSends,
+          maxSpendCredits: trigger.maxSpendCredits,
           requestKey: crypto.randomUUID(),
           target: "run",
         },
@@ -140,13 +155,16 @@ export function IntegrationTriggers({
           const rule = trigger._configuration?.integration;
           const partner = partners.data.find((item) => item.id === rule?.partner);
           const event = partner?.events.find((item) => item.id === rule?.event);
+          const conditions = rule?.conditions
+            ?.map(
+              (condition: { field: string; operator: string; value: unknown }) =>
+                `${condition.field} ${condition.operator} ${String(condition.value)}`
+            )
+            .join(", ");
           return {
-            detail: rule?.conditions
-              ?.map(
-                (condition: { field: string; operator: string; value: unknown }) =>
-                  `${condition.field} ${condition.operator} ${String(condition.value)}`
-              )
-              .join(", "),
+            detail:
+              [conditions, capLabel(trigger.maxSpendCredits)].filter(Boolean).join(" · ") ||
+              undefined,
             enabled: trigger.enabled,
             id: trigger.id,
             lastStartedAt: trigger.lastSentAt,
@@ -182,6 +200,8 @@ function IntegrationRuleEditor({
   );
   const includeExisting = saved?.include_existing ?? false;
   const hours = trigger?.everyHours ?? 1;
+  const [capText, setCapText] = useState(trigger?.maxSpendCredits ?? "");
+  const cap = spendCap(capText);
   const [dirty, setDirty] = useState(false);
   const targets = benchmarkTargets(record.document);
   const [parameter] = useState(
@@ -219,7 +239,14 @@ function IntegrationRuleEditor({
   });
   const save = useMutation({
     mutationFn: async (enabled: boolean) => {
-      const identity = JSON.stringify({ enabled, hours, includeExisting, rule, target });
+      const identity = JSON.stringify({
+        cap: cap.value,
+        enabled,
+        hours,
+        includeExisting,
+        rule,
+        target,
+      });
       let attempt = attempts.current.get(identity);
       if (!attempt) {
         attempt = { key: crypto.randomUUID() };
@@ -260,6 +287,7 @@ function IntegrationRuleEditor({
         instruction: "Run the saved benchmark for the matching integration event.",
         kind: "integration" as const,
         maxSends: trigger?.maxSends,
+        maxSpendCredits: cap.value,
         requestKey: attempt.key,
         target: "run" as const,
       };
@@ -281,10 +309,10 @@ function IntegrationRuleEditor({
   });
   const saveRule = save.mutate;
   useEffect(() => {
-    if (!trigger || !dirty || !complete || disabled || rule !== previewRule) return;
+    if (!trigger || !dirty || !complete || disabled || !cap.valid || rule !== previewRule) return;
     const timer = setTimeout(() => saveRule(trigger.enabled), 500);
     return () => clearTimeout(timer);
-  }, [trigger, dirty, complete, disabled, rule, previewRule, saveRule]);
+  }, [trigger, dirty, complete, disabled, cap.valid, rule, previewRule, saveRule]);
   const changed = () => {
     setDirty(true);
   };
@@ -317,10 +345,33 @@ function IntegrationRuleEditor({
               ? "Choose a check interval between 1 and 8760 hours."
               : !target
                 ? "Add a benchmark candidate alongside a baseline model."
-                : undefined
+                : !cap.valid
+                  ? "Set a spend cap of at least 0.01 credits, or leave it empty."
+                  : undefined
         }
         rule={rule}
       />
+      <div className="flex items-center justify-between gap-3 px-3 pb-3">
+        <Label className="text-xs text-muted-foreground" htmlFor={`spend-cap-${parameter}`}>
+          Spend cap (credits)
+        </Label>
+        <Input
+          aria-invalid={!cap.valid || undefined}
+          className="w-32 text-right"
+          disabled={disabled || save.isPending}
+          id={`spend-cap-${parameter}`}
+          min={0.01}
+          onChange={(event) => {
+            setCapText(event.target.value);
+            changed();
+          }}
+          placeholder="No cap"
+          size="sm"
+          step={0.01}
+          type="number"
+          value={capText}
+        />
+      </div>
       {(save.error || preview.error) && (
         <Alert variant="destructive">{errorMessage(save.error || preview.error)}</Alert>
       )}

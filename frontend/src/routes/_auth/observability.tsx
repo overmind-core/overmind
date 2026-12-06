@@ -17,7 +17,6 @@ import {
 } from "@/components/traces/filters";
 import { RunDetail } from "@/components/traces/run-detail";
 import { sessionsColumns } from "@/components/traces/sessions-columns";
-import { SignalEvents } from "@/components/traces/signal-events";
 import { TraceSelectionBar } from "@/components/traces/trace-selection-bar";
 import { tracesColumns } from "@/components/traces/traces-columns";
 import {
@@ -104,10 +103,8 @@ function TracesPage() {
     error__isnull,
     view,
     session,
-    signal_event: signalEvent,
   } = search;
   const isSessionsView = view === "sessions";
-  const isSignalsView = featureFlags.signals && view === "signals";
   const tracesView: TracesViewMode = isSessionsView ? "sessions" : "roots";
 
   const status: "all" | "success" | "error" =
@@ -125,8 +122,7 @@ function TracesPage() {
     !!searchTerm ||
     timeRange !== "all" ||
     status !== "all" ||
-    (!isSessionsView && !!session) ||
-    (featureFlags.signals && !!signalEvent);
+    (!isSessionsView && !!session);
 
   const [searchInput, setSearchInput] = useState(searchTerm ?? "");
 
@@ -223,16 +219,8 @@ function TracesPage() {
     }
     f.all_spans = "false";
     if (session) f.session = session;
-    if (featureFlags.signals && signalEvent) f.signal_event = signalEvent;
     return f;
-  }, [
-    advancedFilters,
-    error__isnull,
-    search.received_at__gte,
-    search.received_at__lte,
-    session,
-    signalEvent,
-  ]);
+  }, [advancedFilters, error__isnull, search.received_at__gte, search.received_at__lte, session]);
 
   const activeCapabilityId = useMemo(() => {
     const entry = advancedFilters.find(
@@ -247,7 +235,7 @@ function TracesPage() {
   const tracesOrdering = ordering ?? DEFAULT_TRACES_ORDERING;
 
   const { data, isFetched, isRefetching, error, refetch } = useTracesList({
-    enabled: !isSessionsView && !isSignalsView,
+    enabled: !isSessionsView,
     filters: apiFilters,
     ordering: tracesOrdering,
     page,
@@ -406,11 +394,7 @@ function TracesPage() {
 
   const header = (
     <PageHeader
-      description={
-        featureFlags.signals
-          ? "Explore runs, investigate signals and inspect their traces."
-          : "Explore runs and inspect their traces."
-      }
+      description="Explore runs and inspect their traces."
       icon={
         <Icon.observabilityTitle
           aria-hidden
@@ -458,11 +442,10 @@ function TracesPage() {
         setSearchInput("");
         handleClearSelection();
       }}
-      value={view === "signals" && !featureFlags.signals ? "roots" : view}
+      value={view === "signals" ? "roots" : view}
     >
       <TabsList aria-label="Observability views">
         <TabsTrigger value="sessions">Runs</TabsTrigger>
-        {featureFlags.signals && <TabsTrigger value="signals">Signals</TabsTrigger>}
         <TabsTrigger value="roots">Traces</TabsTrigger>
       </TabsList>
     </Tabs>
@@ -470,31 +453,7 @@ function TracesPage() {
 
   return (
     <PageShell header={header} variant="full">
-      {isSignalsView && <div className="pb-3">{viewTabs}</div>}
-      {isSignalsView ? (
-        <SignalEvents
-          onChange={setSearch}
-          onSelect={(id, conversation) => {
-            navigate({
-              search: {
-                page: 1,
-                projectId,
-                session: conversation || undefined,
-                signal_event: id,
-                timeRange: "all",
-                view: "roots",
-              },
-              to: "/observability",
-            });
-            setSearchInput("");
-          }}
-          page={page}
-          projectId={projectId}
-          session={session}
-          signal={search.signal}
-          unseen={!!search.unseen}
-        />
-      ) : isSessionsView ? (
+      {isSessionsView ? (
         <DataTable<SessionRow>
           columns={sessionsColumns}
           columnVisibility={runColumns}
@@ -540,21 +499,7 @@ function TracesPage() {
       ) : (
         <DataTable<TraceRow>
           banner={
-            featureFlags.signals && signalEvent ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span>Traces checked for the selected signal.</span>
-                <Button
-                  aria-label="Clear signal filter"
-                  onClick={() =>
-                    setSearch({ page: 1, session: undefined, signal_event: undefined })
-                  }
-                  size="icon-sm"
-                  variant="ghost"
-                >
-                  <Icon.close />
-                </Button>
-              </div>
-            ) : session ? (
+            session ? (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="chip-label inline-flex h-7 max-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-primary/40 bg-primary/5 px-2.5 text-xs text-primary">
                   <Icon.session className="size-3.5 shrink-0" />
@@ -609,7 +554,7 @@ function TracesPage() {
         />
       )}
 
-      {!isSessionsView && !isSignalsView && (
+      {!isSessionsView && (
         <TraceSelectionBar
           allPagesSelected={allPagesSelection != null}
           onAddToDataset={featureFlags.datasets ? () => setShowAddToDataset(true) : undefined}

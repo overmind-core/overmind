@@ -22,7 +22,9 @@ STREAM_SECONDS = 300
 
 
 class ActivityAssetSerializer(serializers.Serializer):
-    kind = serializers.ChoiceField(choices=["dataset", "capability", "evaluation", "training_job"])
+    kind = serializers.ChoiceField(
+        choices=["dataset", "capability", "evaluation", "training_job", "experiment"]
+    )
     id = serializers.UUIDField()
     label = serializers.CharField()
 
@@ -63,7 +65,9 @@ class ActivityQuerySerializer(serializers.Serializer):
 class ActivitySeenSerializer(serializers.Serializer):
     project = serializers.UUIDField(required=False)
     ids = serializers.ListField(child=serializers.UUIDField(), max_length=100)
-    all = serializers.BooleanField(default=False)
+    all = serializers.BooleanField(
+        default=False, help_text="Every unseen event up to `through`; `ids` is ignored."
+    )
     through = serializers.DateTimeField()
 
 

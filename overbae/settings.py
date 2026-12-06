@@ -14,13 +14,6 @@ logger = logging.getLogger(__name__)
 # No-op in production, where the vars are injected.
 load_dotenv(BASE_DIR / ".env")
 
-RESEARCH_TELEMETRY_API_KEY = os.environ.get("RESEARCH_TELEMETRY_API_KEY", "")
-RESEARCH_TELEMETRY_API_URL = os.environ.get("RESEARCH_TELEMETRY_API_URL", "")
-RESEARCH_TELEMETRY_PROJECT_ID = os.environ.get("RESEARCH_TELEMETRY_PROJECT_ID", "")
-RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = (
-    os.environ.get("RESEARCH_TELEMETRY_CAPTURE_PAYLOADS", "0") == "1"
-)
-
 SECRET_KEY = os.environ.get(
     "DJANGO_SECRET_KEY",
     "django-insecure-ittjx5jmh&^k%)8k@ux6h7)6xlz**!bh$7c1o=r4h3tmg$ivnu",
@@ -28,9 +21,7 @@ SECRET_KEY = os.environ.get(
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "False") == "True"
 
-
 WORKSHOP_PROJECT_CONCURRENCY = int(os.environ.get("WORKSHOP_PROJECT_CONCURRENCY", "2"))
-WORKSHOP_CACHE_BYTES = max(0, int(os.environ.get("WORKSHOP_CACHE_BYTES", str(2 * 1024**3))))
 DATASET_LANDING_MAX_IN_FLIGHT = int(os.environ.get("DATASET_LANDING_MAX_IN_FLIGHT", "8"))
 DATASET_QUERY_TIMEOUT_SECONDS = float(os.environ.get("DATASET_QUERY_TIMEOUT_SECONDS", "10"))
 DATASET_QUERY_MAX_IN_FLIGHT = int(os.environ.get("DATASET_QUERY_MAX_IN_FLIGHT", "8"))
@@ -446,6 +437,31 @@ LIVE_SCORING_MAX_PER_PROJECT = int(os.environ.get("LIVE_SCORING_MAX_PER_PROJECT"
 
 CELERY_TASK_ROUTES = {
     "overbae.tasks.slack.deliver_notifications": {"queue": "io"},
+    "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
+    "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
+    "overbae.tasks.training_experiments.prepare_experiment": {"queue": "batch"},
+    "overbae.tasks.training_agent.send_controls": {"queue": "io"},
+    "overbae.tasks.training_agent.review_check": {"queue": "interactive"},
+    "overbae.tasks.training_campaigns.reconcile": {"queue": "io"},
+    "overbae.tasks.training_campaigns.advance": {"queue": "batch"},
+    "overbae.tasks.data_exploration.run": {"queue": "batch"},
+    "overbae.tasks.data_partitions.build_plan": {"queue": "batch"},
+    "overbae.tasks.decision_performance.measure": {"queue": "batch"},
+    "overbae.tasks.native_evaluation.advance_plan": {"queue": "batch"},
+    "overbae.tasks.native_evaluation.refresh_monitor": {"queue": "batch"},
+    "overbae.tasks.training_preparation.inspect_preparation": {"queue": "io"},
+    # A streamed model reply holds a worker slot for its whole length, so steps have their
+    # own queue. The reconciler only reads and enqueues: it must run when that queue is full.
+    "overbae.tasks.assistant.resume_lost_turns": {"queue": "control"},
+    "overbae.tasks.assistant.run_turn": {"queue": "assistant"},
+    "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
+    "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
+    "overbae.tasks.assistant.remove_workspace": {"queue": "assistant"},
+    "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
+    "overbae.tasks.billing.price_generation": {"queue": "io"},
+    "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
+    "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
+    "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     "overbae.tasks.research.dispatch_wakes": {"queue": "control"},
     "overbae.tasks.research.fire_triggers": {"queue": "control"},
     "overbae.tasks.research.settle_stop": {"queue": "control"},
@@ -454,33 +470,6 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.research.qualify": {"queue": "batch"},
     "overbae.tasks.research.predict_row": {"queue": "batch"},
     "overbae.tasks.research.execute_component": {"queue": "batch"},
-    "overbae.tasks.context_graph.refresh_project": {"queue": "batch"},
-    "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
-    "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
-    "overbae.tasks.training_experiments.prepare_experiment": {"queue": "batch"},
-    "overbae.tasks.data_exploration.run": {"queue": "batch"},
-    "overbae.tasks.data_partitions.build_plan": {"queue": "batch"},
-    "overbae.tasks.decision_performance.measure": {"queue": "batch"},
-    "overbae.tasks.native_evaluation.advance_plan": {"queue": "batch"},
-    "overbae.tasks.native_evaluation.refresh_monitor": {"queue": "batch"},
-    "overbae.tasks.training_preparation.inspect_preparation": {"queue": "io"},
-    "overbae.tasks.finetuning.settle_training_publication": {"queue": "io"},
-    # A streamed model reply holds a worker slot for its whole length, so steps have their
-    # own queue. The reconciler only reads and enqueues: it must run when that queue is full.
-    "overbae.tasks.assistant.resume_lost_turns": {"queue": "control"},
-    "overbae.tasks.assistant.run_turn": {"queue": "assistant"},
-    "overbae.tasks.assistant.stop_kernel": {"queue": "assistant"},
-    "overbae.tasks.assistant.forget_workspace_data": {"queue": "assistant"},
-    "overbae.tasks.assistant.remove_workspace": {"queue": "assistant"},
-    "overbae.tasks.training_agent.inspect_execution": {"queue": "io"},
-    "overbae.tasks.training_agent.run_episode": {"queue": "interactive"},
-    "overbae.tasks.training_campaigns.advance": {"queue": "io"},
-    "overbae.tasks.training_campaigns.decide": {"queue": "interactive"},
-    "overbae.tasks.assistant.bill_workspaces": {"queue": "assistant"},
-    "overbae.tasks.billing.price_generation": {"queue": "io"},
-    "overbae.tasks.billing.collect_container_meters": {"queue": "io"},
-    "overbae.tasks.billing.check_provider_bills": {"queue": "io"},
-    "overbae.tasks.assistant.sweep_idle_workspaces": {"queue": "assistant"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
     "overbae.tasks.innermind.score_eval_run": {"queue": "batch"},
     # Model warm-up blocks for minutes; control stays free for reconcilers and metrics.
@@ -500,7 +489,6 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.innermind.score_spans": {"queue": "io_traces"},
     "overbae.tasks.innermind.sweep_unscored_spans": {"queue": "io_traces"},
     "overbae.tasks.innermind.score_trajectories": {"queue": "io_traces"},
-    "overbae.tasks.innermind.run_signals": {"queue": "io_traces"},
 }
 
 CELERY_BEAT_SCHEDULE = {
@@ -562,25 +550,11 @@ CELERY_BEAT_SCHEDULE = {
         "task": "overbae.tasks.training_preparation.reconcile",
         "schedule": 15.0,
     },
-    "refresh-context-graph": {
-        "task": "overbae.tasks.context_graph.refresh_projects",
-        "schedule": 600.0,
-    },
-    "training-agent": {
-        "task": "overbae.tasks.training_agent.reconcile",
-        "schedule": 15.0,
-    },
-    "research-assignments": {
-        "task": "overbae.tasks.research.reconcile",
-        "schedule": 5.0,
-    },
-    "research-triggers": {
-        "task": "overbae.tasks.research.fire_triggers",
-        "schedule": 60.0,
-    },
-    "training-campaigns": {
+    # Plans the next run of a training campaign once its newest run has ended.
+    "reconcile-training-campaigns": {
         "task": "overbae.tasks.training_campaigns.reconcile",
-        "schedule": 15.0,
+        "schedule": 60.0,
+        "options": {"expires": 55.0},
     },
     # Observe remote training independently of its submitting worker.
     "reconcile-finetuning-jobs": {
@@ -637,6 +611,14 @@ CELERY_BEAT_SCHEDULE = {
         "task": "overbae.tasks.inference_controller.reconcile_deployments",
         "schedule": 15.0,
     },
+    "research-assignments": {
+        "task": "overbae.tasks.research.reconcile",
+        "schedule": 5.0,
+    },
+    "research-triggers": {
+        "task": "overbae.tasks.research.fire_triggers",
+        "schedule": 60.0,
+    },
     "resume-lost-assistant-turns": {
         "task": "overbae.tasks.assistant.resume_lost_turns",
         "schedule": 60.0,
@@ -655,11 +637,6 @@ CELERY_BEAT_SCHEDULE = {
     },
     "score-trajectories": {
         "task": "overbae.tasks.innermind.score_trajectories",
-        "schedule": 300.0,
-        "options": {"expires": 290.0},
-    },
-    "run-signals": {
-        "task": "overbae.tasks.innermind.run_signals",
         "schedule": 300.0,
         "options": {"expires": 290.0},
     },
@@ -841,15 +818,38 @@ WORKSPACE_PROVIDER = os.environ.get("WORKSPACE_PROVIDER", "modal")
 # A Modal region name such as "eu": workspaces start there and fall back to any region
 # when it has no room. Empty lets Modal place them.
 MODAL_WORKSPACE_REGION = os.environ.get("MODAL_WORKSPACE_REGION", "")
+# Overmind traces its own research agents into this project when set.
+RESEARCH_TELEMETRY_API_KEY = os.environ.get("RESEARCH_TELEMETRY_API_KEY", "")
+RESEARCH_TELEMETRY_API_URL = os.environ.get("RESEARCH_TELEMETRY_API_URL", "")
+RESEARCH_TELEMETRY_PROJECT_ID = os.environ.get("RESEARCH_TELEMETRY_PROJECT_ID", "")
+RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = (
+    os.environ.get("RESEARCH_TELEMETRY_CAPTURE_PAYLOADS", "0") == "1"
+)
+# Bytes of dataset versions the Workshop agent keeps on its sandbox disk.
+WORKSHOP_CACHE_BYTES = max(0, int(os.environ.get("WORKSHOP_CACHE_BYTES", str(2 * 1024**3))))
+# Research and Workshop agents run as Temporal workflows. TEMPORAL_API_KEY is set for
+# Temporal Cloud, which also turns TLS on; a local dev server takes neither.
+TEMPORAL_ADDRESS = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
+TEMPORAL_NAMESPACE = os.environ.get("TEMPORAL_NAMESPACE", "default")
+TEMPORAL_API_KEY = os.environ.get("TEMPORAL_API_KEY", "")
+# Where a research agent's executor runs: modal (a Modal Sandbox), or docker (the local
+# engine at RESEARCH_DOCKER_SOCKET) for development.
+RESEARCH_EXECUTOR = os.environ.get("RESEARCH_EXECUTOR", "modal")
+RESEARCH_DOCKER_SOCKET = os.environ.get("RESEARCH_DOCKER_SOCKET", "/var/run/docker.sock")
+# A docker executor's network, and its image: `make research-image` tags the local build.
+RESEARCH_DOCKER_NETWORK = os.environ.get("RESEARCH_DOCKER_NETWORK", "host")
+RESEARCH_DOCKER_IMAGE = os.environ.get("RESEARCH_DOCKER_IMAGE", "overmind-research:local")
+# The internal research API as the executor reaches it, ending in /api/internal/research.
+RESEARCH_CALLBACK_URL = os.environ.get("RESEARCH_CALLBACK_URL", "").rstrip("/")
+if RESEARCH_EXECUTOR not in {"modal", "docker"}:
+    raise ImproperlyConfigured("RESEARCH_EXECUTOR must be modal or docker.")
 # Prompt tokens of one assistant reply above which the older conversation is summarized.
 ASSISTANT_COMPACT_TOKENS = int(os.environ.get("ASSISTANT_COMPACT_TOKENS", "120000"))
 
 _REQUIRED_KEYS = {
     "SANDBOX_URL": "the isolated Workshop sandbox",
     "SANDBOX_TOKEN": "the isolated Workshop sandbox",
-    "OPENAI_API_KEY"
-    if os.environ.get("LLM_PROVIDER") == "openai"
-    else "OPENROUTER_API_KEY": "the configured model provider",
+    "OPENROUTER_API_KEY": "judges, evals, trace scoring and the Data Workshop",
     "MODAL_TOKEN_ID": "Modal training and serving workers",
     "MODAL_TOKEN_SECRET": "Modal training and serving workers",
     "INFERENCE_API_URL": "the Modal serving endpoint",

@@ -29,34 +29,28 @@ import {
 export interface TrainingControlRequestRequest {
     /**
      *
-     * @type {string}
-     * @memberof TrainingControlRequestRequest
-     */
-    requestKey: string;
-    /**
-     *
-     * @type {number}
-     * @memberof TrainingControlRequestRequest
-     */
-    expectedRevision: number;
-    /**
-     *
      * @type {OperationEnum}
      * @memberof TrainingControlRequestRequest
      */
     operation: OperationEnum;
     /**
      *
-     * @type {any}
+     * @type {{ [key: string]: any; }}
      * @memberof TrainingControlRequestRequest
      */
-    arguments?: any | null;
+    arguments?: { [key: string]: any; };
     /**
      *
      * @type {string}
      * @memberof TrainingControlRequestRequest
      */
-    reason: string;
+    reason?: string;
+    /**
+     *
+     * @type {string}
+     * @memberof TrainingControlRequestRequest
+     */
+    requestKey: string;
 }
 
 
@@ -65,10 +59,8 @@ export interface TrainingControlRequestRequest {
  * Check if a given object implements the TrainingControlRequestRequest interface.
  */
 export function instanceOfTrainingControlRequestRequest(value: object): value is TrainingControlRequestRequest {
-    if (!('requestKey' in value) || value['requestKey'] === undefined) return false;
-    if (!('expectedRevision' in value) || value['expectedRevision'] === undefined) return false;
     if (!('operation' in value) || value['operation'] === undefined) return false;
-    if (!('reason' in value) || value['reason'] === undefined) return false;
+    if (!('requestKey' in value) || value['requestKey'] === undefined) return false;
     return true;
 }
 
@@ -82,11 +74,10 @@ export function TrainingControlRequestRequestFromJSONTyped(json: any, ignoreDisc
     }
     return {
 
-        'requestKey': json['request_key'],
-        'expectedRevision': json['expected_revision'],
         'operation': OperationEnumFromJSON(json['operation']),
         'arguments': json['arguments'] == null ? undefined : json['arguments'],
-        'reason': json['reason'],
+        'reason': json['reason'] == null ? undefined : json['reason'],
+        'requestKey': json['request_key'],
     };
 }
 
@@ -101,10 +92,9 @@ export function TrainingControlRequestRequestToJSONTyped(value?: TrainingControl
 
     return {
 
-        'request_key': value['requestKey'],
-        'expected_revision': value['expectedRevision'],
         'operation': OperationEnumToJSON(value['operation']),
         'arguments': value['arguments'],
         'reason': value['reason'],
+        'request_key': value['requestKey'],
     };
 }

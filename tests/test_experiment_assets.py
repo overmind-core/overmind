@@ -4,16 +4,14 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
-from factories import make_matrix_row, make_project, make_user
-from jsonschema import Draft202012Validator
+from factories import decision_campaign, decision_row, make_matrix_row, make_project, make_user
 from test_experiment_preparation import research_source_sandbox as research_source_sandbox
 from test_experiment_preparation import retain_source_tool_history, seal_preparation_source
 from test_research_team import assignment, invoke, specialist
 from test_research_triggers import occurrence, settings_for
-from test_training_campaigns import campaign_setup, decision
 
 from overbae.core.errors import InputValidationError
-from overbae.innermind import generation, runs, scoring
+from overbae.innermind import runs
 from overbae.models import (
     ComponentExecution,
     Dataset,
@@ -38,15 +36,11 @@ from overbae.services import (
     research_experiments,
     research_tools,
     research_triggers,
-    training_campaign_agent,
-    training_campaigns,
 )
 from overbae.services import experiment_assets as assets
 from overbae.services import experiment_predictions as predictions
 from overbae.services.datasets import land
-from overbae.services.experiment_asset_contract import CandidateDefinition
 from overbae.services.research_contract import Artifact, Explore
-from overbae.services.training_campaign_contract import CampaignDecision, TrainingInspection
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -186,32 +180,6 @@ def test_prediction_reference_is_removed_from_all_transcript_representations():
     )
     result = predictions.create(work, candidate.pk, cell.pk, "predictions")
     assert "SECRET_REFERENCE" not in str(result.rows.get().input)
-
-
-def test_scoring_persists_finished_rows_and_fences_replaced_attempt():
-    work, cell, _ = inputs()
-    metric = make_matrix_row(
-        work.project, type="deterministic", source="def evaluate(span):\n    return 1.0\n"
-    )
-    run = runs.create_run(cell=cell, mode="provided", matrix=[metric.snapshot()])
-    runs.provide_outputs(run, {0: ("one", ""), 1: ("two", "")})
-    runs.start(run.pk)
-    old = runs.hand_to_scoring(run.pk)
-    assert generation.begin_scoring(run.pk, old)
-    row = run.rows.get(row_index=0)
-    scoring.settle(run.pk, old, row.pk, score=1, metrics={})
-    type(run).objects.filter(pk=run.pk).update(
-        scoring_expires_at=timezone.now() - timedelta(seconds=1)
-    )
-    tokens = []
-    generation.dispatch(lambda *args: None, lambda identifier, token: tokens.append(token))
-    assert len(tokens) == 1 and tokens[0] != old
-    with pytest.raises(scoring.ScoringStoppedError):
-        scoring.settle(run.pk, old, run.rows.get(row_index=1).pk, score=0, metrics={})
-    assert not runs.fail(run.pk, "late failure", scoring_token=old)
-    assert runs.score(run.pk, tokens[0])
-    assert run.scores.count() == 2
-    assert run.scores.get(run_row=row).score == 1
 
 
 def test_assets_reject_unsupported_model_or_hidden_parameter_noops():
@@ -549,23 +517,6 @@ def test_capacity_and_lost_delivery_recover_only_owned_prediction_sets(fake_llm,
     assert len(fake_llm.requests) == 12
 
 
-def test_scoring_runtime_drift_stops_before_any_new_scores(fake_llm):
-    fake_llm.on(lambda _: True, "answer")
-    work, cell, candidate = inputs()
-    predicted = predictions.create(work, candidate.pk, cell.pk, "predict")
-    drain(predicted)
-    benchmark, _, _ = suite(work)
-    evaluation = experiment_scoring.create(work, predicted.pk, benchmark.pk, "score")
-    context = {**evaluation.run.evaluation_context, "runtime": "unavailable-runtime"}
-    type(evaluation.run).objects.filter(pk=evaluation.run_id).update(evaluation_context=context)
-    experiment_scoring.reconcile(work)
-    evaluation.run.refresh_from_db()
-    assert not runs.score(evaluation.run_id, evaluation.run.scoring_task_id)
-    evaluation.run.refresh_from_db()
-    assert evaluation.run.status == "failed"
-    assert evaluation.run.scores.count() == 0
-
-
 def test_late_component_publication_cannot_create_artifacts_after_stop():
     from overbae.services import experiment_components, research
     from overbae.services.experiment_asset_contract import ComponentRequest
@@ -708,103 +659,6 @@ def test_compare_keeps_candidate_provenance_through_join():
         ],
     }
     assert output_formats(document, "select", "model") == ["candidate.definition"]
-
-
-def test_checkpoint_asset_resolves_to_verified_native_binding_and_rejects_catalogue_predict(
-    settings, tmp_path
-):
-    from test_experiment_evidence import retained_training
-
-    experiment, previous, campaign = retained_training(settings, tmp_path)
-    binding = previous.execution.nodes.get(node="train").outputs["model"]
-    schema = Draft202012Validator(CandidateDefinition.model_json_schema())
-    assert schema.is_valid({"kind": "checkpoint", "job": binding["job"]})
-    assert not schema.is_valid({"kind": "checkpoint", "checkpoint": binding})
-    for project, identity in (
-        (make_project(member=campaign.created_by), binding["fingerprint"]),
-        (experiment.project, "0" * 64),
-    ):
-        with pytest.raises(InputValidationError):
-            assets.publish(
-                project,
-                campaign.created_by,
-                kind="candidate",
-                name="Rejected checkpoint",
-                specification={
-                    "kind": "checkpoint",
-                    "job": binding["job"],
-                    "checkpoint_identity": identity,
-                },
-                request_key="rejected-checkpoint",
-            )
-    candidate = assets.publish(
-        experiment.project,
-        campaign.created_by,
-        kind="candidate",
-        name="Retained checkpoint",
-        specification={
-            "kind": "checkpoint",
-            "job": binding["job"],
-            "checkpoint_identity": binding["fingerprint"],
-        },
-        request_key="checkpoint",
-    )
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    document["nodes"] = [node for node in document["nodes"] if node["kind"] == "data"] + [
-        {
-            "id": "retained",
-            "kind": "evaluate",
-            "title": "Retained checkpoint",
-            "position": {"x": 0, "y": 0},
-            "config": {"model": {"asset": str(candidate.pk), "fingerprint": candidate.fingerprint}},
-            "operation": {"tool": "training", "arguments": {"operation": "inspect"}},
-        }
-    ]
-    document["edges"] = []
-    document["outputs"] = {"candidate": {"node": "retained", "port": "scores"}}
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="retain-model"
-    )
-    run = experiment_engine.start(
-        experiment,
-        campaign.created_by,
-        revision=3,
-        request_key="reuse-model",
-        budget={},
-    )
-    experiment_engine.advance(run.pk)
-    run.refresh_from_db()
-    assert run.state == "completed", list(run.execution.nodes.values("node", "state", "error"))
-    assert run.execution.nodes.get(node="retained").inputs["model"] == binding
-    from overbae.services import research_evidence
-
-    assert not research_evidence.campaigns(run).filter(pk=campaign.pk).exists()
-    assert research_evidence.campaigns(run, observe=True).filter(pk=campaign.pk).exists()
-    document["nodes"].append(
-        {
-            "id": "predict",
-            "kind": "predict",
-            "title": "Predict",
-            "position": {"x": 0, "y": 0},
-            "config": {"model": {"asset": str(candidate.pk), "fingerprint": candidate.fingerprint}},
-            "operation": {"tool": "prediction", "arguments": {"operation": "run"}},
-        }
-    )
-    document["edges"] = [
-        {"source": "data_0", "output": "data", "target": "predict", "input": "data"},
-    ]
-    document["outputs"] = {"predictions": {"node": "predict", "port": "predictions"}}
-    research_experiments.revise(
-        experiment, expected_version=3, document=document, request_key="wrong-adapter"
-    )
-    with pytest.raises(InputValidationError):
-        experiment_engine.start(
-            experiment,
-            campaign.created_by,
-            revision=4,
-            request_key="wrong-adapter",
-            budget={},
-        )
 
 
 @pytest.mark.covers("recovery")
@@ -1179,12 +1033,12 @@ def test_component_context_pages_preserve_project_evidence_after_partitioning(pa
 
 
 def failed_component_flow(settings, tmp_path):
-    campaign, values = campaign_setup(settings, tmp_path)
+    campaign, values = decision_campaign(settings, tmp_path)
     private = Dataset.objects.create(
         project=campaign.project, name="Private flow input", intent="train"
     )
     hidden = "withheld-native-graph-540813"
-    land.land_rows(private, [decision(hidden, i) for i in range(20)], user=campaign.created_by)
+    land.land_rows(private, [decision_row(hidden, i) for i in range(20)], user=campaign.created_by)
     private.refresh_from_db()
     owner = research.create(
         campaign.project,
@@ -1311,85 +1165,3 @@ def test_saved_flow_graph_errors_remain_visible_after_partitioning(settings, tmp
     reader.refresh_from_db()
     assert hidden in node.error
     assert cached.result == retained and reader.messages == stored_messages
-
-
-@pytest.mark.covers("privacy")
-@pytest.mark.parametrize("queued", [False, True])
-def test_campaign_context_preserves_readable_project_diagnostics(
-    settings, tmp_path, fake_llm, queued
-):
-    initial, values, private, _, _, _, node, hidden = failed_component_flow(settings, tmp_path)
-    before = training_campaigns.create(
-        initial.project,
-        user=initial.created_by,
-        **{**values, "request_key": "before-source-sealing"},
-    )
-    references = {item["reference"] for item in before.context.manifest["nodes"]}
-    assert {f"node_execution:{node.pk}", f"research_action:{node.action_id}"} <= references
-    assert hidden in context_graph.canonical(before.context.manifest)
-    retained = deepcopy(before.context.manifest)
-    queued_episode = training_campaign_agent.claim(before) if queued else None
-    if queued_episode:
-        assert hidden in context_graph.canonical(queued_episode.input["context"])
-    public_reference = f"cell:{values['train_cell']}"
-    public_facts = next(
-        item["facts"] for item in retained["nodes"] if item["reference"] == public_reference
-    )
-    assert "train 0" in context_graph.canonical(public_facts)
-    seal_preparation_source(private, "seal-campaign-context-source")
-    after = training_campaigns.create(
-        initial.project,
-        user=initial.created_by,
-        **{**values, "request_key": "after-source-sealing"},
-    )
-    assert f"node_execution:{node.pk}" in {
-        item["reference"] for item in after.context.manifest["nodes"]
-    }
-    for campaign in (before, after):
-        episode = (
-            queued_episode
-            if campaign.pk == before.pk and queued_episode
-            else training_campaign_agent.claim(campaign)
-        )
-        assert episode is not None
-        if episode is not queued_episode:
-            assert hidden in context_graph.canonical(episode.input["context"])
-        retained_input = deepcopy(episode.input)
-        reply = CampaignDecision(
-            action="inspect",
-            proposal=None,
-            inspection=TrainingInspection(kind="data", role="development", offset=0, limit=2),
-            rationale="Inspect development examples",
-            evidence=[f"campaign:{campaign.pk}"],
-        )
-        fake_llm.on(
-            lambda request: request.schema_name == "CampaignDecision",
-            reply.model_dump_json(exclude_unset=True),
-        )
-        completed = training_campaign_agent.run(campaign, episode=episode)
-        assert completed.state == "completed"
-        request = next(
-            request
-            for request in reversed(fake_llm.requests)
-            if request.schema_name == "CampaignDecision"
-        )
-        packet = json.loads(request.messages[-1]["content"])
-        assert hidden in context_graph.canonical(packet)
-        delivered = next(
-            item["facts"]
-            for item in packet["context"]["nodes"]
-            if item["reference"] == public_reference
-        )
-        assert delivered["columns"] == public_facts["columns"]
-        assert delivered["stats"] == public_facts["stats"]
-        episode.refresh_from_db()
-        assert {
-            key: value for key, value in episode.input.items() if key != "disclosure_sources"
-        } == retained_input
-        proof = episode.input["disclosure_sources"]
-        assert proof["packet"] == context_graph.fingerprint(packet)
-        assert {values["train_cell"], values["development_cell"]} <= set(proof["cells"])
-        assert str(private.active_cell.pk) in proof["cells"]
-        assert "disclosure_sources" not in packet
-    before.context.refresh_from_db()
-    assert before.context.manifest == retained

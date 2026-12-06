@@ -402,15 +402,18 @@ class TestChatCompletionsEndpoint:
         r = _jwt_client(u).post(self.URL, {"model": "ft-abc"}, format="json")
         assert r.status_code == status.HTTP_400_BAD_REQUEST
 
-    @pytest.mark.parametrize(
-        "bad", [{"messages": "Hello"}, {"temperature": "NaN"}, {"temperature": "Infinity"}]
-    )
-    def test_a_request_no_provider_could_take_is_refused_before_it_is_sent(self, bad):
+    def test_a_non_finite_temperature_or_non_list_messages_returns_400(self):
         u, p = _user(), _project()
         _membership(u, p)
-        body = {"model": "openai/gpt-5-nano", "messages": self.MESSAGES, **bad}
-        r = _jwt_client(u).post(self.URL, body, format="json")
-        assert r.status_code == status.HTTP_400_BAD_REQUEST
+        client = _jwt_client(u)
+        bodies = (
+            '{"model": "ft-abc", "messages": [{"role": "user", "content": "Hi"}], '
+            '"temperature": 1e999}',
+            '{"model": "ft-abc", "messages": "Hi"}',
+        )
+        for body in bodies:
+            r = client.post(self.URL, data=body, content_type="application/json")
+            assert r.status_code == status.HTTP_400_BAD_REQUEST, body
 
     def test_unknown_finetuned_model_returns_404(self):
         u, p = _user(), _project()

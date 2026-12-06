@@ -48,11 +48,7 @@ BINDINGS = {
     },
     "model.checkpoint": {
         "fields": ["model", "campaign", "job", "checkpoint", "fingerprint"],
-        "description": "Selected eligible native checkpoint. Supports development inspection, final qualification, trained-model benchmarking and deployment. Starting another native training job does not resume this checkpoint.",
-    },
-    "training.program": {
-        "fields": ["files", "manifest"],
-        "description": "Validated Python files and native runtime manifest for an authored training trial.",
+        "description": "The checkpoint of a campaign's kept run. Supports development inspection, trained-model benchmarking and deployment. Starting another training run does not resume this checkpoint.",
     },
     "evaluation.scores": {
         "fields": ["data", "phase", "protocol", "report", "fingerprint"],
@@ -143,28 +139,12 @@ NATIVE = {
         "consumes": {
             "data": ["dataset.cell"],
             "development": ["dataset.cell"],
-            "final": ["dataset.cell"],
-            "model": ["model.catalogue"],
-            "program": ["training.program"],
-        },
-        "requires": ["data", "development", "model"],
-        "produces": {"model": ["model.checkpoint"]},
-    },
-    ("training", "select"): {
-        "consumes": {
-            "data": ["dataset.cell"],
-            "development": ["dataset.cell"],
             "model": ["model.catalogue"],
         },
-        "requires": ["data", "development", "model"],
+        "requires": ["data", "model"],
         "produces": {"model": ["model.checkpoint"]},
     },
     ("training", "inspect"): {
-        "consumes": {"model": ["model.checkpoint"], "data": ["dataset.cell"]},
-        "requires": ["model"],
-        "produces": {"scores": ["evaluation.scores"]},
-    },
-    ("training", "qualify"): {
         "consumes": {"model": ["model.checkpoint"], "data": ["dataset.cell"]},
         "requires": ["model"],
         "produces": {"scores": ["evaluation.scores"]},
@@ -251,7 +231,6 @@ def binding_format(binding):
         "scores": "evaluation.scores",
         "variants": "variant.results",
         "suite": "benchmark.suite" if binding.get("asset") else None,
-        "program": "training.program",
         "deployment": "deployment.receipt",
     }.get(kind)
 
@@ -330,12 +309,8 @@ def output_formats(document, node_id, port):
         return (
             ["model.checkpoint"] if node["config"].get("_checkpoint") else ["candidate.definition"]
         )
-    if kind in {"data", "model", "program"}:
-        return {
-            "data": ["dataset.cell"],
-            "model": ["model.catalogue"],
-            "program": ["training.program"],
-        }[kind]
+    if kind in {"data", "model"}:
+        return {"data": ["dataset.cell"], "model": ["model.catalogue"]}[kind]
     if kind in {"subflow", "map", "iterate"}:
         if kind == "map" and port == "variants":
             return ["variant.results"]
@@ -348,7 +323,7 @@ def output_formats(document, node_id, port):
     if kind == "research":
         if port not in node["config"].get("outputs", []):
             return []
-        return ["training.program" if port == "program" else "artifact.file"]
+        return ["artifact.file"]
     if kind == "compare" and not node.get("operation") and port == "model":
         upstream = [
             item
@@ -463,34 +438,6 @@ def validate(document, *, executable=False):
             metric = node["config"].get("metric")
             if isinstance(metric, str) and not metric.startswith(("/report/", "report.")):
                 problems.append(f"{node['id']}: use a score selector such as /report/eval_loss")
-            sources = {edge["source"] for edge in edges}
-            for source in document["nodes"]:
-                if source["id"] not in sources or operation_key(source) != ("benchmark", "run"):
-                    continue
-                arguments = source["operation"]["arguments"]
-                if (
-                    arguments.get("eval_set")
-                    or arguments.get("suite")
-                    or any(
-                        edge["target"] == source["id"] and edge["input"] == "suite"
-                        for edge in document["edges"]
-                    )
-                ):
-                    continue
-                generation = arguments.get("generation") or {}
-                if generation.get("kind") == "rouge" and metric not in {
-                    f"{prefix}{name}{suffix}"
-                    for name in ("rouge1", "rouge2", "rougeL")
-                    for prefix, suffix in (
-                        ("/report/metrics/", "/mean"),
-                        ("report.metrics.", ".mean"),
-                    )
-                }:
-                    problems.append(
-                        f"{node['id']}: {source['id']} produces per-participant ROUGE scores; "
-                        "select /report/metrics/rouge1/mean, /report/metrics/rouge2/mean "
-                        "or /report/metrics/rougeL/mean"
-                    )
     if problems:
         raise InputValidationError("Incompatible execution interfaces:\n" + "\n".join(problems))
     if executable:
@@ -501,7 +448,6 @@ def validate(document, *, executable=False):
                 )
         validate_availability(document)
         validate_selection_order(document)
-        validate_final_reservations(document)
         validate_final_data(document)
         validate_final_measurements(document)
 
@@ -609,22 +555,9 @@ def validate_availability(document):
             )
 
 
-def validate_final_reservations(document):
-    nodes = {node["id"]: node for node in document["nodes"]}
-    for edge in document["edges"]:
-        source, target = nodes[edge["source"]], nodes[edge["target"]]
-        sealed = source["kind"] == "split" and edge["output"] == "final"
-        reserving = target["kind"] == "train" and edge["input"] == "final"
-        named = f"{edge['source']}.{edge['output']}"
-        if reserving and not sealed and source["kind"] != "data":
-            raise InputValidationError(
-                f"{target['id']}: {named} is not a final partition. "
-                "Reserve a partition's final output for qualification."
-            )
-
-
 def validate_final_data(document):
-    """A qualify stage reads the sealed data its model's train stage reserved."""
+    """A qualify stage of a trained model reads data its train stage neither trains nor
+    selects on."""
     nodes = {node["id"]: node for node in document["nodes"]}
 
     def source(target, port):
@@ -638,32 +571,16 @@ def validate_final_data(document):
         )
 
     for node in document["nodes"]:
-        if operation_key(node) != ("training", "qualify"):
+        if node["kind"] != "qualify":
             continue
         data, model = source(node["id"], "data"), source(node["id"], "model")
         trained = model.partition(".")[0] if model else None
         if trained is None or nodes[trained]["kind"] != "train":
             continue
-        reserved = source(trained, "final")
-        if reserved is None and data is None:
-            raise InputValidationError(
-                f"{node['id']}: no sealed data is reserved for qualifying {trained}. Connect "
-                f"the final partition to the final input of {trained}."
-            )
         if data in {source(trained, "data"), source(trained, "development")}:
             raise InputValidationError(
                 f"{node['id']}: {data} is data {trained} trains or selects on. Qualify on a "
                 "partition training never reads."
-            )
-        if reserved is None:
-            raise InputValidationError(
-                f"{node['id']}: connect {data} to the final input of {trained} as well. A "
-                "model is qualified on the sealed data reserved before it trained."
-            )
-        if data is not None and data != reserved:
-            raise InputValidationError(
-                f"{node['id']}: {trained} reserved {reserved} for qualification, not {data}. "
-                f"Connect {node['id']}.data to {reserved}."
             )
 
 

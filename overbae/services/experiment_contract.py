@@ -24,7 +24,7 @@ class Operation(Contract):
     ]
     arguments: dict = Field(
         default_factory=dict,
-        description='The complete direct tool-call payload, including its envelope. For training selection: {"operation":"select","campaign":"CAMPAIGN_UUID","arguments":{"trial":"TRIAL_UUID"}}. For creation: {"operation":"create","arguments":{"task":"...","train_cell":"...","development_cell":"...","budget":{...}}}. Do not flatten inner arguments or rename operation to action.',
+        description='The complete direct tool-call payload, including its envelope. For training creation: {"operation":"create","arguments":{"run":{"dataset":"...","cell":"...","base_model":"...","hyperparameters":{...}},"trials":1}}. Do not flatten inner arguments or rename operation to action.',
     )
 
 
@@ -44,7 +44,6 @@ StageKind = Literal[
     "transform",
     "split",
     "model",
-    "program",
     "train",
     "predict",
     "evaluate",

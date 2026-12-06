@@ -28,8 +28,6 @@ def atomic_json(path, value):
 
 def probe_pass_rate(checkpoint):
     generation = checkpoint["metrics"].get("generation") or {}
-    if generation.get("coverage") != 1:
-        return None
     rate = generation.get("pass_rate", generation.get("accuracy"))
     return rate if type(rate) in {int, float} and math.isfinite(rate) else None
 
@@ -142,30 +140,6 @@ class Monitor:
                 )
         health["gradient_norm_available"] = gradient is not None
         self.publish()
-
-    def finish_for_budget(self, step, remaining_seconds, *, final=False):
-        stream = "final_development" if final else "development"
-        key = f"{self.attempt}:{stream}:{step}"
-        if any(check["key"] == key for check in self.data["checks"]):
-            return False
-        if self.policy["selection"] not in {"development_loss", "generation"} or not any(
-            item.get("selected") for item in self.data["checkpoints"]
-        ):
-            return False
-        estimates = []
-        for check in self.data["checks"]:
-            duration = check["facts"].get("duration_seconds")
-            coverage = check["coverage"]["scored"]
-            if check["state"] != "completed" or not duration or not coverage:
-                continue
-            # Final validation covers the entire population, not the recurring loss sample.
-            scale = max(1, self.probes["development"]["population_rows"] / coverage) if final else 1
-            estimates.append(duration * scale)
-        if not estimates or remaining_seconds >= max(estimates) * 1.25 + 10:
-            return False
-        self.data["stop_reason"] = "resource_budget"
-        self.publish()
-        return True
 
     def check(self, step, *, evaluate, generate=None, save_checkpoint=None, final=False):
         stream = "final_development" if final else "development"
@@ -294,11 +268,7 @@ class Monitor:
                     }
                 check["observed_at"] = time.time()
                 self.publish()
-            if (
-                not final
-                and save_checkpoint is not None
-                and (step > 0 or self.policy["selection"] in {"development_loss", "generation"})
-            ):
+            if step > 0 and not final and save_checkpoint is not None:
                 checkpoint = save_checkpoint(step, check["metrics"])
                 checkpoint.update(attempt=self.attempt, step=step, key=f"{self.attempt}:{step}")
                 self.data["checkpoints"].append(checkpoint)
@@ -425,30 +395,19 @@ class Monitor:
             and check["stream"] == "development"
             and check["step"] > 0
         ]
-        generation = self.policy["selection"] == "generation"
-        if generation:
-            checks = [
-                check
-                for check in checks
-                if check["metrics"].get("generation", {}).get("coverage") == 1
-            ]
         if len(checks) <= rule["warmup_checks"]:
             return
         best, stale = math.inf, 0
         for check in checks:
-            loss = (
-                -check["metrics"]["generation"]["pass_rate"]
-                if generation
-                else check["metrics"]["eval_loss"]
-            )
+            loss = check["metrics"]["eval_loss"]
             if loss < best - rule["min_delta"]:
                 best, stale = loss, 0
             else:
                 stale += 1
         if stale >= rule["patience"]:
             self.data["stop_reason"] = {
-                "code": "generation_patience" if generation else "development_loss_patience",
+                "code": "development_loss_patience",
                 "patience": rule["patience"],
                 "step": checks[-1]["step"],
-                "best_pass_rate" if generation else "best_loss": -best if generation else best,
+                "best_loss": best,
             }

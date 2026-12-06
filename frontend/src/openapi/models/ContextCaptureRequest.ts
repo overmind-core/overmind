@@ -13,13 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
-import type { PurposeEnum } from './PurposeEnum';
+import type { ContextCapturePurposeEnum } from './ContextCapturePurposeEnum';
 import {
-    PurposeEnumFromJSON,
-    PurposeEnumFromJSONTyped,
-    PurposeEnumToJSON,
-    PurposeEnumToJSONTyped,
-} from './PurposeEnum';
+    ContextCapturePurposeEnumFromJSON,
+    ContextCapturePurposeEnumFromJSONTyped,
+    ContextCapturePurposeEnumToJSON,
+    ContextCapturePurposeEnumToJSONTyped,
+} from './ContextCapturePurposeEnum';
 
 /**
  *
@@ -35,10 +35,10 @@ export interface ContextCaptureRequest {
     roots: Array<string>;
     /**
      *
-     * @type {PurposeEnum}
+     * @type {ContextCapturePurposeEnum}
      * @memberof ContextCaptureRequest
      */
-    purpose: PurposeEnum;
+    purpose: ContextCapturePurposeEnum;
     /**
      *
      * @type {string}
@@ -76,7 +76,7 @@ export function ContextCaptureRequestFromJSONTyped(json: any, ignoreDiscriminato
     return {
 
         'roots': json['roots'],
-        'purpose': PurposeEnumFromJSON(json['purpose']),
+        'purpose': ContextCapturePurposeEnumFromJSON(json['purpose']),
         'requestKey': json['request_key'],
         'depth': json['depth'] == null ? undefined : json['depth'],
     };
@@ -94,7 +94,7 @@ export function ContextCaptureRequestToJSONTyped(value?: ContextCaptureRequest |
     return {
 
         'roots': value['roots'],
-        'purpose': PurposeEnumToJSON(value['purpose']),
+        'purpose': ContextCapturePurposeEnumToJSON(value['purpose']),
         'request_key': value['requestKey'],
         'depth': value['depth'],
     };

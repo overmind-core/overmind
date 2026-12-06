@@ -23,7 +23,7 @@ def main(argv: list[str]) -> None:
 
     # A hostile document reaches the parsers. Their worker processes import this package
     # again, which reads the folder it lies in.
-    confine(os.getcwd(), readable=(str(Path(__file__).resolve().parents[1]),))
+    confine(os.getcwd(), readable=(sys.path[0],))
 
     def progress(value):
         with open("progress.jsonl", "a", encoding="utf-8") as report:

@@ -190,6 +190,7 @@ JobKind = Literal[
     "eval_run",
     "finetune",
     "finetune_job",
+    "training_campaign",
     "decision_job",
     "deployment",
     "model_activation",

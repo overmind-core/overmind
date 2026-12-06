@@ -7,17 +7,6 @@ ARG GIT_VERSION=2.54.0
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
-FROM ${PYTHON_IMAGE} AS workshop
-COPY docker/workshop/requirements.txt docker/workshop/build.sh /opt/overmind-runtime/
-RUN sh /opt/overmind-runtime/build.sh
-# What a retained package's script can import: workshop_runtime/environment.py lists the same files.
-COPY workshop_runtime/__init__.py workshop_runtime/environment.py /opt/overmind-runtime/lib/workshop_runtime/
-COPY modal_shared/__init__.py modal_shared/decisions.py /opt/overmind-runtime/lib/modal_shared/
-COPY overbae/core/errors.py /opt/overmind-runtime/lib/overbae/core/
-COPY overbae/services/datasets/pipeline_graph.py overbae/services/datasets/package_contract.py /opt/overmind-runtime/lib/overbae/services/datasets/
-RUN /opt/overmind-runtime/venv/bin/python -m workshop_runtime.environment > /opt/overmind-runtime/runtime.json
-ENV TIKTOKEN_CACHE_DIR=/opt/overmind-runtime/tokenizers MPLBACKEND=Agg HF_HUB_OFFLINE=1
-
 # --- deps: compile wheels, build git (not shipped) ---
 FROM ${PYTHON_IMAGE} AS deps
 
@@ -44,8 +33,8 @@ COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_SYSTEM_PYTHON=1
 
 COPY pyproject.toml uv.lock README.md ./
-RUN mkdir -p overbae modal_shared sandbox workshop_runtime training_runtime agent_runtime \
-    && touch overbae/__init__.py modal_shared/__init__.py sandbox/__init__.py workshop_runtime/__init__.py training_runtime/__init__.py agent_runtime/__init__.py
+RUN mkdir -p overbae modal_shared sandbox agent_runtime workflows workshop_runtime \
+    && touch overbae/__init__.py modal_shared/__init__.py sandbox/__init__.py agent_runtime/__init__.py workflows/__init__.py workshop_runtime/__init__.py
 
 RUN uv sync --frozen --no-dev --no-editable
 
@@ -79,11 +68,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DJANGO_SETTINGS_MODULE=overbae.settings \
     PATH="/opt/git/bin:/code/.venv/bin:$PATH" \
     VIRTUAL_ENV="/code/.venv" \
-    PIP_NO_CACHE_DIR=1 \
-    SANDBOX_PACKAGE_PYTHON=/opt/overmind-runtime/venv/bin/python \
-    TIKTOKEN_CACHE_DIR=/opt/sandbox/tiktoken
+    PIP_NO_CACHE_DIR=1
 
-COPY --from=workshop /opt/overmind-runtime /opt/overmind-runtime
 COPY --from=deps /opt/git /opt/git
 COPY --from=deps /code/.venv /code/.venv
 COPY --from=uv /uv /usr/local/bin/uv
@@ -92,9 +78,10 @@ COPY pyproject.toml uv.lock README.md ./
 COPY overbae ./overbae/
 COPY modal_shared ./modal_shared/
 COPY sandbox ./sandbox/
-COPY workshop_runtime ./workshop_runtime/
-COPY training_runtime ./training_runtime/
 COPY agent_runtime ./agent_runtime/
+COPY workflows ./workflows/
+COPY workshop_runtime ./workshop_runtime/
+COPY docker/research ./docker/research/
 COPY docker/workshop ./docker/workshop/
 COPY manage.py ./
 COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
@@ -115,6 +102,8 @@ RUN python -m ensurepip --upgrade \
 RUN TIKTOKEN_CACHE_DIR=/opt/sandbox/tiktoken python -c \
         "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base', 'o200k_base')]" \
     && chmod -R a+rX,go-w /opt/sandbox
+# Agent workers count tokens with these encodings; tiktoken would otherwise fetch them at runtime.
+ENV TIKTOKEN_CACHE_DIR=/opt/sandbox/tiktoken
 
 RUN python manage.py collectstatic --noinput 2>/dev/null || true
 

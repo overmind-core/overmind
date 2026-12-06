@@ -1,5 +1,4 @@
 import asyncio
-import os
 from datetime import timedelta
 
 from asgiref.sync import ThreadSensitiveContext, sync_to_async
@@ -7,16 +6,16 @@ from django.core.management.base import BaseCommand
 from django.db import connections
 from django.db.models import Q
 from django.utils import timezone
-from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.worker import ActivityInboundInterceptor, Interceptor, Worker
 
+from overbae.core import temporal
 from overbae.models import WorkshopTask
 from overbae.services.workshop_agent.agent import fence_run, supervise_run
 from overbae.services.workshop_agent.lifecycle import TERMINAL
 from overbae.services.workshop_agent.sandbox import pending
-from workshop_runtime.workflow import TASK_QUEUE, WorkshopTaskWorkflow
+from workflows.workshop import TASK_QUEUE, WorkshopTaskWorkflow
 
 # Seconds between looks for a task that has no run: how long a new task waits to start.
 DISPATCH_SECONDS = 0.5
@@ -43,10 +42,7 @@ class Command(BaseCommand):
         asyncio.run(self.serve())
 
     async def serve(self):
-        client = await Client.connect(
-            os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"),
-            namespace=os.environ.get("TEMPORAL_NAMESPACE", "default"),
-        )
+        client = await temporal.connect()
         async with Worker(
             client,
             task_queue=TASK_QUEUE,
@@ -63,9 +59,7 @@ class Command(BaseCommand):
 async def dispatch(client):
     repair = (
         pending(WorkshopTask.objects.all())
-        .filter(
-            Q(state__in=[*TERMINAL, "blocked", "paused"]) | Q(result__has_key="settlement"),
-        )
+        .filter(Q(state__in=[*TERMINAL, "blocked", "paused"]) | Q(result__has_key="settlement"))
         .filter(Q(dispatched_at=None) | Q(dispatched_at__lt=timezone.now() - timedelta(minutes=5)))
     )
     tasks = await sync_to_async(list, thread_sensitive=True)(
@@ -76,8 +70,8 @@ async def dispatch(client):
         .values_list("pk", "dispatch_generation", "dispatched_at")[:100]
     )
     for task_id, generation, dispatched_at in tasks:
-        # A run still ending is asked again at the next look: it may have read the
-        # task before the change that needs a run.
+        # A run still ending is asked again at the next look: it may have read the task
+        # before the change that needs a run.
         try:
             await client.start_workflow(
                 WorkshopTaskWorkflow.run,

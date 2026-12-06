@@ -228,6 +228,7 @@ class DatasetSerializer(serializers.ModelSerializer):
     capability_name = serializers.CharField(source="capability.name", read_only=True, default=None)
     cells = serializers.SerializerMethodField()
     active_version = serializers.SerializerMethodField()
+    active_cell = serializers.SerializerMethodField()
     rows = serializers.SerializerMethodField()
 
     class Meta:
@@ -251,6 +252,7 @@ class DatasetSerializer(serializers.ModelSerializer):
             "train_format",
             "active",
             "active_version",
+            "active_cell",
             "rows",
             "operation",
             "state",
@@ -335,6 +337,12 @@ class DatasetSerializer(serializers.ModelSerializer):
         cell = self._active(obj)
         return obj.versions(chain=obj.prefetched_chain()).get(cell.id, "") if cell else ""
 
+    @extend_schema_field(serializers.UUIDField(allow_null=True))
+    def get_active_cell(self, obj):
+        """The version readers get, also in the list where ``cells`` is left out."""
+        cell = self._active(obj)
+        return str(cell.pk) if cell else None
+
     def get_rows(self, obj) -> int:
         cell = self._active(obj)
         return int(cell.rows) if cell else 0
@@ -351,25 +359,13 @@ class DatasetSerializer(serializers.ModelSerializer):
 
 
 class SourceSerializer(serializers.Serializer):
-    """Exactly one of ``uploads``, ``upload_id``, ``text``, ``rows``, ``traces`` or ``llm_calls``;
-    a new dataset also takes ``datasets``, alone or beside ``uploads``.
+    """Exactly one of ``uploads``, ``upload_id``, ``text``, ``rows``, ``traces`` or ``llm_calls``.
     ``traces`` is a traces-list selection or ``{"trace_ids": [...]}``.
     ``llm_calls`` is ``{capability_id, since, until?, model?, limit?}``."""
 
     upload_id = serializers.UUIDField(required=False, allow_null=True)
     uploads = serializers.ListField(
         child=serializers.UUIDField(), required=False, allow_empty=False, max_length=100
-    )
-    datasets = serializers.ListField(
-        child=serializers.UUIDField(),
-        required=False,
-        allow_empty=False,
-        max_length=100,
-        help_text=(
-            "Datasets whose published versions become sources of a new dataset. Members with "
-            "the same column names and types stack into one source; each other member lands "
-            "as a dataset listed in source_spec.separate_sources."
-        ),
     )
     filename = serializers.CharField(required=False, allow_blank=True)
     text = serializers.CharField(required=False, allow_blank=True)
@@ -390,14 +386,10 @@ class SourceSerializer(serializers.Serializer):
             for k in ("uploads", "upload_id", "text", "rows", "traces", "llm_calls")
             if attrs.get(k)
         ]
-        if len(keys) != 1 and not (attrs.get("datasets") and set(keys) <= {"uploads"}):
+        if len(keys) != 1:
             raise serializers.ValidationError(
                 "Give exactly one source: uploads, upload_id, text, rows, traces or llm_calls."
             )
-        if attrs.get("datasets"):
-            attrs["datasets"] = [str(dataset) for dataset in attrs["datasets"]]
-            if len(set(attrs["datasets"])) != len(attrs["datasets"]):
-                raise serializers.ValidationError("Each dataset may only be included once.")
         if attrs.get("upload_id"):
             attrs["upload_id"] = str(attrs["upload_id"])
         if "uploads" in attrs:

@@ -53,7 +53,7 @@ export function PythonEditor({
     let active = true;
     const timer = setTimeout(() => {
       api.evalSets
-        .evalSetsValidatePythonCreate({ pythonValidationRequest: { source } })
+        .evalSetsValidatePythonCreate({ pythonSourceRequest: { source } })
         .then((result) => {
           if (active)
             setValidation({

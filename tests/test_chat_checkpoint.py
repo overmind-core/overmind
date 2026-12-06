@@ -1,6 +1,4 @@
 import json
-import os
-import shutil
 
 import pytest
 
@@ -26,15 +24,15 @@ def test_checkpoint_publication_requires_all_shards_and_tokenizer(tmp_path, adap
     (tmp_path / "second.safetensors").write_bytes(b"second weights")
     manifest = seal_checkpoint(tmp_path)
     assert read_checkpoint(tmp_path)["identity"] == manifest["identity"]
-    copied = tmp_path / "transferred"
-    copied.mkdir()
-    for path in tmp_path.iterdir():
-        if path.is_file():
-            shutil.copyfile(path, copied / path.name)
-    assert read_checkpoint(copied)["identity"] == manifest["identity"]
-    weights = copied / "second.safetensors"
-    timestamp = weights.stat().st_mtime_ns
-    weights.write_bytes(b"broken weights")
-    os.utime(weights, ns=(timestamp, timestamp))
+    (tmp_path / "second.safetensors").write_bytes(b"truncated")
     with pytest.raises(ValueError, match="changed"):
-        read_checkpoint(copied)
+        read_checkpoint(tmp_path)
+
+
+def test_tiktoken_model_counts_as_the_tokenizer_vocabulary(tmp_path):
+    (tmp_path / "adapter_config.json").write_text("{}")
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    (tmp_path / "tiktoken.model").write_bytes(b"vocab")
+    (tmp_path / "adapter_model.safetensors").write_bytes(b"weights")
+    manifest = seal_checkpoint(tmp_path)
+    assert "tiktoken.model" in manifest["files"]

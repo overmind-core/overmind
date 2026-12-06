@@ -8,9 +8,8 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from overbae.api.scoping import project_ids_for
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, DataPartitionMember, DataPartitionPlan, Project
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.partition_plans import request_plan, retry
 from overbae.services.datasets.workbench import caller_key
 from overbae.tasks.data_partitions import build_plan

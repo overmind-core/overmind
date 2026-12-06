@@ -339,35 +339,6 @@ For a native decision checkpoint, use `schedule_native_evaluation` with separate
 
 An unknown native forecast is not a zero-dollar quote. A job's charges cover its preparation, base download, training and publication containers (GPU, CPU and memory at Modal's rates), also for failed and cancelled jobs; read them with `get_credit_usage(cause_kind="finetune_job")`. Storage is not charged: Overmind absorbs it. Compare measured work and forecast ranges without describing them as a spending cap. Native checkpoints are probability artifacts and do not enter chat deployment or activation.
 
-### Scientific campaign supervision
-
-Use `inspect_training_campaign` to read the campaign's decision owner,
-supervision, trials and development evidence. A saved Train stage admits one
-configured trial and defaults to 40 decision calls; existing lower limits remain
-retained. A Research-owned campaign uses the admitted lead as its sole scientific
-writer. Observing another campaign's development evidence grants no control of it.
-
-Supervision has `scope=trial|search`, `authority=observe|act` and an explicit
-control list. Acting controls also require runtime support and must preserve
-fixed recipe constraints. Defaults remain editable. New learning-rate or clipping
-interventions require the current configuration revision, a complete cited
-development check and later comparable verification. An inconclusive verification
-cannot support a causal improvement claim.
-
-Routine status changes do not consume decision calls. At the decision limit,
-admitted bounded work can settle; missing usage remains unknown. Expired or
-revoked decisions cannot act even when their model response arrives later, and
-actual returned usage is still recorded. Use `stop_training_campaign` for a whole
-campaign and `cancel_finetune` for its individual job. Inspect stop acknowledgement;
-unresolved training, diagnostic or evaluation provider calls must be reconciled
-from their saved identities and never resubmitted.
-
-Final qualification settles all adaptive work in the Research experiment before
-freezing exact candidate/checkpoint, sealed input, protocol and development
-evidence. Later triggers cannot reopen that selection. Inspect scientific decision
-receipts with `inspect_experiment(..., decisions=true)` and automation with
-`automation=true`; keep development evidence separate from sealed final outcomes.
-
 ## Develop models from data
 
 For saved partitions, standalone decision comparisons, explicit training candidates or reproducible performance workloads, use the `develop-model-from-data` prompt and this section. The native coding agent interprets targets from evidence before consumers enforce their declared meaning. These workflows do not require a repository or activate a model. Creation is not paid launch; saved scope and receipts control continuation.
@@ -422,9 +393,9 @@ The native coding agent owns interpretation. Save target meaning as a hypothesis
 
 Use `create_data_partition` with `source_cell`, `name`, `request_key`, and a recipe containing `seed`, `fractions` keyed by train/development/calibration/final, `group_by`, optional `stratify_by`, and optional `holdouts` (`field`, `values`, `role`). Inspect `get_job(kind="data_partition")` for counts, grouping, assignment hashes and member cells. Prepare each member for its consumer. Retry a failed saved partition with `retry_data_partition`.
 
-`list_decision_models` returns eligible foundations, ready native artifacts and supported external participants. Eligibility is not proof of hardware fit or quality. `create_native_evaluation` freezes `final_cell`, optional `calibration_cell`, `participants` and the `baseline` key. `create_native_evaluation` saves a draft without inference. `prepare_native_evaluation` verifies immutable suites in background; `launch_native_evaluation` authorizes the saved participants and suites once. A participant has a key, name, kind and model ID, or a trained job UUID. Input references stay separate; one global temperature is fitted on the calibration suite before final scoring. Mean-only suites omit probability temperature calibration. Inspect `get_job(kind="native_evaluation")` and the returned resource for every benchmark, denominator, failure, raw/calibrated metric and paired interval. Calibration scores are in-sample; overlap and pretraining independence limitations remain explicit.
+`list_decision_models` returns eligible foundations, ready native artifacts and supported external participants. Eligibility is not proof of hardware fit or quality. `create_native_evaluation` freezes `final_cell`, optional `calibration_cell`, `participants` and the `baseline` key. `create_native_evaluation` saves a draft without inference. `prepare_native_evaluation` verifies immutable suites in background; `launch_native_evaluation` authorizes the saved participants and suites once. A participant has a key, name, kind and model ID, or a trained job UUID, and optional `instructions` (up to 8000 characters) put before each decision question: two participants of one model with different instructions compare prompt variants. `purpose` is `final` (the default; an evaluation dataset) or `development`, which also reads decision training rows. Input references stay separate; one global temperature is fitted on the calibration suite before final scoring. Mean-only suites omit probability temperature calibration. Inspect `get_job(kind="native_evaluation")` and the returned resource for every benchmark, denominator, failure, raw/calibrated metric and paired interval. Calibration scores are in-sample; overlap and pretraining independence limitations remain explicit.
 
-`create_training_experiment` saves a name, purpose, request key, explicit variants and optional evaluation protocol UUID. Each variant declares `base_model`, train `cell`, optional `development_cell`, and `hyperparameters` (for example `n_epochs`, `learning_rate`, `lora_r`, `seed`). A `checkpoint_policy` declares fractions ending at 1 and selection `last` or `development_loss`. Final scores never choose a checkpoint. Run `prepare_training_experiment` to verify sources and obtain a forecast bound to the frozen configuration. Inspect it before `launch_training_experiment`; pass its quote ID when user constraints require it. An optional `constraints.max_training_run_usd` and explicit `unpriced_allowance_usd` enforce the user's planning policy; new native executions have their own default $25/24-hour allowance; this planning policy is not provider all-in enforcement. Unknown costs stay unknown. `create_training_profile` saves one bounded candidate (1–128 steps, 60–3600 seconds per provider attempt, no automatic provider retries), then uses the same preparation and launch path. Native profiles sample representative length quantiles, retain labels and record their measurement scope; profile weights are not quality evidence. Requested/effective conditions and seed variation are recorded separately from evaluation uncertainty.
+`create_training_experiment` saves a name, purpose, request key, explicit variants and optional evaluation protocol UUID. Each variant declares `base_model`, train `cell`, optional `development_cell`, and `hyperparameters` (for example `n_epochs`, `learning_rate`, `lora_r`, `seed`). A `checkpoint_policy` declares fractions ending at 1 and selection `last` or `development_loss`. Final scores never choose a checkpoint. Run `prepare_training_experiment` to verify sources and obtain a forecast bound to the frozen configuration. Inspect it before `launch_training_experiment`; pass its quote ID when user constraints require it. An optional `constraints.max_training_run_usd` and explicit `unpriced_allowance_usd` enforce the user's planning policy; there is no default spend cap or claim of provider all-in enforcement. Unknown costs stay unknown. `create_training_profile` saves one bounded candidate (1–128 steps, 60–3600 seconds per provider attempt, no automatic provider retries), then uses the same preparation and launch path. Native profiles sample representative length quantiles, retain labels and record their measurement scope; profile weights are not quality evidence. Requested/effective conditions and seed variation are recorded separately from evaluation uncertainty.
 
 `measure_decision_performance` runs a paid saved workload after the required model identity/runtime is qualified; final quality scoring need not be complete. Workload fields are `sample_size` (1–64), `repetitions` (1–10), `concurrency` and `questions_per_request` (1–16), `seed` and optional `amortization_decisions`. It measures client time through complete responses, valid throughput and recorded costs. Native first-request startup, warm worker identity and provider-controlled caches remain distinct. Missing billing components and recovered calls with unknown original latency stay unknown.
 
@@ -450,38 +421,6 @@ Partition construction exposes stage/count progress. Explicit train/development 
 
 Current GPU-hour rates are separate from duration evidence. Unknown duration means unknown total, even with a current rate card; inspect estimate_blockers and rejected_measurements. Do not substitute historical charges for current rates or imply unreported components are free.
 
-## Native execution and shared context
-
-A new Modal job invokes the Training agent during setup/launch; there is no Training chat. The agent retains its script, frozen context and parameter choices, qualifies the program, monitors development evidence, and can make bounded changes without waiting for a browser session. Training and Workshop remain separate owners.
-
-Inspect `inspect_context_graph` for typed project entities and upstream/downstream edges. `capture_context` retains a purpose-scoped snapshot; `refresh_context_graph` updates the index from existing records without provider work. Final-holdout contents and results do not enter Training authoring or monitoring context.
-
-Use the Training job's execution ID with `inspect_training_execution` for the exact program, configuration revision, qualification and ordered events. `control_training_execution` requests `stop`, `finish`, `checkpoint`, `evaluate`, `set_learning_rate` or `set_clip_norm`. Include `request_key`, the observed `expected_revision`, arguments and a reason. `stop` cancels; `finish` ends optimizer updates and publishes the best verified development checkpoint when the program supports that selection policy. Inspect the receipt before claiming a change applied; use later matching development checks before claiming improvement.
-
-`hyperparameters.execution_limits` defaults to `max_seconds=86400`, `max_cost_usd=25`, `max_reviews=12`, `max_interventions=4`, `learning_rate=[1e-7,0.01]`, `clip_norm=[0.1,2]`. Supply the complete object to change these limits. Incident supervision additionally caps reviews at three and autonomous corrective controls at two per execution. It waits for fresh comparable development evidence, ignores isolated spikes and healthy milestones, and retains applied-control receipts and later verification separately from final quality. Qualification, repair and checkpoint recovery share one job allowance. Model calls reserve 20%; the compute lease uses current reserved resource rates. Preparation, final evaluations, serving, storage and provider adjustments are excluded. Unknown costs remain unknown. Requested user parameters stay fixed during authoring unless named in `agent_parameters`; runtime changes must remain within execution limits.
-
-Recovery requires confirmed provider exit and a matching full-state checkpoint. An isolated resume probe verifies state restoration and an additional optimizer step. Unknown provider acknowledgement never authorizes another execution. Stop takes priority over pending agent decisions. Completed artifact registration does not activate application routing.
-
-## Agent-directed training campaigns
-
-Use `start_training_campaign` when the user authorizes autonomous strategy selection, rather than fixing a single recipe with `start_finetune`. Supply project, request key, task, separate train/development cells, optional sealed final cell, permitted models, metric/direction and one campaign budget. Put only user-required restrictions in `fixed_recipe`; `defaults` are editable suggestions. The agent chooses before tokenization, then retains immutable candidate jobs. Model, batch, epochs/steps, learning rate, warmup, weight decay, adapters, supported head and monitoring can change through a strict executable recipe. Campaigns can reuse the verified platform trainer or request an authored procedure with an explicit implementation hypothesis. Authored source runs through isolated qualification and bounded repair; later decisions receive retained code, failures, controls and development evidence. One campaign owner observes active trials and owns scientific decisions. The internal owner uses `cancel` to terminate without publication, `finish` to publish the best eligible checkpoint, and atomic `rollback` while running; it must not cancel before requesting rollback. Recovery verification excludes the initial restored-state check. New task measurements, health events and control outcomes wake the owner; unchanged evidence, checkpoint writes and final publication do not repeat a model call. Pending controls wait for acknowledgement; an acknowledged finish removes optimizer controls. Independent task evaluation continues during fitting. Ordinary runtime completion does not establish that the quality goal was achieved. Unsupported fields and aliases are rejected; use `n_epochs` for epochs.
-
-`inspect_training_campaign` reports proposals, accepted recipes, effective configurations, checkpoint eligibility/reload proof, development evidence, hypotheses and investigation outcomes, the latest owner decision, resource reservations, costs and the selected trial. `budget.max_concurrent_trials` bounds concurrent trials (default two); diagnostics may run alongside them. `stop_training_campaign` stops training and cancels active native final qualification. A transfer branch starts a new job from a verified compatible parent adapter/head and resets optimizer, scheduler, RNG and cursor; it is not checkpoint recovery. Failed attempts remain charged to their trial allocation. Without complete billing receipts, allocations remain reserved. Report measured API charges and resource estimates separately from the budget; storage/network/provider adjustments are not an invoice guarantee.
-
-When the agent finishes experimenting, the platform selects the best eligible published checkpoint by the declared development metric. Finishing does not discard a usable candidate; user cancellation remains a separate operation. The selected published checkpoint must have matching complete development evidence. A final cell is never part of planner context; qualification starts only after selection freezes, and incomplete final predictions do not qualify the campaign. Campaign trial completion publishes its artifact without automatically deploying inference or launching unrelated evaluations. A campaign without a final cell remains selected and unqualified.
-
-The campaign can inspect bounded train/development pages, the pinned runtime source catalogue and bounded literal source search, retained program source, runtime events and completed-execution text diagnostics before committing another trial. Each read is retained as decision evidence; final data, arbitrary host paths and model-weight files are unavailable through these reads. Diagnostic output remains attributed to its program and does not replace independent evaluation.
-
-Authored decision setup and repair receive the pinned trainer, collator/loss and monitoring source contracts. Repair reuses the captured source bundle when its release matches; a worker with different source cannot substitute it. Authoring and review choose an affordable output ceiling inside the existing model-call allowance, and the provider request uses that same total token ceiling, including reasoning tokens. Insufficient allowance rejects the call before dispatch.
-
-Development-based selection retains and reload-verifies the initial inference checkpoint as well as later checkpoints. If fitting worsens the declared metric, the initial state can remain the selected model. This is preservation of a stronger starting point, not evidence of learning. An inference checkpoint alone does not claim optimizer recovery.
-
-Runtime source search returns bounded matching lines and character offsets, so the campaign can locate an entrypoint without spending a model call on every preceding page. Search and reads consume the same declared decision and cost allowances; authoring still receives the complete pinned trainer/dependency bundle.
-
-Numeric interventions require a cited current development observation, an explicit hypothesis and at least two remaining verification checks. Stale revisions or newly arrived development evidence reject a proposed change. Applied controls are verified separately against their pre-change measurement and the best observed incumbent. Local recovery does not establish causal benefit. Campaign rollback selects a cited immutable full-state checkpoint, waits for provider exit, restores saved optimizer/scheduler/RNG/cursor and configuration, requalifies and measures resumed development checks within the same trial allowance. User cancellation takes precedence. Inconclusive checks and unresolved investigations remain visible after qualification. Runtime time/nonfinite guards remain independent of the campaign owner.
-
-Tool-use SFT campaigns can use `generation.kind=tool_calls` and `selection=generation`. These checks predict the first assistant tool calls from an input-only prefix; tools are not executed. Inspect retained development predictions before changing a recipe. Campaign `engineering_outcome` reports applied actions, measured before/after metrics, incumbent comparisons and final qualification separately; unmeasured effects remain unknown.
-
 ## Research execution
 
 `start_research_assignment` creates a research lead and an independent evaluator under
@@ -493,7 +432,17 @@ requires independent evaluation of the exact candidate outputs. Reports of unmet
 blocked objectives preserve their evidence and limitations. A `user_question` event
 means the lead is waiting for the user. Return the user's actual response through
 `answer_research_question` with the assignment, exact question ID, text and a stable
-request key; never infer an answer. Answering retains the existing run and deadline.
+request key; never infer an answer. A question carrying `internet_access` is an
+approval: pass `approved=true` only when the user approved opening the workspace
+network. Answering retains the existing run and deadline.
+
+`resume_research_assignment` continues a stopped investigation or follows up a
+completed result with new `instructions`; an explicit `max_model_calls` can extend a
+reached call ceiling, and the budget and deadline stay. `stop_research_assignment`
+stops the assignment with its helpers, workspaces and training; poll until provider
+exit is confirmed. `qualify_research_model` reloads a locked binary-probability
+artifact on the assignment's sealed cell in isolated compute, without labels, and
+charges the shared budget.
 
 The native team executes code in isolated persistent workspaces and calls internal
 dataset, training, monitoring and artifact services directly. MCP exposes assignment

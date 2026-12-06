@@ -6,23 +6,32 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { TrainingRecipe } from "./training-recipe";
 
-const retrieve = vi.hoisted(() => vi.fn());
+const network = vi.hoisted(() => ({ campaign: vi.fn(), job: vi.fn() }));
 vi.mock("@/client", () => ({
-  default: { trainingCampaigns: { trainingCampaignsRetrieve: retrieve } },
+  default: {
+    finetuningJobs: { finetuningJobsRetrieve: network.job },
+    trainingCampaigns: { trainingCampaignsRetrieve: network.campaign },
+  },
 }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
-it("shows the accepted recipe for the retained job rather than the campaign's latest trial", async () => {
-  retrieve.mockResolvedValue({
-    record: {
-      trials: [
-        { accepted_recipe: { learning_rate: 0.0002, n_epochs: 1 }, job: "selected" },
-        { accepted_recipe: { learning_rate: 0.001, n_epochs: 8 }, job: "later" },
-      ],
-    },
+it("shows the recipe the shown run executed and why the campaign chose it", async () => {
+  network.campaign.mockResolvedValue({
+    completedAt: new Date(),
+    maxTrials: 3,
+    selectedJob: "selected",
+    trials: [
+      { index: 1, job: "first", reason: "First run", recipe: {} },
+      { index: 2, job: "selected", reason: "Lower the learning rate", recipe: {} },
+    ],
   });
+  network.job.mockImplementation(async ({ id }: { id: string }) => ({
+    hyperparameters:
+      id === "selected" ? { learning_rate: 0.0002, n_epochs: 1 } : { learning_rate: 0.001 },
+    id,
+  }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
@@ -32,5 +41,8 @@ it("shows the accepted recipe for the retained job rather than the campaign's la
   expect(await screen.findByText("0.0002")).toBeTruthy();
   expect(screen.queryByText("0.001")).toBeNull();
   expect(screen.queryByText("Batch size")).toBeNull();
+  expect(
+    await screen.findByText("Run 2 of up to 3 · Kept run · Lower the learning rate")
+  ).toBeTruthy();
   client.clear();
 });

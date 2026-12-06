@@ -68,6 +68,9 @@ class EvalMatrix(models.Model):
         DETERMINISTIC = "deterministic"
         LLM = "llm"
 
+    # A benchmark criterion's own answers and scores; online rows use the yes/partial/no scale.
+    judge_options: list[dict] | None = None
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(
         "overbae.Project", on_delete=models.CASCADE, related_name="eval_matrix"
@@ -117,8 +120,6 @@ class EvalMatrix(models.Model):
     def __str__(self) -> str:
         return f"{self.name} ({self.type})"
 
-    judge_options: list[dict] | None = None
-
     def snapshot(self) -> dict:
         return {
             "name": self.name,
@@ -158,8 +159,9 @@ class EvalSet(models.Model):
     )
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
-    criteria = models.JSONField(null=True, blank=True, default=None)
     rows = models.ManyToManyField(EvalMatrix, related_name="eval_sets", blank=True)
+    # An offline benchmark's own criteria; ``None`` grades with the linked online rows.
+    criteria = models.JSONField(null=True, blank=True, default=None)
 
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -220,7 +222,8 @@ class EvalRun(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
     judge_model = models.CharField(max_length=255, blank=True, default="")
-    judge_context = models.JSONField(blank=True, default=dict)
+    # Pinned at creation and kept on relaunch: decision_model, explanation_models, intent.
+    judge_context = models.JSONField(default=dict, blank=True)
 
     dataset = models.ForeignKey(
         "overbae.Dataset",
@@ -278,8 +281,6 @@ class EvalRun(models.Model):
     last_admitted_at = models.DateTimeField(null=True, blank=True)
     scoring_task_id = models.CharField(max_length=255, blank=True, default="")
     scoring_started_at = models.DateTimeField(null=True, blank=True)
-    scoring_expires_at = models.DateTimeField(null=True, blank=True)
-    evaluation_context = models.JSONField(null=True, blank=True)
     scoring_attempts = models.SmallIntegerField(db_default=0)
 
     triggered_by = models.ForeignKey(
@@ -345,12 +346,13 @@ class EvalRunRow(models.Model):
     output = models.JSONField(null=True, blank=True)
     # model, cost, tokens, finish_reasons, truncated, generation_strategy.
     metadata = models.JSONField(default=dict, blank=True)
+    # Generation failed; the row has no output to score.
     error = models.TextField(blank=True, default="")
+    # Scoring failed; a later scoring attempt scores the row again.
+    score_error = models.TextField(blank=True, default="")
     # Degraded rows stay out of aggregates: a pipeline-caused 0 is not a model failure.
     degraded = models.BooleanField(default=False)
     degraded_reason = models.CharField(max_length=255, blank=True, default="")
-    score_state = models.CharField(max_length=16, default="pending")
-    score_error = models.TextField(blank=True, default="")
 
     state = models.CharField(max_length=16, choices=State.choices, default=State.WAITING)
     task_id = models.CharField(max_length=255, blank=True, default="")
@@ -380,7 +382,7 @@ class EvalGenerationScheduler(models.Model):
 
 
 class EvalScore(models.Model):
-    """Append-only: every scoring pass adds a row, so history is never rewritten."""
+    """Append-only for spans and trajectories; a run scores each of its rows once."""
 
     class SourceType(models.TextChoices):
         SPAN = "span"
@@ -393,9 +395,6 @@ class EvalScore(models.Model):
     source_type = models.CharField(max_length=16, choices=SourceType.choices)
     # span_id, trace_id, or "<cell_id>:<row_index>" for a dataset row.
     source_id = models.CharField(max_length=255)
-    run_row = models.OneToOneField(
-        EvalRunRow, on_delete=models.CASCADE, null=True, related_name="retained_score"
-    )
     run = models.ForeignKey(
         EvalRun, on_delete=models.CASCADE, null=True, blank=True, related_name="scores"
     )
@@ -408,9 +407,15 @@ class EvalScore(models.Model):
     class Meta:
         db_table = "eval_score"
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run", "source_id"],
+                condition=models.Q(run__isnull=False),
+                name="uniq_eval_score_run_row",
+            )
+        ]
         indexes = [
             models.Index(fields=["source_type", "source_id", "-created_at"]),
-            models.Index(fields=["run", "source_id"]),
             models.Index(fields=["project", "-created_at"]),
         ]
 

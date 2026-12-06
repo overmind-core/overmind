@@ -15,7 +15,6 @@ import {
   campaignWorker,
   flowEvents,
   type MonitorEvent,
-  objects,
   operatorWorkers,
   text,
 } from "./monitor-data";
@@ -143,26 +142,37 @@ export function ExperimentMonitor({
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         api.trainingCampaigns.trainingCampaignsRetrieve({ id: binding.id }, { signal }),
       queryKey: ["training-campaign", binding.id],
-      refetchInterval: 5000,
+      refetchInterval: (query: { state: { data?: { completedAt: Date | null } } }) =>
+        query.state.data?.completedAt ? (false as const) : 5000,
     })),
   });
   const jobs = campaigns.flatMap((query, index) =>
-    objects(query.data?.record.trials).flatMap((trial) =>
-      text(trial.job) ? [{ campaign: bindings[index].id, job: text(trial.job) }] : []
-    )
+    (query.data?.trials ?? []).map((trial) => ({
+      campaign: bindings[index].id,
+      ended: !!query.data?.completedAt,
+      job: trial.job,
+    }))
   );
-  const executions = useQueries({
+  const runs = useQueries({
     queries: jobs.map(({ job }) => ({
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        api.trainingExecutions.trainingExecutionsList({ job }, { signal }),
-      queryKey: ["training-executions", job],
-      refetchInterval: 5000,
+        api.finetuningJobs.finetuningJobsRetrieve({ id: job }, { signal }),
+      queryKey: ["finetuning-job", job],
+      staleTime: 30_000,
+    })),
+  });
+  const agents = useQueries({
+    queries: jobs.map(({ job, ended }) => ({
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        api.finetuningJobs.finetuningJobsTrainingAgentRetrieve({ id: job }, { signal }),
+      queryKey: ["training-agent", job],
+      refetchInterval: ended ? (false as const) : 5000,
     })),
   });
   const workers = [
     ...operatorWorkers(activity.data?.pages[0].agents ?? []),
     ...campaigns.flatMap((query, index) =>
-      query.data ? [campaignWorker(bindings[index], query.data.record)] : []
+      query.data ? [campaignWorker(bindings[index], query.data)] : []
     ),
   ];
   const journal: MonitorEvent[] = (
@@ -206,9 +216,17 @@ export function ExperimentMonitor({
       query.data
         ? campaignEvents(
             bindings[index],
-            query.data.record,
-            executions.flatMap((execution, jobIndex) =>
-              jobs[jobIndex].campaign === bindings[index].id ? (execution.data ?? []) : []
+            query.data,
+            jobs.flatMap((job, jobIndex) =>
+              job.campaign === bindings[index].id
+                ? [
+                    {
+                      agent: agents[jobIndex].data,
+                      createdAt: runs[jobIndex].data?.createdAt,
+                      job: job.job,
+                    },
+                  ]
+                : []
             )
           )
         : []
@@ -216,7 +234,7 @@ export function ExperimentMonitor({
   ];
   const unique = [...new Map(entries.map((entry) => [entry.id, entry])).values()];
   const failed =
-    activity.isError || campaigns.some((q) => q.isError) || executions.some((q) => q.isError);
+    activity.isError || [...campaigns, ...runs, ...agents].some((query) => query.isError);
   return (
     <div
       aria-label="Experiment monitoring"
@@ -250,7 +268,7 @@ export function ExperimentMonitor({
             <Button
               onClick={() => {
                 void activity.refetch();
-                for (const query of [...campaigns, ...executions]) void query.refetch();
+                for (const query of [...campaigns, ...runs, ...agents]) void query.refetch();
               }}
               size="xs"
               variant="secondary"

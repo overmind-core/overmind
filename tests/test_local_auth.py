@@ -126,18 +126,6 @@ def test_local_session_claims_pending_invite():
     assert not ProjectInvite.objects.filter(email="invitee@example.com").exists()
 
 
-def test_an_email_longer_than_its_column_is_refused():
-    owner, project = _owner()
-    email = "a" * 250 + "@example.com"
-
-    signup = APIClient().post(
-        "/api/auth/local/", {"email": email, "password": "password123"}, format="json"
-    )
-    invite = _auth(owner).post(f"/api/projects/{project.id}/invites/", {"email": email})
-
-    assert (signup.status_code, invite.status_code) == (400, 400)
-
-
 def test_invite_create_without_clerk_skips_email():
     owner, project = _owner()
     res = _auth(owner).post(

@@ -16,7 +16,6 @@
 import * as runtime from '../runtime';
 import type {
   BillingAccount,
-  BillingExperiment,
   CheckoutSessionResponse,
   CreditTopUpConfirmRequestRequest,
   CreditTopUpConfirmation,
@@ -26,8 +25,6 @@ import type {
 import {
     BillingAccountFromJSON,
     BillingAccountToJSON,
-    BillingExperimentFromJSON,
-    BillingExperimentToJSON,
     CheckoutSessionResponseFromJSON,
     CheckoutSessionResponseToJSON,
     CreditTopUpConfirmRequestRequestFromJSON,
@@ -39,12 +36,6 @@ import {
     PaginatedBillingTelemetryListFromJSON,
     PaginatedBillingTelemetryListToJSON,
 } from '../models/index';
-
-export interface BillingExperimentsListRequest {
-    project: string;
-    ordering?: string;
-    search?: string;
-}
 
 export interface BillingLedgerListRequest {
     causeId?: string;
@@ -118,72 +109,6 @@ export class BillingApi extends runtime.BaseAPI {
      */
     async billingAccountRetrieve(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<BillingAccount> {
         const response = await this.billingAccountRetrieveRaw(initOverrides);
-        return await response.value();
-    }
-
-    /**
-     */
-    async billingExperimentsListRaw(requestParameters: BillingExperimentsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<BillingExperiment>>> {
-        if (requestParameters['project'] == null) {
-            throw new runtime.RequiredError(
-                'project',
-                'Required parameter "project" was null or undefined when calling billingExperimentsList().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        if (requestParameters['ordering'] != null) {
-            queryParameters['ordering'] = requestParameters['ordering'];
-        }
-
-        if (requestParameters['project'] != null) {
-            queryParameters['project'] = requestParameters['project'];
-        }
-
-        if (requestParameters['search'] != null) {
-            queryParameters['search'] = requestParameters['search'];
-        }
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("ClerkBearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-        if (this.configuration && this.configuration.apiKey) {
-            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
-        }
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("BearerAuth", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/api/billing/experiments/`;
-
-        const response = await this.request({
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        }, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(BillingExperimentFromJSON));
-    }
-
-    /**
-     */
-    async billingExperimentsList(requestParameters: BillingExperimentsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<BillingExperiment>> {
-        const response = await this.billingExperimentsListRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

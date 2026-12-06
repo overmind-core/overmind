@@ -14,21 +14,21 @@
 
 
 /**
- * * `stop` - stop
- * * `finish` - finish
- * * `checkpoint` - checkpoint
- * * `evaluate` - evaluate
  * * `set_learning_rate` - set_learning_rate
  * * `set_clip_norm` - set_clip_norm
+ * * `checkpoint` - checkpoint
+ * * `restore_checkpoint` - restore_checkpoint
+ * * `finish` - finish
+ * * `stop` - stop
  * @export
  */
 export const OperationEnum = {
-    stop: 'stop',
-    finish: 'finish',
-    checkpoint: 'checkpoint',
-    evaluate: 'evaluate',
     set_learning_rate: 'set_learning_rate',
-    set_clip_norm: 'set_clip_norm'
+    set_clip_norm: 'set_clip_norm',
+    checkpoint: 'checkpoint',
+    restore_checkpoint: 'restore_checkpoint',
+    finish: 'finish',
+    stop: 'stop'
 } as const;
 export type OperationEnum = typeof OperationEnum[keyof typeof OperationEnum];
 

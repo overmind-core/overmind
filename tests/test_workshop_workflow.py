@@ -15,7 +15,7 @@ from test_workshop_session import session as session
 from overbae.management.commands.workshop_agent_worker import dispatch
 from overbae.models import WorkshopTask
 from overbae.services.workshop_agent import agent, lifecycle, sandbox
-from workshop_runtime.workflow import TASK_QUEUE, WorkshopTaskWorkflow
+from workflows.workshop import TASK_QUEUE, WorkshopTaskWorkflow
 
 pytestmark = pytest.mark.covers("recovery")
 

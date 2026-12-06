@@ -21,6 +21,7 @@ from typing import Any
 from django.db.models import Q
 from django.utils.text import slugify
 
+from overbae.core.errors import InputValidationError
 from overbae.services.connectors.records import ObservationRecord
 from overbae.services.connectors.schema import (
     CONNECTOR_CAPABILITY_KEY_ATTR,
@@ -239,6 +240,29 @@ def discover_capabilities(
             }
         )
     return results
+
+
+def resolve_mapping_targets(project, mapping: dict[str, Any]) -> dict[str, Any]:
+    """The mapping with each assignment and the fallback stored as a capability id of this
+    project. A target the project does not have is refused, never kept to bind nothing."""
+    from overbae.services.capabilities import identity
+
+    resolved = dict(mapping)
+    if "assignments" in mapping:
+        resolved["assignments"] = {}
+        for key, reference in (mapping.get("assignments") or {}).items():
+            capability = identity.lookup(project.id, str(reference))
+            if capability is None:
+                raise InputValidationError(
+                    "A capability mapping target was not found in this project."
+                )
+            resolved["assignments"][str(key)] = str(capability.id)
+    if mapping.get("fallback_capability_id"):
+        capability = identity.lookup(project.id, str(mapping["fallback_capability_id"]))
+        if capability is None:
+            raise InputValidationError("The fallback capability was not found in this project.")
+        resolved["fallback_capability_id"] = str(capability.id)
+    return resolved
 
 
 def resolve_capability(agent_key: str | None, mapping: CapabilityMapping | dict[str, Any], project):

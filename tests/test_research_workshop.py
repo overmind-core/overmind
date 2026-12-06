@@ -16,7 +16,7 @@ from overbae.services import (
     research_tools,
     research_workshop,
 )
-from overbae.services.datasets import land
+from overbae.services.datasets import land, partition_plans
 from overbae.services.research_contract import Workshop
 from overbae.services.workshop_agent import agent, lifecycle, model_stream
 from overbae.services.workshop_agent.contracts import StartTask
@@ -121,27 +121,26 @@ def test_delegation_answers_when_another_session_is_preparing_the_dataset():
     assert not research_workshop.owned(assignment).exists()
 
 
-def test_workshop_delegation_accepts_historical_seal_but_rejects_foreign_task():
+def test_workshop_delegation_refuses_a_sealed_source_and_a_foreign_task():
     experiment, user, dataset = setup_experiment()
     assignment = start(experiment, user)
     lead = assignment.agents.get(parent__isnull=True)
-    assignment.specification["sealed_cells"] = [str(dataset.active_cell.pk)]
-    assignment.save(update_fields=["specification"])
-    action = research.claim(
-        lead,
-        "prepare",
-        "workshop",
-        {
-            "operation": "prepare",
-            "source_cell": str(dataset.active_cell.pk),
-            "objective": "Prepare data",
-        },
-    )
+    arguments = {
+        "operation": "prepare",
+        "source_cell": str(dataset.active_cell.pk),
+        "objective": "Prepare data",
+    }
+    action = research.claim(lead, "prepare", "workshop", arguments)
     prepared = research_workshop.invoke(action, Workshop.model_validate(action.arguments))
-    assert prepared["task"]
     assert research_workshop.owned(assignment).get().pk == uuid.UUID(prepared["task"])
     with pytest.raises(InputValidationError, match="owned"):
         research_workshop.invoke(action, Workshop(operation="inspect", task=uuid.uuid4()))
+    # A version the run seals is a final holdout: no agent prepares from its rows.
+    assignment.specification["sealed_cells"] = [str(dataset.active_cell.pk)]
+    assignment.save(update_fields=["specification"])
+    sealed = research.claim(lead, "prepare-sealed", "workshop", arguments)
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_workshop.invoke(sealed, Workshop.model_validate(sealed.arguments))
 
 
 @pytest.mark.parametrize("source_kind", ["raw_ancestor", "unattached_project_dataset"])

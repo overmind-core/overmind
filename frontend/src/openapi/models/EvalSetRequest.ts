@@ -53,16 +53,16 @@ export interface EvalSetRequest {
     description?: string;
     /**
      *
-     * @type {Array<EvalCriterionRequest>}
-     * @memberof EvalSetRequest
-     */
-    criteria?: Array<EvalCriterionRequest> | null;
-    /**
-     *
      * @type {Array<string>}
      * @memberof EvalSetRequest
      */
     rows?: Array<string>;
+    /**
+     *
+     * @type {Array<EvalCriterionRequest>}
+     * @memberof EvalSetRequest
+     */
+    criteria?: Array<EvalCriterionRequest> | null;
 }
 
 /**
@@ -88,8 +88,8 @@ export function EvalSetRequestFromJSONTyped(json: any, ignoreDiscriminator: bool
         'capability': json['capability'] == null ? undefined : json['capability'],
         'name': json['name'],
         'description': json['description'] == null ? undefined : json['description'],
-        'criteria': json['criteria'] == null ? undefined : ((json['criteria'] as Array<any>).map(EvalCriterionRequestFromJSON)),
         'rows': json['rows'] == null ? undefined : json['rows'],
+        'criteria': json['criteria'] == null ? undefined : ((json['criteria'] as Array<any>).map(EvalCriterionRequestFromJSON)),
     };
 }
 
@@ -108,7 +108,7 @@ export function EvalSetRequestToJSONTyped(value?: EvalSetRequest | null, ignoreD
         'capability': value['capability'],
         'name': value['name'],
         'description': value['description'],
-        'criteria': value['criteria'] == null ? undefined : ((value['criteria'] as Array<any>).map(EvalCriterionRequestToJSON)),
         'rows': value['rows'],
+        'criteria': value['criteria'] == null ? undefined : ((value['criteria'] as Array<any>).map(EvalCriterionRequestToJSON)),
     };
 }

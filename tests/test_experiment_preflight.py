@@ -1,28 +1,20 @@
 from copy import deepcopy
 
 import pytest
-from test_experiment_engine import admit_node
+from factories import make_project, make_user
 from test_experiment_preparation import experiment_on, passengers
 from test_research_experiments import invoke, save, setup_experiment, start
-from test_training_campaigns import campaign_setup
 from test_transform_spec import SPEC
 
 from overbae.core.errors import InputValidationError
-from overbae.models import (
-    Cell,
-    ExperimentNodeExecution,
-    FinetuningJob,
-    NativeEvaluationPlan,
-)
+from overbae.models import Dataset, FinetuningJob, NativeEvaluationPlan
 from overbae.services import (
-    experiment_conversation,
-    experiment_engine,
     experiment_execution,
     experiment_preflight,
+    experiment_training,
     research_experiments,
-    research_science,
 )
-from overbae.services.datasets import land, partition_plans
+from overbae.services.datasets import land
 from overbae.services.decision_providers import qualify_participants
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
@@ -42,7 +34,7 @@ def openrouter(fake_llm):
     return fake_llm
 
 
-def training_document(experiment, *, allocated=3):
+def training_document(experiment):
     document = deepcopy(experiment.revisions.get(number=1).document)
     document["nodes"].extend(
         [
@@ -51,32 +43,14 @@ def training_document(experiment, *, allocated=3):
                 "kind": "train",
                 "title": "Train Qwen",
                 "position": {"x": 300, "y": 0},
-                "config": {
-                    "model": {"model": "Qwen/Qwen3.5-0.8B"},
-                    "trial": {
-                        "name": "Candidate",
-                        "hyperparameters": {},
-                        "rationale": "Test adaptation",
-                        "allocation_usd": allocated,
-                        "max_seconds": 600,
-                    },
-                },
+                "config": {"model": {"model": "Qwen/Qwen3.5-0.8B"}},
                 "operation": {
                     "tool": "training",
                     "arguments": {
                         "operation": "create",
                         "arguments": {
-                            "task": "Classify the supplied cases",
-                            "metric": "/eval_loss",
-                            "direction": "minimize",
-                            "budget": {
-                                "max_cost_usd": 4,
-                                "evaluation_reserve_usd": 1,
-                                "max_seconds": 1800,
-                                "max_trials": 1,
-                                "max_concurrent_trials": 1,
-                                "max_decisions": 1,
-                            },
+                            "run": {"name": "Candidate", "hyperparameters": {}},
+                            "trials": 1,
                         },
                     },
                 },
@@ -119,14 +93,15 @@ def test_drafting_reports_configuration_and_input_errors_together_before_executi
     experiment, user, dataset = setup_experiment()
     run = start(experiment, user)
     document = training_document(experiment)
-    document["nodes"][-2]["config"]["trial"]["hyperparameters"]["batch_size"] = 3
+    run_settings = document["nodes"][-2]["operation"]["arguments"]["arguments"]["run"]
+    run_settings["hyperparameters"]["learning_rate"] = -1
     revision = save(run, document)
     result = invoke(run, "inspect")
     assert not result["ready"] and result["revision"] == revision
     errors = "\n".join(result["issues"])
-    assert "power of two" in errors
+    assert "learning_rate must be a finite number" in errors
     assert "benchmark:" in errors and str(dataset.active_cell.pk) in errors
-    assert not run.campaigns.exists()
+    assert not experiment_training.campaigns([run]).exists()
     assert not NativeEvaluationPlan.objects.exists()
 
 
@@ -217,162 +192,53 @@ def test_future_checkpoint_binds_once_with_the_baseline_preserved(named):
         )
 
 
-@pytest.mark.parametrize("retained", [False, True])
-def test_invalid_native_monitoring_is_reported_without_repeating_admission(
-    settings, tmp_path, retained, fake_llm
-):
-    campaign, values = campaign_setup(settings, tmp_path)
-    experiment = research_experiments.create(
-        campaign.project,
-        campaign.created_by,
-        name="Native training",
-        objective="Train a decision model",
-        cells=[values["train_cell"], values["development_cell"]],
-        request_key="native",
-    )
-    document = training_document(experiment)
-    document["nodes"] = [document["nodes"][0], document["nodes"][-2]]
-    node = document["nodes"][-1]
-    node["config"]["model"] = {"model": "Cloudflare/clef-flash"}
-    node["config"]["trial"]["hyperparameters"] = {
-        "monitoring": {"generation": {"kind": "classification", "labels": ["yes", "no"]}}
-    }
-    document["nodes"].append(
-        {
-            "id": "development",
-            "kind": "data",
-            "title": "Development",
-            "position": {"x": 0, "y": 200},
-            "config": {
-                "cell": values["development_cell"],
-                "fingerprint": campaign.specification["inputs"]["development"]["fingerprint"],
-            },
-        }
-    )
-    document["edges"] = [
-        {"source": "data_0", "output": "data", "target": "train", "input": "data"},
-        {"source": "development", "output": "data", "target": "train", "input": "development"},
-    ]
-    document["outputs"] = {"model": {"node": "train", "port": "model"}}
-    if not retained:
-        run = start(experiment, campaign.created_by)
-        save(run, document)
-        result = invoke(run, "inspect")
-        assert not result["ready"]
-        assert "probability metrics" in " ".join(result["issues"])
-        assert not run.campaigns.exists()
-        return
+def decision_data():
+    """A project with decision-format train and development versions."""
+    user = make_user()
+    project = make_project(member=user)
+    cells = {}
+    for role in ("train", "development"):
+        dataset = Dataset.objects.create(project=project, name=f"Decisions {role}", intent="train")
+        land.land_rows(
+            dataset,
+            [
+                {
+                    "input": {
+                        "decision": {
+                            "state": f"case {index}",
+                            "question": "Approve?",
+                            "kind": "choice",
+                            "options": ["yes", "no"],
+                        }
+                    },
+                    "expected_output": {"probabilities": [index % 2, 1 - index % 2]},
+                    "messages": [
+                        {"role": "user", "content": f"case {index}"},
+                        {"role": "assistant", "content": "yes" if index % 2 else "no"},
+                    ],
+                }
+                for index in range(12)
+            ],
+        )
+        dataset.refresh_from_db()
+        cells[role] = dataset.active_cell
+    return project, user, cells
 
-    node["config"]["trial"]["hyperparameters"] = {}
-    revision = research_experiments.revise(
-        experiment, expected_version=1, document=document, request_key="admit-training"
-    )
-    run, receipt = admit_node(
-        experiment, campaign.created_by, revision=revision.number, node="train"
-    )
-    scope = receipt.scope
-    campaign = run.campaigns.get(pk=receipt.action.result["id"])
-    # A retained campaign can predate objective-aware recipe validation.
-    campaign.specification["defaults"]["monitoring"] = {
+
+def generation_monitoring(node):
+    node["operation"]["arguments"]["arguments"]["run"]["monitoring"] = {
         "generation": {"kind": "classification", "labels": ["yes", "no"]}
     }
-    campaign.save(update_fields=["specification"])
-    activity = next(
-        item
-        for item in experiment_conversation.conversation(experiment)
-        if item["id"] == f"{run.pk}:{receipt.pk}"
-    )
-    assert activity["status"] == "preparing"
-    for _ in range(2):
-        assert experiment_engine.inspect_scope(scope) == []
-    receipt.refresh_from_db()
-    assert receipt.state == "failed"
-    assert "probability metrics" in receipt.error
-    assert not campaign.trials.exists()
-    assert not FinetuningJob.objects.exists()
-    scope.document["nodes"].append({"id": "qualify", "kind": "qualify", "config": {}})
-    scope.document["edges"].append(
-        {"source": "train", "output": "model", "target": "qualify", "input": "model"}
-    )
-    scope.save(update_fields=["document"])
-    dependent = ExperimentNodeExecution.objects.create(
-        execution=receipt.execution, scope=scope, node="qualify", identity="blocked-qualification"
-    )
-    assert research_science.pending(run, dependent)
-    experiment_engine.inspect_scope(scope)
-    dependent.refresh_from_db()
-    assert dependent.state == "cancelled"
-
-
-def test_resolved_training_inputs_apply_the_same_monitoring_contract_before_claim(
-    settings, tmp_path
-):
-    campaign, values = campaign_setup(settings, tmp_path)
-    experiment = research_experiments.create(
-        campaign.project,
-        campaign.created_by,
-        name="Resolved training",
-        objective="Train a decision model",
-        cells=[values["train_cell"], values["development_cell"]],
-        request_key="resolved-training",
-    )
-    node = training_document(experiment)["nodes"][-2]
-    node["config"]["model"] = {"model": "Cloudflare/clef-flash"}
-    node["config"]["trial"]["hyperparameters"] = {
-        "monitoring": {"generation": {"kind": "classification", "labels": ["yes", "no"]}}
-    }
-    run = start(experiment, campaign.created_by)
-    lead = run.agents.get(parent__isnull=True)
-    inputs = {
-        port: experiment_execution.cell_output(Cell.objects.get(pk=values[key]))
-        for port, key in [("data", "train_cell"), ("development", "development_cell")]
-    }
-    inputs["model"] = {"kind": "model", "model": "Cloudflare/clef-flash"}
-    with pytest.raises(InputValidationError, match="probability metrics"):
-        experiment_execution.submit(
-            lead, experiment.revisions.get(number=1), node, inputs, key="resolved-submit"
-        )
-    assert not lead.actions.filter(request_key="resolved-submit").exists()
-    assert not run.campaigns.exists()
-    assert not FinetuningJob.objects.exists()
-
-
-def test_retained_final_partition_can_bind_training_without_a_read_restriction():
-    experiment, _, dataset = setup_experiment()
-    plan = partition_plans.request_plan(
-        experiment.project,
-        name="Retained split",
-        request_key="retained-split",
-        source_cell=dataset.active_cell,
-        recipe={"seed": 7, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}},
-    )
-    partition_plans.build(plan.pk)
-    cells = {member.role: member.cell for member in plan.members.select_related("cell__dataset")}
-    inputs = {
-        port: experiment_execution.cell_output(cells[role])
-        for port, role in [("data", "train"), ("development", "development"), ("final", "final")]
-    }
-    inputs["model"] = {"kind": "model", "model": "Cloudflare/clef-flash"}
-    node = {"operation": {"tool": "training", "arguments": {"operation": "create"}}}
-    arguments = experiment_execution.arguments(node, inputs)
-    assert arguments["arguments"]["final_cell"] == str(cells["final"].pk)
-    assert not inputs["data"]["sealed"]
-    inputs["final"] = inputs["data"]
-    with pytest.raises(InputValidationError, match="final|Final"):
-        experiment_execution.arguments(node, inputs)
 
 
 @pytest.mark.parametrize(
-    ("defaults", "recipe", "ready"),
+    ("recipe", "ready"),
     [
-        ({}, {"monitoring": {"initial": False}}, False),
-        ({}, {"pre_training_baseline": False}, True),
-        ({"monitoring": {"initial": False}}, {"pre_training_baseline": True}, False),
+        ({"monitoring": {"initial": False}, "pre_training_baseline": True}, False),
+        ({"pre_training_baseline": False}, True),
     ],
 )
-def test_fresh_decision_preparation_validates_training_recipe_before_execution(
-    defaults, recipe, ready
-):
+def test_fresh_decision_preparation_validates_training_recipe_before_execution(recipe, ready):
     dataset, user = passengers()
     experiment = experiment_on(dataset, user)
     run = start(experiment, user)
@@ -393,13 +259,12 @@ def test_fresh_decision_preparation_validates_training_recipe_before_execution(
         inputs={"data": "split.train", "development": "split.development"},
         settings={
             "model": "OvermindLab/qwen-3.5-0.8B-decision",
-            "task": "Predict survival from passenger features",
-            "defaults": defaults,
+            "use_case": "Predict survival from passenger features",
             "hyperparameters": recipe,
         },
     )
     assert result["ready"] is ready, result["issues"]
     if not ready:
         assert any("pre_training_baseline" in issue for issue in result["issues"])
-    assert not run.campaigns.exists()
+    assert not experiment_training.campaigns([run]).exists()
     assert not FinetuningJob.objects.filter(project=run.project).exists()

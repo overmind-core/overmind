@@ -6,7 +6,7 @@ from pydantic import Field, model_validator
 from agent_runtime.contracts import Contract
 from sandbox import packages
 
-ValueType = Literal["data", "model", "predictions", "scores", "program", "artifact"]
+ValueType = Literal["data", "model", "predictions", "scores", "artifact"]
 
 
 class ComponentPorts(Contract):

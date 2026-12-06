@@ -1,6 +1,11 @@
 import { metricResults } from "@/components/evaluations/metric-list";
 import type { EvalScore } from "@/openapi";
 
+export type TrajectoryScoreReceipt = Pick<EvalScore, "sourceId" | "metrics"> & {
+  id: number | string;
+  sourceType: string;
+};
+
 export interface TrajectoryScoreSummary {
   mean: number | null;
   scored: number;
@@ -8,8 +13,8 @@ export interface TrajectoryScoreSummary {
   abstained: number;
 }
 
-export function summarizeTrajectoryScores(receipts: EvalScore[]) {
-  const latest = new Map<string, EvalScore>();
+export function summarizeTrajectoryScores(receipts: TrajectoryScoreReceipt[]) {
+  const latest = new Map<string, TrajectoryScoreReceipt>();
   for (const receipt of receipts) {
     if (receipt.sourceType !== "span") continue;
     const previous = latest.get(receipt.sourceId);

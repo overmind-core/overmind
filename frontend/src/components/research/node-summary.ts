@@ -16,12 +16,6 @@ export function nodeSummary(block: EditorBlock, receipt?: NodeReceipt) {
     return config.version != null ? `Dataset · version ${config.version}` : "Pinned dataset";
   if (block.kind === "model")
     return typeof config.model === "string" ? config.model : "No model selected";
-  if (block.kind === "program") {
-    const manifest = config.manifest;
-    return manifest && typeof manifest === "object" && "entrypoint" in manifest
-      ? String(manifest.entrypoint)
-      : "No training program selected";
-  }
   if (receipt && receipt.current !== false) {
     const outputs = receipt.outputs ?? {};
     if (block.kind === "split" && Object.keys(outputs).length)

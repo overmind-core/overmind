@@ -4,12 +4,14 @@ import json
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import modal
 import pytest
+import time_machine
 from django.db import close_old_connections
 from fakes.responses_api import ResponsesAPI, response
 from mcp_fixtures import call_tool, mcp_context
@@ -19,11 +21,17 @@ from test_transform_spec import PASSENGERS, SPEC
 from test_workshop_session import session as session
 
 from agent_runtime.session import ensure, file_request, request
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Dataset, DatasetPipelineRun, User, WorkshopChatEvent
 from overbae.services import research, research_tools, research_workshop
-from overbae.services.datasets import land, pipeline_runner, preparation, store, workbench
-from overbae.services.datasets.lifecycle import DatasetError
+from overbae.services.datasets import (
+    land,
+    partition_plans,
+    pipeline_runner,
+    preparation,
+    store,
+    workbench,
+)
 from overbae.services.workshop_agent import agent, conversation, lifecycle, model_stream, sandbox
 from overbae.services.workshop_agent.contracts import SendMessage, StartTask
 
@@ -618,6 +626,37 @@ def test_unknown_workspace_keeps_its_identity_and_cancellation_until_provider_re
     assert not task.actions.filter(name="reason").exists()
 
 
+@pytest.mark.covers("recovery")
+def test_a_sandbox_image_that_cannot_build_leaves_no_creation_to_reconcile(local_sandbox):
+    cloud, _ = local_sandbox
+    _, task = passengers()
+    cloud.image_build_error = FileNotFoundError("docker/workshop/requirements.txt")
+    with pytest.raises(FileNotFoundError):
+        sandbox.attach(task)
+    task.refresh_from_db()
+    assert not task.workspace["creation_started"]
+    assert sandbox.stop(task) is True
+    assert not cloud.sandboxes
+
+
+@pytest.mark.covers("recovery")
+def test_an_unconfirmed_creation_settles_once_its_sandbox_would_have_timed_out(local_sandbox):
+    cloud, _ = local_sandbox
+    _, task = passengers()
+    cloud.sandbox_create_error = modal.exception.Error("Acknowledgement lost")
+    with pytest.raises(modal.exception.Error):
+        sandbox.attach(task)
+    cloud.sandbox_create_error = None
+    cloud.sandbox_lookup_error = modal.exception.NotFoundError("No running sandbox by that name")
+    assert sandbox.stop(task) is False
+    task.refresh_from_db()
+    expired = datetime.fromisoformat(task.workspace["expires_at"]) + timedelta(seconds=1)
+    with time_machine.travel(expired, tick=False):
+        assert sandbox.stop(task) is True
+    task.refresh_from_db()
+    assert task.workspace["stopped_at"] and "sandbox" not in task.workspace
+
+
 def independent_connection(function):
     close_old_connections()
     try:
@@ -828,8 +867,10 @@ def test_what_a_delegated_task_publishes_is_its_assignments_own_work():
     assert pipelines.count() == 1 and partitions.count() == 1
     partition = partitions.get()
     members = {member.role: member.cell for member in partition.members.select_related("cell")}
-    for role in ("train", "development", "final"):
+    for role in ("train", "development"):
         assert research_tools.source_cell(assignment, members[role].pk).pk == members[role].pk
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(assignment, members["final"].pk)
     # Reported once, in the Workshop's record, not again as the lead's own runs.
     evidence = research_tools.work_evidence(assignment)
     assert evidence["pipelines"] == [] and evidence["partitions"] == []

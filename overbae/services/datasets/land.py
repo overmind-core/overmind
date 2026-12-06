@@ -7,7 +7,6 @@ present. Ambiguous invocations fail before publication. Landing never triggers s
 from __future__ import annotations
 
 import datetime as dt
-import itertools
 import json
 import logging
 import shutil
@@ -145,6 +144,7 @@ def prepare(
             dataset.project_id, pd.DataFrame.from_records(store.head(path, 500))
         ),
     }
+    # A dataset a landing splits off by columns is saved only when it publishes.
     measured = Dataset.objects.select_related("capability").filter(pk=dataset.pk).first() or dataset
     if infer_capability and measured.capability_id is None and fields["capability_rank"]:
         best = fields["capability_rank"][0]
@@ -207,14 +207,11 @@ def publish(dataset, prepared, *, user=None):
             dataset=locked,
             position=0,
             title="Source",
-            published_at=timezone.now(),
             created_by=user if getattr(user, "pk", None) else None,
             **prepared.cell_fields,
         )
     else:
-        Cell.objects.filter(pk=source.pk).update(
-            **prepared.cell_fields, published_at=timezone.now()
-        )
+        Cell.objects.filter(pk=source.pk).update(**prepared.cell_fields)
     Dataset.objects.filter(pk=locked.pk).update(
         **prepared.dataset_fields, updated_at=timezone.now()
     )
@@ -240,26 +237,9 @@ def commit(dataset, landing, *, user=None, state=Dataset.State.IDLE, infer_capab
     return dataset
 
 
-def read_file(path: Path, **options) -> Landing:
-    return single(read_file_groups(path, **options))
-
-
-def read_file_groups(path: Path, **options) -> list[Landing]:
-    return [_require_rows(group) for group in _group(_read_file_parts(path, **options))]
-
-
-def _read_file_parts(path: Path, **options) -> list[Landing]:
-    read_options = options.get("read_options") or {}
-    if options["filename"].lower().endswith(".xlsx") and not read_options.get("sheet"):
-        try:
-            sheets = spreadsheets.sheet_names(path)
-        except spreadsheets.SpreadsheetError as exc:
-            raise LandError(str(exc)) from exc
-        return [
-            _read_one(path, **{**options, "read_options": {**read_options, "sheet": sheet}})
-            for sheet in sheets
-        ]
-    return [_read_one(path, **options)]
+def read_file(path: Path, **options) -> list[Landing]:
+    """The file's rows, one landing per sheet of a workbook, else one."""
+    return [_require_rows(group) for group in _group(_read_one(path, **options))]
 
 
 def single(groups: list[Landing]) -> Landing:
@@ -291,10 +271,11 @@ def _read_one(
     filename: str,
     on_progress: Callable[[dict], None] | None = None,
     json_rows_field: str | None = None,
-    read_options=None,
+    options: dict | None = None,
     project_id=None,
     ocr_languages=None,
-) -> Landing:
+) -> list[Landing]:
+    """The file's rows: one part per sheet of a workbook, else one part."""
     spool = None
 
     def progress(detail):
@@ -318,39 +299,57 @@ def _read_one(
             with cached.open("w") as output:
                 for row in extracted:
                     output.write(json.dumps(row) + "\n")
-            rows = files.FileRows(cached, filename="extracted.jsonl")
+            parts = [(files.FileRows(cached, filename="extracted.jsonl"), extraction)]
+        elif filename.lower().endswith(".xlsx"):
+            chosen = (options or {}).get("sheet")
+            parts = [
+                (
+                    files.FileRows(path, filename=filename, sheet=sheet, options=options),
+                    {"sheet": sheet, **({"read_options": options} if options else {})},
+                )
+                for sheet in ([chosen] if chosen else spreadsheets.sheets(path))
+            ]
         else:
             rows = files.FileRows(
-                path, filename=filename, json_rows_field=json_rows_field, read_options=read_options
+                path, filename=filename, json_rows_field=json_rows_field, options=options
             )
             extraction = (
                 {"json_rows_field": json_rows_field, "selection": "explicit"}
                 if json_rows_field
                 else {}
             )
-            if read_options:
-                extraction["read_options"] = read_options
-                if filename.lower().endswith(".xlsx") and read_options.get("sheet"):
-                    extraction["sheet"] = read_options["sheet"]
-    except (files.FileError, documents.DocumentError) as exc:
+            if options:
+                extraction["read_options"] = options
+            parts = [(rows, extraction)]
+    except (files.FileError, documents.DocumentError, spreadsheets.SpreadsheetError) as exc:
         progress({"stage": "failed"})
         raise LandError(str(exc), code=getattr(exc, "code", "import_failed")) from exc
-    if not rows and extraction.get("status") != "no_text":
+    if not any(len(rows) for rows, _ in parts) and not any(
+        extraction.get("status") == "no_text" for _, extraction in parts
+    ):
         raise LandError("The file has no rows.")
     identity = store.file_sha256(path)
-    artifact = {
-        "id": identity,
-        "sha256": identity,
-        "filename": filename,
-        "bytes": files.stored_stat(path).st_size,
-        "rows": len(rows),
-        "extraction": extraction,
-        "staged_path": str(path),
-    }
-    return Landing(
-        SourceRows(rows, spool),
-        spec={"filename": filename, "sources": [artifact]},
-    )
+    size = files.stored_stat(path).st_size
+    return [
+        Landing(
+            SourceRows(rows, spool),
+            spec={
+                "filename": filename,
+                "sources": [
+                    {
+                        "id": identity,
+                        "sha256": identity,
+                        "filename": filename,
+                        "bytes": size,
+                        "rows": len(rows),
+                        "extraction": extraction,
+                        "staged_path": str(path),
+                    }
+                ],
+            },
+        )
+        for rows, extraction in parts
+    ]
 
 
 @dataclass
@@ -373,7 +372,7 @@ class SourceRows:
 
 @dataclass
 class UploadRows:
-    sources: list[SourceRows | CellRows]
+    sources: list[SourceRows]
 
     def __len__(self):
         return sum(len(source) for source in self.sources)
@@ -435,7 +434,14 @@ def _group(parts: list[Landing]) -> list[Landing]:
     return landings
 
 
-def _read_each(upload_ids, *, on_progress, project_id, ocr_languages) -> list[Landing]:
+def read_uploads(
+    upload_ids: list[str],
+    *,
+    on_progress: Callable[[dict], None] | None = None,
+    project_id=None,
+    ocr_languages=None,
+) -> list[Landing]:
+    """The uploads' rows, one landing per set of columns (``_group``)."""
     parts = []
     for index, upload_id in enumerate(upload_ids):
         filename = files.upload_filename(upload_id)
@@ -447,171 +453,21 @@ def _read_each(upload_ids, *, on_progress, project_id, ocr_languages) -> list[La
             if on_progress:
                 on_progress({"completed": index, "total": len(upload_ids), **detail})
 
+        inspected = files.inspection(upload_id) or {}
         parts.extend(
-            _read_file_parts(
+            _read_one(
                 path,
                 filename=filename,
                 on_progress=progress,
                 project_id=project_id,
                 ocr_languages=ocr_languages,
-                json_rows_field=(files.inspection(upload_id) or {}).get("json_rows_field"),
-                read_options=(files.inspection(upload_id) or {}).get("read_options"),
+                json_rows_field=inspected.get("json_rows_field"),
+                options=inspected.get("options"),
             )
         )
     if on_progress:
         on_progress({"completed": len(upload_ids), "total": len(upload_ids), "stage": "merging"})
-    return parts
-
-
-def _file_spec(parts: list[Landing]) -> dict[str, Any]:
-    sources = [source for part in parts for source in part.spec["sources"]]
-    return {
-        "sources": sources,
-        "files": [{k: item[k] for k in ("filename", "bytes", "rows")} for item in sources],
-    }
-
-
-def read_upload_groups(
-    upload_ids: list[str],
-    *,
-    on_progress: Callable[[dict], None] | None = None,
-    project_id=None,
-    ocr_languages=None,
-) -> list[Landing]:
-    parts = _read_each(
-        upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
-    )
     return [_require_rows(group) for group in _group(parts)]
-
-
-def read_uploads(
-    upload_ids: list[str],
-    *,
-    on_progress: Callable[[dict], None] | None = None,
-    project_id=None,
-    ocr_languages=None,
-) -> Landing:
-    return single(
-        read_upload_groups(
-            upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
-        )
-    )
-
-
-@dataclass
-class CellRows:
-    """A published version's rows, read again on each pass."""
-
-    cell: Cell
-
-    def __len__(self):
-        return self.cell.rows
-
-    def __iter__(self):
-        return store.iter_rows(paths.cell_path(self.cell.dataset_id, self.cell.pk))
-
-
-@dataclass
-class SourceGroup:
-    """Selected files and dataset versions whose columns agree in name and type: one source."""
-
-    uploads: list[Landing] = field(default_factory=list)
-    cells: list[Cell] = field(default_factory=list)
-
-    @property
-    def reference(self) -> Cell | None:
-        """The version this group already is, when it holds nothing else."""
-        return self.cells[0] if not self.uploads and len(self.cells) == 1 else None
-
-    @property
-    def name(self) -> str:
-        names = [Path(part.spec["sources"][0]["filename"]).stem for part in self.uploads] + [
-            cell.dataset.name for cell in self.cells
-        ]
-        return names[0] if len(names) == 1 else f"{names[0]} +{len(names) - 1}"
-
-    def landing(self) -> Landing:
-        if not self.cells and len(self.uploads) == 1:
-            return _require_rows(self.uploads[0])
-        uploaded = sum(len(part.rows) for part in self.uploads)
-        combined, offset = [], uploaded
-        for cell in self.cells:
-            combined.append(
-                {
-                    "dataset": str(cell.dataset_id),
-                    "name": cell.dataset.name,
-                    "cell": str(cell.pk),
-                    "fingerprint": cell.fingerprint,
-                    "rows": cell.rows,
-                    "offset": offset,
-                }
-            )
-            offset += cell.rows
-        return _require_rows(
-            Landing(
-                UploadRows(
-                    [part.rows for part in self.uploads] + [CellRows(cell) for cell in self.cells]
-                ),
-                spec={
-                    **_file_spec(self.uploads),
-                    **({"combined_from": combined} if combined else {}),
-                },
-                # A column no row fills keeps the type its version declared.
-                manifest=(
-                    store.read_manifest(paths.cell_path(self.cells[0].dataset_id, self.cells[0].pk))
-                    if self.cells
-                    else None
-                ),
-                inherited=(
-                    itertools.chain(
-                        itertools.repeat(lineage.NONE, uploaded),
-                        *(lineage.stream(cell) for cell in self.cells),
-                    )
-                    if self.cells
-                    else None
-                ),
-            )
-        )
-
-
-def _columns(manifest) -> frozenset[tuple[str, str]]:
-    return frozenset(
-        (column["name"], column["type"])
-        for column in manifest
-        if column["name"] != store.SOURCE_ROW
-    )
-
-
-def read_sources(
-    upload_ids: list[str],
-    cells: list[Cell],
-    *,
-    on_progress: Callable[[dict], None] | None = None,
-    project_id=None,
-    ocr_languages=None,
-) -> list[SourceGroup]:
-    """The selection as sources, in selection order with files first. Members whose columns
-    match exactly stack into one source; any other member is a source of its own."""
-    parts = _read_each(
-        upload_ids, on_progress=on_progress, project_id=project_id, ocr_languages=ocr_languages
-    )
-    if len(parts) + len(cells) == 1:
-        return [SourceGroup(uploads=parts, cells=cells)]
-    groups: dict[frozenset, SourceGroup] = {}
-    empty = []
-    for part in parts:
-        # A document without text adds no rows; it stays recorded with the first source.
-        if not len(part.rows):
-            empty.append(part)
-            continue
-        groups.setdefault(_columns(store.infer_manifest(part.rows)), SourceGroup()).uploads.append(
-            part
-        )
-    for cell in cells:
-        groups.setdefault(_columns(cell.columns), SourceGroup()).cells.append(cell)
-    ordered = list(groups.values()) or [SourceGroup()]
-    ordered[0].uploads.extend(empty)
-    return ordered
 
 
 def read_rows(rows: list[dict[str, Any]], *, spec: dict[str, Any] | None = None) -> Landing:
@@ -691,9 +547,10 @@ def _reported(spans: list[Span], keys: tuple[str, ...]) -> float | None:
     """Summed over the spans that report it; ``None`` when none does, never zero."""
     total = None
     for span in spans:
+        usage = span.usage or {}
         for key in keys:
             try:
-                value = float((span.usage or {})[key])
+                value = float(usage[key])
             except (KeyError, TypeError, ValueError):
                 continue
             total = (total or 0.0) + value
@@ -849,23 +706,10 @@ def _preferred_spans(spans: list[Span], capability_id: str | None) -> list[Span]
 
 
 def _spans_by_trace(project_id: Any, chunk: list[str]) -> dict[str, list[Span]]:
-    by_trace: dict[str, list[Span]] = {}
-    remaining = chunk
-    if otel_collector.enabled():
-        try:
-            by_trace = otel_collector.fetch_traces(project_id, chunk)
-        except otel_collector.CollectorError as exc:
-            raise LandError(str(exc)) from exc
-        remaining = [tid for tid in chunk if tid not in by_trace]
-    if remaining:
-        spans = (
-            Span.objects.filter(project_id=project_id, trace_id__in=remaining)
-            .select_related("capability", "conversation")
-            .order_by("start_time_ns")
-        )
-        for span in spans:
-            by_trace.setdefault(span.trace_id, []).append(span)
-    return by_trace
+    try:
+        return otel_collector.fetch_traces(project_id, chunk)
+    except otel_collector.CollectorError as exc:
+        raise LandError(str(exc)) from exc
 
 
 def iter_trace_rows(

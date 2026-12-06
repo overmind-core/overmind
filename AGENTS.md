@@ -2,7 +2,7 @@
 
 Monorepo for the Overmind Console (`frontend/`, React), API (`overbae/`, Django + DRF + Celery) and SDK/CLI (`overmind/`). Agent improvement platform: observability → data workshop → evals → training and inference. The platform is AGPL-3.0; `overmind/` is MIT. The TypeScript SDK is `overmind-js/`. The collector workspace is the root `Cargo.toml` and `packages/`. The Python SDK still posts to `/api/v1/traces`, and `overmind chassis` scans TypeScript as well as Python.
 
-Agent rules live here; subsystem procedures live in `.agents/skills/`. Limit: 16 KiB.
+This file is the playbook every task needs; Claude Code, Codex and Cursor read it natively. Procedures and subsystem maps live in `.agents/skills/`, which each tool loads when a task matches. This file holds traps and rules only, so keep it under 16 KiB: change or delete a line rather than append a feature description.
 
 ## Branches
 
@@ -16,32 +16,30 @@ Agent rules live here; subsystem procedures live in `.agents/skills/`. Limit: 16
 - Backend (uv): `make test` (parallel pytest on the compose Postgres), `make test-journeys` (end-to-end journeys on the live ASGI app, a real Celery worker and compose Redis), `make test-serial`, `make lint-backend` (ruff), `make check-migrations` (after a model change, rebased on `origin/main`), `uv run <cmd>`.
 - SDK (uv): `make -C overmind test`, `make -C overmind lint-check`.
 - CI (`.github/workflows/ci.yml`) runs lint, frontend, test and journeys on `main` and ready PRs, plus migrations on ready PRs; draft PRs skip it. SDK CI runs on `overmind/` changes.
-- The local deployment uses `docker compose -p overmind-research-home -f docker-compose.local.yml`; see `docker/local/README.md`. Application source comes only from this checkout, never scratch overlays. Do not start extra dev servers to verify a change. Celery workers restart through watchmedo; `docker compose restart <worker>` if in doubt.
+- A local deployment already runs through `docker compose` with hot reload. Do not start dev servers to verify a change. Celery workers restart through watchmedo; `docker compose restart <worker>` if in doubt.
 - After changing the backend API surface: `make generate_api_client` (api-endpoints skill).
 - Run `pre-commit run --files <changed files>` at the end of a multi-file task, before committing.
 
 ## Traps you can't guess from the code
 
-- Tracing is span-only: there is no Trace table. A trace is the spans sharing `trace_id`; the root has `parent_span_id IS NULL`. OTLP ingest is `POST /api/v1/traces`.
+- Console and MCP read traces from the Rust collector's per-project DuckDB. A trace is the spans sharing `trace_id`. The Python SDK posts OTLP to `POST /v1/traces` on the collector. Django `Span` remains for readers that have not moved.
 - Most status transitions use `.filter().update()`, so no Django signals fire and the in-memory object goes stale. Wire each side effect at the call site on a freshly reloaded row.
-- MCP (`/api/mcp/`, `services/mcp/`) is the external agent surface. Native Research agents run code in isolated workspaces and invoke domain services directly, without MCP dispatch. REST, MCP and the Console share those services; MCP is not a proxy of either. Every change gets an MCP-impact decision (mcp skill).
-- Use the generated `frontend/src/openapi/` client; never hand-edit it.
+- MCP (`/api/mcp/`, `services/mcp/`) is the first-class agent surface. REST, MCP and the Console share domain services; MCP is not a proxy of either. Every change gets an MCP-impact decision (mcp skill).
+- The frontend uses only the generated OpenAPI client in `frontend/src/openapi/`; never hand-edit it.
 - Platform model IDs (judges, generation, Jev) live in `overbae/core/model_registry.py`; the training and serving catalog lives in `overbae/modal/models.json`. Jev decisions use `overbae/core/decisions.py`.
 - Tenancy is project-scoped with no org layer. A view that accepts guest writes opts in with `guest_allowed = True`, never with a permission class or middleware.
-- OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone.
+- OTLP ingest never creates a capability, a scan never deletes one, and `DELETE` is a soft delete. On OTLP spans, wire identity is `overmind.capability.id` alone. Console observability, MCP traces, signals and health read the collector.
 - Operator alerts come from New Relic: every `overbae.*` ERROR log becomes a New Relic error grouped by its unformatted message, so pass IDs as log args, never in an f-string. A caught failure with no log calls `telemetry.report_failure` (`overbae/core/telemetry.py`).
 - Celery routing must agree across `CELERY_TASK_ROUTES`, `make worker`, docker-compose and `docker/worker-topology.json`. Only prefork pools enforce `time_limit`. `tests/test_celery_topology.py` checks compose and `make worker` against the routes.
-- Workshop executes per-task Modal sandboxes and publishes replay-verified packages; decision transforms use checked specs. Training owns scripts, GPU execution and monitoring. Both read immutable project-context snapshots. Console, native tools and MCP share source editing and bounded previews. Leads delegate preparation to Workshop. Campaigns choose recipes before preparation, have one scientific decision owner, retain hypotheses and measured interventions, and select the best eligible checkpoint (including verified initial state) before sealed qualification. Experiment leads work alone, define a flow in one call and finish with outputs, a definition or an answer. Split roles persist across partitions. Agents may read all published project data, including final splits. Held finishes, unready flows and direct flow-owned calls are answers, not failures; completion rests on platform records alone. Research nodes keep a lead and independent evaluator: exact candidate verification and accepted handoffs gate dependent work; only the lead admits shared mutations. Runtime health guards stay independent. Research has no monetary admission caps; cost accounting, deadlines, call limits and concurrency remain separate. Defaults are not explicit constraints.
-- Work-starting operations take a project-scoped request key: an identical retry returns the same record, and a changed payload conflicts. Their unknown provider acknowledgement is reconciled from its saved call ID, never resubmitted.
-- Home owns Research Experiments; the project map lives at `/agent`. Experiments retain immutable typed workflow revisions. Saved flows execute deterministically through LangGraph; the agent can author, start and repair them, and adaptive research is an explicit node. Each run pins its definition and parameters; edits create a new revision. Native node execution uses retained input/output identities, never a mutable latest result. Durable event wakes advance admitted work; periodic reconciliation recovers missed delivery. The source picker admits existing project data; explicit Import traces nodes use configured project connectors and retain native sync and dataset-import receipts; all published project data remains readable. Explicit result reuse retains receipt provenance for unchanged development measurements; training, serving and final qualification are never cached. Notes and layout edits do not invalidate execution evidence. Home Send starts the agent atomically; Experiment detail shows monitoring and lineage; clients retain lead inboxes.
-- Child mandates only narrow permissions; observe permits read/author. Final qualification freezes later experiment triggers. Campaigns reconcile on `io`, decide on prefork `interactive` (backend-architecture skill).
-- Missing usage, progress, scores and telemetry remain unknown; never invent percentages, zeros, ETAs or elapsed time.
+- Agents do interpretation, code and semantic work: a customer's coding agent over MCP, and the platform's research and Workshop agents. Native agents run as Temporal workflows, execute code in isolated sandboxes and call domain services directly, never through MCP dispatch; deterministic, lineage-bound operations stay in the platform. An experiment's chat talks to its lead run, and a dataset's chat to its Workshop tasks (backend-architecture `references/experiments.md`).
+- Work-starting operations take a project-scoped request key: an identical retry returns the same record, and a changed payload conflicts. An unknown provider acknowledgement is reconciled from its saved call ID, never resubmitted.
+- Measured facts only. Missing usage, progress, scores and telemetry stay unknown; never fill them with a percentage, a zero, an ETA or elapsed time.
 - Code under `overbae/modal/`, `modal_shared/` and `overbae/services/sft_assets/` reaches Modal only after `modal deploy`; training and serving pin immutable releases.
 - Naming: UI "Training" is backend `finetuning`; UI "Capability" is the `Capability` model, and the sidebar's "Agent" is the project graph.
 - Overwatch (`/api/internal/overwatch/*`, app in `sales-dashboard/`) only reads product records and runs no user authentication. Its tokens, caches and Slack boundary are in backend-architecture `references/auth-and-billing.md`.
 - `DESIGN.md` carries a fixed YAML frontmatter schema that tooling reads. Extend the values; don't restructure the document.
 
-Subsystem detail lives in the skills: backend-architecture (Celery, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, assistant), data-workshop, mcp, frontend-design.
+Subsystem detail lives in the skills: backend-architecture (Celery, tracing and scoring, evaluation, capabilities, auth and billing, training, serving, data-first, assistant, experiments), data-workshop, mcp, frontend-design.
 
 ## Style
 
@@ -98,29 +96,25 @@ Name by behavior. Plan-phase labels (P0/P1, "Phase N") stay out of code, comment
 
 One source serves all three tools:
 
-- Claude Code (v2.1.277+): this file, `.claude/skills` → `.agents/skills`, hooks in `.claude/settings.json`.
-
-- Codex: this file (cut at 32 KiB), `.agents/skills`, hooks in `.codex/hooks.json`.
-
-- Cursor: this file, `.agents/skills`, hooks imported from `.claude/settings.json` (Third-Party Imports, on by default).
+|             | Instructions              | Skills                                         | Hooks                                                                |
+| ----------- | ------------------------- | ---------------------------------------------- | -------------------------------------------------------------------- |
+| Claude Code | this file (v2.1.277+)     | `.claude/skills` → symlink to `.agents/skills` | `.claude/settings.json`                                              |
+| Codex       | this file (cut at 32 KiB) | `.agents/skills`                               | `.codex/hooks.json`                                                  |
+| Cursor      | this file                 | `.agents/skills`                               | imports `.claude/settings.json` (Third-Party Imports, on by default) |
 
 - `.agents/hooks/` holds deterministic guards shared by all three. A denial names the fix; follow it rather than retrying.
-
 - Codex runs project hooks only after you approve them with `/hooks`, and asks again after every hook change.
-
 - Claude Code reads this file only when no `CLAUDE.md` or `CLAUDE.local.md` exists. To keep a personal `CLAUDE.local.md`, set `/config` → Project instructions → `claude-md-and-agents-md`.
-
 - Skill frontmatter is `name` and `description` only, so all three tools read it. Keep each `SKILL.md` under 500 lines and move detail into linked files beside it. Personal skills go in `~/.agents/skills/`.
-
 - The `agent-docs-size` pre-commit hook enforces the size limits for this file and the skills.
 
 ## Gotchas
 
 - After `uv add`/`uv remove` the venv lacks the dev and test groups (pytest vanishes): `uv sync --group dev --group test`. The `uv_resync` hook runs it.
 - A new Python dependency reaches a compose worker only when its container is recreated (`docker compose up -d --force-recreate --no-deps <worker>`). An older worker crashes on import at its next watchmedo restart.
-- Editing `sft_assets/pretok.py` or `train.py` does nothing until `modal deploy overbae/modal/modal_sft_worker.py`: the job fails identically.
+- `overbae/services/sft_assets/` is baked into the Modal image at deploy time. Editing `pretok.py` or `train.py` does nothing until `modal deploy overbae/modal/modal_sft_worker.py`; the job fails identically, so it reads as "the fix didn't work".
 - Chat templates disagree on OpenAI wire shape: `content: null` and JSON-string `tool_calls[].function.arguments` either raise or render an argument-less call. `pretok.normalize_openai_wire` is the one place that reshapes them.
 - Vite on WSL serves stale module transforms after bulk file changes made outside the editor; a hard reload won't fix it, so restart Vite. Tell: runtime "X is not defined" for code tsc accepts.
 - Two table implementations exist (`components/ui/data-table.tsx` and `components/datasets/notebook/rows-grid.tsx`); check a table fix in both.
 - `--border` has almost no contrast headroom; the ramp is bare, `/70`, `/60`. Run `bun run check:contrast -- --all` before you lower a border opacity.
-- `manage.py seed_demo` must keep every job, assignment, campaign, decision and Workshop task terminal, every trigger disabled, and every span scored. Seeded trigger events must be matched, fires terminal and scans settled; otherwise beat or reconcilers can re-drive fixtures against real providers (seed-demo-data skill).
+- `manage.py seed_demo` must keep every job and run terminal and every span scored, or beat and the reconcilers re-drive them against real providers (seed-demo-data skill).

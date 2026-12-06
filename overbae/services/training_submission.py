@@ -5,8 +5,7 @@ import modal
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.core.errors import InputValidationError
-from overbae.models import FinetuningJob, ProjectMembership, TrainingTrial
+from overbae.models import FinetuningJob
 from overbae.services import operational_progress, training_release
 
 
@@ -14,41 +13,8 @@ class SubmissionUnresolvedError(ValueError):
     pass
 
 
-def require_authority(job, *, family="train", continuation=False):
-    from overbae.services import training_campaigns  # Campaign admission uses submission tasks.
-
-    job = FinetuningJob.objects.select_related("project").get(pk=job.pk)
-    trial = (
-        TrainingTrial.objects.select_related(
-            "campaign__research_assignment", "campaign__created_by"
-        )
-        .filter(job=job)
-        .first()
-    )
-    if trial:
-        authorize = (
-            training_campaigns.validate_continuation
-            if continuation
-            else training_campaigns.validate_mutation
-        )
-        authorize(trial.campaign, family=family)
-    elif (
-        job.triggered_by_id
-        and not ProjectMembership.objects.filter(
-            project_id=job.project_id,
-            project__is_active=True,
-            user_id=job.triggered_by_id,
-            user__is_active=True,
-        ).exists()
-    ):
-        raise InputValidationError("Training execution authority was revoked")
-    if trial is None and family != "read" and job.cell_id is None:
-        raise InputValidationError("Training requires a pinned training cell")
-
-
 @transaction.atomic
 def claim(job):
-    require_authority(job, continuation=True)
     locked = FinetuningJob.objects.select_for_update().get(pk=job.pk)
     if locked.remote_job_id or locked.provider_submission:
         raise SubmissionUnresolvedError(
@@ -193,12 +159,9 @@ def restage(job):
 @transaction.atomic
 def unknown(job, error):
     locked = FinetuningJob.objects.select_for_update().get(pk=job.pk)
-    if (
-        locked.is_terminal
-        or locked.remote_job_id
-        or locked.provider_submission.get("attempt")
-        != (job.provider_submission or {}).get("attempt")
-    ):
+    if locked.remote_job_id or locked.provider_submission.get("attempt") != (
+        job.provider_submission or {}
+    ).get("attempt"):
         return
     FinetuningJob.objects.filter(pk=job.pk).update(
         status="submission_unknown",
@@ -252,11 +215,9 @@ def reconcile(job, remote_id):
 
 @transaction.atomic
 def dispatching(job, run_id):
-    require_authority(job, continuation=True)
     locked = FinetuningJob.objects.select_for_update().get(pk=job.pk)
     if (
-        locked.is_terminal
-        or locked.provider_submission.get("state") != "submitting"
+        locked.provider_submission.get("state") != "submitting"
         or not job.provider_submission.get("attempt")
         or locked.provider_submission.get("attempt") != job.provider_submission["attempt"]
     ):
@@ -271,11 +232,6 @@ def dispatching(job, run_id):
 
 
 def recover(job):
-    # Native execution delegates staging through this submission journal.
-    from overbae.services import native_training
-
-    if native_training.recover(job):
-        return job
     run_id = job.provider_submission.get("run_id")
     if not run_id or job.remote_job_id:
         return job

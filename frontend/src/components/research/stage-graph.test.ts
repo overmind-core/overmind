@@ -91,22 +91,6 @@ it("keeps the holdout input distinct inside the benchmark node", () => {
     ["final", "benchmark", "data:split:final"],
   ]);
 });
-it("keeps a connected training program visible and inspectable", () => {
-  const view = stageGraph({
-    edges: [{ input: "program", output: "program", source: "code", target: "fit" }],
-    nodes: [block("code", "program"), block("fit", "train")],
-  });
-  expect(view.steps.map((step) => step.id)).toEqual(["code", "fit"]);
-  expect(view.edges).toEqual([
-    {
-      id: "code:program->fit:program",
-      source: "code",
-      sourcePort: "program",
-      target: "fit",
-      targetPort: "program",
-    },
-  ]);
-});
 it("does not present a stage as complete using stale or partial evidence", () => {
   const nodes = document.nodes.filter((node) => node.kind === "evaluate");
   const receipt = (node: string, current: boolean, state: string): NodeReceipt => ({

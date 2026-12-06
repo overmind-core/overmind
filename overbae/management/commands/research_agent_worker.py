@@ -3,19 +3,20 @@ import asyncio
 from django.core.management.base import BaseCommand
 from temporalio.worker import Worker
 
-from agent_runtime.research_workflow import TASK_QUEUE, ResearchAgentWorkflow
+from overbae.core import temporal
 from overbae.services import research_orchestration
+from workflows.research import TASK_QUEUE, ResearchAgentWorkflow
 
 
 class Command(BaseCommand):
-    help = "Run research agents: each agent's turns execute as activities of its workflow."
+    help = "Run research agents: each agent's bursts of turns are activities of its workflow."
 
     def handle(self, *args, **options):
         asyncio.run(self.serve())
 
     async def serve(self):
         async with Worker(
-            await research_orchestration.connect(),
+            await temporal.connect(),
             task_queue=TASK_QUEUE,
             workflows=[ResearchAgentWorkflow],
             activities=[

@@ -28,6 +28,7 @@ from overbae.api.dataset_serializers import (
 )
 from overbae.api.scoping import project_ids_for
 from overbae.api.workbench import WorkbenchActions
+from overbae.core.errors import DatasetError
 from overbae.models import Capability, Cell, Dataset, DatasetTransfer, Project
 from overbae.services.assistant import threads
 from overbae.services.datasets import diff as diff_svc
@@ -65,7 +66,7 @@ class ServerSentEventRenderer(JSONRenderer):
     format = "sse"
 
 
-def _error(exc: lifecycle.DatasetError, http_status: int = 409) -> Response:
+def _error(exc: DatasetError, http_status: int = 409) -> Response:
     return Response({"detail": exc.detail, "code": exc.code}, status=http_status)
 
 
@@ -135,8 +136,8 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                 if request.query_params.get("cell")
                 else dataset.active_cell
             )
-            process = preparation.with_task_cells(preparation.describe(dataset, cell=cell), dataset)
-        except lifecycle.DatasetError as exc:
+            process = preparation.describe(dataset, cell=cell)
+        except DatasetError as exc:
             return _error(exc)
         return Response(DatasetPreparationSerializer(process).data)
 
@@ -164,7 +165,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                 )
                 if data["prepare"] and source and request.user.is_authenticated:
                     threads.queue_first_pass(dataset, request.user)
-        except lifecycle.DatasetError as exc:
+        except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
         return Response(DatasetSerializer(dataset).data, status=status.HTTP_201_CREATED)
 
@@ -197,7 +198,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
                 )
                 if data["prepare"] and request.user.is_authenticated:
                     threads.queue_first_pass(train, request.user, split=True)
-        except lifecycle.DatasetError as exc:
+        except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
         return Response(
             {"train": DatasetSerializer(train).data, "eval": DatasetSerializer(evaluation).data},
@@ -237,7 +238,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
         source = self._source_payload(body.validated_data, dataset.project)
         try:
             dispatch.attach_source(dataset, request.user, source)
-        except lifecycle.DatasetError as exc:
+        except DatasetError as exc:
             return _error(exc)
         return Response(DatasetSerializer(dataset).data, status=202)
 
@@ -247,7 +248,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
         dataset = self.get_object()
         try:
             imports.resume_dataset(dataset)
-        except lifecycle.DatasetError as exc:
+        except DatasetError as exc:
             return _error(exc)
         return Response(DatasetSerializer(dataset).data, status=202)
 
@@ -318,14 +319,14 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
         data = serializer.validated_data
         try:
             serializer.instance = workbench.update_dataset(dataset, **data)
-        except lifecycle.DatasetError as exc:
+        except DatasetError as exc:
             raise ValidationError({"detail": exc.detail, "code": exc.code}) from exc
 
     def destroy(self, request, *args, **kwargs):
         dataset = self.get_object()
         try:
             lifecycle.delete_dataset(dataset)
-        except lifecycle.DatasetError as exc:
+        except DatasetError as exc:
             return _error(exc)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -339,7 +340,7 @@ class DatasetViewSet(WorkbenchActions, viewsets.ModelViewSet):
         """``?cell=`` picks a frame by id or version; default = the active cell."""
         try:
             cell = resolve_cell(dataset, request.query_params.get("cell"))
-        except lifecycle.DatasetError as exc:
+        except DatasetError as exc:
             raise NotFound(exc.detail) from exc
         return self._frame(dataset, cell), cell
 

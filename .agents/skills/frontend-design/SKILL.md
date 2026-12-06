@@ -13,7 +13,7 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 
 - Use no raw Tailwind palette utilities (`bg-green-500`) and no hex in class strings (`bg-[#1c1917]`).
 - **Status** uses a tint triplet, with no `dark:` variants: `border-success/40 bg-success/10 text-success`. The tones are `success` (passed, healthy, connected, completed), `warning` (review, degraded, stale), `info` (running, pending, queued, training), `error` (failed, cancelled; the `destructive` token) and `neutral` (draft, skipped, awaiting launch, unknown). Prefer `<Badge variant="success|warning|info|error|neutral">`; `variant="destructive"` is a solid fill, not the tint. For a domain state use `<StatusBadge status={state} fallback=…>`, which maps it through `domainStatus` itself (`lib/job-status.tsx`, `lib/colors.ts`).
-- Active and queued job chips use the `info` tint through the shared `StatusBadge`; only `solidProgress` chips with a progress fill use `bg-foreground text-background`. Use the recorded coding-agent logo in place of the spinner when that task is attributed to a coding agent; never infer identity from connection presence. A tool or integration call uses that tool's logo (`ToolMark`) in the thinking header, thinking steps and tool-call rows.
+- Active and queued job chips use the `info` tint through the shared `StatusBadge`; only `solidProgress` chips with a progress fill use `bg-foreground text-background`. Use the recorded coding-agent logo in place of the spinner when that task is attributed to a coding agent; never infer identity from connection presence.
 - **Categorical** entity types use `text-cat-1 … text-cat-6` and `bg-cat-1/10`, one stable slot per type.
 - **Login and onboarding** use the `--auth-*` tokens (`bg-auth-panel`, `border-auth-border`, `text-auth-accent`, …).
 - Neutrals: `bg-background`, `bg-card`, `bg-muted`, `text-foreground`, `text-muted-foreground`, `border-border`.
@@ -24,7 +24,7 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 
 ## Shared primitives
 
-- Page title: `<PageHeader title description count actions icon meta/>`, never a raw `<h1>`. Section pages use `variant="workspace"` to keep their title and icon in the workspace tab, retaining only actions, counts and metadata in the page. Page scaffold: `<PageShell variant="scroll|full" header/>`.
+- Page title: `<PageHeader title description count actions icon meta/>`, never a raw `<h1>`. Page scaffold: `<PageShell variant="scroll|full" header/>`.
 - Loading: `<LoadingState label fullPage/>` for initial pages, `<LoadingState label/>` for unknown-layout regions, `Skeleton` only for slots whose real dimensions are known. Keep loaded content mounted during background refreshes. Pending actions and live jobs use `<Spinner size/>`, never a hand-rolled `animate-spin`. See DESIGN.md § Loading and live updates.
 - Empty state: `<EmptyState icon title description action size/>`. Titled card: `<SectionCard title …>`; otherwise `<Card>`. Don't hand-roll `rounded-lg border` surfaces.
 - Destructive confirm: `<ConfirmDialog destructive onConfirm/>`, never `window.confirm`. Dialog Cancel is `variant="secondary"`.
@@ -34,7 +34,7 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 ## Geometry, type, icons
 
 - Flat surfaces: `shadow-*` utilities are disabled. Depth is surface layering plus 1px borders. Shared confirmation dialogs alone use `shadow-confirmation`.
-- Radii: `rounded-xs`, `rounded-sm` and `rounded-md` share the `--radius` token. Use that token in custom CSS. Keep adjoining edges square and circular flow handles circular. Experiment nodes use 14px titles, 12px detail and 24px inline controls. Common recipe edits stay on the node and complex editing stays in canvas popups. Assistant prose stays unboxed.
+- Radii: `rounded-xs`, `rounded-sm` and `rounded-md` all resolve to the one 4px `--radius`. `rounded-lg` and larger are off-system.
 - Main page titles use `TITLE.page` (Mondwest); every other heading uses its `TITLE` role in Geist Pixel. `font-mono` also resolves to Geist Pixel.
 - Icons come only from `import { Icon } from "@/components/ui/icons"` → `<Icon.name className="size-4" />`. The pixelarticons paths are vendored in `ui/icons/glyphs.ts`; app code never imports it or `lucide-react` (`check:design` fails). One concept, one glyph. Provider and coding-agent logos are the exception: `model-provider-chip.tsx` and `coding-agent-icon.tsx` import `@lobehub/icons`. To add a glyph, add `name: glyph("<svg-name>")` to `ui/icons/index.ts`, then run `bun run icons:vendor` with `PIXELARTICONS_LICENSE_KEY` set (or `--source <svg dir>`). Sizes: `size-4` in buttons, `size-[17px]` in nav, `size-3` in dense chips.
 
@@ -42,7 +42,7 @@ The token spec is the root `DESIGN.md`; extend its values, don't restructure it.
 
 A table fix applied to one misses the other:
 
-1. `src/components/ui/data-table.tsx` — the shared TanStack `<DataTable>` (Traces, Sessions, Runs, Datasets, Experiments, Billing), with inline sort headers.
+1. `src/components/ui/data-table.tsx` — the shared TanStack `<DataTable>` (Traces, Runs, Datasets, Experiments, Billing), with inline sort headers.
 1. `src/components/datasets/notebook/rows-grid.tsx` — the paged rows grid every dataset table renders through. Hand-built tables use `components/ui/sortable-header.tsx`.
 
 Eval results align model variants by a sample key (`components/evaluations/generated-run-results.tsx`): the cell row index (`metadata.legacy_sample.row_index` first, then the generated client's `rowIndex`, including zero) when the run has a cell, else `sourceTraceId`, together with input and reference; samples with neither keep their own identity. Unrelated outputs never collapse or stand in for another model's missing response.

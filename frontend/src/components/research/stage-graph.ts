@@ -23,7 +23,6 @@ export const STAGES = {
     title: "Serving performance",
   },
   predict: { detail: "Generate model outputs", kind: "tool", title: "Predictions" },
-  program: { detail: "Versioned code and runtime", kind: "tool", title: "Training program" },
   publish: { detail: "Qualified model and serving", kind: "handoff", title: "Deployment" },
   qualify: { detail: "Sealed acceptance checks", kind: "condition", title: "Qualification" },
   research: {
@@ -168,7 +167,7 @@ export function stageGraph(document: ExperimentDocument): WorkflowGraph {
       .filter((node) => !owner.has(node.id) || owner.get(node.id) === node.id)
       .map((node) => ({
         ...STAGES[stageOf(node.kind)],
-        asset: ["data", "model", "suite", "program"].includes(node.kind),
+        asset: ["data", "model", "suite"].includes(node.kind),
         detail:
           node.kind === "data"
             ? "Dataset"

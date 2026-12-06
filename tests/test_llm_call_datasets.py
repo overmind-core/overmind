@@ -231,7 +231,7 @@ def test_landing_settles_idle_without_a_workshop_turn(monkeypatch):
 
 
 @pytest.mark.covers("lineage")
-def test_attaching_more_calls_leaves_a_used_version_unchanged():
+def test_more_calls_for_a_used_dataset_add_a_version_and_keep_the_used_one():
     project = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
     source = {
@@ -260,6 +260,7 @@ def test_attaching_more_calls_leaves_a_used_version_unchanged():
     used.refresh_from_db()
     assert (used.fingerprint, used.rows) == pinned
     assert len(read_table(paths.cell_path(dataset.id, used.id))) == pinned[1]
+    assert dataset.cells.count() == 2
 
 
 def test_error_spans_leave_the_dataset_in_error():

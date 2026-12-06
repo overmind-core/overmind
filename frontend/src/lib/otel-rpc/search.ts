@@ -96,14 +96,19 @@ export function listRequest(search: TracesSearch, pageToken: string): ListTraces
     $typeName: "api.v1.ListTracesRequest",
     allSpans: false,
     ascending: search.asc ?? false,
+    capabilityId: "",
+    conversationId: "",
     model: search.model ?? "",
     nameContains: search.q ?? "",
     orderBy: orderField[search.order ?? "start"],
     pageSize: 50,
     pageToken,
     serviceNames: search.service ? [search.service] : [],
+    signalType: "",
     spanId: "",
+    spanType: "",
     traceId: "",
+    unboundOnly: false,
   };
   if (range !== "all") {
     request.startTimeNsGte = BigInt(Date.now() - rangeMs[range]) * 1_000_000n;

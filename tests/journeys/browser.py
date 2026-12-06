@@ -7,6 +7,8 @@ import os
 import shutil
 import subprocess
 import threading
+import urllib.parse
+import urllib.request
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -49,10 +51,82 @@ def build_console(shared: Path) -> Path:
 
 
 class _SinglePageApp(SimpleHTTPRequestHandler):
+    api_url = ""
+
     def send_head(self):
         if not Path(self.translate_path(self.path)).exists():
             self.path = "/index.html"
         return super().send_head()
+
+    def do_POST(self):
+        # The built console calls the collector on this origin. Journeys have no
+        # collector, and an unimplemented POST is 501, which fails the page.
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        path = self.path.split("?", 1)[0]
+        if path.rsplit("/", 1)[-1] == "ListTraces":
+            self._json(self._list_traces(raw))
+            return
+        if path.startswith("/api.v1."):
+            self._json({})
+            return
+        self.send_error(501, "Unsupported method ('POST')")
+
+    def _list_traces(self, raw: bytes) -> dict:
+        try:
+            incoming = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            incoming = {}
+        page_size = int(incoming.get("pageSize") or 25)
+        token = str(incoming.get("pageToken") or "")
+        page = int(token) // page_size + 1 if token.isdigit() else 1
+        project = self.headers.get("X-Project-Id", "")
+        query = urllib.parse.urlencode(
+            {
+                "all_spans": "true" if incoming.get("allSpans") else "false",
+                "page": page,
+                "page_size": page_size,
+                "project": project,
+                "search": incoming.get("nameContains") or "",
+            }
+        )
+        url = f"{self.api_url.rstrip('/')}/api/traces/?{query}"
+        headers = {"Accept": "application/json"}
+        if auth := self.headers.get("Authorization"):
+            headers["Authorization"] = auth
+        with urllib.request.urlopen(
+            urllib.request.Request(url, headers=headers), timeout=30
+        ) as resp:
+            payload = json.loads(resp.read().decode())
+        rows = []
+        for item in payload.get("results") or []:
+            rows.append(
+                {
+                    "span": {
+                        "durationNs": str(item.get("duration_ns") or 0),
+                        "name": item.get("name") or "",
+                        "parentSpanId": item.get("parent_span_id") or "",
+                        "serviceName": item.get("service_name") or "",
+                        "spanId": item.get("span_id") or "",
+                        "startTimeNs": str(item.get("start_time_ns") or 0),
+                        "statusCode": item.get("status_code") or 0,
+                        "traceId": item.get("trace_id") or "",
+                    }
+                }
+            )
+        return {
+            "nextPageToken": "",
+            "rows": rows,
+            "totalCount": str(payload.get("count") or len(rows)),
+        }
+
+    def _json(self, body: dict) -> None:
+        encoded = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
 
     def log_message(self, *_args):
         pass
@@ -67,6 +141,7 @@ def serve_console(built: Path, into: Path, api_url: str) -> Iterator[str]:
             text = path.read_text()
             if API_PLACEHOLDER in text:
                 path.write_text(text.replace(API_PLACEHOLDER, api_url))
+    _SinglePageApp.api_url = api_url
     server = ThreadingHTTPServer(
         ("127.0.0.1", 0), functools.partial(_SinglePageApp, directory=str(dist))
     )
@@ -141,10 +216,12 @@ class Console:
         )
 
     def sees(self, text: str, *, exact: bool = True) -> None:
-        self._browser.call(lambda: self._page.get_by_text(text, exact=exact).first.wait_for())
+        self._browser.call(
+            lambda: self._page.get_by_text(text, exact=exact).filter(visible=True).first.wait_for()
+        )
 
-    def upload(self, selector: str, path: Path) -> None:
-        self._browser.call(self._page.set_input_files, selector, str(path))
+    def upload(self, selector: str, *paths: Path) -> None:
+        self._browser.call(self._page.set_input_files, selector, [str(path) for path in paths])
 
     def signed_in(self) -> bool:
         return bool(self._browser.call(self._page.evaluate, "localStorage.getItem('jwt_access')"))

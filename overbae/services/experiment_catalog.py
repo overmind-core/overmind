@@ -98,12 +98,6 @@ COMPONENTS = {
     "model": Component(
         "Model", "Inputs", "A model and its inference configuration", outputs={"model": "model"}
     ),
-    "program": Component(
-        "Training program",
-        "Inputs",
-        "Versioned Python files and their runtime contract",
-        outputs={"program": "program"},
-    ),
     "transform": Component(
         "Data Workshop",
         "Data",
@@ -129,21 +123,11 @@ COMPONENTS = {
     "train": Component(
         "Train",
         "Models",
-        "Training implementation, recipe, checkpoints and monitoring",
-        {
-            "data": "data",
-            "model": "model",
-            "development": "data",
-            "final": "data",
-            "program": "program",
-        },
+        "Training runs in a campaign, their checks and the kept checkpoint",
+        {"data": "data", "model": "model", "development": "data"},
         {"model": "model"},
         required=("data",),
-        operations=(
-            ("workspace", "python"),
-            ("training", "create"),
-            ("training", "select"),
-        ),
+        operations=(("workspace", "python"), ("training", "create")),
     ),
     "predict": Component(
         "Predict",
@@ -172,7 +156,6 @@ COMPONENTS = {
             ("score", "native"),
             ("benchmark", "run"),
             ("training", "inspect"),
-            ("training", "qualify"),
         ),
     ),
     "compare": Component(
@@ -192,7 +175,7 @@ COMPONENTS = {
         {"model": "model", "data": "data"},
         {"scores": "scores"},
         required=("model",),
-        operations=(("training", "qualify"), ("benchmark", "run")),
+        operations=(("benchmark", "run"),),
     ),
     "publish": Component(
         "Deploy",
@@ -207,8 +190,8 @@ COMPONENTS = {
         "Research",
         "Research",
         "Evidence-driven investigation with scoped deliverables",
-        {"data": "data", "model": "model", "scores": "scores", "program": "program"},
-        {"data": "data", "model": "model", "scores": "scores", "program": "program"},
+        {"data": "data", "model": "model", "scores": "scores"},
+        {"data": "data", "model": "model", "scores": "scores"},
     ),
     "condition": Component(
         "Condition",
@@ -231,8 +214,8 @@ COMPONENTS = {
         "Subflow",
         "Control",
         "A pinned reusable flow revision and its declared outputs",
-        {"data": "data", "model": "model", "scores": "scores", "program": "program"},
-        {"data": "data", "model": "model", "scores": "scores", "program": "program"},
+        {"data": "data", "model": "model", "scores": "scores"},
+        {"data": "data", "model": "model", "scores": "scores"},
     ),
     "map": Component(
         "Variants",
@@ -242,7 +225,6 @@ COMPONENTS = {
             "data": "data",
             "development": "data",
             "model": "model",
-            "program": "program",
             "suite": "suite",
         },
         {"scores": "scores", "variants": "variants"},
@@ -251,8 +233,8 @@ COMPONENTS = {
         "Iterate",
         "Control",
         "Repeat a subflow with an explicit stop rule and attempt bound",
-        {"data": "data", "model": "model", "scores": "scores", "program": "program"},
-        {"data": "data", "model": "model", "scores": "scores", "program": "program"},
+        {"data": "data", "model": "model", "scores": "scores"},
+        {"data": "data", "model": "model", "scores": "scores"},
     ),
     "suite": Component(
         "Benchmark suite",

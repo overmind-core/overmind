@@ -9,11 +9,11 @@ import { Icon } from "@/components/ui/icons";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { count, formatCost, formatNumber } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
-import type { TraceReceiptStep } from "@/openapi";
+import type { TraceReceiptCall } from "@/openapi";
 import { useTraceData } from "./contexts/TraceDataContext";
 import { InspectorSection } from "./inspector-section";
 
-type Metric = Exclude<keyof TraceReceiptStep, "spanId" | "name" | "model">;
+type Metric = Exclude<keyof TraceReceiptCall, "spanId" | "name" | "model">;
 const tokenCategories = [
   { color: "bg-cat-1", key: "inputTokens", label: "Input" },
   { color: "bg-cat-2", key: "outputTokens", label: "Output" },
@@ -22,7 +22,7 @@ const tokenCategories = [
   { color: "bg-cat-5", key: "reasoningTokens", label: "Reasoning" },
 ] as const;
 
-function reportedUsage(calls: TraceReceiptStep[], key: Metric) {
+function reportedUsage(calls: TraceReceiptCall[], key: Metric) {
   const values = calls.flatMap((call) => (call[key] == null ? [] : [call[key]]));
   return {
     partial: values.length > 0 && values.length < calls.length,
@@ -35,7 +35,7 @@ function cost(value: number) {
   return value === 0 ? "$0.00" : formatCost(value);
 }
 
-function ReceiptValue({ calls, metric }: { calls: TraceReceiptStep[]; metric: Metric }) {
+function ReceiptValue({ calls, metric }: { calls: TraceReceiptCall[]; metric: Metric }) {
   const { partial, reported, value } = reportedUsage(calls, metric);
   return (
     <span className="tabular-nums" title={`Reported by ${reported} of ${calls.length} calls`}>
@@ -51,7 +51,7 @@ function ReceiptValue({ calls, metric }: { calls: TraceReceiptStep[]; metric: Me
   );
 }
 
-function TokenBreakdown({ calls }: { calls: TraceReceiptStep[] }) {
+function TokenBreakdown({ calls }: { calls: TraceReceiptCall[] }) {
   const input = reportedUsage(calls, "inputTokens").value;
   const output = reportedUsage(calls, "outputTokens").value;
   const reportedTotal = (input ?? 0) + (output ?? 0);
@@ -92,7 +92,7 @@ function ReceiptRow({
   model,
   maxTokens,
 }: {
-  calls: TraceReceiptStep[];
+  calls: TraceReceiptCall[];
   label: string;
   model: string | null;
   maxTokens: number;
@@ -185,7 +185,7 @@ export function TraceRunReceipt() {
   const totalCost = usage?.totalCost;
   const totalTokens = usage?.totalTokens;
   const hasUsage = totalCost != null || totalTokens != null || usage?.cacheReadTokens != null;
-  const models = new Map<string | null, TraceReceiptStep[]>();
+  const models = new Map<string | null, TraceReceiptCall[]>();
   for (const call of receipt) {
     const calls = models.get(call.model) ?? [];
     calls.push(call);

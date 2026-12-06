@@ -22,10 +22,10 @@ from overbae.models import (
 )
 from overbae.services import (
     context_graph,
+    experiment_training,
     research_context_authorship,
     research_notes,
     research_training_evidence,
-    training_campaigns,
     training_plans,
 )
 from overbae.services.research_contract import Explore
@@ -106,7 +106,7 @@ def campaigns(assignment, *, observe=False):
             if binding.get("campaign") and verified_model(assignment.project, binding):
                 inherited.add(binding["campaign"])
     return TrainingCampaign.objects.filter(project=assignment.project).filter(
-        Q(research_assignment_id__in=scope) | Q(pk__in=inherited)
+        Q(pk__in=experiment_training.campaigns(scope).values("pk")) | Q(pk__in=inherited)
     )
 
 
@@ -114,7 +114,7 @@ def experiment_campaigns(assignment):
     """Campaigns whose trained models this assignment may qualify, deploy and compare: what
     it reads already, and what any run of its experiment trained."""
     return TrainingCampaign.objects.filter(project=assignment.project).filter(
-        Q(research_assignment_id__in=investigation(assignment))
+        Q(pk__in=experiment_training.campaigns(investigation(assignment)).values("pk"))
         | Q(pk__in=campaigns(assignment, observe=True).values("pk"))
     )
 
@@ -123,7 +123,7 @@ def published_model(project, job):
     job = FinetuningJob.objects.filter(project=project, pk=job).first()
     if job is None:
         return None
-    proof = training_campaigns.model_handoff(job)
+    proof = experiment_training.handoff(job)
     if proof["state"] != "ready":
         return None
     campaign = (

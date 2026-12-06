@@ -12,6 +12,7 @@ from overbae.modal.model_registry import get_model_config_any_backend
 from overbae.models import DeployedModel, InferenceRequest
 from overbae.services import (
     deployment,
+    experiment_training,
     inference_requests,
     provider_pricing,
     research,
@@ -37,7 +38,7 @@ def observed(assignment):
         Q(serving_runtime__lease__assignment__in=[str(identifier) for identifier in investigation])
         | Q(serving_runtime__lease__isnull=True)
         & (
-            Q(finetuning_job__trial__campaign__research_assignment_id__in=investigation)
+            Q(finetuning_job__trial__campaign__in=experiment_training.campaigns(investigation))
             | Q(
                 finetuning_job__trial__campaign__in=research_evidence.campaigns(
                     assignment, observe=True
@@ -155,15 +156,13 @@ def invoke(action, request):
     if request.operation == "deploy":
         campaign = (
             research_evidence.experiment_campaigns(assignment)
-            .select_related("selected_trial__job")
+            .select_related("selected")
             .filter(pk=request.campaign)
             .first()
         )
-        if campaign is None or campaign.state != "completed" or not campaign.selected_trial_id:
-            raise InputValidationError(
-                "Select an independently qualified campaign before deployment"
-            )
-        job = campaign.selected_trial.job
+        if campaign is None or campaign.state != "completed" or not campaign.selected_id:
+            raise InputValidationError("Deploy a completed campaign's kept run")
+        job = campaign.selected
         current = DeployedModel.objects.filter(finetuning_job=job).first()
         bounded = bool({"execution_seconds", "ttl_seconds"} & action.arguments.keys())
         lease = serving_lease.policy(current) if current else None

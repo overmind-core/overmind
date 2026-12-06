@@ -149,16 +149,12 @@ def test_completion_preserves_monitoring_manifest_and_final_observation(native):
     assert training_monitoring.probe_rows(job, "development")["items"][0]["index"] == 0
 
 
-@pytest.mark.parametrize("age_seconds", [0, 121])
-def test_queued_without_remote_enqueues_only_after_dispatch_grace(age_seconds):
+def test_queued_without_remote_still_enqueues_submit():
     job = _job(status=FinetuningJob.Status.QUEUED, remote_job_id="", started_at=None)
-    FinetuningJob.objects.filter(pk=job.pk).update(
-        updated_at=timezone.now() - timedelta(seconds=age_seconds)
-    )
     runner = _runner()
     _, sent, _ = _run_reconcile(runner=runner)
     mine = [(n, k) for n, k in sent if k.get("job_id") == str(job.id)]
-    assert mine == ([(_RUN_TASK, {"job_id": str(job.id)})] if age_seconds else [])
+    assert mine == [(_RUN_TASK, {"job_id": str(job.id)})]
     runner.poll.assert_not_called()
 
 

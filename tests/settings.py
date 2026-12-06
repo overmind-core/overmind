@@ -32,12 +32,12 @@ WORKSPACE_PROVIDER = "native"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": "overbae",
+        # A worktree sets its own name, so parallel suites never share or drop one database.
+        "NAME": os.environ.get("POSTGRES_DB", "overbae"),
         "USER": os.environ.get("POSTGRES_USER", "overbae"),
         "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "overbae"),
         "HOST": os.environ.get("TEST_POSTGRES_HOST", "localhost"),
         "PORT": os.environ.get("TEST_POSTGRES_PORT", "5432"),
-        "TEST": {"NAME": os.environ.get("TEST_DATABASE_NAME", "test_overbae")},
     }
 }
 
@@ -45,10 +45,6 @@ DATABASES = {
 # (the parent settings may have picked up real keys from a local .env).
 LANGFUSE_PUBLIC_KEY = ""
 LANGFUSE_SECRET_KEY = ""
-RESEARCH_TELEMETRY_API_KEY = ""
-RESEARCH_TELEMETRY_API_URL = ""
-RESEARCH_TELEMETRY_PROJECT_ID = ""
-RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = False
 
 # Never inherit live analytics/Slack destinations from a developer's local .env.
 # The focused tests explicitly enable their fake destinations when required.
@@ -95,3 +91,11 @@ CACHES = {
 
 # PBKDF2 makes every create_user ~80ms; MD5 is fine for hermetic unit tests.
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+RESEARCH_TELEMETRY_API_KEY = ""
+RESEARCH_TELEMETRY_API_URL = ""
+RESEARCH_TELEMETRY_PROJECT_ID = ""
+RESEARCH_TELEMETRY_CAPTURE_PAYLOADS = False
+RESEARCH_CALLBACK_URL = "http://api.test/api/internal/research"
+# No container engine answers here: an agent turn waits, as it does when the engine is down.
+RESEARCH_EXECUTOR = "docker"
+RESEARCH_DOCKER_SOCKET = "/nonexistent/overmind-tests/docker.sock"

@@ -1,11 +1,9 @@
 """Every exporter dialect lands as the same native span through the public OTLP endpoint."""
 
-import gzip
 import json
 import uuid
 
 import pytest
-from django.utils import timezone
 from factories import (
     api_key_client,
     ingest_spans,
@@ -161,95 +159,6 @@ def test_an_otlp_json_export_lands_like_protobuf():
     assert child.attributes["gen_ai.usage.input_tokens"] == 12
 
 
-def test_spans_that_cannot_be_stored_are_rejected_without_losing_the_batch():
-    project = make_project()
-    owner = make_user()
-    make_member(owner, project)
-    trace_id, good_id, poison_id = uuid.uuid4().hex, uuid.uuid4().hex[:16], uuid.uuid4().hex[:16]
-
-    def span(**fields):
-        return {"name": "run", "startTimeUnixNano": "1000", "endTimeUnixNano": "9000", **fields}
-
-    export = {
-        "resourceSpans": [
-            {
-                "scopeSpans": [
-                    {
-                        "spans": [
-                            span(traceId=trace_id, spanId=good_id),
-                            span(traceId="", spanId=""),
-                            span(traceId=trace_id, spanId="0" * 16),
-                            span(traceId=trace_id, spanId=poison_id, name="a\x00b"),
-                        ]
-                    }
-                ]
-            }
-        ]
-    }
-
-    response = api_key_client(owner, project).post(
-        "/api/v1/traces", data=json.dumps(export), content_type="application/json"
-    )
-
-    assert response.status_code == 200, response.content
-    assert response.json()["spans_ingested"] == 1
-    assert response.json()["spans_rejected"] == 3
-    assert list(Span.objects.filter(project=project).values_list("span_id", flat=True)) == [good_id]
-
-
-@pytest.mark.parametrize("matches", [True, False])
-def test_research_payloads_land_only_in_the_source_project(matches):
-    owner = make_user()
-    destination = make_project(member=owner)
-    source = destination if matches else make_project(member=owner)
-    span_id = uuid.uuid4().hex[:16]
-    export = {
-        "resourceSpans": [
-            {
-                "resource": {
-                    "attributes": [
-                        {"key": "service.name", "value": {"stringValue": "overmind-research"}},
-                        {
-                            "key": "overmind.project.id",
-                            "value": {"stringValue": str(source.pk)},
-                        },
-                    ]
-                },
-                "scopeSpans": [
-                    {
-                        "spans": [
-                            {
-                                "traceId": uuid.uuid4().hex,
-                                "spanId": span_id,
-                                "name": "research.action",
-                                "startTimeUnixNano": "1000",
-                                "endTimeUnixNano": "9000",
-                                "attributes": [
-                                    {
-                                        "key": "research.project.id",
-                                        "value": {"stringValue": str(source.pk)},
-                                    },
-                                    {"key": "inputs", "value": {"stringValue": '{"query":"test"}'}},
-                                ],
-                            }
-                        ]
-                    }
-                ],
-            }
-        ]
-    }
-    response = api_key_client(owner, destination).post(
-        "/api/v1/traces", data=json.dumps(export), content_type="application/json"
-    )
-    if matches:
-        assert response.status_code == 200
-        span = Span.objects.get(span_id=span_id, project=source)
-        assert span.attributes["inputs"] == '{"query":"test"}'
-    else:
-        assert response.status_code == 403
-        assert not Span.objects.filter(span_id=span_id).exists()
-
-
 @pytest.mark.parametrize(
     ("attributes", "input_attribute", "output_attribute"),
     [
@@ -327,6 +236,7 @@ def test_a_name_longer_than_its_column_does_not_reject_the_batch():
 
 @pytest.mark.parametrize("gzipped", [False, True])
 def test_an_export_over_the_size_limit_is_refused_before_parsing(gzipped):
+    import gzip
 
     from overbae.api.otlp import MAX_EXPORT_BYTES
 
@@ -354,7 +264,42 @@ def _post_json(project, spans):
     )
 
 
-def test_measurements_no_clock_or_counter_can_hold_are_stored_without_them():
+def test_spans_that_cannot_be_stored_are_rejected_without_losing_the_batch():
+    project = make_project()
+    trace_id, good_id = uuid.uuid4().hex, uuid.uuid4().hex[:16]
+
+    def span(**fields):
+        return {"name": "run", "startTimeUnixNano": "1000", "endTimeUnixNano": "9000", **fields}
+
+    response = _post_json(
+        project,
+        [
+            span(traceId=trace_id, spanId=good_id),
+            span(traceId="", spanId=""),
+            span(traceId=trace_id, spanId="0" * 16),
+            span(traceId="0" * 32, spanId=uuid.uuid4().hex[:16]),
+            span(
+                traceId=trace_id,
+                spanId=uuid.uuid4().hex[:16],
+                attributes=[{"key": "note", "value": {"stringValue": "a\x00b"}}],
+            ),
+            span(traceId=trace_id, spanId=uuid.uuid4().hex[:16], name="a\x00b"),
+            span(
+                traceId=trace_id,
+                spanId=uuid.uuid4().hex[:16],
+                attributes=[{"key": "type", "value": {"stringValue": "a\x00b"}}],
+            ),
+        ],
+    )
+
+    assert response.status_code == 200, response.content
+    assert (response.json()["spans_ingested"], response.json()["spans_rejected"]) == (1, 6)
+    assert list(Span.objects.filter(project=project).values_list("span_id", flat=True)) == [good_id]
+
+
+def test_measurements_no_clock_can_hold_are_stored_without_them():
+    from django.utils import timezone
+
     project = make_project()
     capability = make_capability(project)
     trace_id = uuid.uuid4().hex
@@ -394,5 +339,7 @@ def test_measurements_no_clock_or_counter_can_hold_are_stored_without_them():
     assert response.json()["spans_ingested"] == 4
     stored = {s.name: s for s in Span.objects.filter(project=project)}
     assert stored["ends before it starts"].duration_ns == 0
+    assert stored["numeric operation"].operation == "5"
     capability.refresh_from_db()
+    assert capability.last_activity_at is not None
     assert capability.last_activity_at < timezone.now()

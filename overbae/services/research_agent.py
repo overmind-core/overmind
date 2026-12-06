@@ -27,7 +27,6 @@ from overbae.models import (
     ResearchAgent,
     ResearchAssignment,
     ResearchEvent,
-    TrainingExecution,
 )
 from overbae.services import (
     agent_mcp,
@@ -38,6 +37,7 @@ from overbae.services import (
     experiment_native,
     experiment_operator,
     experiment_stages,
+    experiment_training,
     model_catalog,
     model_meter,
     research,
@@ -58,16 +58,14 @@ from overbae.services import (
     research_workshop,
     research_workspace,
     training_campaigns,
-    training_investigations,
 )
 from overbae.services.research_catalogue import definitions
 from overbae.services.research_contract import TOOLS, WORKSPACE_RUNS
-from overbae.services.research_training_evidence import training_observation
 
 logger = logging.getLogger(__name__)
 
 # Campaign states in which training or its evaluation is still producing measurements.
-CAMPAIGN_PROGRESS_STATES = {"running", "evaluating", "stopping"}
+CAMPAIGN_PROGRESS_STATES = {"running"}
 
 
 class StoppedError(Exception):
@@ -84,13 +82,7 @@ def evidence(agent):
 
     assignment = agent.assignment
     campaigns = [
-        {
-            "id": str(c.pk),
-            "state": c.state,
-            "decision_owner": c.decision_owner,
-            "observations": training_evidence(c),
-            "evaluation": str(c.evaluation_id) if c.evaluation_id else None,
-        }
+        {"id": str(c.pk), "state": c.state, "observations": training_evidence(c)}
         for c in research_evidence.campaigns(assignment, observe=True)
     ]
     helpers = [
@@ -222,39 +214,36 @@ def review_observations(agent):
 
 
 def training_evidence(campaign):
-    observed = training_investigations.observation_state(campaign)
-    observed.pop("fingerprint")
-    observed["preparation_recovery"] = [
-        {
-            "trial": str(trial.pk),
-            "preparation": str(trial.job.preparation_id),
-            "state": trial.job.preparation.state,
-            "error": trial.job.preparation.error,
-        }
-        for trial in campaign.trials.filter(job__status="failed", job__preparation__isnull=False)
-        .select_related("job__preparation")
-        .order_by("created_at", "pk")
-    ]
-    states = dict(
-        TrainingExecution.objects.filter(
-            pk__in=[trial["execution"] for trial in observed["trials"] if trial["execution"]]
-        ).values_list("pk", "state")
-    )
-    for trial in observed["trials"]:
-        trial["phase"] = trial["state"]
-        trial["state"] = states.get(uuid.UUID(trial["execution"])) if trial["execution"] else None
-    observed["measurements"] = list(
-        campaign.trials.filter(
-            job__validation_runs__state__in=["completed", "failed", "interrupted"]
-        )
-        .values(
-            "job__validation_runs__id",
-            "job__validation_runs__state",
-            "job__validation_runs__receipt_fingerprint",
-        )
-        .order_by("job__validation_runs__id")
-    )
-    return observed
+    """What a campaign's runs measured, as the agent sees it at a wake."""
+    return {
+        "selected_job": str(campaign.selected_id) if campaign.selected_id else None,
+        "summary": campaign.summary,
+        "trials": [
+            {
+                "trial": str(trial.pk),
+                "index": trial.index,
+                "job": str(trial.job_id),
+                "status": trial.job.status,
+                "best_development_loss": training_campaigns.outcome(trial.job),
+                "checks": trial.job.validation_runs.filter(state="completed").count(),
+                "checkpoint": (experiment_training.checkpoint(trial.job) or {}).get("identity"),
+            }
+            for trial in campaign.trials.select_related("job").order_by("index")
+        ],
+        "preparation_recovery": [
+            {
+                "trial": str(trial.pk),
+                "preparation": str(trial.job.preparation_id),
+                "state": trial.job.preparation.state,
+                "error": trial.job.preparation.error,
+            }
+            for trial in campaign.trials.filter(
+                job__status="failed", job__preparation__isnull=False
+            )
+            .select_related("job__preparation")
+            .order_by("created_at", "pk")
+        ],
+    }
 
 
 def training_wake_evidence(observed):
@@ -263,14 +252,8 @@ def training_wake_evidence(observed):
         if preparation["state"] in {"queued", "starting", "running"}:
             preparation["state"] = "active"
     for trial in observed.get("trials", []):
-        trial.pop("latest_observation_sequence", None)
-        phase = trial.pop("phase", trial.get("state"))
         if trial["status"] in {"queued", "preparing", "running"}:
             trial["status"] = "active"
-        if phase in {"qualified", "qualifying", "submitted", "running", "finalizing"}:
-            trial["state"] = "active"
-    if "trials" in observed.get("identities", {}):
-        observed["identities"]["trials"] = deepcopy(observed["trials"])
     return observed
 
 
@@ -348,7 +331,7 @@ def tool_content(action):
         and isinstance(campaign, dict)
         and "trials" in campaign
     ):
-        summary = training_observation(packet) | {
+        summary = {key: packet[key] for key in ("campaign", "selection") if key in packet} | {
             "full_receipt": str(action.pk),
             "compacted": True,
             "fields": list(packet),
@@ -441,7 +424,6 @@ def evidence_identity(observed):
     meaningful["campaigns"] = [
         {**campaign, "observations": training_wake_evidence(campaign["observations"])}
         if campaign["state"] not in CAMPAIGN_PROGRESS_STATES
-        or campaign.get("decision_owner") == "research"
         else {
             "id": campaign["id"],
             "state": campaign["state"],
@@ -1413,27 +1395,10 @@ def _reconcile_current(assignment):
                 agent.save(update_fields=["state", "completed_at"])
             if assignment.state != "completed":
                 research_team.abandon_tools(agent)
-        for campaign in assignment.campaigns.exclude(
-            state__in=["completed", "failed", "stopped", "exhausted"]
-        ):
-            if assignment.state in {"completed", "unmet"} and campaign.state in {
-                "selected",
-                "evaluating",
-            }:
-                # A settled run keeps what its stages finished: the model a later run
-                # qualifies or serves. An evaluation in flight closes its own campaign.
-                if (
-                    assignment.state == "completed"
-                    and campaign.state == "selected"
-                    and campaign.final_cell_id
-                    and not hasattr(assignment, "execution")
-                ):
-                    training_campaigns.qualify(campaign)
-                continue
-            # Told to stop, a campaign winds its jobs down on its own record and its periodic
-            # pass closes it. The run does not wait for the provider: a job on a GPU takes
-            # over a minute to stop at a step boundary.
-            training_campaigns.stop(campaign)
+        # A stopped run cancels the campaigns it still trains; a cancelled job winds down on
+        # its own record, so the run does not wait for the provider.
+        for campaign in experiment_training.campaigns([assignment.pk]).filter(state="running"):
+            experiment_training.stop(campaign)
         if stopped and assignment.state == "stopping":
             assignment.state = "cancelled"
             assignment.completed_at = timezone.now()
@@ -1445,15 +1410,9 @@ def settle_stop(identifier):
     """Settle a run that was asked to stop, and the campaigns it started, without waiting for
     the periodic pass. Runs it started are asked to stop here and settle themselves. True
     once the run is no longer stopping."""
-    from overbae.tasks.training_campaigns import advance  # lazy: the task imports this module
-
     run = ResearchAssignment.objects.filter(pk=identifier).first()
     if run is None or run.state != "stopping":
         return True
-    reconcile(run)
-    for campaign in run.campaigns.filter(state="stopping").values_list("pk", flat=True):
-        # The provider has been told; this records that its jobs ended.
-        advance(str(campaign))
     reconcile(run)
     run.refresh_from_db()
     return run.state != "stopping"

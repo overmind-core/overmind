@@ -16,10 +16,10 @@ def test_unavailable_page_offers_recovery_without_reloading(console):
         route.abort()
 
     console._browser.call(console._page.route, "**/assets/inference-*.js", interrupt)
-    console.press("Models")
     console._browser.call(console._page.evaluate, "window.originalDocument = true")
+    console.press("Models")
     console._browser.call(
-        lambda: console._page.get_by_role("link", name="Inference", exact=True).click()
+        lambda: console._page.get_by_role("menuitem", name="Inference", exact=True).click()
     )
     console.sees("Page unavailable")
     assert interrupted
@@ -42,7 +42,9 @@ def test_expired_session_restores_without_losing_a_draft(console, account):
 
     console._browser.call(console._page.route, "**/api/auth/me/", interrupt_first_identity)
     console.goto("/onboarding")
-    console.sees("Agent")
+    console._browser.call(
+        lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
+    )
     console._browser.call(console._page.unroute, "**/api/auth/me/")
     console.press("Account and settings")
     console._browser.call(

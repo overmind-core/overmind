@@ -13,10 +13,9 @@ import torch
 from peft import get_peft_model_state_dict, set_peft_model_state_dict
 from peft.utils.save_and_load import load_peft_weights
 from safetensors.torch import load_file, load_model
-from tool_generation import generate_tools
 from transformers import TrainerCallback
 
-from modal_shared.tool_evaluation import score_prediction
+from modal_shared.training_control import Inbox
 from modal_shared.training_monitoring import (
     fingerprint,
     first_tool_call,
@@ -27,8 +26,6 @@ from modal_shared.training_monitoring import (
 )
 from modal_shared.training_monitoring_runtime import Monitor, atomic_json
 from modal_shared.training_telemetry import read_telemetry, record_stage
-from training_runtime import Session
-from training_runtime.monitor import record_check
 
 
 @contextmanager
@@ -99,7 +96,7 @@ class TrainingMonitorCallback(TrainerCallback):
         self.step_started = None
         self.datasets = {}
         self.eval_progress = None
-        self.session = Session() if os.environ.get("TRAINING_EXECUTION_DIR") else None
+        self.inbox = Inbox()
 
     def on_train_begin(self, args, state, control, **kwargs):
         if self.policy["mode"] == "off":
@@ -110,9 +107,7 @@ class TrainingMonitorCallback(TrainerCallback):
             self.train_rows,
             self.development_rows,
             total_steps=state.max_steps,
-            attempt=int(
-                os.environ.get("TRAINING_ATTEMPT") or read_telemetry(self.run_dir).get("attempt", 1)
-            ),
+            attempt=read_telemetry(self.run_dir).get("attempt", 1),
         )
         if self.policy["initial"] and state.global_step == 0:
             self.run_check(0)
@@ -143,6 +138,8 @@ class TrainingMonitorCallback(TrainerCallback):
         if self.monitor is None:
             return control
         self.monitor.observe_step(time.monotonic() - self.step_started)
+        for command in self.inbox.take():
+            self.apply(command, state.global_step)
         if self.monitor.schedule.due(state.global_step):
             self.run_check(state.global_step)
         if self.monitor.data["stop_reason"]:
@@ -161,26 +158,85 @@ class TrainingMonitorCallback(TrainerCallback):
                 control.should_training_stop = True
         return control
 
-    def run_check(self, step, *, final=False):
-        if self.session and self.monitor.finish_for_budget(
-            step, self.session.remaining_seconds(), final=final
-        ):
-            self.session.finish_for_budget(step)
+    def apply(self, command, step):
+        """One requested change, at the step boundary it arrived by. The receipt goes out
+        with the monitoring file, which the platform already reads."""
+        receipt = {
+            "id": command["id"],
+            "operation": command["operation"],
+            "arguments": command["arguments"],
+            "step": step,
+            "at": time.time(),
+        }
+        try:
+            receipt.update(self.change(command["operation"], command["arguments"], step) or {})
+            receipt["state"] = "applied"
+        except Exception as exc:  # noqa: BLE001 — a change that fails is reported, not fatal
+            receipt.update(state="rejected", error=str(exc))
+        self.monitor.data.setdefault("controls", []).append(receipt)
+        self.monitor.publish()
+
+    def change(self, operation, arguments, step):
+        if operation == "set_learning_rate":
+            # Scaling the scheduler's base rates sets the new peak and keeps the schedule's
+            # warmup and decay shape; the current rate moves by the same factor.
+            scheduler = getattr(self.trainer.lr_scheduler, "scheduler", self.trainer.lr_scheduler)
+            base = getattr(scheduler, "base_lrs", None) or [
+                group["lr"] for group in self.trainer.optimizer.param_groups
+            ]
+            factor = arguments["value"] / base[0]
+            for group in self.trainer.optimizer.param_groups:
+                group["lr"] *= factor
+                if "initial_lr" in group:
+                    group["initial_lr"] *= factor
+            if hasattr(scheduler, "base_lrs"):
+                scheduler.base_lrs = [rate * factor for rate in scheduler.base_lrs]
+            return {"previous": base[0]}
+        if operation == "set_clip_norm":
+            previous = self.trainer.args.max_grad_norm
+            # TrainingArguments can be a frozen dataclass; the loop reads it every step.
+            object.__setattr__(self.trainer.args, "max_grad_norm", arguments["value"])
+            return {"previous": previous}
+        if operation == "checkpoint":
+            if step == 0:
+                raise ValueError("A checkpoint needs at least one trained step")
+            check = self.run_check(step)
+            if check["state"] != "completed":
+                raise ValueError(check.get("error", {}).get("message", "The check failed"))
+            return {"check": check["key"]}
+        if operation == "restore_checkpoint":
+            retained = next(
+                (
+                    item
+                    for item in self.monitor.data["checkpoints"]
+                    if item["step"] == arguments["step"]
+                    and item["attempt"] == self.monitor.attempt
+                    and item["state"] == "available"
+                ),
+                None,
+            )
+            if retained is None:
+                raise ValueError(f"No retained checkpoint at step {arguments['step']} in this run")
+            self.reload_checkpoint(self.run_dir / retained["manifest"]["path"])
+            return {"checkpoint": retained["key"], "restored": "weights; optimizer state continues"}
+        if operation == "finish":
+            self.monitor.data["stop_reason"] = {"code": "finish_requested", "step": step}
             return None
+        raise ValueError(f"The trainer does not apply {operation}")
+
+    def run_check(self, step, *, final=False):
         started = time.monotonic()
         control = self.trainer.control
         control_state = dict(vars(control))
         try:
             with preserve_training_state(self.trainer.model):
-                check = self.monitor.check(
+                return self.monitor.check(
                     step,
                     evaluate=self.evaluate,
                     generate=self.generate,
                     save_checkpoint=self.save_checkpoint,
                     final=final,
                 )
-                record_check(check)
-                return check
         finally:
             # Nested evaluate/log callbacks must not consume the outer optimizer's log/save flags.
             vars(control).update(control_state)
@@ -220,9 +276,6 @@ class TrainingMonitorCallback(TrainerCallback):
         return metrics
 
     def generate(self, indices):
-        policy = self.policy["generation"]
-        if policy["kind"] == "tool_calls":
-            return self.generate_tool_calls(indices)
         examples = []
         for ordinal, index in enumerate(indices):
             row = self.development_rows[index]
@@ -234,45 +287,6 @@ class TrainingMonitorCallback(TrainerCallback):
                 record["error"] = {"code": type(exc).__name__, "message": str(exc)}
             record["latency_seconds"] = time.monotonic() - started
             examples.append(record)
-            record_stage(
-                self.run_dir,
-                "generation_validation",
-                completed=ordinal + 1,
-                total=len(indices),
-                unit="examples",
-            )
-        return examples
-
-    def generate_tool_calls(self, indices):
-        policy = self.policy["generation"]
-        rows = [self.development_rows[index] for index in indices]
-        cases = [row["tool_evaluation"] for row in rows]
-        predictions = generate_tools(
-            self.trainer.model,
-            self.tokenizer,
-            [{"messages": case["messages"], "tools": case["tools"]} for case in cases],
-            max_new_tokens=policy["max_new_tokens"],
-            context_length=int(os.environ["MAX_LENGTH"]),
-        )
-        examples = []
-        for ordinal, (index, row, case, prediction) in enumerate(
-            zip(indices, rows, cases, predictions, strict=True)
-        ):
-            scored = score_prediction(prediction["output"], case)
-            if prediction["finish_reason"] != "stop":
-                scored["passed"] = False
-            examples.append(
-                {
-                    "row": index,
-                    "key": row["key"],
-                    **prediction,
-                    **scored,
-                    "prediction": prediction["output"],
-                    "reference": json.dumps(case["expected"], sort_keys=True),
-                    "status": "completed",
-                    "scoring_status": "completed",
-                }
-            )
             record_stage(
                 self.run_dir,
                 "generation_validation",
@@ -417,14 +431,14 @@ class TrainingMonitorCallback(TrainerCallback):
     def finish(self, state):
         if self.monitor is None:
             return
-        if state.global_step > 0 and self.monitor.data["stop_reason"] != "resource_budget":
+        if state.global_step > 0:
             self.run_check(state.global_step)
         selected = next(
             (item for item in self.monitor.data["checkpoints"] if item.get("selected")), None
         )
-        if self.policy["selection"] in {"development_loss", "generation"}:
+        if self.policy["selection"] != "last":
             if selected is None:
                 raise ValueError("Checkpoint selection has no verified, scored checkpoint")
             self.reload_checkpoint(self.run_dir / selected["manifest"]["path"])
-        if self.policy["final"] and self.monitor.data["stop_reason"] != "resource_budget":
+        if self.policy["final"]:
             self.run_check(selected["step"] if selected else state.global_step, final=True)

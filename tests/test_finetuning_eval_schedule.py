@@ -3,20 +3,14 @@ from itertools import product
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import modal
 import pytest
 from conftest import TRAIN_ROWS, frozen_dataset
 from factories import make_matrix_row, prepare_training
-from rest_framework.test import APIClient
 
 from modal_shared.context_budget import DEFAULT_OUTPUT_TOKENS
-from modal_shared.modelfam import serve_image_key
 from modal_shared.preparation import preparation_failure
-from modal_shared.stacks import worker_cls_name
 from overbae.api.serializers import FinetuningJobSerializer
 from overbae.innermind import runs
-from overbae.modal.gpu_selector import select_gpu
-from overbae.modal.model_registry import get_model_config_any_backend
 from overbae.models import (
     Capability,
     DeployedModel,
@@ -27,14 +21,7 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.services import (
-    context_graph,
-    deployment,
-    finetuning_eval,
-    training_preparation,
-    training_release,
-)
-from overbae.services.datasets import partition_plans
+from overbae.services import deployment, finetuning_eval, training_preparation, training_release
 from overbae.services.datasets import paths as dataset_paths
 from overbae.services.datasets import rows as dataset_rows
 from overbae.services.finetuning_eval import (
@@ -44,9 +31,7 @@ from overbae.services.finetuning_eval import (
     sync_eval_scores,
     tick_job_evals,
 )
-from overbae.services.serving_context import job_serving_plan
 from overbae.tasks.finetuning import run_finetuning
-from overbae.tasks.finetuning_reconciler import reconcile_job
 from overbae.tasks.inference_controller import reconcile_deployments
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("plans")]
@@ -59,8 +44,6 @@ def job(monkeypatch, sft):
     user = User.objects.create_user(
         email="schedule@example.test", password="test", clerk_user_id="schedule"
     )
-    project.owner = user
-    project.save(update_fields=["owner"])
     ProjectMembership.objects.create(project=project, user=user)
     capability = Capability.objects.create(
         project=project, name="Support", slug="support", model="openai/gpt-5.6-sol"
@@ -104,7 +87,7 @@ def trained(job, fake_modal) -> dict:
     job.refresh_from_db()
     return {
         "status": result["status"],
-        "gpu": list(fake_modal.sandboxes),
+        "gpu": [n for n in fake_modal.spawns() if n.startswith("sft_")],
     }
 
 
@@ -258,24 +241,11 @@ def test_baseline_selection_starts_without_waiting_for_completion(job):
 
 def test_submission_starts_training_while_baseline_eval_is_running(job, fake_modal):
     prepare_training(job, fake_modal)
-    config = {**get_model_config_any_backend(job.base_model), "fp8_supported": False}
-    gpu, _ = select_gpu(config, int(job_serving_plan(job)["max_model_len"]))
-    worker = worker_cls_name(gpu, serve_image_key(job.base_model), enable_lora=True)
-    fake_modal.deploy("overmind-inference", f"{worker}.startup_info", lambda **_: {})
-    fake_modal.deploy(
-        "overmind-register",
-        "fetch_base_model",
-        lambda **_: {
-            "base_model_path": "/weights/retained-base",
-            "base_identity": "retained-identity",
-        },
-    )
     submitted = trained(job, fake_modal)
     assert submitted["status"] == job.status == "running"
     assert len(submitted["gpu"]) == 1
     assert job.remote_job_id
     assert job.job_evals.get(kind="baseline").status != FinetuningJobEval.Status.COMPLETED
-    assert not any(name.endswith(".startup_info") for name in fake_modal.spawns())
 
 
 def test_failed_baseline_eval_does_not_block_training(job, fake_modal):
@@ -902,182 +872,3 @@ def test_shared_baseline_requires_identical_pinned_inputs(job, changed):
         baseline_run.save(update_fields=["params"])
     tick_job_evals(sibling)
     assert (sibling.job_evals.get(kind="baseline").eval_run_id == baseline) is (changed is None)
-
-
-@pytest.mark.covers("privacy")
-def test_ordinary_training_comparison_does_not_reserve_a_sealed_final_cell(job):
-    context_graph.observe(job.project, roots=[f"cell:{job.eval_cell_id}"])
-    snapshot = context_graph.capture(
-        job.project,
-        roots=[f"cell:{job.eval_cell_id}"],
-        purpose="training",
-        request_key="ordinary-comparison-context",
-        depth=0,
-    )
-    node = next(
-        node
-        for node in snapshot.manifest["nodes"]
-        if node["reference"] == f"cell:{job.eval_cell_id}"
-    )
-    assert node["exposure"] != "final_data"
-    assert node["facts"]["rows"] == job.eval_cell.rows
-
-
-@pytest.mark.covers("privacy")
-def test_standalone_overlap_cannot_override_an_explicit_final_partition(job, fake_modal):
-    overlapping = frozen_dataset(job.project, TRAIN_ROWS, capability=job.capability)
-    job.eval_dataset = overlapping
-    job.eval_cell = overlapping.active_cell
-    job.save(update_fields=["eval_dataset", "eval_cell"])
-    partition = partition_plans.request_plan(
-        job.project,
-        name="Reserved final comparison",
-        request_key="explicit-final-before-authoring",
-        source_cell=overlapping.active_cell,
-        recipe={"seed": 12, "fractions": {"train": 0.5, "final": 0.5}},
-    )
-    partition_plans.build(partition.pk)
-    partition.refresh_from_db()
-    assert partition.state == "completed", partition.error
-    final_cell = partition.members.get(role="final").cell
-    assert final_cell.rows > 0
-    context_graph.observe(job.project, roots=[f"cell:{final_cell.pk}"])
-    snapshot = context_graph.capture(
-        job.project,
-        roots=[f"cell:{final_cell.pk}"],
-        purpose="training",
-        request_key="explicit-final-context",
-        depth=0,
-    )
-    node = next(
-        node for node in snapshot.manifest["nodes"] if node["reference"] == f"cell:{final_cell.pk}"
-    )
-    assert node["exposure"] == "final_data"
-    assert "stats" not in node["facts"]
-    preparation = training_preparation.for_job(job)
-    training_preparation.advance(preparation.pk)
-    preparation.refresh_from_db()
-    assert preparation.state == "failed"
-    assert not preparation.submission.get("intent_at") and not fake_modal.spawns()
-    assert not fake_modal.sandboxes
-
-
-def reserve_training_source(job):
-    partition = partition_plans.request_plan(
-        job.project,
-        name="Explicit final reservation",
-        request_key="reserved-after-setup",
-        source_cell=job.cell,
-        recipe={"seed": 12, "fractions": {"train": 0.5, "final": 0.5}},
-    )
-    partition_plans.build(partition.pk)
-    partition.refresh_from_db()
-    assert partition.state == "completed", partition.error
-    assert partition.members.get(role="final").cell.rows > 0
-
-
-@pytest.mark.covers("privacy")
-@pytest.mark.parametrize("boundary", ["readable", "after_setup", "during_staging", "lost_ack"])
-def test_reused_setup_rechecks_final_reservation_before_new_provider_work(
-    job, fake_modal, monkeypatch, boundary
-):
-    prepare_training(job, fake_modal)
-    setup = job.agent_runs.get(reason="setup", state="completed")
-    retained_program = setup.result["program"]
-    admission = {}
-    if boundary == "after_setup":
-        reserve_training_source(job)
-    original_put = modal.Volume.put_file
-
-    def put_and_reserve(volume, local, remote):
-        result = original_put(volume, local, remote)
-        if boundary == "during_staging" and remote == "/execution.json":
-            reserve_training_source(job)
-        return result
-
-    original_create = modal.Sandbox.create
-
-    def accept_then_reserve(*args, **kwargs):
-        sandbox = original_create(*args, **kwargs)
-        if boundary == "lost_ack":
-            execution = job.executions.get()
-            admission.update(provider=sandbox.object_id, submission=dict(execution.submission))
-            assert admission["submission"]["intent_at"] and not execution.provider_id
-            reserve_training_source(job)
-            raise TimeoutError("Original accepted sandbox acknowledgement was lost")
-        return sandbox
-
-    monkeypatch.setattr(modal.Volume, "put_file", put_and_reserve)
-    monkeypatch.setattr(modal.Sandbox, "create", accept_then_reserve)
-    result = run_finetuning(job_id=str(job.pk))
-    job.refresh_from_db()
-    setup.refresh_from_db()
-    assert setup.state == "completed" and setup.result["program"] == retained_program
-    assert job.agent_runs.filter(reason="setup").count() == 1
-    if boundary in {"after_setup", "during_staging"}:
-        assert result["status"] == job.status == "failed"
-        assert not job.remote_job_id and not fake_modal.sandboxes
-    elif boundary == "readable":
-        assert result["status"] == job.status == "running"
-        assert len(fake_modal.sandboxes) == 1
-    else:
-        assert job.status == "submission_unknown"
-        assert len(fake_modal.sandboxes) == 1
-        for _ in range(2):
-            reconcile_job(job, active_task_ids=set())
-            job.refresh_from_db()
-        execution = job.executions.get()
-        assert execution.provider_id == admission["provider"]
-        assert execution.submission["intent_at"] == admission["submission"]["intent_at"]
-        assert execution.submission["name"] == admission["submission"]["name"]
-        client = APIClient()
-        client.force_authenticate(job.triggered_by)
-        response = client.post(f"/api/finetuning-jobs/{job.pk}/cancel/")
-        assert response.status_code == 200, response.data
-        for _ in range(4):
-            reconcile_job(job, active_task_ids=set())
-            job.refresh_from_db()
-        execution.refresh_from_db()
-        assert job.status == "cancelled" and execution.state == "stopped"
-        assert execution.submission["exit_confirmed_at"]
-        assert execution.provider_id == admission["provider"]
-        assert len(fake_modal.sandboxes) == 1
-
-
-@pytest.mark.covers("privacy")
-@pytest.mark.parametrize("boundary", ["queued", "staged", "accepted"])
-def test_standalone_preparation_rechecks_final_sources_and_settles_existing_intent(
-    job, fake_modal, monkeypatch, boundary
-):
-    prep = training_preparation.for_job(job)
-    if boundary == "queued":
-        reserve_training_source(job)
-    original_put = modal.Volume.put_file
-
-    def put_and_reserve(volume, local, remote):
-        result = original_put(volume, local, remote)
-        if boundary == "staged" and remote == f"/preparations/{prep.pk}/rows.jsonl.gz":
-            reserve_training_source(job)
-        return result
-
-    monkeypatch.setattr(modal.Volume, "put_file", put_and_reserve)
-    training_preparation.advance(prep.pk)
-    prep.refresh_from_db()
-    if boundary == "accepted":
-        original = prep.remote_id
-        intent = dict(prep.submission)
-        assert original and intent["intent_at"]
-        reserve_training_source(job)
-        for _ in range(3):
-            training_preparation.advance(prep.pk)
-        prep.refresh_from_db()
-        assert prep.remote_id == original
-        assert prep.submission["intent_at"] == intent["intent_at"]
-        assert prep.submission["exit_confirmed_at"]
-        assert {identifier for identifier, _ in fake_modal.cancelled} == {original}
-        assert len(fake_modal.spawns()) == 1
-    else:
-        assert not prep.remote_id and not prep.submission.get("intent_at")
-        assert not fake_modal.spawns()
-    assert prep.state == "failed"
-    assert not fake_modal.sandboxes

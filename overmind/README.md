@@ -378,8 +378,6 @@ overmind dataset list | show DATASET
                                     List the project's datasets; show one with its versions
 overmind experiment COMMAND         list, show, create --flow FILE, revise, plan, start,
                                     status, stop and message an experiment
-overmind run --step STEP --entry module:function
-                                    Answer a Your-system stage's rows with your own code
 overmind connector add TYPE         Add a tracing connector from env or a TTY prompt
 overmind model download-checkpoint DEPLOYMENT
                                     Download an archived fine-tuned checkpoint

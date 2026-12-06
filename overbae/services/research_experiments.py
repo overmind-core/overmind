@@ -246,7 +246,7 @@ def sources(project):
 
 @transaction.atomic
 def create(project, user, *, name, objective, cells, request_key, document=None):
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     identifiers = list(dict.fromkeys(str(c) for c in cells))
     request = {"name": name, "objective": objective, "cells": identifiers}
     if document is not None:
@@ -470,7 +470,8 @@ def start(
         assignment.save(update_fields=["result"])
     for root in roots:
         identifier = root.split(":", 1)[1]
-        source_cell(assignment, identifier)
+        # Attaching a holdout names it for a Qualify stage; reading its rows is checked there.
+        source_cell(assignment, identifier, platform_reads=True)
     if assignment.experiment_revision_id is None:
         assignment.experiment_revision = version
         assignment.save(update_fields=["experiment_revision"])
@@ -862,7 +863,9 @@ def admit_inputs(agent, base, document):
                 item["source"]["cell"] for item in research_tools.input_partitions(agent.assignment)
             }
         if cell not in partitioned:
-            research_tools.source_cell(agent.assignment, cell)
+            # A data stage names a version; the stage that reads its rows is checked, so a
+            # final holdout can be named for a Qualify stage.
+            research_tools.source_cell(agent.assignment, cell, platform_reads=True)
 
 
 def agent_operation(action, request):

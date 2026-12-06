@@ -5,7 +5,7 @@ from asgiref.sync import sync_to_async
 from rest_framework.exceptions import ValidationError
 
 from overbae.api.credit_gate import require_credits
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell
 from overbae.services import (
     decision_performance,
@@ -16,9 +16,7 @@ from overbae.services import (
     training_plans,
 )
 from overbae.services.datasets import exploration, partition_plans, workbench
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.decision_providers import catalog
-from overbae.services.evaluation_contract import require_selectable
 from overbae.services.mcp.contracts.model_workflows import (
     CreateComparisonInput,
     CreateExperimentInput,
@@ -131,7 +129,6 @@ def create_comparison(payload, context):
     values = payload.model_dump(
         mode="json", exclude_none=True, exclude={"final_cell", "calibration_cell"}
     )
-    require_selectable(values["participants"])
     plan = native_evaluation.create_plan(
         context.project,
         triggered_by=context.user,
@@ -229,6 +226,11 @@ def reuse_comparison(payload, context):
         source_participant=payload.source_participant,
     )
     return output("native_evaluation", plan)
+
+
+def cancel_comparison(payload, context):
+    plan = workflow(context, "native_evaluation", payload.evaluation)
+    return output("native_evaluation", native_evaluation.request_cancel(plan, user=context.user))
 
 
 def pause_comparison(payload, context):
@@ -415,6 +417,17 @@ def register_model_workflow_tools(catalog):
             "overmind:evaluate",
         ),
         (
+            "cancel_native_evaluation",
+            "Cancel comparison",
+            "End the evaluation: stop its provider calls and keep completed receipts. A cancelled evaluation cannot resume; create a new one. Pause instead to continue later.",
+            LaunchComparisonInput,
+            WorkflowOutput,
+            cancel_comparison,
+            False,
+            "compute",
+            "overmind:evaluate",
+        ),
+        (
             "explore_dataset",
             "Explore source data",
             "Profile all immutable source rows: bounded examples, optional sampling feasibility, declared target balance, coverage, weights and observable inputs. Refresh fingerprint-bound analytics (inspect_dataset/REST); get_job retains evidence. Unchecked risks stay explicit. No inferred label semantics, row edits or provider work.",
@@ -450,7 +463,7 @@ def register_model_workflow_tools(catalog):
         (
             "list_decision_models",
             "Decision model catalog",
-            "List decision comparison participants: OpenRouter models (kind=external) and this project's trained jobs. Training catalogue models are not participants. Catalog eligibility is not measured quality qualification.",
+            "List foundation, trained and external decision participants. Catalog eligibility is not measured hardware or quality qualification.",
             DecisionCatalogInput,
             DecisionCatalogOutput,
             decision_catalog,
@@ -505,7 +518,7 @@ def register_model_workflow_tools(catalog):
         (
             "create_native_evaluation",
             "Compare decision models",
-            "Save an immutable comparison draft without submitting provider work. Use launch_native_evaluation to run: frozen input-only suites, foundations, trained artifacts or external probability models, optional calibration, paired scoring and durable receipts.",
+            "Save an immutable comparison draft; launch_native_evaluation runs it. Frozen input-only suites; foundation, trained or external probability models; instructions make a prompt variant; paired scoring. A development purpose also reads decision training rows.",
             CreateComparisonInput,
             WorkflowOutput,
             create_comparison,
@@ -516,7 +529,7 @@ def register_model_workflow_tools(catalog):
         (
             "resume_native_evaluation",
             "Resume decision comparison",
-            "Resume stopped collection or saved-response analysis. Poll get_job while running. Missing outputs are not zero scores. Saved calls are reused and unknown requests are not replayed. A native stage needs its recorded call_id; missing identities require operator reconciliation.",
+            "Resume stopped collection or saved-response analysis. Poll get_job while running. Missing outputs are not zero scores. Saved calls are reused and unknown requests are not replayed. A paused native stage needs its recorded call_id.",
             ResumeComparisonInput,
             WorkflowOutput,
             resume_comparison,

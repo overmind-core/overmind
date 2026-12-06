@@ -6,7 +6,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from overbae.models import Dataset, DatasetImport
-from overbae.services.datasets import files, imports, selection, use
+from overbae.services.datasets import files, imports, selection
 from overbae.services.datasets.land import SPLIT_POSITIONS
 from overbae.services.datasets.lifecycle import (
     DatasetError,
@@ -22,47 +22,13 @@ def _user_id(user) -> str | None:
     return str(pk) if pk else None
 
 
-def _check_source(source: dict, *, combine: bool = False) -> None:
-    """Exactly one source. A new dataset also combines datasets, alone or beside uploads."""
-    keys = {k for k in _SOURCE_KEYS if source.get(k) not in (None, "", [])}
-    if source.get("datasets"):
-        if not combine or keys - {"uploads"}:
-            raise DatasetError(
-                "Datasets combine only with uploads in a new dataset.", code="source"
-            )
-        return
+def _check_source(source: dict) -> None:
+    keys = [k for k in _SOURCE_KEYS if source.get(k) not in (None, "", [])]
     if len(keys) != 1:
         raise DatasetError(
             "Give exactly one source: traces, rows, upload_id, uploads or llm_calls.",
             code="source",
         )
-
-
-def _pin_datasets(project, source: dict) -> dict:
-    """The selected datasets as the exact versions the landing reads."""
-    if not source.get("datasets"):
-        return source
-    found = {
-        str(dataset.pk): dataset
-        for dataset in Dataset.objects.select_for_update()
-        .filter(pk__in=source["datasets"], project=project)
-        .prefetch_related("cells")
-    }
-    pinned = []
-    for identifier in source["datasets"]:
-        dataset = found.get(str(identifier))
-        if dataset is None:
-            raise DatasetError("Selected dataset not found in this project.", code="source")
-        cell = dataset.active_cell
-        if cell is None or not cell.ran:
-            raise DatasetError(
-                "Selected datasets must have a readable published version.", code="source"
-            )
-        use.freeze(cell)
-        pinned.append(
-            {"dataset": str(dataset.pk), "cell": str(cell.pk), "fingerprint": cell.fingerprint}
-        )
-    return {**source, "datasets": pinned}
 
 
 def _trace_preference(source: dict, capability_id) -> dict:
@@ -115,16 +81,13 @@ def create_dataset(
     capability=None,
     infer_capability: bool = True,
 ) -> Dataset:
-    """Land one trace selection, row collection, upload, ordered upload collection or selection
-    of uploads and datasets. A selection whose columns differ lands its other sources as
-    datasets of their own, listed in ``source_spec.separate_sources``."""
+    """Land one trace selection, row collection, upload or ordered upload collection."""
     source = source or {}
     source = _trace_preference(source, getattr(capability, "pk", None))
     if not source and not brief.strip():
         raise DatasetError("Describe what you want to do or add source data.", code="source")
     if source:
-        _check_source(source, combine=True)
-        source = _pin_datasets(project, source)
+        _check_source(source)
     if source.get("llm_calls") is not None and intent not in (
         Dataset.Intent.TRAIN,
         Dataset.Intent.EVAL,

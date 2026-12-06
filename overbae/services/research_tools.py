@@ -1,6 +1,5 @@
 import hashlib
 import io
-import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import timedelta
@@ -17,6 +16,7 @@ from agent_runtime.tool_contract import ToolArgumentsError
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     Cell,
+    DataPartitionMember,
     DataPartitionPlan,
     Dataset,
     DatasetPipelineRun,
@@ -28,16 +28,14 @@ from overbae.models import (
     ResearchAgent,
     ResearchAssignment,
     TrainingCampaign,
-    TrainingCampaignDecision,
-    TrainingTrial,
 )
 from overbae.services import (
     agent_mcp,
     context_graph,
     context_query,
     execution_mandates,
-    experiment_execution,
     experiment_operator,
+    experiment_training,
     research,
     research_acceptance,
     research_benchmarks,
@@ -54,12 +52,6 @@ from overbae.services import (
     research_team,
     research_workshop,
     research_workspace,
-    training_agent,
-    training_campaign_agent,
-    training_campaigns,
-    training_execution,
-    training_preparation,
-    training_sources,
 )
 from overbae.services.datasets import (
     column_profile,
@@ -72,15 +64,8 @@ from overbae.services.datasets import (
     store,
     workbench,
 )
-from overbae.services.research_contract import TOOLS, WORKSPACE_RUNS
+from overbae.services.research_contract import TOOLS, WORKSPACE_RUNS, TrainingRequest
 from overbae.services.research_errors import ToolStateError
-from overbae.services.training_campaign_contract import (
-    CampaignDecision,
-    CampaignRequest,
-)
-from overbae.services.training_contract import dataset_objective
-from overbae.tasks.context_graph import refresh_project
-from overbae.tasks.training_preparation import inspect_preparation
 
 PLATFORM_READS = set(research_services.READS)
 PLATFORM_WRITES = set(research_services.WRITES)
@@ -96,19 +81,6 @@ def retained_operation(action):
         task = research_workshop.owned(assignment).filter(request_key=key).first()
         if task is not None:
             return research_workshop.describe(task)
-    if action.tool == "training" and action.arguments.get("operation") == "propose":
-        trial = TrainingTrial.objects.filter(
-            campaign__project=assignment.project,
-            campaign__research_assignment=assignment,
-            campaign_id=action.arguments.get("campaign"),
-            request_key=key,
-        ).first()
-        if trial is not None:
-            return {
-                "trial": str(trial.pk),
-                "job": str(trial.job_id),
-                "campaign": str(trial.campaign_id),
-            }
     return None
 
 
@@ -238,7 +210,7 @@ def work_evidence(assignment):
 def stop_work(assignment):
     from overbae.innermind import runs
     from overbae.models import PredictionEvaluation, PredictionSet
-    from overbae.services import (  # Native admission uses source_cell.
+    from overbae.services import (
         component_execution,
         experiment_native,
         experiment_predictions,
@@ -282,8 +254,21 @@ def source_lineage(cell):
 
 
 def project_source_boundary(project, *, additional=(), exclude_partition=None):
-    # Split roles and historical seal records describe evaluation intent, not read permissions.
-    return set(), set(), set(), set()
+    """The final holdouts no agent reads: every partition's final member and the versions an
+    assignment seals, with their fingerprints, so the same bytes landed again stay sealed.
+    Returns ``(sealed, denied, hashes, sealed_hashes)``; a holdout's rows reach an agent only
+    through a Qualify stage."""
+    members = DataPartitionMember.objects.filter(plan__project=project, role="final")
+    if exclude_partition is not None:
+        members = members.exclude(plan_id=exclude_partition)
+    sealed = {str(cell) for cell in members.values_list("cell_id", flat=True)}
+    sealed |= {str(cell) for cell in additional}
+    hashes = set(
+        Cell.objects.filter(pk__in=sealed)
+        .exclude(fingerprint="")
+        .values_list("fingerprint", flat=True)
+    )
+    return sealed, set(sealed), hashes, set(hashes)
 
 
 SOURCE_READ_BOUNDARY = ContextVar("research_source_read_boundary", default=None)
@@ -333,6 +318,9 @@ def cell_identity(cell):
 
 
 def source_cell(assignment, identifier, *, boundary=None, platform_reads=False):
+    """A version the assignment may use. ``platform_reads`` marks work the platform does with
+    the rows, such as a Qualify stage's measurement; every other read is an agent's, and no
+    agent reads a final holdout or a version derived from one."""
     cell = (
         Cell.objects.select_related("dataset")
         .filter(pk=identifier, dataset__project=assignment.project, state="ok")
@@ -340,7 +328,23 @@ def source_cell(assignment, identifier, *, boundary=None, platform_reads=False):
     )
     if cell is None:
         raise InputValidationError("The source cell is unavailable in this project")
-    return execution_mandates.require_published_cell(cell, project_id=assignment.project_id)
+    execution_mandates.require_published_cell(cell, project_id=assignment.project_id)
+    if platform_reads:
+        return cell
+    sealed, denied, hashes, sealed_hashes = boundary or source_boundary(assignment)
+    if str(cell.pk) in denied or cell.fingerprint in hashes:
+        raise partition_plans.SealedHoldoutError(
+            f"Version {cell.pk} is a sealed final holdout: only a Qualify stage reads it, once."
+        )
+    if sealed and any(
+        str(parent.pk) in sealed or parent.fingerprint in sealed_hashes
+        for parent in source_lineage(cell)
+    ):
+        raise partition_plans.SealedHoldoutError(
+            f"Version {cell.pk} is derived from a sealed final holdout: only a Qualify stage "
+            "reads that data, once."
+        )
+    return cell
 
 
 def sources_permitted(assignment, identifiers, *, boundary=None, cache=None):
@@ -444,6 +448,9 @@ def input_partitions(
         for member in members:
             try:
                 source_cell(assignment, member.cell_id, boundary=boundary)
+            except partition_plans.SealedHoldoutError:
+                unavailable[str(member.cell_id)] = "sealed_final_holdout"
+                continue
             except InputValidationError:
                 unavailable[str(member.cell_id)] = "source_access_denied"
                 continue
@@ -517,9 +524,7 @@ def training_job(jobs, identifier):
     """The training job an identifier names. An agent is shown a campaign with its trials,
     their jobs and their executions, and any of those identifiers selects the job."""
     return (
-        jobs.filter(
-            Q(pk=identifier) | Q(trial__pk=identifier) | Q(executions__pk=identifier)
-        ).first()
+        jobs.filter(Q(pk=identifier) | Q(trial__pk=identifier)).first()
         or jobs.filter(trial__campaign__pk=identifier).order_by("-created_at").first()
     )
 
@@ -565,7 +570,7 @@ def platform(action, request):
         .filter(Q(pk__in=partitions.values("pk")) | Q(state="completed"))
         .prefetch_related("members__cell")
     )
-    campaigns = research_evidence.campaigns(assignment, observe=True)
+    campaigns = experiment_training.campaigns(research_evidence.owners(assignment))
     jobs = FinetuningJob.objects.filter(trial__campaign__in=campaigns)
     if request.name in {"get_job", "inspect_training_progress"}:
         jobs = FinetuningJob.objects.filter(project=assignment.project)
@@ -678,277 +683,72 @@ def training(action, request):
     assignment = action.agent.assignment
     if (
         assignment.specification["constraints"].get("no_training")
-        and request.operation not in {"inspect", "stop"}
+        and request.operation != "inspect"
+        and request.operation != "stop"
         and not request.describe
     ):
         raise InputValidationError("This assignment forbids training work")
-    if (
-        assignment.result.get("selection_locked")
-        and request.operation not in {"inspect", "qualify", "select", "stop"}
-        and not request.describe
-    ):
-        raise InputValidationError(
-            "Final qualification has locked this assignment's model selection"
-        )
     if request.describe:
         return TOOLS["training"].payload_schema(request.operation)
     if request.operation == "create":
-        node_owned = experiment_execution.owns_action(action)
-        args = dict(request.arguments)
-        sealed = assignment.specification.get("sealed_cells", [])
-        if sealed and str(args.get("final_cell")) not in sealed:
-            raise InputValidationError("Select this assignment's admitted sealed final cell")
-        args["request_key"] = f"research:{action.pk}"
-        CampaignRequest.model_validate(args)
-        for role in ("train_cell", "development_cell"):
-            source_cell(assignment, args.get(role))
+        args = TrainingRequest.model_validate(request.arguments)
+        run = dict(args.run)
+        sealed = set(assignment.specification.get("sealed_cells", []))
+        for role in ("cell", "validation_cell", "eval_cell"):
+            if run.get(role) is None:
+                continue
+            if str(run[role]) in sealed:
+                raise InputValidationError("A sealed final version cannot train or validate a run")
+            source_cell(assignment, run[role])
         with transaction.atomic():
             reservation = research.claim(
                 action.agent,
                 f"campaign:{action.pk}",
                 "campaign_allocation",
-                args,
+                {"run": run, "trials": args.trials},
             )
             if reservation.state == "denied":
                 raise InputValidationError(reservation.result["error"])
-            if not TrainingCampaign.objects.filter(
-                project=assignment.project, request_key=args["request_key"]
-            ).exists():
-                research_team.admit_mutation(action.agent)
-            args["budget"] = {
-                **args["budget"],
-                "max_cost_usd": None,
-                "evaluation_reserve_usd": 0,
-            }
-            campaign = training_campaigns.create(
-                assignment.project,
-                user=assignment.created_by,
-                research_assignment=assignment,
-                decision_agent=None if node_owned else action.agent,
-                supervision={
-                    "scope": "trial" if node_owned else "search",
-                    "authority": assignment.execution_mandate["authority"],
-                },
-                **args,
-            )
+            research_team.admit_mutation(action.agent)
+            campaign = experiment_training.start(action, run, max_trials=args.trials)
             research.complete(reservation, {"campaign": str(campaign.pk)})
-        return training_campaigns.describe(campaign)
-    if request.operation == "inspect":
-        campaigns = TrainingCampaign.objects.filter(project=assignment.project)
-    elif request.operation == "qualify":
-        # training_campaigns.qualify admits any campaign a run of this experiment trained.
-        campaigns = research_evidence.experiment_campaigns(assignment)
-    else:
-        campaigns = research_evidence.campaigns(
-            assignment, observe=request.operation in {"runtime", "stop", "retry_preparation"}
-        )
-    campaign = campaigns.filter(pk=request.campaign).select_related("context", "evaluation").first()
-    # A flow run this assignment started trains on its behalf; a checkpoint pinned from
-    # elsewhere grants reading only.
-    started = campaign and campaign.research_assignment_id in research_evidence.owners(assignment)
-    if (
-        campaign
-        and campaign.research_assignment_id != assignment.pk
-        and request.operation not in {"inspect", "runtime", "qualify"}
-        and not (request.operation in {"stop", "retry_preparation"} and started)
-    ):
-        raise InputValidationError(
-            "Inherited evidence is read-only; create a new campaign to change the recipe"
-        )
+        return campaign_packet(campaign, assignment=assignment)
+    # Any campaign of the project can be read; only this run's own campaigns can be stopped.
+    campaigns = (
+        TrainingCampaign.objects.filter(project=assignment.project)
+        if request.operation == "inspect"
+        else experiment_training.campaigns(research_evidence.owners(assignment))
+    )
+    campaign = campaigns.filter(pk=request.campaign).first()
     if campaign is None:
         raise InputValidationError(
             "This campaign is unavailable for this operation in this project"
         )
-    args = dict(request.arguments)
-    if request.operation in {"experiment", "propose", "select"} and (
-        campaign.decision_owner != "research" or campaign.decision_agent_id != action.agent_id
-    ):
-        raise InputValidationError("Only this campaign's scientific owner may change its decisions")
-    if request.operation == "retry_preparation":
-        execution_mandates.require(assignment, "train")
-        training_campaigns.validate_principal(campaign)
-        trial = (
-            campaign.trials.select_related("job__preparation").filter(pk=args.get("trial")).first()
-        )
-        if (
-            trial is None
-            or trial.job.status != "failed"
-            or trial.job.remote_job_id
-            or trial.job.provider_submission
-            or trial.job.preparation_id is None
-            or trial.job.executions.exclude(provider_id="").exists()
-            or trial.job.executions.exclude(submission={}).exists()
-        ):
-            raise InputValidationError(
-                "Retry preparation only for this campaign's failed, unsubmitted trial"
-            )
-        prep = trial.job.preparation
-        previous = {"state": prep.state, "error": prep.error, "report": prep.report}
-        with transaction.atomic():
-            research_team.current_turn(action.agent)
-            prep = training_preparation.retry_preparation(prep)
-            transaction.on_commit(lambda: inspect_preparation.delay(str(prep.pk)), robust=True)
-        return {
-            "preparation": str(prep.pk),
-            "state": prep.state,
-            "previous": previous,
-            "trial": str(trial.pk),
-            "trial_state": trial.job.status,
-        }
-    if (
-        assignment.result.get("selection_locked")
-        and request.operation == "select"
-        and str(campaign.selected_trial_id) != str(args.get("trial"))
-    ):
-        raise InputValidationError(
-            "Final qualification has locked this assignment's model selection"
-        )
-    if request.operation == "runtime":
-        cell = Cell.objects.select_related("dataset").get(
-            pk=campaign.specification["inputs"]["train"]["cell"]
-        )
-        sources = training_sources.authoring_sources(
-            campaign.runtime, objective=dataset_objective(cell)
-        )
-        return research_workspace.stage(
-            action.agent, f"runtime/{campaign.pk}.json", context_graph.canonical(sources).encode()
-        )
-    if request.operation == "program":
-        content = json.loads(research_workspace.read(action.agent, args["path"]))
-        cell = Cell.objects.select_related("dataset").get(
-            pk=campaign.specification["inputs"]["train"]["cell"]
-        )
-        with transaction.atomic():
-            research_team.current_turn(action.agent)
-            program = training_execution.retain_program(
-                assignment.project,
-                context=campaign.context,
-                files=content["files"],
-                manifest={
-                    "entrypoint": content["entrypoint"],
-                    "runtime": campaign.runtime,
-                    "objective": dataset_objective(cell),
-                    "controls": content["controls"],
-                    "parameters": {},
-                },
-            )
-            research.event(
-                assignment,
-                "program_retained",
-                {
-                    "program": str(program.pk),
-                    "campaign": str(campaign.pk),
-                    "fingerprint": program.fingerprint,
-                },
-                action.agent,
-            )
-        return {"program": str(program.pk), "fingerprint": program.fingerprint}
-    if request.operation == "propose":
-        if campaign.trials.exists():
-            raise InputValidationError(
-                "Use experiment with a measured hypothesis for follow-up trials"
-            )
-        with transaction.atomic():
-            research_science.experiment_for(assignment, lock=True)
-            research_team.admit_mutation(action.agent)
-            trial = training_campaigns.propose(
-                campaign, proposal=args, request_key=f"research:{action.pk}"
-            )
-        return {"trial": str(trial.pk), "job": str(trial.job_id), "campaign": str(campaign.pk)}
-    if request.operation == "experiment":
-        decision = CampaignDecision.model_validate(args)
-        with transaction.atomic():
-            training_campaign_agent.lock_owner(campaign.pk)
-            research_team.current_turn(action.agent)
-            campaign = TrainingCampaign.objects.select_for_update().get(pk=campaign.pk)
-            old = campaign.decisions.filter(input__research_action=str(action.pk)).first()
-            if old:
-                return {"decision": str(old.pk), "state": old.state, "result": old.result}
-            research_team.admit_mutation(action.agent)
-            if campaign.decisions.count() >= campaign.specification["budget"]["max_decisions"]:
-                raise InputValidationError("The campaign investigation allowance is exhausted")
-            packet = campaign_packet(campaign, assignment=assignment)
-            packet["research_action"] = str(action.pk)
-            episode = TrainingCampaignDecision.objects.create(
-                campaign=campaign,
-                revision=campaign.decisions.count() + 1,
-                input=json.loads(context_graph.canonical(packet)),
-                reservation_usd=0,
-                model=action.agent.model,
-                lease_expires_at=timezone.now() + timedelta(seconds=300),
-            )
-            episode = training_campaign_agent.accept(
-                episode,
-                decision,
-                {"response_cost": 0, "billing": "Research owner model call already charged"},
-                agent=action.agent,
-            )
-        return {"decision": str(episode.pk), "state": episode.state, "result": episode.result}
-    if request.operation == "select":
-        with transaction.atomic():
-            research_team.current_turn(action.agent)
-            training_campaigns.select(campaign, trial_id=args["trial"])
-    elif request.operation == "qualify":
-        if campaign.final_cell_id is None or campaign.selected_trial_id is None:
-            raise InputValidationError(
-                "Qualification requires a selected candidate and a sealed final dataset"
-            )
-        if campaign.state not in {"selected", "evaluating", "completed", "failed", "stopped"}:
-            raise InputValidationError("Select an eligible candidate before final qualification")
-        training_campaigns.qualify(
-            campaign,
-            retry=args.get("retry") is True,
-            actor_assignment=assignment,
-            actor_action=action,
-        )
-    elif request.operation == "stop":
-        training_campaigns.stop(campaign, actor=action.agent)
+    if request.operation == "stop":
+        if not campaign.request_key.startswith(f"{experiment_training.PREFIX}{assignment.pk}:"):
+            raise InputValidationError("Only the assignment that started a campaign may stop it")
+        experiment_training.stop(campaign)
     return campaign_packet(campaign, assignment=assignment)
 
 
 def campaign_packet(campaign, *, assignment=None):
     campaign.refresh_from_db()
-    comparisons = training_campaign_agent.comparison_evidence(campaign)
     packet = {
-        "observation": training_campaign_agent.observation_evidence(campaign, comparisons),
-        "failures": [
+        "campaign": experiment_training.describe(campaign),
+        "selection": experiment_training.selection(campaign),
+        "runs": [
             {
-                "trial": str(trial.pk),
+                "index": trial.index,
                 "job": str(trial.job_id),
                 "status": trial.job.status,
                 "error": trial.job.error_message,
+                "development": experiment_training.development(trial.job),
+                "checkpoint": experiment_training.checkpoint(trial.job),
             }
-            for trial in campaign.trials.select_related("job").exclude(job__error_message="")
+            for trial in campaign.trials.select_related("job")
         ],
-        "campaign": training_campaigns.describe(campaign),
-        "comparisons": comparisons,
-        "executions": training_campaign_agent.execution_evidence(campaign),
-        "context": training_agent.context_packet(campaign.context),
-        "previous_decisions": list(
-            campaign.decisions.order_by("revision").values("id", "revision", "result", "error")
-        ),
     }
-    if campaign.evaluation_id:
-        evaluation = campaign.evaluation
-        packet["final_qualification"] = {
-            "id": str(evaluation.pk),
-            "state": evaluation.state,
-            "completion": evaluation.results.get("completion"),
-            "comparisons": evaluation.results.get("comparisons"),
-            "limitations": evaluation.results.get("limitations"),
-            "error": evaluation.error,
-            "stage_failures": [
-                {"stage": stage, "state": call.get("state"), "error": call.get("error")}
-                for stage, call in evaluation.calls.items()
-                if call.get("error") or call.get("state") in {"failed", "cancelled"}
-            ],
-        }
-    packet["evidence_references"] = training_campaign_agent.evidence_references(campaign, packet)
-    return (
-        research_evidence.visible(assignment or campaign.research_assignment, packet)
-        if (assignment or campaign.research_assignment_id)
-        else packet
-    )
+    return research_evidence.visible(assignment, packet) if assignment else packet
 
 
 def lock_selection(assignment, *, candidates=(), sealed=(), protocol=None):
@@ -1007,7 +807,7 @@ def pending_work(assignment, agent=None):
             or partitions.filter(state__in=["queued", "running"]).exists()
         ):
             return True
-        return training_campaigns.pending_work([assignment.pk])
+        return experiment_training.pending([assignment.pk])
     return False
 
 
@@ -1199,17 +999,8 @@ def conclude(action, request):
         )
     if request.delivery == "definition" and not agent.parent_id and not artifacts:
         artifacts = [research_experiments.definition(assignment)]
-    selected = assignment.campaigns.filter(state="selected", final_cell__isnull=False)
-    if not agent.parent_id and selected.exists():
-        for campaign in selected:
-            training_campaigns.qualify(campaign, actor_assignment=assignment, actor_action=action)
-        raise NotYetError(
-            "Independent final qualification started for the locked models. You are resumed "
-            "when it settles; finish from its actual outcome. Further training is closed for "
-            "this assignment."
-        )
     if pending_work(assignment, agent if agent.parent_id else None) or (
-        not agent.parent_id and assignment.campaigns.filter(state="running").exists()
+        not agent.parent_id and experiment_training.pending([assignment.pk])
     ):
         raise NotYetError("Asynchronous work is still active; inspect or stop it before finishing")
     if (
@@ -1227,10 +1018,13 @@ def conclude(action, request):
         except InputValidationError as undelivered:
             raise NotYetError(undelivered.detail) from undelivered
     elif not agent.parent_id and request.outcome == "completed":
-        if not artifacts and not assignment.campaigns.filter(state="completed").exists():
-            raise NotYetError(
-                "Completion requires actual retained deliverables or a qualified model"
-            )
+        if (
+            not artifacts
+            and not experiment_training.campaigns([assignment.pk])
+            .filter(state="completed")
+            .exists()
+        ):
+            raise NotYetError("Completion requires actual retained deliverables or a trained model")
         if research_team.unsettled_handoffs(assignment):
             raise NotYetError(
                 "Accept or explicitly reject submitted specialist handoffs before completing"
@@ -1272,9 +1066,6 @@ def conclude(action, request):
             }
             assignment.completed_at = timezone.now()
             assignment.save(update_fields=["state", "result", "completed_at"])
-            transaction.on_commit(
-                lambda: refresh_project.delay(str(assignment.project_id)), robust=True
-            )
     return agent.result
 
 
@@ -1347,7 +1138,7 @@ def invoke(action, *, workspace=None):
     action.refresh_from_db()
     remote = agent_mcp.binding(action.agent.assignment.project_id, action.tool)
     if remote is None:
-        request = TOOLS[action.tool].request.model_validate(action.arguments)
+        TOOLS[action.tool].request.model_validate(action.arguments)
     agent = action.agent
     agent.refresh_from_db()
     research_team.require_turn(agent)

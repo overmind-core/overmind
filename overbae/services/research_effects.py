@@ -135,16 +135,16 @@ def pending(assignments):
     from overbae.services import (
         deployment,
         experiment_execution,
+        experiment_training,
         inference_requests,
         research_qualification,
         research_workshop,
-        training_campaigns,
     )
     from overbae.services.workshop_agent import sandbox
 
     if research_qualification.pending_actions(assignments).exists():
         return True
-    if training_campaigns.pending_work(assignments):
+    if experiment_training.pending(assignments):
         return True
     tasks = owned_tasks(assignments)
     if (

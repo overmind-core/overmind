@@ -1,4 +1,4 @@
-import type { TrainingExecution } from "@/openapi";
+import type { TrainingAgent } from "@/openapi";
 
 export interface HistoryEntry {
   id: string;
@@ -15,71 +15,60 @@ export const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
-const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 const label = (value: string) => value.replaceAll("_", " ");
 const actionNames: Record<string, string> = {
-  assessment: "Assess training outcome",
   checkpoint: "Save checkpoint",
-  conclude: "Conclude training",
-  continue: "Continue training",
-  control: "Request training change",
-  diagnose: "Investigate training",
-  evaluate: "Evaluate checkpoint",
   finish: "Finish training",
-  inspect: "Inspect training evidence",
-  recommend: "Propose next action",
-  repair: "Repair training program",
-  review: "Review training",
-  rollback: "Recover checkpoint",
+  restore_checkpoint: "Recover checkpoint",
   set_clip_norm: "Change gradient clipping",
   set_learning_rate: "Change learning rate",
-  setup: "Prepare training program",
   stop: "Stop training",
-  trial: "Start training trial",
-  wait: "Continue monitoring",
 };
 const title = (value: string) => actionNames[value] ?? label(value);
 
-export function trainingHistory(job: string, executions: TrainingExecution[]): HistoryEntry[] {
-  const controls = executions
-    .filter((execution) => execution.job === job)
-    .flatMap((execution) => execution.controls)
-    .filter((control) => control.origin === "agent");
-  const entries: HistoryEntry[] = [];
-  for (const control of controls) {
-    const verification = record(control.verification);
-    const args = record(control.arguments);
-    entries.push({
-      author: "Overmind monitor agent",
+/** A run's training agent: its reviews of the measured checks and the changes it made. */
+export function trainingHistory(agent: TrainingAgent | undefined): HistoryEntry[] {
+  if (!agent) return [];
+  const reviews = agent.reviews.map(
+    (review): HistoryEntry => ({
+      author: "Overmind training agent",
       automated: true,
-      createdAt: control.createdAt,
+      createdAt: review.completedAt ?? review.createdAt,
       details: [
-        Object.entries(args)
-          .map(([key, value]) => `${label(key)}: ${JSON.stringify(value)}`)
-          .join(" · "),
-        control.acknowledgedAt
-          ? `Acknowledged: ${control.acknowledgedAt.toISOString()}`
-          : undefined,
-        text(verification.outcome)
-          ? `Verification: ${label(String(verification.outcome))}`
-          : undefined,
-        text(verification.reason),
-        typeof verification.before === "number" && typeof verification.after === "number"
-          ? `${text(verification.metric) ?? "Measured value"}: ${verification.before} → ${verification.after}`
-          : undefined,
-        text(record(verification.incumbent_comparison).outcome)
-          ? `Compared with best checkpoint: ${text(record(verification.incumbent_comparison).outcome)}`
-          : undefined,
-        text(verification.causal_benefit)
-          ? `Causal benefit: ${text(verification.causal_benefit)}`
-          : undefined,
-        text(verification.scope),
-      ].filter((value): value is string => !!value),
-      id: `control:${control.id}`,
-      reason: control.reason,
-      state: label(control.state),
-      title: title(control.operation),
+        review.decision ? `Decision: ${label(review.decision)}` : "",
+        review.error ?? "",
+      ].filter(Boolean),
+      id: `review:${review.id}`,
+      reason: review.summary || undefined,
+      state: label(review.state ?? ""),
+      title:
+        review.reason === "setup"
+          ? "Set up recipe"
+          : `Review training${review.step == null ? "" : ` at step ${review.step}`}`,
+    })
+  );
+  const controls = agent.controls
+    .filter((control) => control.author === "agent")
+    .map((control): HistoryEntry => {
+      const result = record(control.result);
+      return {
+        author: "Overmind training agent",
+        automated: true,
+        createdAt: control.createdAt,
+        details: [
+          Object.entries(record(control.arguments))
+            .map(([key, value]) => `${label(key)}: ${JSON.stringify(value)}`)
+            .join(" · "),
+          control.step == null ? "" : `Applied at step ${control.step}`,
+          typeof result.error === "string" ? `Not applied: ${result.error}` : "",
+        ].filter(Boolean),
+        id: `control:${control.id}`,
+        reason: control.reason || undefined,
+        state: label(control.state ?? "requested"),
+        title: title(control.operation),
+      };
     });
-  }
-  return entries;
+  return [...reviews, ...controls].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
 }

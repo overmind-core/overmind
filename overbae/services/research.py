@@ -31,6 +31,7 @@ from overbae.models import (
 from overbae.services import (
     context_graph,
     execution_mandates,
+    experiment_training,
     research_evidence,
     research_notes,
     research_requests,
@@ -116,7 +117,7 @@ def initialize(project, *, user, **values):
         or not ProjectMembership.objects.filter(project=project, user=user).exists()
     ):
         raise InputValidationError("Research requires active project membership")
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     prior = ResearchAssignment.objects.filter(
         project=project, request_key=request.request_key
     ).first()
@@ -151,9 +152,12 @@ def initialize(project, *, user, **values):
     ):
         raise InputValidationError("Select sealed cells from this project")
     roots = list(dict.fromkeys(roots)) or [f"agent:{project.pk}"]
-    context_graph.observe(project, roots=roots, additional_sealed_cells=request.sealed_cells)
     snapshot = context_graph.capture(
-        project, roots=roots, purpose="training", request_key=f"research:{request.request_key}"
+        project,
+        roots=roots,
+        purpose="training",
+        request_key=f"research:{request.request_key}",
+        additional_sealed_cells=request.sealed_cells,
     )
     assignment = ResearchAssignment.objects.create(
         project=project,
@@ -173,7 +177,7 @@ def initialize(project, *, user, **values):
         fingerprint=identity,
         task=request.objective,
         role="lead",
-        model=resolve_model(TaskType.TRAINING_AGENT),
+        model=resolve_model(TaskType.RESEARCH_AGENT),
     )
     event(assignment, "accepted", {"objective": request.objective, "context": str(snapshot.pk)})
     return assignment
@@ -242,7 +246,7 @@ def recorded_costs(assignment):
     scope = research_evidence.owners(assignment)
     actions = ResearchAction.objects.filter(agent__assignment_id__in=scope)
     jobs = FinetuningJob.objects.filter(
-        trial__campaign__research_assignment_id__in=scope
+        trial__campaign__in=experiment_training.campaigns(scope)
     ).distinct()
     action_ledger = actions.aggregate(total=Sum("cost_usd"), through=Max("completed_at"))
     training_ledger = jobs.filter(cost_usd__isnull=False).aggregate(
@@ -709,9 +713,7 @@ def stop(assignment):
         assignment.state not in TERMINAL
         or continues_admitted_work(assignment)
         or research_qualification.pending_actions([assignment.pk]).exists()
-        or assignment.campaigns.filter(
-            state__in=["running", "selected", "evaluating", "stopping"]
-        ).exists()
+        or experiment_training.pending([assignment.pk])
         or research_serving.pending(assignment)
     ):
         assignment.state = "stopping"

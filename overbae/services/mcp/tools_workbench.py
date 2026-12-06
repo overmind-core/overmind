@@ -1,7 +1,9 @@
 from asgiref.sync import sync_to_async
 
+from overbae.core.errors import DatasetError
 from overbae.models import Capability
-from overbae.services.datasets import lifecycle, pipeline_bindings, prepare, workbench
+from overbae.services.datasets import partition_plans, pipeline_bindings, prepare, workbench
+from overbae.services.datasets.workbench_requests import PrepareInput
 from overbae.services.mcp.contracts.common import ResourceLinkContract
 from overbae.services.mcp.contracts.workbench import (
     BindingInput,
@@ -10,7 +12,6 @@ from overbae.services.mcp.contracts.workbench import (
     ImportInput,
     InspectInput,
     Output,
-    PrepareInput,
     RunInput,
     SaveBindingInput,
     SaveInput,
@@ -49,14 +50,20 @@ def invoke(name, payload, context):
             run = pipeline_bindings.advance(context.project, args["binding"], manual=True)
             if run:
                 result["run"] = workbench.run_record(run)
-        elif name in {"run_dataset_pipeline", "import_dataset_version"}:
+        elif name in {"run_dataset_pipeline", "import_dataset_version", "prepare_dataset"}:
             workbench.caller_key(args["request_key"])
-            result["run"] = workbench.run_record(workbench.submit(dataset, context.user, **args))
-        elif name == "prepare_dataset":
-            workbench.caller_key(args["request_key"])
-            result["run"] = workbench.run_record(
+            # A transform or import of a final holdout would carry its rows to another version.
+            sources = [args.get("source_cell"), args.get("artifact_cell")]
+            try:
+                partition_plans.refuse_sealed([cell for cell in sources if cell])
+            except partition_plans.SealedHoldoutError as exc:
+                raise MCPError("holdout_sealed", exc.detail) from None
+            run = (
                 prepare.prepare(dataset, context.user, **{**args, "spec": payload.spec})
+                if name == "prepare_dataset"
+                else workbench.submit(dataset, context.user, **args)
             )
+            result["run"] = workbench.run_record(run)
         elif name == "update_dataset":
             if args.get("capability"):
                 capability = Capability.objects.filter(
@@ -68,7 +75,7 @@ def invoke(name, payload, context):
                     )
                 args["capability"] = capability
             dataset = workbench.update_dataset(dataset, **args)
-    except lifecycle.DatasetError as exc:
+    except DatasetError as exc:
         raise dataset_mcp_error(exc) from exc
     for receipt in [result["run"]] if "run" in result else result.get("runs", []):
         receipt.update(

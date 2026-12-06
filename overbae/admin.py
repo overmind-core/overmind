@@ -261,7 +261,7 @@ class EvalScoreAdmin(admin.ModelAdmin):
     list_filter = ["source_type", "created_at"]
     search_fields = ["source_id", "run__name"]
     readonly_fields = ["id", "created_at"]
-    raw_id_fields = ["project", "run", "run_row"]
+    raw_id_fields = ["project", "run"]
 
 
 @admin.register(SignalSubscription)

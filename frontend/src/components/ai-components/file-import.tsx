@@ -23,10 +23,10 @@ import type { UploadReadOptionsRequest } from "@/openapi";
 export const IMPORT_ACCEPT =
   ".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp";
 const separators = [
-  { label: "Comma", mark: ",", value: "," },
-  { label: "Tab", mark: "Tab", value: "\t" },
-  { label: "Semicolon", mark: ";", value: ";" },
-  { label: "Pipe", mark: "|", value: "|" },
+  { label: "Comma", mark: ",", value: "comma" },
+  { label: "Tab", mark: "Tab", value: "tab" },
+  { label: "Semicolon", mark: ";", value: "semicolon" },
+  { label: "Pipe", mark: "|", value: "pipe" },
 ] as const;
 const encodings = [
   { label: "UTF-8", value: "utf-8-sig" },
@@ -54,7 +54,7 @@ export function FileImport({
   const reduce = useReducedMotion();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const info = entry.inspection;
-  const options = entry.readOptions ?? info?.readOptions ?? {};
+  const options = entry.readOptions ?? info?.options ?? {};
   const csv = /\.(csv|tsv)(\.gz)?$/i.test(entry.file.name);
   const excel = /\.xlsx$/i.test(entry.file.name);
   const working = ["queued", "uploading", "counting"].includes(entry.status);
@@ -63,7 +63,7 @@ export function FileImport({
   const rows = (info?.preview ?? []).slice(0, 5);
   const readingLabel = excel
     ? (options.sheet ?? info?.sheets?.[0] ?? "Excel")
-    : `${separators.find((item) => item.value === (options.delimiter ?? ","))?.label ?? "Comma"} · ${encodings.find((item) => item.value === (options.encoding ?? "utf-8-sig"))?.label ?? "UTF-8"}`;
+    : `${separators.find((item) => item.value === (options.delimiter ?? "comma"))?.label ?? "Comma"} · ${encodings.find((item) => item.value === (options.encoding ?? "utf-8-sig"))?.label ?? "UTF-8"}`;
   return (
     <section
       aria-busy={working}
@@ -200,7 +200,7 @@ export function FileImport({
                             Math.max(
                               0,
                               separators.findIndex(
-                                (item) => item.value === (options.delimiter ?? ",")
+                                (item) => item.value === (options.delimiter ?? "comma")
                               )
                             ) * 100
                           }%)`,
@@ -208,12 +208,12 @@ export function FileImport({
                       />
                       {separators.map((item, index) => (
                         <button
-                          aria-checked={(options.delimiter ?? ",") === item.value}
+                          aria-checked={(options.delimiter ?? "comma") === item.value}
                           aria-label={item.label}
                           className={cn(
                             "relative rounded-sm leading-none font-medium focus-visible:ring-2 focus-visible:ring-ring",
-                            item.value === "\t" ? "text-[11px]" : "font-mono text-[13px]",
-                            (options.delimiter ?? ",") === item.value
+                            item.value === "tab" ? "text-[11px]" : "font-mono text-[13px]",
+                            (options.delimiter ?? "comma") === item.value
                               ? "text-foreground"
                               : "text-muted-foreground"
                           )}
@@ -230,7 +230,7 @@ export function FileImport({
                               [next]?.focus();
                           }}
                           role="radio"
-                          tabIndex={(options.delimiter ?? ",") === item.value ? 0 : -1}
+                          tabIndex={(options.delimiter ?? "comma") === item.value ? 0 : -1}
                           type="button"
                         >
                           {item.mark}

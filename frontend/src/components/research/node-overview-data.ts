@@ -84,21 +84,35 @@ export const trainingFields = [
   { key: "context_length", label: "Context length", min: 1, step: 1 },
 ] as const;
 
+// A Train node starts a training campaign: `run` holds the start_finetune arguments every
+// run shares, `trials` the most runs.
+function campaignArguments(block: EditorBlock) {
+  return objectValue(JSON.stringify(objectValue(block.arguments).arguments));
+}
+
 export function trainingOverrides(block: EditorBlock): Record<string, unknown> {
-  const config = objectValue(block.parameters);
-  const trial = objectValue(JSON.stringify(config.trial));
-  return objectValue(JSON.stringify(trial.hyperparameters));
+  const run = objectValue(JSON.stringify(campaignArguments(block).run));
+  return objectValue(JSON.stringify(run.hyperparameters));
 }
 
 export function setTrainingOverride(block: EditorBlock, key: string, value: number | undefined) {
-  const config = objectValue(block.parameters);
-  const trial = objectValue(JSON.stringify(config.trial));
+  const args = campaignArguments(block);
+  const run = objectValue(JSON.stringify(args.run));
   const hyperparameters = { ...trainingOverrides(block) };
   if (value === undefined) delete hyperparameters[key];
   else hyperparameters[key] = value;
   return {
     ...block,
-    parameters: JSON.stringify({ ...config, trial: { ...trial, hyperparameters } }, null, 2),
+    arguments: JSON.stringify(
+      {
+        ...objectValue(block.arguments),
+        arguments: { ...args, run: { ...run, hyperparameters } },
+        operation: "create",
+      },
+      null,
+      2
+    ),
+    tool: "training",
   };
 }
 
@@ -266,12 +280,17 @@ export function trainingWork(receipt?: NodeReceipt): { campaign: string; job: st
   const model = receipt.current ? receipt.outputs.model : undefined;
   if (typeof model?.campaign === "string" && typeof model.job === "string")
     return { campaign: model.campaign, job: model.job };
-  const result = receipt.result;
+  // The campaign as it starts: `{ campaign: { id, trials: [{ job }] } }`; its newest run trains.
+  const result =
+    receipt.result && typeof receipt.result === "object" && "campaign" in receipt.result
+      ? receipt.result.campaign
+      : undefined;
   if (!result || typeof result !== "object") return;
   const campaign = "id" in result && typeof result.id === "string" ? result.id : undefined;
   const trials = "trials" in result && Array.isArray(result.trials) ? result.trials : [];
   const job = trials
     .map((trial) => (trial && typeof trial === "object" && "job" in trial ? trial.job : undefined))
-    .find((id): id is string => typeof id === "string");
+    .filter((id): id is string => typeof id === "string")
+    .at(-1);
   if (campaign && job) return { campaign, job };
 }

@@ -32,7 +32,7 @@ def test_data(
 
     project = workshop.project()["id"]
     rest = rest_for(workshop.api_key)
-    use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_path)
+    use_freezes_an_uploaded_eval_source(workshop, cli, sample_agent, worker, tmp_path)
     show_upload_bytes_until_publication(console, workshop, rest, project, worker)
     keep_the_brief_when_the_cli_attaches_data(
         console, workshop, cli, sample_agent, project, worker, tmp_path
@@ -119,25 +119,10 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
     console.wait_until("() => !location.search.includes('prepare=')")
 
 
-def use_freezes_an_uploaded_eval_source(console, workshop, project, worker, tmp_path):
-    console.goto(f"/datasets?projectId={project}")
-    console.command("New dataset")
-    console.fill("#dataset-name", "Console upload")
-    console.upload('[role="dialog"] input[type="file"]', tickets(tmp_path))
-    console.sees("3 rows", exact=False)
-    console.press("Continue")
-    console.choose("#dataset-intent", "Eval")
-    console.press("Create dataset")
-
-    def landed():
-        for dataset in workshop.call("list_datasets", {})["datasets"]:
-            if dataset["name"] == "Console upload":
-                inspected = workshop.call("inspect_dataset", {"dataset": dataset["id"]})
-                return inspected if inspected["active"] else None
-        return None
-
-    inspected = settle(worker, landed)
-    dataset = inspected["id"]
+def use_freezes_an_uploaded_eval_source(workshop, cli, sample_agent, worker, tmp_path):
+    dataset = upload(cli, sample_agent, tickets(tmp_path), "--intent", "eval")
+    drain(worker)
+    inspected = workshop.call("inspect_dataset", {"dataset": dataset})
     assert inspected["active"]["rows"] == 3
     assert inspected["intent"] == "eval"
     assert inspected["active"]["fits"]["ok"] is True
@@ -205,23 +190,9 @@ def keep_the_brief_when_the_cli_attaches_data(
     console, workshop, cli, sample_agent, project, worker, tmp_path
 ):
     brief = "Classify refund requests; retain uncertain labels for review."
-    console.goto(f"/datasets?projectId={project}")
-    console.command("New dataset")
-    console.fill("#dataset-name", "Brief before data")
-    console.fill("#dataset-brief", brief)
-    console.press("Create dataset")
-
-    def draft():
-        return next(
-            (
-                row
-                for row in workshop.call("list_datasets", {})["datasets"]
-                if row["name"] == "Brief before data"
-            ),
-            None,
-        )
-
-    dataset = settle(worker, draft)["id"]
+    dataset = workshop.call("start_dataset", {"name": "Brief before data", "brief": brief})[
+        "dataset"
+    ]["id"]
     before = workshop.call("inspect_dataset", {"dataset": dataset})
     assert before["brief"] == brief and before["active"] is None
     assert upload(cli, sample_agent, tickets(tmp_path), "--dataset", dataset) == dataset
@@ -390,7 +361,7 @@ def open_traces_selected_in_the_console(console, workshop, project, live_api, wo
         f"() => location.pathname === '/datasets/{dataset['id']}' "
         "&& !!document.querySelector('article [data-cell-frame]')"
     )
-    console.sees("Intent pending", exact=False)
+    console.sees("Not set", exact=False)
     console._browser.call(
         lambda: console._page.get_by_role(
             "group", name="Prepare with coding agent", exact=True

@@ -19,8 +19,8 @@ import type {
   EvalSetRequest,
   PaginatedEvalSetList,
   PatchedEvalSetRequest,
-  PythonValidationRequest,
-  PythonValidationResult,
+  PythonCheck,
+  PythonSourceRequest,
 } from '../models/index';
 import {
     EvalSetFromJSON,
@@ -31,10 +31,10 @@ import {
     PaginatedEvalSetListToJSON,
     PatchedEvalSetRequestFromJSON,
     PatchedEvalSetRequestToJSON,
-    PythonValidationRequestFromJSON,
-    PythonValidationRequestToJSON,
-    PythonValidationResultFromJSON,
-    PythonValidationResultToJSON,
+    PythonCheckFromJSON,
+    PythonCheckToJSON,
+    PythonSourceRequestFromJSON,
+    PythonSourceRequestToJSON,
 } from '../models/index';
 
 export interface EvalSetsActivateCreateRequest {
@@ -50,9 +50,11 @@ export interface EvalSetsDestroyRequest {
 }
 
 export interface EvalSetsListRequest {
+    capability?: string;
     ordering?: string;
     page?: number;
     pageSize?: number;
+    project?: string;
     search?: string;
 }
 
@@ -66,7 +68,7 @@ export interface EvalSetsRetrieveRequest {
 }
 
 export interface EvalSetsValidatePythonCreateRequest {
-    pythonValidationRequest: PythonValidationRequest;
+    pythonSourceRequest: PythonSourceRequest;
 }
 
 /**
@@ -259,6 +261,10 @@ export class EvalSetsApi extends runtime.BaseAPI {
     async evalSetsListRaw(requestParameters: EvalSetsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PaginatedEvalSetList>> {
         const queryParameters: any = {};
 
+        if (requestParameters['capability'] != null) {
+            queryParameters['capability'] = requestParameters['capability'];
+        }
+
         if (requestParameters['ordering'] != null) {
             queryParameters['ordering'] = requestParameters['ordering'];
         }
@@ -269,6 +275,10 @@ export class EvalSetsApi extends runtime.BaseAPI {
 
         if (requestParameters['pageSize'] != null) {
             queryParameters['page_size'] = requestParameters['pageSize'];
+        }
+
+        if (requestParameters['project'] != null) {
+            queryParameters['project'] = requestParameters['project'];
         }
 
         if (requestParameters['search'] != null) {
@@ -441,13 +451,13 @@ export class EvalSetsApi extends runtime.BaseAPI {
     }
 
     /**
-     * A named selection of matrix rows. The capability\'s active set drives live scoring, eval runs and training evaluations.
+     * Checks a criterion\'s Python against the evaluator rules without saving it.
      */
-    async evalSetsValidatePythonCreateRaw(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PythonValidationResult>> {
-        if (requestParameters['pythonValidationRequest'] == null) {
+    async evalSetsValidatePythonCreateRaw(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<PythonCheck>> {
+        if (requestParameters['pythonSourceRequest'] == null) {
             throw new runtime.RequiredError(
-                'pythonValidationRequest',
-                'Required parameter "pythonValidationRequest" was null or undefined when calling evalSetsValidatePythonCreate().'
+                'pythonSourceRequest',
+                'Required parameter "pythonSourceRequest" was null or undefined when calling evalSetsValidatePythonCreate().'
             );
         }
 
@@ -485,16 +495,16 @@ export class EvalSetsApi extends runtime.BaseAPI {
             method: 'POST',
             headers: headerParameters,
             query: queryParameters,
-            body: PythonValidationRequestToJSON(requestParameters['pythonValidationRequest']),
+            body: PythonSourceRequestToJSON(requestParameters['pythonSourceRequest']),
         }, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => PythonValidationResultFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => PythonCheckFromJSON(jsonValue));
     }
 
     /**
-     * A named selection of matrix rows. The capability\'s active set drives live scoring, eval runs and training evaluations.
+     * Checks a criterion\'s Python against the evaluator rules without saving it.
      */
-    async evalSetsValidatePythonCreate(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PythonValidationResult> {
+    async evalSetsValidatePythonCreate(requestParameters: EvalSetsValidatePythonCreateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PythonCheck> {
         const response = await this.evalSetsValidatePythonCreateRaw(requestParameters, initOverrides);
         return await response.value();
     }

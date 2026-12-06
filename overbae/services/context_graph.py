@@ -9,7 +9,7 @@ from functools import cached_property
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import DateTimeField, F, Q
 from django.utils import timezone
 
@@ -25,7 +25,6 @@ from overbae.models import (
     ResearchAgent,
     ResearchAssignment,
     ResearchExperiment,
-    TrainingCampaign,
 )
 from overbae.services import training_plans
 
@@ -176,7 +175,7 @@ SOURCES = (
         "TrainingCampaign",
         "training_campaign",
         "project",
-        "specification state deadline created_at completed_at",
+        "arguments max_trials state summary created_at completed_at",
     ),
     Source(
         "ResearchExperiment",
@@ -227,24 +226,7 @@ SOURCES = (
         "assignment__project",
         "kind title sha256 size metadata created_at",
     ),
-    Source(
-        "TrainingTrial",
-        "training_trial",
-        "campaign__project",
-        "proposal reservation_usd settled_cost_usd",
-    ),
-    Source(
-        "TrainingCampaignDecision",
-        "training_campaign_decision",
-        "campaign__project",
-        "revision state result usage error",
-    ),
-    Source(
-        "TrainingInvestigation",
-        "training_investigation",
-        "campaign__project",
-        "hypothesis evidence state result created_at completed_at",
-    ),
+    Source("TrainingTrial", "training_trial", "campaign__project", "index recipe reason"),
     Source(
         "FinetuningJob",
         "training_run",
@@ -257,24 +239,17 @@ SOURCES = (
         "job__project",
         "key attempt step state identity manifest verification metrics selected",
     ),
-    Source("TrainingProgram", "training_program", "project", "fingerprint manifest"),
-    Source(
-        "TrainingExecution",
-        "training_execution",
-        "job__project",
-        "generation state qualification limits configuration revision observed_sequence cost_usd started_at completed_at",
-    ),
     Source(
         "TrainingControl",
         "training_control",
-        "execution__job__project",
-        "operation arguments expected_revision origin reason state receipt verification acknowledged_at",
+        "job__project",
+        "operation arguments step author reason state result resolved_at",
     ),
     Source(
-        "TrainingAgentRun",
-        "training_agent_run",
+        "TrainingReview",
+        "training_review",
         "job__project",
-        "reason state result usage model completed_at",
+        "decision reason state summary evidence completed_at",
     ),
     Source(
         "TrainingValidationRun",
@@ -480,18 +455,19 @@ def binding_references(value):
 
 JSON_RELATION_FIELDS = {
     "node_execution": ("inputs", "outputs"),
-    "training_campaign": ("specification",),
+    "training_campaign": ("arguments",),
 }
+# The start_finetune argument that names each cell a campaign trains or checks on.
+CAMPAIGN_CELLS = {"cell": "train", "validation_cell": "development", "eval_cell": "evaluation"}
 
 
 def record_links(kind, row):
     if kind == "training_campaign":
+        arguments = row.get("arguments") or {}
         return [
-            {"reference": f"cell:{binding['cell']}", "relationship": role}
-            for role, binding in row.get("specification", {}).get("inputs", {}).items()
-            if role in {"train", "development", "final"}
-            and isinstance(binding, dict)
-            and isinstance(binding.get("cell"), str)
+            {"reference": f"cell:{arguments[key]}", "relationship": role}
+            for key, role in CAMPAIGN_CELLS.items()
+            if isinstance(arguments.get(key), str)
         ]
     if kind == "node_execution":
         return [
@@ -537,28 +513,11 @@ def sealed(project, additional=()):
         }
         | {
             str(value)
-            for value in TrainingCampaign.objects.filter(
-                project=project, final_cell__isnull=False
-            ).values_list("final_cell_id", flat=True)
-        }
-        | {
-            str(value)
             for value in NativeEvaluationPlan.objects.filter(project=project)
             .exclude(config__purpose="development", config__purpose__isnull=False)
             .values_list("final_cell_id", flat=True)
         }
     )
-
-
-def hold_project(project):
-    """Every write to the graph adds rows that reference the project, and each takes a
-    key-share lock on the project's row. A work-starting operation locks that row first and
-    reads the graph after. Taken in the other order here, with the graph's lock already held,
-    the two wait on each other and one is aborted; so the project's row comes first here too."""
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f"SELECT 1 FROM {Project._meta.db_table} WHERE id = %s FOR KEY SHARE", [project.pk]
-        )
 
 
 def final_assignments(project):
@@ -577,7 +536,6 @@ def final_assignments(project):
 
 @transaction.atomic
 def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None):
-    hold_project(project)
     ContextGraph.objects.get_or_create(project=project)
     graph = ContextGraph.objects.select_for_update().get(project=project)
     generation = graph.generation + 1
@@ -644,11 +602,7 @@ def refresh(project, *, kinds=None, additional_sealed_cells=(), object_ids=None)
                     exposure = "final_results"
                 presentation = facts
                 if source.kind == "training_campaign":
-                    specification = facts.get("specification", {})
-                    presentation = {
-                        **facts,
-                        "name": specification.get("name") or specification.get("task"),
-                    }
+                    presentation = {**facts, "name": (facts.get("arguments") or {}).get("name")}
                 label = next(
                     (
                         presentation[name]
@@ -848,11 +802,13 @@ def observe(project, *, roots, depth=2, additional_sealed_cells=()):
     """Bring what a capture of these roots reads up to date without rebuilding the project.
 
     A full refresh reads every record of the project, so its cost grows with the project and
-    not with the request. The periodic refresh keeps the rest of the graph current.
+    not with the request. Nothing refreshes the graph in the background: each read brings
+    what it reads up to date.
     """
     graph = ContextGraph.objects.filter(project=project).first()
     if graph is None or not graph.completed_at:
-        return refresh_operational(project, additional_sealed_cells=additional_sealed_cells)
+        # Telemetry roots are not in the operational graph; they are refreshed below.
+        refresh_operational(project, additional_sealed_cells=additional_sealed_cells)
     # Held-out rows are hidden by a cell's exposure: that is made exact for every cell first.
     held = sealed(project, additional_sealed_cells)
     recorded = dict(
@@ -1017,6 +973,12 @@ def inspect(project, *, roots=None, kind=None, query="", offset=0, limit=100, pu
         raise InputValidationError("Unknown context kind")
     if offset < 0 or not 1 <= limit <= 500:
         raise InputValidationError("Use a nonnegative offset and a limit between 1 and 500")
+    if roots:
+        observe(project, roots=roots, depth=1)
+    elif kind:
+        refresh(project, kinds=[kind])
+    else:
+        refresh_operational(project)
     nodes = ContextNode.objects.filter(project=project).order_by("kind", "object_id")
     if kind:
         nodes = nodes.filter(kind=kind)
@@ -1090,7 +1052,7 @@ def changes(snapshot):
 
 
 @transaction.atomic
-def capture(project, *, roots, purpose, request_key, depth=2):
+def capture(project, *, roots, purpose, request_key, depth=2, additional_sealed_cells=()):
     if (
         not roots
         or len(roots) > 32
@@ -1101,15 +1063,15 @@ def capture(project, *, roots, purpose, request_key, depth=2):
     if not request_key or len(request_key) > 128:
         raise InputValidationError("Supply a context request key of at most 128 characters")
     request = fingerprint({"roots": sorted(set(roots)), "purpose": purpose, "depth": depth})
-    hold_project(project)
-    graph = ContextGraph.objects.select_for_update().filter(project=project).first()
-    if not graph or not graph.completed_at:
-        raise InputValidationError("Populate the project context graph first")
+    # Seals are written under this lock, so none lands between the observation and the snapshot.
+    Project.objects.lock(project.pk)
     previous = ContextSnapshot.objects.filter(project=project, request_key=request_key).first()
     if previous:
         if previous.request_fingerprint != request:
             raise InputValidationError("This request key identifies a different context capture")
         return previous
+    observe(project, roots=roots, depth=depth, additional_sealed_cells=additional_sealed_cells)
+    graph = ContextGraph.objects.select_for_update().get(project=project)
     selected = frontier = resolve(project, roots)
     excluded = set(TELEMETRY) if purpose != "inspection" else set()
     for _ in range(depth):

@@ -1,24 +1,22 @@
+"""Each research agent is a Temporal workflow (workflows/research.py): a burst of turns is the
+`research_advance` activity, a wake is a signal, a wait is a timer. This module is the
+platform side: the activities, and starting or waking an agent's workflow."""
+
 import asyncio
-import os
 from datetime import datetime
 
 from asgiref.sync import async_to_sync
 from django.db import close_old_connections, connections, transaction
 from django.utils import timezone
 from temporalio import activity
-from temporalio.client import Client
 from temporalio.common import WorkflowIDConflictPolicy
 from temporalio.exceptions import ApplicationError
 
-from agent_runtime.research_workflow import TASK_QUEUE, ResearchAgentWorkflow, workflow_id
-from agent_runtime.runtime_transport import RuntimeUnavailableError
+from overbae.core import temporal
 from overbae.models import ResearchAgent, ResearchAssignment
-from overbae.services import (
-    research,
-    research_sdk,
-    research_team,
-    research_tools,
-)
+from overbae.services import research, research_sdk, research_team, research_tools
+from overbae.services.research_executor import ExecutorUnavailableError
+from workflows.research import TASK_QUEUE, ResearchAgentWorkflow, workflow_id
 
 RECHECK_SECONDS = 15
 
@@ -35,7 +33,7 @@ def advance(identifier):
         research.stop(agent.assignment)
     try:
         return research_sdk.advance(identifier)
-    except RuntimeUnavailableError:
+    except ExecutorUnavailableError:
         return {"state": "wait", "seconds": RECHECK_SECONDS}
     except ApplicationError:
         raise
@@ -63,7 +61,7 @@ def disposition(identifier):
             return {"state": "wait", "seconds": 600}
         after = agent.wake.get("after")
         due = seconds(datetime.fromisoformat(after) - now) if after else 0
-        # A program in the workspace and some native work settle without an event, so an agent
+        # A workspace program and some native work settle without an event, so an agent
         # waiting on them looks again soon; every recorded event wakes it at once.
         if due > RECHECK_SECONDS and research_tools.pending_work(assignment):
             due = RECHECK_SECONDS
@@ -98,10 +96,10 @@ def fence(identifier, error, epoch):
     return {"state": "end"}
 
 
-def in_thread(function, *args, **kwargs):
+def in_thread(function, *args):
     close_old_connections()
     try:
-        return function(*args, **kwargs)
+        return function(*args)
     finally:
         connections.close_all()
 
@@ -125,15 +123,8 @@ async def fence_activity(agent: str, error: str, epoch: int | None) -> dict:
     return await asyncio.to_thread(in_thread, fence, agent, error, epoch)
 
 
-async def connect():
-    return await Client.connect(
-        os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"),
-        namespace=os.environ.get("TEMPORAL_NAMESPACE", "default"),
-    )
-
-
 async def start(identifier, **options):
-    client = await connect()
+    client = await temporal.connect()
     await client.start_workflow(
         ResearchAgentWorkflow.run,
         str(identifier),

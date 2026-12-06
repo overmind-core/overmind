@@ -101,6 +101,12 @@ export interface ExperimentTrigger {
     readonly maxSends: number | null;
     /**
      *
+     * @type {string}
+     * @memberof ExperimentTrigger
+     */
+    readonly maxSpendCredits: string | null;
+    /**
+     *
      * @type {number}
      * @memberof ExperimentTrigger
      */
@@ -155,6 +161,7 @@ export function instanceOfExperimentTrigger(value: object): value is ExperimentT
     if (!('capabilityName' in value) || value['capabilityName'] === undefined) return false;
     if (!('threshold' in value) || value['threshold'] === undefined) return false;
     if (!('maxSends' in value) || value['maxSends'] === undefined) return false;
+    if (!('maxSpendCredits' in value) || value['maxSpendCredits'] === undefined) return false;
     if (!('sends' in value) || value['sends'] === undefined) return false;
     if (!('enabled' in value) || value['enabled'] === undefined) return false;
     if (!('nextAt' in value) || value['nextAt'] === undefined) return false;
@@ -186,6 +193,7 @@ export function ExperimentTriggerFromJSONTyped(json: any, ignoreDiscriminator: b
         'capabilityName': json['capability_name'],
         'threshold': json['threshold'],
         'maxSends': json['max_sends'],
+        'maxSpendCredits': json['max_spend_credits'],
         'sends': json['sends'],
         'enabled': json['enabled'],
         'nextAt': (new Date(json['next_at'])),
@@ -199,7 +207,7 @@ export function ExperimentTriggerToJSON(json: any): ExperimentTrigger {
     return ExperimentTriggerToJSONTyped(json, false);
 }
 
-export function ExperimentTriggerToJSONTyped(value?: Omit<ExperimentTrigger, 'id'|'version'|'target'|'configuration'|'disabled_at'|'kind'|'instruction'|'every_hours'|'capability'|'capability_name'|'threshold'|'max_sends'|'sends'|'enabled'|'next_at'|'last_sent_at'|'note'|'created_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function ExperimentTriggerToJSONTyped(value?: Omit<ExperimentTrigger, 'id'|'version'|'target'|'configuration'|'disabled_at'|'kind'|'instruction'|'every_hours'|'capability'|'capability_name'|'threshold'|'max_sends'|'max_spend_credits'|'sends'|'enabled'|'next_at'|'last_sent_at'|'note'|'created_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

@@ -1,193 +1,115 @@
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, viewsets
-from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from modal_shared import training_control
 from overbae.api.scoping import project_ids_for
-from overbae.models import (
-    TrainingAgentRun,
-    TrainingControl,
-    TrainingExecution,
-    TrainingObservation,
-    TrainingProgram,
-)
-from overbae.services import training_execution
+from overbae.models import TrainingCampaign, TrainingControl, TrainingReview
+from overbae.services import training_campaigns
 
 
-class TrainingControlSerializer(serializers.ModelSerializer):
+class TrainingReviewSerializer(serializers.ModelSerializer):
+    step = serializers.IntegerField(source="check_run.step", allow_null=True, default=None)
+
     class Meta:
-        model = TrainingControl
+        model = TrainingReview
         fields = [
             "id",
-            "execution",
-            "operation",
-            "arguments",
-            "expected_revision",
-            "origin",
             "reason",
+            "step",
             "state",
-            "receipt",
-            "verification",
-            "created_at",
-            "acknowledged_at",
-        ]
-        read_only_fields = fields
-
-
-class TrainingControlRequestSerializer(serializers.Serializer):
-    request_key = serializers.CharField(max_length=128)
-    expected_revision = serializers.IntegerField(min_value=0)
-    operation = serializers.ChoiceField(
-        choices=["stop", "finish", "checkpoint", "evaluate", "set_learning_rate", "set_clip_norm"]
-    )
-    arguments = serializers.JSONField(default=dict)
-    reason = serializers.CharField(max_length=4000)
-
-
-class TrainingProgramSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = TrainingProgram
-        fields = ["id", "fingerprint", "context", "files", "manifest", "created_at"]
-        read_only_fields = fields
-
-
-class TrainingExecutionSerializer(serializers.ModelSerializer):
-    program = TrainingProgramSerializer()
-    controls = TrainingControlSerializer(many=True)
-
-    class Meta:
-        model = TrainingExecution
-        fields = [
-            "id",
-            "job",
-            "program",
-            "context",
-            "recovery_checkpoint",
-            "generation",
-            "state",
-            "qualification",
-            "limits",
-            "configuration",
-            "revision",
-            "observed_sequence",
-            "monitoring",
-            "cost_usd",
-            "started_at",
-            "completed_at",
-            "created_at",
-            "controls",
-        ]
-        read_only_fields = fields
-
-
-class TrainingAgentRunSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = TrainingAgentRun
-        fields = [
-            "id",
-            "job",
-            "execution",
-            "context",
-            "reason",
-            "state",
-            "result",
-            "usage",
-            "model",
+            "decision",
+            "summary",
             "error",
             "created_at",
             "completed_at",
         ]
-        read_only_fields = fields
 
 
-class TrainingObservationSerializer(serializers.ModelSerializer):
+class TrainingControlSerializer(serializers.ModelSerializer):
+    user_email = serializers.EmailField(source="user.email", allow_null=True, default=None)
+
     class Meta:
-        model = TrainingObservation
-        fields = ["sequence", "kind", "step", "payload", "observed_at"]
-        read_only_fields = fields
+        model = TrainingControl
+        fields = [
+            "id",
+            "operation",
+            "arguments",
+            "author",
+            "user_email",
+            "reason",
+            "state",
+            "step",
+            "result",
+            "created_at",
+            "resolved_at",
+        ]
 
 
-class TrainingEventQuerySerializer(serializers.Serializer):
-    after = serializers.IntegerField(min_value=0, default=0)
+class TrainingControlRequestSerializer(serializers.Serializer):
+    operation = serializers.ChoiceField(choices=list(training_control.OPERATIONS))
+    arguments = serializers.DictField(required=False, default=dict)
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=1200, default="")
+    request_key = serializers.CharField(max_length=128)
 
 
-class TrainingJobQuerySerializer(serializers.Serializer):
+class TrainingLimitsSerializer(serializers.Serializer):
+    max_seconds = serializers.IntegerField()
+    max_cost_usd = serializers.FloatField()
+    max_reviews = serializers.IntegerField()
+    max_interventions = serializers.IntegerField()
+    learning_rate = serializers.ListField(child=serializers.FloatField())
+    clip_norm = serializers.ListField(child=serializers.FloatField())
+
+
+class RetainedCheckpointSerializer(serializers.Serializer):
+    step = serializers.IntegerField()
+    eval_loss = serializers.FloatField(allow_null=True)
+    selected = serializers.BooleanField()
+
+
+class TrainingAgentSerializer(serializers.Serializer):
+    limits = TrainingLimitsSerializer(allow_null=True)
+    unavailable = serializers.CharField(allow_null=True)
+    learning_rate = serializers.FloatField(allow_null=True)
+    clip_norm = serializers.FloatField(allow_null=True)
+    checkpoints = RetainedCheckpointSerializer(many=True)
+    reviews = TrainingReviewSerializer(many=True)
+    controls = TrainingControlSerializer(many=True)
+
+
+class TrainingTrialSerializer(serializers.Serializer):
+    index = serializers.IntegerField()
     job = serializers.UUIDField()
+    status = serializers.CharField()
+    recipe = serializers.DictField()
+    reason = serializers.CharField(allow_blank=True)
+    best_development_loss = serializers.FloatField(allow_null=True)
 
 
-class TrainingExecutionViewSet(viewsets.ReadOnlyModelViewSet):
-    serializer_class = TrainingExecutionSerializer
-    pagination_class = None
-
-    def get_queryset(self):
-        if getattr(self, "swagger_fake_view", False):
-            return TrainingExecution.objects.none()
-        return (
-            TrainingExecution.objects.filter(
-                job__project_id__in=project_ids_for(self.request.user, self.request.auth)
-            )
-            .select_related("program")
-            .prefetch_related("controls")
-            .order_by("generation")
-        )
-
-    @extend_schema(
-        parameters=[TrainingJobQuerySerializer], responses=TrainingExecutionSerializer(many=True)
-    )
-    def list(self, request, *args, **kwargs):
-        query = TrainingJobQuerySerializer(data=request.query_params)
-        query.is_valid(raise_exception=True)
-        return Response(
-            self.get_serializer(
-                self.get_queryset().filter(job_id=query.validated_data["job"]), many=True
-            ).data
-        )
-
-    @extend_schema(request=TrainingControlRequestSerializer, responses=TrainingControlSerializer)
-    @action(detail=True, methods=["post"])
-    def control(self, request, pk=None):
-        body = TrainingControlRequestSerializer(data=request.data)
-        body.is_valid(raise_exception=True)
-        control = training_execution.request_control(
-            self.get_object(), origin="user", **body.validated_data
-        )
-        return Response(TrainingControlSerializer(control).data)
-
-    @extend_schema(
-        parameters=[TrainingEventQuerySerializer],
-        responses=TrainingObservationSerializer(many=True),
-    )
-    @action(detail=True, methods=["get"])
-    def events(self, request, pk=None):
-        query = TrainingEventQuerySerializer(data=request.query_params)
-        query.is_valid(raise_exception=True)
-        events = (
-            self.get_object()
-            .observations.filter(sequence__gt=query.validated_data["after"])
-            .order_by("sequence")[:100]
-        )
-        return Response(TrainingObservationSerializer(events, many=True).data)
+class TrainingCampaignSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    state = serializers.CharField()
+    max_trials = serializers.IntegerField()
+    selected_job = serializers.UUIDField(allow_null=True)
+    summary = serializers.CharField(allow_blank=True)
+    trials = TrainingTrialSerializer(many=True)
+    created_at = serializers.DateTimeField()
+    completed_at = serializers.DateTimeField(allow_null=True)
 
 
-class TrainingAgentRunViewSet(viewsets.ReadOnlyModelViewSet):
-    serializer_class = TrainingAgentRunSerializer
-    pagination_class = None
+class TrainingCampaignViewSet(viewsets.GenericViewSet):
+    lookup_field = "id"
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
-            return TrainingAgentRun.objects.none()
-        return TrainingAgentRun.objects.filter(
-            job__project_id__in=project_ids_for(self.request.user, self.request.auth)
-        ).order_by("created_at")
+            return TrainingCampaign.objects.none()
+        return TrainingCampaign.objects.filter(
+            project_id__in=project_ids_for(self.request.user, self.request.auth)
+        )
 
-    @extend_schema(
-        parameters=[TrainingJobQuerySerializer], responses=TrainingAgentRunSerializer(many=True)
-    )
-    def list(self, request, *args, **kwargs):
-        query = TrainingJobQuerySerializer(data=request.query_params)
-        query.is_valid(raise_exception=True)
+    @extend_schema(responses=TrainingCampaignSerializer)
+    def retrieve(self, request, id=None):
         return Response(
-            self.get_serializer(
-                self.get_queryset().filter(job_id=query.validated_data["job"]), many=True
-            ).data
+            TrainingCampaignSerializer(training_campaigns.describe(self.get_object())).data
         )

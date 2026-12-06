@@ -5,7 +5,7 @@ x-source: &source
   - ./modal_shared:/code/modal_shared:ro
   - ./sandbox:/code/sandbox:ro
   - ./workshop_runtime:/code/workshop_runtime:ro
-  - ./training_runtime:/code/training_runtime:ro
+  - ./workflows:/code/workflows:ro
   - ./agent_runtime:/code/agent_runtime:ro
   - ./docker/workshop:/code/docker/workshop:ro
   - ./manage.py:/code/manage.py:ro
@@ -75,9 +75,10 @@ services:
     <<: *backend
     command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --directory=/code/workshop_runtime --pattern=*.py --recursive --signal SIGTERM -- python manage.py workshop_agent_worker
 
-  research-driver:
+  celery-beat:
     <<: *backend
-    command: python manage.py local_research_driver
+    profiles: [scheduler]
+    command: celery -A overbae beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
 
   research-agent:
     <<: *backend
@@ -90,7 +91,7 @@ services:
       - ./modal_shared:/code/modal_shared:ro
       - ./sandbox:/code/sandbox:ro
       - ./workshop_runtime:/code/workshop_runtime:ro
-      - ./training_runtime:/code/training_runtime:ro
+      - ./workflows:/code/workflows:ro
       - ./agent_runtime:/code/agent_runtime:ro
       - ./docker/workshop:/code/docker/workshop:ro
       - ./manage.py:/code/manage.py:ro
@@ -146,7 +147,7 @@ services:
       - ./modal_shared:/code/modal_shared:ro
       - ./sandbox:/source/sandbox:ro
       - ./workshop_runtime:/code/workshop_runtime:ro
-      - ./training_runtime:/code/training_runtime:ro
+      - ./workflows:/code/workflows:ro
       - ./agent_runtime:/code/agent_runtime:ro
       - ./docker/workshop:/code/docker/workshop:ro
       - ./manage.py:/code/manage.py:ro

@@ -83,6 +83,12 @@ export interface EvalRunRowDetail {
     readonly error: string;
     /**
      *
+     * @type {string}
+     * @memberof EvalRunRowDetail
+     */
+    readonly scoreError: string;
+    /**
+     *
      * @type {boolean}
      * @memberof EvalRunRowDetail
      */
@@ -134,6 +140,7 @@ export function instanceOfEvalRunRowDetail(value: object): value is EvalRunRowDe
     if (!('reference' in value) || value['reference'] === undefined) return false;
     if (!('metadata' in value) || value['metadata'] === undefined) return false;
     if (!('error' in value) || value['error'] === undefined) return false;
+    if (!('scoreError' in value) || value['scoreError'] === undefined) return false;
     if (!('degraded' in value) || value['degraded'] === undefined) return false;
     if (!('degradedReason' in value) || value['degradedReason'] === undefined) return false;
     if (!('state' in value) || value['state'] === undefined) return false;
@@ -162,6 +169,7 @@ export function EvalRunRowDetailFromJSONTyped(json: any, ignoreDiscriminator: bo
         'reference': json['reference'],
         'metadata': json['metadata'],
         'error': json['error'],
+        'scoreError': json['score_error'],
         'degraded': json['degraded'],
         'degradedReason': json['degraded_reason'],
         'state': EvalRunRowStateEnumFromJSON(json['state']),
@@ -175,7 +183,7 @@ export function EvalRunRowDetailToJSON(json: any): EvalRunRowDetail {
     return EvalRunRowDetailToJSONTyped(json, false);
 }
 
-export function EvalRunRowDetailToJSONTyped(value?: Omit<EvalRunRowDetail, 'id'|'run'|'row_index'|'source_trace_id'|'input'|'output'|'reference'|'metadata'|'error'|'degraded'|'degraded_reason'|'state'|'score'|'metrics'|'finished_at'> | null, ignoreDiscriminator: boolean = false): any {
+export function EvalRunRowDetailToJSONTyped(value?: Omit<EvalRunRowDetail, 'id'|'run'|'row_index'|'source_trace_id'|'input'|'output'|'reference'|'metadata'|'error'|'score_error'|'degraded'|'degraded_reason'|'state'|'score'|'metrics'|'finished_at'> | null, ignoreDiscriminator: boolean = false): any {
     if (value == null) {
         return value;
     }

@@ -7,7 +7,6 @@ from overbae.core.errors import InputValidationError
 from overbae.models import ResearchAssignment
 from overbae.services import context_graph, execution_mandates, research, research_workspace
 from overbae.services.experiment_settings import Investigation
-from overbae.services.training_execution import validate_program
 
 
 def assignment_for(receipt):
@@ -54,15 +53,10 @@ def start(receipt, node):
             "flow_run": str(parent.pk),
             "node": receipt.node,
             "inputs": receipt.inputs,
-            "output_contract": {
-                port: "Return exactly one independently verified retained artifact in finish.deliverables with this name. Include its ID in finish.artifacts."
-                + (
-                    " Retain a code artifact containing JSON with files (relative Python paths to source text) and manifest (entrypoint, runtime, objective, controls, parameters). Runtime must match the target native training release. Keep recipe parameters empty; the connected training trial owns them."
-                    if port == "program"
-                    else ""
-                )
-                for port in settings.outputs
-            },
+            "output_contract": dict.fromkeys(
+                settings.outputs,
+                "Return exactly one independently verified retained artifact in finish.deliverables with this name. Include its ID in finish.artifacts.",
+            ),
         },
         acceptance=settings.acceptance,
         context_roots=roots or parent.specification["context_roots"],
@@ -117,7 +111,6 @@ def advance(receipt, node):
             "data": {"data"},
             "model": {"model"},
             "scores": {"evaluation", "benchmark"},
-            "program": {"code"},
         }
         if artifact.kind not in kinds[port]:
             raise InputValidationError(f"Research returned an incompatible {port} artifact")
@@ -133,14 +126,6 @@ def advance(receipt, node):
             if not isinstance(report, dict):
                 raise InputValidationError("Research scores must be a structured report")
             output["report"] = report
-        if port == "program":
-            program = json.loads(research.artifact_bytes(artifact, limit=2 * 1024 * 1024))
-            if not isinstance(program, dict):
-                raise InputValidationError("Return a training program with files and manifest")
-            manifest = validate_program(
-                files=program.get("files"), manifest=program.get("manifest")
-            )
-            output.update(files=program["files"], manifest=manifest)
         outputs[port] = output
     receipt.action.experiment_outputs = outputs
     receipt.action.save(update_fields=["experiment_outputs"])

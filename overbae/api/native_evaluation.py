@@ -12,12 +12,10 @@ from rest_framework.response import Response
 
 from overbae.api.credit_gate import require_credits
 from overbae.api.scoping import project_ids_for
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import Cell, FinetuningJob, NativeEvaluationPlan, Project
 from overbae.services.datasets import use
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.decision_providers import catalog
-from overbae.services.evaluation_contract import require_selectable
 from overbae.services.native_evaluation import (
     create_plan,
     delete,
@@ -106,6 +104,7 @@ class DecisionParticipantSerializer(serializers.Serializer):
     job = serializers.UUIDField(required=False)
     model = serializers.CharField(max_length=255, required=False)
     served_model = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    instructions = serializers.CharField(max_length=8000, required=False, allow_blank=True)
 
 
 class DecisionComparisonRequestSerializer(serializers.Serializer):
@@ -119,6 +118,7 @@ class DecisionComparisonRequestSerializer(serializers.Serializer):
     bootstrap_samples = serializers.IntegerField(min_value=2, max_value=10000, default=1000)
     seed = serializers.IntegerField(min_value=0, max_value=4294967295, default=73491)
     inference = serializers.JSONField(required=False)
+    purpose = serializers.ChoiceField(choices=["development", "final"], default="final")
 
 
 class EvaluationResumeSerializer(serializers.Serializer):
@@ -341,7 +341,6 @@ class NativeEvaluationViewSet(
                     get_object_or_404(FinetuningJob, pk=participant["job"], project=project).pk
                 )
         try:
-            require_selectable(data["participants"])
             plan = create_plan(project, triggered_by=request.user, **data)
         except (InputValidationError, DatasetError) as exc:
             raise ValidationError(exc.detail) from None
@@ -366,10 +365,8 @@ class NativeEvaluationViewSet(
     @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        return Response(
-            NativeEvaluationSerializer(request_cancel(self.get_object(), user=request.user)).data,
-            status=202,
-        )
+        plan = request_cancel(self.get_object(), user=request.user)
+        return Response(NativeEvaluationSerializer(plan).data, status=202)
 
     @extend_schema(request=None, responses={202: NativeEvaluationSerializer})
     @action(detail=True, methods=["post"])

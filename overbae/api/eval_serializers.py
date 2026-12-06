@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import uuid
 
 from django.db import transaction
@@ -9,7 +8,9 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
 from overbae.api.scoping import project_ids_for
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import judge_picker_models
+from overbae.core.utils import fingerprint
 from overbae.innermind import context, deterministic, generation, runs
 from overbae.innermind.definitions import DefinitionSource, definition_source
 from overbae.models import (
@@ -23,15 +24,14 @@ from overbae.models import (
     ModelRef,
     Project,
 )
+from overbae.services import eval_sets
 from overbae.services.activity import asset, record
-from overbae.services.context_graph import fingerprint
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import use
-from overbae.services.datasets.lifecycle import DatasetError
+from overbae.services.eval_sets import EXPECTATION_MAX_CHARS
 from overbae.services.model_catalog import is_model_available
 
 MAX_TARGETS = 6
-EXPECTATION_MAX_CHARS = 1_000
 
 
 def require_membership(serializer, project):
@@ -116,54 +116,38 @@ class JudgeOptionSerializer(serializers.Serializer):
     label = serializers.CharField(max_length=100)
     score = serializers.FloatField(min_value=0, max_value=1)
 
-    def validate_score(self, value):
-        if not math.isfinite(value):
-            raise serializers.ValidationError("Score must be finite.")
-        return value
-
 
 class EvalCriterionSerializer(serializers.Serializer):
+    """One benchmark criterion: Python graded by ``evaluate(span)``, or a judge question
+    with its own answers and their scores."""
+
     name = serializers.CharField(max_length=255)
     type = serializers.ChoiceField(choices=EvalMatrix.Type.choices)
-    source = serializers.CharField(max_length=20000)
+    source = serializers.CharField(max_length=20_000)
     output = serializers.ChoiceField(choices=["yes_no", "multiple_choice"], required=False)
     options = JudgeOptionSerializer(many=True, required=False)
 
     def validate(self, attrs):
-        if attrs["type"] == "deterministic":
-            problem = deterministic.audit(attrs["source"])
-            if problem:
-                raise serializers.ValidationError({"source": problem})
-            attrs.pop("options", None)
-            attrs.pop("output", None)
-        else:
-            if len(attrs["source"]) > EXPECTATION_MAX_CHARS:
-                raise serializers.ValidationError({"source": "Question exceeds 1000 characters."})
-            if "output" not in attrs:
-                raise serializers.ValidationError({"output": "Choose yes/no or multiple choice."})
-            options = attrs.get("options", [])
-            labels = [option["label"] for option in options]
-            if not 2 <= len(options) <= 20 or len(set(labels)) != len(labels):
-                raise serializers.ValidationError({"options": "Provide 2–20 distinct answers."})
-            if attrs.get("output") == "yes_no" and labels != ["Yes", "No"]:
-                raise serializers.ValidationError({"options": "Yes/no answers must be Yes and No."})
-        return attrs
+        try:
+            return eval_sets.clean_criterion(attrs)
+        except InputValidationError as exc:
+            raise serializers.ValidationError(exc.detail) from None
 
 
-class PythonValidationSerializer(serializers.Serializer):
-    source = serializers.CharField(max_length=20000)
+class PythonSourceSerializer(serializers.Serializer):
+    source = serializers.CharField(max_length=20_000)
 
 
-class PythonValidationResultSerializer(serializers.Serializer):
+class PythonCheckSerializer(serializers.Serializer):
     valid = serializers.BooleanField()
     error = serializers.CharField(allow_blank=True)
 
 
 class EvalSetSerializer(serializers.ModelSerializer):
-    criteria = EvalCriterionSerializer(many=True, required=False, allow_null=True, max_length=200)
     rows = serializers.PrimaryKeyRelatedField(
         many=True, queryset=EvalMatrix.objects.all(), required=False
     )
+    criteria = EvalCriterionSerializer(many=True, required=False, allow_null=True, max_length=200)
     is_active = serializers.SerializerMethodField()
 
     class Meta:
@@ -174,8 +158,8 @@ class EvalSetSerializer(serializers.ModelSerializer):
             "capability",
             "name",
             "description",
-            "criteria",
             "rows",
+            "criteria",
             "is_active",
             "created_at",
             "updated_at",
@@ -192,9 +176,6 @@ class EvalSetSerializer(serializers.ModelSerializer):
         project = attrs.get("project") or self.instance.project
         capability = attrs.get("capability", self.instance.capability if self.instance else None)
         require_same_project(project, capability=capability)
-        criteria = attrs.get("criteria")
-        if criteria is not None and len({item["name"] for item in criteria}) != len(criteria):
-            raise serializers.ValidationError({"criteria": "Criterion names must be unique."})
         for row in attrs.get("rows", []):
             if row.project_id != project.pk or row.capability_id not in (
                 None,
@@ -203,6 +184,27 @@ class EvalSetSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"rows": f"'{row.name}' belongs to a different project or capability."}
                 )
+        # One source per benchmark: its own criteria, or the online rows it follows.
+        # Never both, so an edit cannot quietly stop a set following its rows.
+        linked = bool(
+            attrs["rows"] if "rows" in attrs else self.instance and self.instance.rows.exists()
+        )
+        owned = (
+            attrs["criteria"] is not None
+            if "criteria" in attrs
+            else bool(self.instance and self.instance.criteria is not None)
+        )
+        if linked and owned:
+            raise serializers.ValidationError(
+                {
+                    "criteria": "This benchmark follows online evaluations. Create a new one to "
+                    "give it its own criteria."
+                }
+            )
+        try:
+            eval_sets.check_names(attrs.get("criteria") or [])
+        except InputValidationError as exc:
+            raise serializers.ValidationError({"criteria": exc.detail}) from None
         return attrs
 
 
@@ -379,7 +381,7 @@ class EvalRunCreateSerializer(EvaluationScopeSerializer):
         with transaction.atomic():
             if key:
                 # Serializes keyed creates so two identical retries cannot both create.
-                Project.objects.select_for_update().get(pk=data["project"].pk)
+                Project.objects.lock(data["project"].pk)
                 prior = list(
                     EvalRun.objects.filter(project=data["project"], request_key=key)
                     .select_related("dataset__capability", "cell")
@@ -448,9 +450,9 @@ class EvalRunProgressSerializer(serializers.Serializer):
 def run_progress(run: EvalRun) -> dict:
     counts = dict.fromkeys(EvalRunRow.State.values, 0)
     errored = 0
-    for state, error in run.rows.values_list("state", "error"):
+    for state, error, score_error in run.rows.values_list("state", "error", "score_error"):
         counts[state] += 1
-        errored += bool(error)
+        errored += bool(error or score_error)
     rows = sum(counts.values())
     unfinished = sum(counts[state] for state in generation.UNFINISHED)
     phase = (
@@ -564,7 +566,7 @@ class EvalScoreSerializer(serializers.ModelSerializer):
 
 
 class EvalRunRowSerializer(serializers.ModelSerializer):
-    """``score`` and ``metrics`` are the row's newest score, passed in by the view."""
+    """``score`` and ``metrics`` are the row's score, passed in by the view."""
 
     score = serializers.SerializerMethodField()
     metrics = serializers.SerializerMethodField()
@@ -583,6 +585,7 @@ class EvalRunRowSerializer(serializers.ModelSerializer):
             "reference",
             "metadata",
             "error",
+            "score_error",
             "degraded",
             "degraded_reason",
             "state",
@@ -592,16 +595,16 @@ class EvalRunRowSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def latest(self, obj) -> EvalScore | None:
+    def row_score(self, obj) -> EvalScore | None:
         return self.context.get("scores", {}).get(f"{obj.run.cell_id}:{obj.row_index}")
 
     def get_score(self, obj) -> float | None:
-        found = self.latest(obj)
+        found = self.row_score(obj)
         return found.score if found else None
 
     @extend_schema_field(serializers.DictField())
     def get_metrics(self, obj) -> dict:
-        found = self.latest(obj)
+        found = self.row_score(obj)
         return found.metrics if found else {}
 
     @staticmethod

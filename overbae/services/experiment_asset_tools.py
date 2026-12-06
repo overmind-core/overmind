@@ -116,6 +116,8 @@ def invoke(action, request):
     if request.operation == "cancel":
         if evaluation.assignment_id != assignment.pk:
             raise InputValidationError("Only the owning assignment controls scoring")
-        runs.cancel(evaluation.run, actor=action.agent)
+        with transaction.atomic():
+            research_team.current_turn(action.agent)
+        runs.cancel(evaluation.run)
         evaluation.run.refresh_from_db()
     return experiment_scoring.describe(evaluation)

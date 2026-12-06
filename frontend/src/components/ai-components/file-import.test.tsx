@@ -42,7 +42,7 @@ it("shows inspected data and waits for reading before continuing", () => {
   fireEvent.click(screen.getByRole("button", { name: /How the file is read/ }));
   const settings = screen.getByRole("dialog", { name: "File settings" });
   fireEvent.click(within(settings).getByRole("radio", { name: "Semicolon" }));
-  expect(props.onRead).toHaveBeenCalledWith({ delimiter: ";" });
+  expect(props.onRead).toHaveBeenCalledWith({ delimiter: "semicolon" });
   fireEvent.click(within(settings).getByRole("switch", { name: "First row is headers" }));
   expect(props.onRead).toHaveBeenCalledWith({ header: false });
   fireEvent.keyDown(settings, { key: "Escape" });

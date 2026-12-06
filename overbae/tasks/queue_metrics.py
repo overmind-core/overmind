@@ -1,7 +1,6 @@
 """Publish queue health independently of the workers whose backlog it measures."""
 
 import logging
-from datetime import timedelta
 
 import boto3
 import botocore.session
@@ -10,9 +9,7 @@ from botocore.credentials import ContainerProvider, CredentialResolver
 from celery import shared_task
 from django.conf import settings
 from django.core.cache import cache
-from django.utils import timezone
 
-from overbae.services import research_metrics
 from overbae.services.queue_capacity import (
     NAMESPACE,
     WORKER_SERVICES,
@@ -55,14 +52,4 @@ def publish():
     cloudwatch = session.client("cloudwatch", region_name=settings.AWS_REGION, config=config)
     cloudwatch.put_metric_data(Namespace=NAMESPACE, MetricData=points)
     logger.info("queue_capacity: published %s metrics for %s", len(points), cluster)
-    # Requests that reached Run since the last publication; alarms on these live with the
-    # queue alarms, outside this repository.
-    through = timezone.now()
-    after = cache.get("research-metrics:through") or through - timedelta(seconds=60)
-    requests = research_metrics.metric_data(
-        research_metrics.reached_run(after, through), cluster=cluster
-    )
-    if requests:
-        cloudwatch.put_metric_data(Namespace=research_metrics.NAMESPACE, MetricData=requests)
-    cache.set("research-metrics:through", through, timeout=3600)
     return {"metrics": len(points)}

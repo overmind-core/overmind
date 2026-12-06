@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import json
 
+import jsonschema
 import pytest
-from jsonschema import Draft202012Validator
 from mcp_fixtures import EXPECTED_TOOL_NAMES, MAX_MANIFEST_BYTES
-from pydantic import Field
 
 from overbae.services.mcp.annotations import SPEC_DEFAULTS
 from overbae.services.mcp.catalog import CATALOG
-from overbae.services.mcp.contracts.common import MCPModel
 
 pytestmark = pytest.mark.covers("mcp-surface")
 
@@ -33,6 +31,8 @@ ALLOWED_LIFECYCLE_TOOLS = {
     "retry_data_partition",
     "cancel_dataset_pipeline_run",
     "cancel_finetune",
+    "cancel_training_campaign",
+    "cancel_native_evaluation",
 }
 DESTRUCTIVE_TOOLS = {"cancel_dataset", "delete_eval_matrix_row"}
 
@@ -124,10 +124,13 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
         "retry_data_partition": (False, True, False, "compute", "job"),
         "create_native_evaluation": (False, True, False, "compute", "job"),
         "resume_native_evaluation": (False, False, True, "gpu", "job"),
+        "cancel_native_evaluation": (False, True, False, "compute", "job"),
         "create_training_experiment": (False, True, False, "compute", "job"),
         "launch_training_experiment": (False, True, True, "gpu", "job"),
         "measure_decision_performance": (False, True, True, "gpu", "job"),
         "resume_decision_performance": (False, True, True, "gpu", "job"),
+        "start_experiment_run": (False, True, True, "compute", "job"),
+        "inspect_experiment": (True, True, False, "free", "sync"),
     }
     definitions = {definition.name: definition for definition in CATALOG.definitions()}
 
@@ -161,158 +164,20 @@ def test_manifest_annotations_cover_read_only_world_and_cost_metadata():
         }
 
 
-class CompactionLeaf(MCPModel):
-    label: str = Field(min_length=2)
-    count: int = Field(ge=1, le=3)
+def test_compact_schema_inlines_definitions_and_keeps_validation():
+    tools = {tool.name: tool for tool in CATALOG.tools(frozenset({"read", "write"}))}
+    assert not any("$ref" in json.dumps(tool.inputSchema) for tool in tools.values())
 
-
-class CompactionEnvelope(MCPModel):
-    leaf: CompactionLeaf
-
-
-class NestedCompactionInput(MCPModel):
-    envelope: CompactionEnvelope
-
-
-class ReusedCompactionInput(MCPModel):
-    left: CompactionLeaf
-    right: CompactionLeaf
-
-
-class NullableCompactionInput(MCPModel):
-    leaf: CompactionLeaf | None
-
-
-class RecursiveCompactionNode(MCPModel):
-    label: str = Field(min_length=2)
-    children: list[RecursiveCompactionNode] = Field(default_factory=list, max_length=2)
-
-
-class RecursiveCompactionInput(MCPModel):
-    root: RecursiveCompactionNode
-
-
-class SiblingCompactionLeaf(MCPModel):
-    label: str = Field(min_length=2)
-    note: str | None = None
-
-
-class SiblingCompactionInput(MCPModel):
-    leaf: SiblingCompactionLeaf = Field(json_schema_extra={"maxProperties": 1})
-
-
-class RecursiveSiblingCompactionInput(MCPModel):
-    root: RecursiveCompactionNode = Field(json_schema_extra={"maxProperties": 1})
-
-
-@pytest.mark.parametrize(
-    ("model", "examples"),
-    [
-        pytest.param(
-            NestedCompactionInput,
-            [
-                ({"envelope": {"leaf": {"label": "ok", "count": 1}}}, True),
-                ({"envelope": {"leaf": {"label": "ok", "count": 3}}}, True),
-                ({"envelope": {"leaf": {"label": "x", "count": 1}}}, False),
-                ({"envelope": {"leaf": {"label": "ok", "count": 4}}}, False),
-                ({"envelope": {"leaf": {"label": "ok", "count": 1, "extra": 0}}}, False),
-                ({"envelope": {"leaf": {"label": "ok", "count": 1}, "extra": 0}}, False),
-                ({"envelope": {}}, False),
-                ({}, False),
-            ],
-            id="single-use-nested",
-        ),
-        pytest.param(
-            ReusedCompactionInput,
-            [
-                (
-                    {"left": {"label": "ok", "count": 1}, "right": {"label": "yes", "count": 3}},
-                    True,
-                ),
-                (
-                    {"left": {"label": "x", "count": 1}, "right": {"label": "yes", "count": 3}},
-                    False,
-                ),
-                (
-                    {"left": {"label": "ok", "count": 1}, "right": {"label": "yes", "count": 0}},
-                    False,
-                ),
-                ({"left": {"label": "ok", "count": 1}}, False),
-                ({"left": None, "right": {"label": "yes", "count": 1}}, False),
-            ],
-            id="reused-definition",
-        ),
-        pytest.param(
-            NullableCompactionInput,
-            [
-                ({"leaf": None}, True),
-                ({"leaf": {"label": "ok", "count": 2}}, True),
-                ({"leaf": {"label": "ok", "count": 9}}, False),
-                ({"leaf": "ok"}, False),
-                ({"leaf": {}}, False),
-                ({}, False),
-            ],
-            id="nullable-reference",
-        ),
-        pytest.param(
-            RecursiveCompactionInput,
-            [
-                ({"root": {"label": "ok"}}, True),
-                (
-                    {
-                        "root": {
-                            "label": "ok",
-                            "children": [{"label": "child", "children": [{"label": "leaf"}]}],
-                        }
-                    },
-                    True,
-                ),
-                ({"root": {"label": "ok", "children": [{"label": "x"}]}}, False),
-                ({"root": {"label": "ok", "children": [{"label": "ok"}] * 3}}, False),
-                ({"root": {"label": "ok", "children": [{"label": "ok", "extra": 1}]}}, False),
-                ({"root": {"label": "ok", "children": None}}, False),
-                ({"root": {}}, False),
-            ],
-            id="recursive-reference",
-        ),
-        pytest.param(
-            SiblingCompactionInput,
-            [
-                ({"leaf": {"label": "ok"}}, True),
-                ({"leaf": {"label": "x"}}, False),
-                ({"leaf": {"label": "ok", "note": "otherwise allowed"}}, False),
-                ({"leaf": {"label": "ok", "note": None}}, False),
-                ({"leaf": {}}, False),
-            ],
-            id="reference-sibling-constraint",
-        ),
-        pytest.param(
-            RecursiveSiblingCompactionInput,
-            [
-                ({"root": {"label": "ok"}}, True),
-                ({"root": {"label": "x"}}, False),
-                ({"root": {"label": "ok", "children": []}}, False),
-                ({"root": {"label": "ok", "children": [{"label": "child"}]}}, False),
-                ({"root": {}}, False),
-            ],
-            id="recursive-reference-sibling-constraint",
-        ),
-    ],
-)
-def test_compacted_tool_inputs_preserve_nested_validation(model, examples):
-    entry = CATALOG.get("inspect_operation")
-    assert entry is not None
-    definition = entry.definition.model_copy(update={"input_model": model, "project_scoped": False})
-    original = model.model_json_schema(by_alias=True)
-    published = definition.as_mcp_tool().inputSchema
-    Draft202012Validator.check_schema(original)
-    Draft202012Validator.check_schema(published)
-    before = Draft202012Validator(original)
-    after = Draft202012Validator(published)
-    for value, expected in examples:
-        assert before.is_valid(value) is expected, (model.__name__, value)
-        assert after.is_valid(value) is expected, (
-            model.__name__,
-            value,
-            [error.message for error in after.iter_errors(value)],
-        )
+    validator = jsonschema.Draft202012Validator(tools["start_finetune"].inputSchema)
+    accepted = {
+        "dataset": "d",
+        "base_model": "m",
+        "monitoring": {"failure_policy": None, "early_stopping": {"patience": 2}},
+    }
+    assert list(validator.iter_errors(accepted)) == []
+    for refused in (
+        {**accepted, "monitoring": {"early_stopping": {"patience": 2, "made_up": 1}}},
+        {**accepted, "monitoring": {"failure_policy": "sometimes"}},
+        {**accepted, "monitoring": {"early_stopping": {"patience": 0}}},
+    ):
+        assert list(validator.iter_errors(refused))

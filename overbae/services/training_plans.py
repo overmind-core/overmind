@@ -146,7 +146,7 @@ def selection_snapshot(project, selection, design_identity, metric):
 def save(project, *, user, **values):
     request = TrainingPlanRequest.model_validate(values).model_dump(mode="json")
     request_identity = fingerprint(request)
-    Project.objects.select_for_update().get(pk=project.pk)
+    Project.objects.lock(project.pk)
     prior = TrainingPlan.objects.filter(project=project, request_key=request["request_key"]).first()
     if prior:
         if prior.request_fingerprint != request_identity:
@@ -337,6 +337,23 @@ def bind_experiment(project, identifier, stage, variants):
     }
 
 
+def describe(plan):
+    return {
+        "id": str(plan.pk),
+        "name": plan.name,
+        "state": plan.state,
+        "supersedes": str(plan.supersedes_id) if plan.supersedes_id else None,
+        "design_identity": plan.design_identity,
+        "bindings": plan.bindings,
+        **plan.specification,
+        "missing_evidence": missing_evidence(plan.specification),
+        "semantic_quality": "Not certified; evidence and selection remain attributable",
+        "next_actions": ["create_training_experiment"]
+        if plan.partition_id
+        else ["explore_dataset", "save_dataset_pipeline"],
+    }
+
+
 def public_bindings(bindings):
     if partition := bindings.get("partition"):
         bindings = {
@@ -351,20 +368,3 @@ def public_bindings(bindings):
             },
         }
     return bindings
-
-
-def describe(plan):
-    return {
-        "id": str(plan.pk),
-        "name": plan.name,
-        "state": plan.state,
-        "supersedes": str(plan.supersedes_id) if plan.supersedes_id else None,
-        "design_identity": plan.design_identity,
-        "bindings": public_bindings(plan.bindings),
-        **plan.specification,
-        "missing_evidence": missing_evidence(plan.specification),
-        "semantic_quality": "Not certified; evidence and selection remain attributable",
-        "next_actions": ["create_training_experiment"]
-        if plan.partition_id
-        else ["explore_dataset", "save_dataset_pipeline"],
-    }

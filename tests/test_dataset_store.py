@@ -101,10 +101,13 @@ def test_page_sorts_filters_and_indexes(table):
         store.page(table, sort="nope")
     with pytest.raises(store.StoreError):
         store.page(table, filters=[{"field": "score", "op": "regex", "value": "x"}])
-    with pytest.raises(store.StoreError):
-        store.page(table, filters=[1])
-    with pytest.raises(store.StoreError):
-        store.page(table, filters=[{"field": "score", "op": "gt", "value": "abc"}])
+    for refused in (
+        ["score"],
+        [{"field": "score", "op": "gt", "value": "high"}],
+        [{"field": "score", "op": "gt", "value": 10**309}],
+    ):
+        with pytest.raises(store.StoreError):
+            store.page(table, filters=refused)
 
 
 def test_a_searched_page_keeps_file_positions_and_the_whole_total(tmp_path):
@@ -184,7 +187,7 @@ def test_paste_detects_shape():
 
 def test_stream_rows_rejects_unknown_extension():
     with pytest.raises(files.FileError, match="Use a CSV"):
-        list(files.iter_stream_rows(io.StringIO("x"), filename="rows.xlsx"))
+        list(files.iter_stream_rows(io.StringIO("x"), filename="rows.exe"))
 
 
 def test_query_exposes_declared_nested_columns_as_json(tmp_path):

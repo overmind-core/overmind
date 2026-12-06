@@ -21,6 +21,7 @@ Beat-safety — workers and beat stay up while this runs:
 
 import hashlib
 import json
+import logging
 import math
 import random
 import shutil
@@ -35,7 +36,7 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from overbae.innermind import comparison
+from overbae.innermind import comparison, evals
 from overbae.innermind import runs as innermind_runs
 from overbae.innermind import signals as innermind_signals
 from overbae.models import (
@@ -45,7 +46,6 @@ from overbae.models import (
     Capability,
     Cell,
     ConnectorCredential,
-    ContextSnapshot,
     Conversation,
     DataExploration,
     DataPartitionPlan,
@@ -82,26 +82,18 @@ from overbae.models import (
     SignalEvent,
     SignalSubscription,
     Span,
-    TrainingAgentRun,
-    TrainingControl,
-    TrainingExecution,
     TrainingExperiment,
-    TrainingObservation,
     TrainingPlan,
-    TrainingProgram,
     UserOnboarding,
 )
 from overbae.models.traces import usage_slice
 from overbae.services import (
-    context_graph,
     experiment_conversation,
     native_evaluation,
     research,
     research_experiments,
     research_tools,
-    training_execution,
     training_plans,
-    training_release,
 )
 from overbae.services import sync as sync_service
 from overbae.services.activity import asset, record
@@ -117,7 +109,105 @@ from overbae.services.datasets import store as dataset_store
 from overbae.services.datasets.pipeline_execution import Parents, carry
 from overbae.services.feedback import title_from
 
+logger = logging.getLogger(__name__)
+
 User = get_user_model()
+
+
+def _span_payload(span) -> dict:
+    return {
+        "span_id": span.span_id,
+        "trace_id": span.trace_id,
+        "parent_span_id": span.parent_span_id,
+        "name": span.name,
+        "kind": span.kind,
+        "start_time_ns": span.start_time_ns,
+        "end_time_ns": span.end_time_ns,
+        "status_code": span.status_code,
+        "status_message": span.status_message,
+        "service_name": span.service_name,
+        "span_type": span.span_type,
+        "attributes": span.attributes,
+        "capability_id": span.capability_id,
+    }
+
+
+def _mirror_demo_batch(project_id, spans, scores) -> None:
+    """Copy a seed batch into the collector. A missing collector leaves the Postgres seed intact."""
+    from overbae.services.otel_collector import (
+        CollectorError,
+        enabled,
+        import_demo_state,
+        ingest_spans,
+    )
+
+    if not spans or not enabled():
+        return
+    try:
+        ingest_spans(project_id, [_span_payload(span) for span in spans])
+        by_span = {span.span_id: span.trace_id for span in spans}
+        demo_scores = []
+        for score in scores:
+            trace_id = (
+                score.source_id
+                if score.source_type == EvalScore.SourceType.TRAJECTORY
+                else by_span.get(score.source_id, "")
+            )
+            demo_scores.append(
+                {
+                    "sourceType": score.source_type,
+                    "sourceId": score.source_id,
+                    "traceId": trace_id or "",
+                    "score": None if score.score is None else float(score.score),
+                    "metricsJson": json.dumps(score.metrics or {}),
+                    "rootSpanId": score.source_id
+                    if score.source_type == EvalScore.SourceType.SPAN
+                    else "",
+                }
+            )
+        if demo_scores:
+            import_demo_state(project_id, demo_scores, [])
+    except CollectorError:
+        logger.warning("Demo spans were not copied to the collector for project %s", project_id)
+
+
+def _mirror_demo_signals(project_id, signal_events) -> None:
+    from overbae.services.otel_collector import CollectorError, enabled, import_demo_state
+
+    if not signal_events or not enabled():
+        return
+    payload = []
+    for event, when in signal_events:
+        payload.append(
+            {
+                "id": str(event.pk),
+                "signalType": event.signal_type,
+                "severity": "warning",
+                "serviceName": event.capability.slug if event.capability_id else "",
+                "message": event.message,
+                "traceId": event.trace_id or "",
+                "conversationId": str(event.conversation_id or ""),
+                "dedupeKey": event.dedupe_key,
+                "occurredAtMs": int(when.timestamp() * 1000),
+            }
+        )
+    try:
+        import_demo_state(project_id, [], payload)
+    except CollectorError:
+        logger.warning("Demo signals were not copied to the collector for project %s", project_id)
+
+
+def _rebuild_demo_graph(project_id) -> None:
+    from overbae.services.otel_collector import CollectorError, enabled, rebuild_graph
+
+    if not enabled():
+        return
+    try:
+        rebuild_graph(project_id)
+    except CollectorError:
+        logger.warning("Demo graph was not rebuilt for project %s", project_id)
+
+
 NOW = timezone.now().replace(minute=0, second=0, microsecond=0)
 DAYS = 30
 SLUG = "support-copilot"
@@ -679,53 +769,6 @@ def reset_demo_billing(owner_email: str) -> None:
     ).delete()
 
 
-def seed_training_agent(job):
-    project = job.project
-    context_graph.refresh(project)
-    snapshot = context_graph.capture(
-        project,
-        roots=[f"training_run:{job.pk}"],
-        purpose="training",
-        request_key="demo-training-context",
-    )
-    program = training_execution.retain_program(
-        project,
-        context=snapshot,
-        files={"train.py": "from training_runtime.engine import train\ntrain()\n"},
-        manifest={
-            "entrypoint": "train.py",
-            "runtime": training_release.current(),
-            "objective": "assistant_cross_entropy",
-            "controls": ["stop", "checkpoint", "evaluate"],
-        },
-    )
-    TrainingAgentRun.objects.create(
-        job=job,
-        context=snapshot,
-        request_key="demo-training-authoring",
-        reason="setup",
-        state="completed",
-        input={"synthetic": True},
-        completed_at=job.completed_at,
-        result={
-            "program": str(program.pk),
-            "synthetic": True,
-            "rationale": "Demo program. Native runtime execution and qualification were not performed.",
-            "evidence": [f"training_run:{job.pk}"],
-        },
-    )
-    context_graph.refresh_operational(project)
-
-
-def reset_training_agent_demo(slugs):
-    TrainingObservation.objects.filter(execution__job__project__slug__in=slugs).delete()
-    TrainingControl.objects.filter(execution__job__project__slug__in=slugs).delete()
-    TrainingAgentRun.objects.filter(job__project__slug__in=slugs).delete()
-    TrainingExecution.objects.filter(job__project__slug__in=slugs).delete()
-    TrainingProgram.objects.filter(project__slug__in=slugs).delete()
-    ContextSnapshot.objects.filter(project__slug__in=slugs).delete()
-
-
 class Command(BaseCommand):
     help = "Seed the Support Copilot demo project"
 
@@ -816,7 +859,6 @@ class Command(BaseCommand):
         ):
             model.objects.filter(project__slug__in=slugs).delete()
         reset_research_demo(slugs)
-        reset_training_agent_demo(slugs)
         FinetuningJob.objects.filter(project__slug__in=slugs).delete()
         EvalRun.objects.filter(project__slug__in=slugs).delete()
         Project.objects.filter(slug__in=slugs).delete()
@@ -1776,6 +1818,7 @@ class Command(BaseCommand):
                 for sp in span_buf:
                     sp.usage = usage_slice(sp.attributes)
                 Span.objects.bulk_create(span_buf, batch_size=1000)
+                _mirror_demo_batch(project.pk, list(span_buf), list(score_buf))
                 # The scoring sweeps re-drive spans by ``received_at``; land them at trace time.
                 backdate(
                     Span,
@@ -2546,6 +2589,7 @@ class Command(BaseCommand):
                 )
             )
         SignalEvent.objects.bulk_create([event for event, _ in signal_events])
+        _mirror_demo_signals(project.pk, signal_events)
         for i, (event, when) in enumerate(signal_events):
             SignalEvent.objects.filter(pk=event.pk).update(
                 occurred_at=when, seen_at=when + timedelta(hours=2) if i >= 4 else None
@@ -3108,6 +3152,10 @@ class Command(BaseCommand):
                     name=f"{name} · {label}" if len(targets) > 1 else name,
                     description=description,
                     judge_model=JUDGE,
+                    judge_context={
+                        **evals.judges(JUDGE),
+                        "intent": dataset.capability.description if dataset.capability else "",
+                    },
                     dataset=dataset,
                     cell=version,
                     max_items=n_samples,
@@ -4180,8 +4228,8 @@ class Command(BaseCommand):
                 else [],
             )
             stamp(event, days_ago(1, m=30 - index), days_ago(1, m=30 - index))
-        seed_training_agent(ft_triage)
         seed_research_experiment(project, owner)
+        _rebuild_demo_graph(project.pk)
         self.stdout.write("\nSeed complete — Support Copilot.")
         for label, count in [
             ("Capabilities", Capability.objects.filter(project=project).count()),

@@ -133,7 +133,7 @@ it("reviews parsed files before admission and rereads the same uploaded bytes", 
   act(() => result.current.confirm(result.current.files[0].id));
   expect(result.current.files[0].reviewed).toBe(true);
   await act(async () =>
-    result.current.inspect(result.current.files[0], { delimiter: ";", header: false })
+    result.current.inspect(result.current.files[0], { delimiter: "semicolon", header: false })
   );
   expect(result.current.files[0].reviewed).toBe(false);
   expect(api.uploadsCreate).toHaveBeenCalledTimes(1);
@@ -141,8 +141,8 @@ it("reviews parsed files before admission and rereads the same uploaded bytes", 
     {
       id: "review.csv",
       inspectUploadRequest: {
+        options: { delimiter: "semicolon", header: false },
         preview: true,
-        readOptions: { delimiter: ";", header: false },
         size: 7,
       },
     },

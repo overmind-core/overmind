@@ -74,19 +74,13 @@ change to the map, and so is a new promise.
 - **Load check** (`pytest.mark.load`): capacity with wall-clock bounds. `make test` and `make test-journeys` skip them; `make test-load` runs them.
 - **Migration replay**: a data migration that rewrites rows ships a replay test on `tests/migration_replay.scratch_database`. Delete the test once a published release has applied the migration.
 
-The unit suite runs behind the same outbound guard as the journeys: sockets reach loopback only, and every HTTP call must be answered by `tests/fakes` (`fake_llm` is autouse; `fake_modal`, `sft`, `serving`, `decisions`, `clerk`, `stripe_api`, `scripted(host)`, `slept` on request). FakeLLM serves chat, streaming (`stream_rounds`), the OpenRouter catalog (`catalog_payload`, `limits`, `prices`), and Jev decisions (`decide`; the Jev path needs Redis, so its fixtures select `TEST_PROVIDER_REDIS_URL`).
+The unit suite runs behind the same outbound guard as the journeys: sockets reach loopback only, and every HTTP call must be answered by `tests/fakes` (`fake_llm` is autouse; `fake_modal`, `sft`, `serving`, `decisions`, `clerk`, `stripe_api`, `scripted(host)`, `slept` on request). FakeLLM serves chat, streaming (`stream_rounds`), the OpenRouter catalog (`catalog_payload`, `limits`, `prices`), and Jev decisions (`decide`; the Jev path needs Redis, so point `CACHES` at `TEST_REDIS_URL`).
 
 A known product defect gets a `pytest.mark.xfail(strict=True, reason=...)` control that asserts the correct behaviour; it turns red when the fix lands, and the marker goes.
-
-Ordinary backend tests leave `TEST_REDIS_URL` unset: they rely on per-process caches and virtual-clock TTLs. Set `TEST_PROVIDER_REDIS_URL` to an isolated Redis database for the provider-specific fixtures. `TEST_REDIS_URL` selects the real broker/cache only for journey and process suites; concurrent suites need different Redis instances or databases.
 
 ## Journeys
 
 `make test-journeys` runs `tests/journeys/` against the live stack with xdist (`--dist loadfile`, one Redis DB pair per worker; DB 12 stays with the load subprocess). It needs the compose `postgres` and `redis` services. The Console builds once per run into a shared folder and each worker serves it against its own API; `uv run playwright install chromium-headless-shell` once per machine. Each journey writes a run record to `tests/journeys/.runs/<timestamp>/`; read it for the LLM requests, background task failures and the error. `make test` never collects journeys. `make test-journeys test_args="-k <name>"` runs one.
-
-On a container-backed local test run, the process-recovery fixtures need test dependencies in their worker image. Build `docker build -f tests/fakes/Dockerfile -t overmind-recovery-test:latest .` and set `RECOVERY_TEST_IMAGE=overmind-recovery-test:latest` alongside `SANDBOX_TEST_IMAGE`. The application image alone does not include pytest. All container-backed test workers, including mixed-load subprocesses, use that recovery image.
-
-`make test-load` runs journey load checks and backend capacity checks in separate pytest processes. The backend command unsets `TEST_REDIS_URL`, so a journey worker cannot consume work owned by a synchronous capacity scenario. Run wall-clock capacity gates without concurrent broad suites; preserve their asserted budgets.
 
 A journey waits on observable state (`drain`, `drain_scoring` before it reads scores, `settle`, `until`, `console.sees`), never on wall time, animations or fonts; the `test-seams` hook refuses new ones.
 
@@ -99,7 +93,9 @@ Tests run inside a rolled-back transaction by default. Call MCP tools with `mcp_
 ## Gotchas
 
 - Backend tests need the compose `postgres` service on `localhost:5432`
-  (`TEST_POSTGRES_HOST`/`TEST_POSTGRES_PORT` override it).
+  (`TEST_POSTGRES_HOST`/`TEST_POSTGRES_PORT` override it). A second checkout running
+  suites at the same time sets its own `POSTGRES_DB` and, for journeys, its own
+  `TEST_REDIS_URL` database: otherwise the runs share and drop one test database.
 - `uv add`/`uv remove` resync the venv WITHOUT dev/test groups — pytest
   vanishes. Restore with `uv sync --group dev --group test`.
 - Compose workers restart through watchmedo on `.py` changes under `overbae/`; API containers hot-reload. A non-Python edit under `overbae/` (for example `overbae/modal/models.json`) needs `docker compose restart <worker>`. Recreate a worker after a dependency change (AGENTS.md Gotchas).

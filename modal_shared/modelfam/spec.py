@@ -65,6 +65,8 @@ class FamilySpec:
     # Modal refuses a larger GPU count and moves the run to clamped_train_gpu.
     max_train_gpus: int | None = None
     clamped_train_gpu: str = "H200"
+    # Set when the checkpoint does not fit the params-based GPU table.
+    train_gpu: str | None = None
     # model_id substrings that force LoRA dropout to 0.
     zero_lora_dropout_tokens: tuple[str, ...] = ()
     # LoRA loads 4-bit even when the memory plan says bf16 fits.
@@ -80,6 +82,8 @@ class FamilySpec:
     sglang_adapter_targets: str = ""
     # Module with process_env(), imported for that engine only.
     sglang_process_env: str = ""
+    # Module exposing build_args() with the same signature as serving.sglang.build_sglang_args.
+    sglang_args_module: str = ""
     vllm_process_env: str = ""
     # Mistral tokenizers reject chat_template_kwargs. Their instruct templates
     # do not open a think block, so the request must not carry enable_thinking.

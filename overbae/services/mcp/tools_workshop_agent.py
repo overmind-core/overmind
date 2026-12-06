@@ -4,8 +4,8 @@ from uuid import UUID
 from asgiref.sync import sync_to_async
 from pydantic import Field
 
+from overbae.core.errors import DatasetError
 from overbae.models import WorkshopTask
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp.contracts.common import MCPModel
 from overbae.services.mcp.errors import MCPError, dataset_mcp_error
 from overbae.services.workshop_agent import conversation, lifecycle

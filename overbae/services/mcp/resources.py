@@ -21,7 +21,7 @@ from pydantic import AnyUrl, ValidationError
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.training_telemetry import STARTUP_LABELS
 from overbae.api.eval_serializers import run_progress
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.innermind import comparison
 from overbae.innermind import context as eval_context
 from overbae.innermind.definitions import definition_source
@@ -44,8 +44,6 @@ from overbae.models import (
     InferenceRequest,
     ModelActivation,
     ResearchExperiment,
-    SignalEvent,
-    SignalSubscription,
     Span,
     TrainingCheckpoint,
     TrainingPreparation,
@@ -55,7 +53,6 @@ from overbae.services import (
     context_graph,
     dedicated,
     dedicated_progress,
-    execution_mandates,
     inference_requests,
     model_workflows,
     operational_progress,
@@ -68,7 +65,6 @@ from overbae.services.connectors.progress import sync_progress
 from overbae.services.datasets import paths, pipeline_bindings, pipeline_packages, workbench
 from overbae.services.datasets.admission import status as landing_admission_status
 from overbae.services.datasets.imports import status as import_status
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.deployment import deployment_progress
 from overbae.services.entity_resolution import (
     resolve_capability,
@@ -246,7 +242,7 @@ def pipeline_package_guide() -> dict:
 
 
 def _dataset_upload_resource(uri: str) -> dict:
-    from overbae.services.datasets import documents, files
+    from overbae.services.datasets import documents, files, spreadsheets
 
     return {
         "uri": uri,
@@ -269,8 +265,12 @@ def _dataset_upload_resource(uri: str) -> dict:
             f"CSV, TSV, JSON, JSONL, NDJSON, and Parquet uploads are capped at "
             f"{files.MAX_UPLOAD_BYTES // 1024**3} GiB. "
             f"Monolithic JSON arrays are capped at {files.JSON_ARRAY_MAX_BYTES // 1024**2} MiB "
-            "because the parser reads them whole."
+            "because the parser reads them whole. "
+            f"XLSX workbooks are capped at {spreadsheets.MAX_BYTES // 1024**2} MiB and "
+            f"{spreadsheets.MAX_EXPANDED_BYTES // 1024**2} MiB expanded."
         ),
+        "spreadsheets": "Each XLSX sheet with a header row and data lands as its own dataset. The first nonempty row is the header; formulas keep their source text and are not evaluated, dates become ISO text and durations seconds. Each row's _overmind_evidence names its sheet, row and the cells that held a formula, an error, a date or a duration. Ambiguous headers and values right of the header are refused.",
+        "column_sets": "A new dataset from several files lands each set of column names (compared ignoring case and order; value types do not split a set) as its own dataset; the first set stays the named dataset. Every landed dataset's source_spec.column_groups lists all of them. A split or an upload into an existing dataset needs files with one set of columns.",
         "chunk_bytes": files.CHUNK_BYTES,
         "command": "overmind dataset upload FILE --project-id PROJECT --json",
         "pipeline_packages": {
@@ -528,10 +528,6 @@ def connector_resource_payload(project, connector, uri: str) -> dict:
     mapping, assignment_details = _connector_mapping(project, connector)
     runs = list(connector.runs.order_by("-started_at")[:51])
     progress = sync_progress(connector)
-    try:
-        execution_source = execution_mandates.connector_source(project, connector.pk)
-    except InputValidationError:
-        execution_source = None
     return {
         "uri": uri,
         "kind": "connector",
@@ -541,7 +537,6 @@ def connector_resource_payload(project, connector, uri: str) -> dict:
         "status": "active" if connector.is_active else "inactive",
         "verified": connector.verified_at is not None,
         "verified_at": connector.verified_at,
-        "execution_source": execution_source,
         "provider_capabilities": _connector_capabilities(connector.connector_type),
         "active_config": (
             {
@@ -680,17 +675,7 @@ def _capability_resource(project, value: str, uri: str) -> dict:
             .filter(Q(capability=capability) | Q(capability__isnull=True))
             .order_by("name")[:_MAX_LIST]
         ],
-        "signal_subscriptions": [
-            {
-                "signal_type": sub.signal_type,
-                "enabled": sub.enabled,
-                "config": sub.config,
-                "scope": "capability" if sub.capability_id else "project",
-            }
-            for sub in SignalSubscription.objects.filter(project=project).filter(
-                Q(capability=capability) | Q(capability__isnull=True)
-            )[:_MAX_LIST]
-        ],
+        "signal_subscriptions": _collector_signal_subscriptions(project, capability),
         "active_model": (
             {
                 "id": str(active_model.id),
@@ -898,12 +883,9 @@ def _eval_set_resource(project, value: str, uri: str) -> dict:
     except ValueError:
         raise MCPError("invalid_input", "Use a nonnegative offset and limit 1–100") from None
     query = eval_set.rows.select_related("capability").order_by("name", "id")
-    total = len(eval_set.criteria) if eval_set.criteria is not None else query.count()
+    total = query.count()
     rows = list(query[offset : offset + limit])
-    criteria = eval_set.criteria[offset : offset + limit] if eval_set.criteria is not None else None
-    returned = len(criteria) if criteria is not None else len(rows)
     return {
-        "criteria": criteria,
         "uri": uri,
         "kind": "eval_set",
         "id": str(eval_set.id),
@@ -925,10 +907,11 @@ def _eval_set_resource(project, value: str, uri: str) -> dict:
             }
             for row in rows
         ],
-        "rows_truncated": offset + returned < total,
+        "criteria": eval_set.criteria,
+        "rows_truncated": offset + len(rows) < total,
         "total": total,
         "offset": offset,
-        "next_offset": offset + returned if offset + returned < total else None,
+        "next_offset": offset + len(rows) if offset + len(rows) < total else None,
     }
 
 
@@ -937,7 +920,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
     if run is None:
         raise _not_found("eval run", value)
     run = EvalRun.objects.select_related("dataset", "cell", "model_ref").get(pk=run.pk)
-    scores = comparison.latest_scores(run)
+    scores = comparison.scores_by_row(run)
     rows = list(run.rows.order_by("row_index")[:5])
     baseline = comparison.baseline_of(run.group)
     return {
@@ -960,6 +943,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
         "summary": safe_json(run.summary or {}),
         "context_checks": safe_json(eval_context.run_context_checks(run)),
         "judge_model": run.judge_model,
+        "judge_context": safe_json(run.judge_context),
         "matrix": [
             {"name": row.get("name"), "type": row.get("type")} for row in run.matrix[:_MAX_LIST]
         ],
@@ -971,6 +955,7 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
                 "state": row.state,
                 "output": safe_json(row.output),
                 "error": row.error[:_ERROR_CAP],
+                "score_error": row.score_error[:_ERROR_CAP],
                 "degraded": row.degraded,
                 "degraded_reason": row.degraded_reason,
                 "score": found.score
@@ -990,27 +975,56 @@ def _eval_run_resource(project, value: str, uri: str) -> dict:
     }
 
 
+def _collector_signal_subscriptions(project, capability) -> list[dict]:
+    from overbae.services.otel_collector import CollectorError, list_signal_catalog
+
+    try:
+        catalog = list_signal_catalog(project.id, service_name=capability.slug)
+    except CollectorError:
+        return []
+    rows = []
+    for subscription in (catalog.get("subscriptions") or [])[:_MAX_LIST]:
+        scope = str(subscription.get("serviceName") or "")
+        if scope not in ("", capability.slug):
+            continue
+        rows.append(
+            {
+                "signal_type": subscription.get("signalType"),
+                "enabled": bool(subscription.get("enabled")),
+                "config": subscription.get("config") or {},
+                "scope": "capability" if scope else "project",
+            }
+        )
+    return rows
+
+
 def _signal_events_resource(project, uri: str) -> dict:
-    events = list(
-        SignalEvent.objects.filter(project=project).select_related("capability")[:_MAX_LIST]
-    )
+    from overbae.services.otel_collector import CollectorError, list_signal_events
+
+    try:
+        page = list_signal_events(project.id, pageSize=_MAX_LIST)
+    except CollectorError:
+        page = {}
+    events = page.get("events") or []
     return {
         "uri": uri,
         "kind": "signal_events",
-        "unseen": SignalEvent.objects.filter(project=project, seen_at__isnull=True).count(),
+        "unseen": int(page.get("unseenCount") or 0),
         "events": [
             {
-                "id": str(event.id),
-                "signal_type": event.signal_type,
-                "conversation_id": str(event.conversation_id) if event.conversation_id else None,
-                "capability": event.capability.slug if event.capability_id else None,
-                "message": event.message[:1_000],
-                "details": safe_json(event.details),
-                "trace": resource_link("traces", event.trace_id, f"Trace {event.trace_id}")
-                if event.trace_id
+                "id": str(event.get("id") or ""),
+                "signal_type": event.get("signalType"),
+                "conversation_id": event.get("conversationId"),
+                "capability": event.get("serviceName") or None,
+                "message": str(event.get("message") or "")[:1_000],
+                "details": safe_json(event.get("details")),
+                "trace": resource_link(
+                    "traces", event.get("traceId"), f"Trace {event.get('traceId')}"
+                )
+                if event.get("traceId")
                 else None,
-                "occurred_at": event.occurred_at,
-                "seen": event.seen_at is not None,
+                "occurred_at": event.get("occurredAtMs"),
+                "seen": event.get("seenAtMs") is not None,
             }
             for event in events
         ],
@@ -1216,12 +1230,8 @@ def _job_resource(project, kind: str, value: str, uri: str) -> dict:
             "kind": kind,
             "id": str(prep.id),
             "status": prep.state,
-            "training_job": str(job_id)
-            if (
-                job_id := prep.training_jobs.order_by("created_at")
-                .values_list("id", flat=True)
-                .first()
-            )
+            "training_job": str(training_job.pk)
+            if (training_job := prep.current_training_job())
             else None,
             "report": prep.report,
             "config": prep.config,
@@ -1312,7 +1322,6 @@ def interface_resource():
             "gate": "Paid work a person or agent starts needs the owner's balance above zero; the balance can go negative while work runs. With billing enabled, at zero background_paused is true: scoring, signals and scheduled work wait until a top-up. Without billing nothing pauses.",
         },
         "training_measurements": {
-            "campaigns": "start_training_campaign plans before preparation and manages immutable candidate jobs under one shared allocation. Defaults are editable; fixed_recipe holds explicit constraints. inspect_training_campaign retains decisions, development evidence and usage; stop_training_campaign stops admission and active training. parent_weights or parent_encoder transfers compatible verified artifacts with new optimizer/scheduler/RNG state; exact recovery stays within a trial. Candidates do not deploy automatically. Optional final_cell is withheld from planner context and scored only after selection is frozen. Reservations and resource leases are not a provider invoice; unknown usage is never zero.",
             "planning": "save_training_plan retains immutable source/task, prepared versions, partition and attributed audit/baseline/sanity evidence. Full training requires no pilot; bind create_training_experiment with stage full directly. Stage pilot and measured pilot selection are optional. Primary metric is a JSON Pointer into check metrics; optional pilot selection requires finite task metrics and a verified checkpoint from matching data, and limits full recipes to declared budget-field changes. Hardware profiles are not quality pilots. New upstream identities require new matching evidence; old snapshots stay reproducible.",
             "monitoring": "A frozen monitoring policy controls bounded development checks, generation scoring, checkpoint selection and optional early stopping. inspect_training_progress pages durable checks and exact evidence without invoking workers. cancel_finetune preserves completed evidence and records remote acknowledgement separately. Development metrics are not final benchmarks. Native target distributions and mean-only denominators remain distinct.",
             "billing": "Training, preparation and publication containers are charged by their reported container seconds at Modal's rates for GPU, CPU and memory, also when the job fails or is cancelled. Read them with get_credit_usage(cause_kind='finetune_job').",
@@ -1335,7 +1344,7 @@ def interface_resource():
             "inspection": "Cell transformation metadata distinguishes recorded script/operation execution, external imports and unrecorded history. It links the exact run, revision, package checksum and entrypoint. Read all retained package files via dataset-pipeline-packages resources using file/offset/limit character pagination; source reads never execute code.",
             "prompt": "author-dataset-transformation",
             "lookup": "inspect_dataset_workbench(pipeline=exact revision ID) returns the recipe and paginated family history; runs and bindings are scoped to that revision",
-            "retained_code": "Decision-training tables use prepare_dataset with a checked transform spec and platform-retained code. Custom script revisions require an uploaded Python package. Author meaningful staged entrypoints, pipeline-upload, save_dataset_pipeline(dataset=DATASET, package=UUID), validate, preview, publish and verify the exact run/cells. Historical package-free revisions remain readable but cannot execute or bind. External imports are attributed results, not retained transformations.",
+            "retained_code": "Every new transformation revision requires an uploaded Python package. Author meaningful staged entrypoints, pipeline-upload, save_dataset_pipeline(dataset=DATASET, package=UUID), validate, preview, publish and verify the exact run/cells. Historical package-free revisions remain readable but cannot execute or bind. External imports are attributed results, not retained transformations.",
             "branches": "Acyclic forks and fan-in: input selects one parent; inputs concatenates distinct parents in declared order. Nonempty branch schemas must match; overlapping source_row identities or incompatible schemas fail without coercion. Retained scripts implement routing and consume concatenated branch inputs.",
             "conditions": "Agent-declared expression and retained entrypoint line; never evaluated as code or inferred by the platform",
             "empty_branches": "All steps execute; zero rows are valid unless row checks reject them",
@@ -1356,7 +1365,7 @@ def interface_resource():
         "guidance": {
             "entry": "list_projects; data-only work does not require code scanning or a capability",
             "source": "Pass exact cell UUIDs and fingerprints. Workshop pipelines publish new versions, including from frozen historical parents.",
-            "workshop": "The native agent authors and explains in a task-scoped isolated sandbox. Prefer prepare_dataset with a checked transform spec for decision-training tables; use retained packages for custom scripts. Discover reusable project revisions with inspect_dataset_workbench. Register script packages via CLI and save_dataset_pipeline, validate, preview, then run on pinned source cells. Each step publishes a cell atomically. Adapt with derived_from; original revisions remain unchanged. Explicitly enabled bindings rebuild full source snapshots using the pinned revision. Scripts run only in approved isolated containers, never API/Celery Python. Imports remain externally attributed.",
+            "workshop": "The native agent authors and explains. Discover reusable project revisions with inspect_dataset_workbench. Register script packages via CLI and save_dataset_pipeline, validate, preview, then run on pinned source cells. Each step publishes a cell atomically. Adapt with derived_from; original revisions remain unchanged. Explicitly enabled bindings rebuild full source snapshots using the pinned revision. Scripts run only in approved isolated containers, never API/Celery Python. Imports remain externally attributed.",
             "lifecycle": "create saves a draft; prepare verifies inputs; launch is explicit paid authorization",
             "resume": "Use get_job and next_actions. Saved request keys and provider receipts survive reconnects; unresolved submissions are not replayed.",
             "recipes": "Use get_model_catalog for supported model-specific context, batch and training-method constraints. Hyperparameters remain a model-dependent extension; stable partition, sampling, inference and workload settings are typed.",

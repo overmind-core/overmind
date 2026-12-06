@@ -92,11 +92,7 @@ def _landlock(libc, work: str, readable: tuple[str, ...]) -> None:
         rule = struct.pack("=Qi", allowed & files, target)
         if libc.syscall(445, ruleset, 1, rule, 0):
             raise OSError(ctypes.get_errno(), f"landlock_add_rule {path}")
-        # A rule names an inode, and procfs makes a new one each time its entry leaves the
-        # kernel's cache: under memory pressure the rule stopped matching and the run lost
-        # /proc/self. The descriptor stays open so the entry cannot leave.
-        if not path.startswith("/proc/"):
-            os.close(target)
+        os.close(target)
     if libc.syscall(446, ruleset, 0):
         raise OSError(ctypes.get_errno(), "landlock_restrict_self")
     os.close(ruleset)

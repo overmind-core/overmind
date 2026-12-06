@@ -257,7 +257,6 @@ The platform checks every label against the source; read
 `result.steps[-1].preparation` on the job for `failed` and `flagged` checks, such
 as an input that gives the label away. Use a package only for what a spec cannot
 state.
-
 `run_dataset_pipeline` binds an exact revision UUID to `source_cell`
 and its inspected `source_fingerprint`. Poll the returned
 `get_job(kind=dataset_pipeline, id=...)` receipt. Identical retries return the same
@@ -320,6 +319,20 @@ not automatically generate, label, repair or semantically audit rows.
 dataset's pending work. Both prevent publication. An
 in-flight calculation can finish without publishing; cancellation does not stop
 an external coding agent or a remote provider request.
+
+## Workshop agent
+
+The platform's Workshop agent prepares one dataset in an isolated sandbox when the
+user delegates the work. `start_workshop_task` takes the `dataset`, an `objective`, a
+`request_key`, optional `context_datasets` (pinned read-only) and `max_steps`, and
+returns a task. Each dataset keeps one conversation across its tasks.
+`inspect_workshop_task` reads the task, its recent actions and the chat; page with
+`after`. `send_workshop_message` queues a follow-up on the dataset, optionally linked
+to a `cell`, answers a presentation `interaction`, or continues a settled
+conversation. `control_workshop_message` edits, removes or moves a queued message by
+its `revision`; a dispatched message is immutable. `control_workshop_task` pauses,
+resumes or cancels the task. Files stay, and remote compute that already started may
+finish.
 
 ## Consumer handoff
 

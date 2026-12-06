@@ -15,8 +15,8 @@ from rest_framework.response import Response
 
 from overbae.api.eval_serializers import EvalCriterionSerializer
 from overbae.api.workbench import ProjectPipelineViewSet
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, Project, WorkshopTask
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.workshop_agent import conversation, lifecycle
 from overbae.services.workshop_agent.contracts import ControlMessage, SendMessage, StartTask
 

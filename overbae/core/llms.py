@@ -31,22 +31,16 @@ from modal_shared import container_meter
 from modal_shared.context_budget import INCOMPLETE_FINISH_REASONS
 from modal_shared.modelfam import serve_image_key
 from modal_shared.shared import routing_headers as _modal_routing_headers
-from overbae.core import openai_costs
 from overbae.core.model_registry import (
     OPENROUTER_BASE_URL,
     PROVIDERS,
     Provider,
     TaskType,
-    Vendor,
-    completion_provider,
     is_decision_model,
     normalize_model_name,
     openrouter_slug,
     reasoning_of,
     resolve_model,
-)
-from overbae.core.model_registry import (
-    model as registered_model,
 )
 from overbae.models import DeployedModel
 from overbae.services import model_meter
@@ -117,7 +111,7 @@ def _provider_client(provider: str | Provider) -> AsyncOpenAI:
     )
 
 
-def _openrouter_client() -> AsyncOpenAI:
+def openrouter_client() -> AsyncOpenAI:
     return _provider_client("openrouter")
 
 
@@ -208,7 +202,7 @@ def _model_spec_client_and_name(spec: ModelSpec) -> tuple[AsyncOpenAI, str, str]
         )
 
     slug = openrouter_slug(spec.model_id)
-    return _openrouter_client(), slug, "openrouter"
+    return openrouter_client(), slug, "openrouter"
 
 
 def effective_max_tokens(model_name: str, max_tokens: int = 5000) -> int:
@@ -330,14 +324,12 @@ async def _create_completion(
     request_kwargs: dict,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
-    responses_api: bool = False,
     answered: list | None = None,
 ):
     async def _once():
         started = time.monotonic()
         try:
-            create = client.responses.create if responses_api else client.chat.completions.create
-            response = await create(**completion_kwargs, **request_kwargs)
+            response = await client.chat.completions.create(**completion_kwargs, **request_kwargs)
         except openai.APIConnectionError as exc:
             if isinstance(exc.__cause__, SoftTimeLimitExceeded):
                 raise exc.__cause__ from None
@@ -367,7 +359,6 @@ def _do_openai_completion(
     request_kwargs: dict,
     retry_deadline: float = RETRY_DEADLINE_BACKGROUND,
     max_attempts: int | None = None,
-    responses_api: bool = False,
 ):
     # Each chat owns its client and loop. Cached asynchronous clients cannot be
     # reused across worker threads or across the loops of successive calls.
@@ -385,8 +376,7 @@ def _do_openai_completion(
                     request_kwargs,
                     retry_deadline,
                     max_attempts,
-                    answered=answered,
-                    responses_api=responses_api,
+                    answered,
                 )
         except TimeoutError as exc:
             raise CompletionDeadlineExceededError(
@@ -566,193 +556,6 @@ def _reasoning_extra_body(
     return None
 
 
-def _stream_openai_response(arguments, deadline, on_progress):
-    """One streamed Responses call: the completed response and the reasoning summary.
-    ``on_progress`` receives the text and the summary so far, in the caller's thread. Sent
-    once: a stream that started may already be billed."""
-    provider = PROVIDERS["openai"]
-    api_key = provider.key()
-    if not api_key:
-        raise RuntimeError(f"{provider.key_env} is required for LLM completions")
-    budget = deadline if deadline > 0 else _REQUEST_TIMEOUT
-    text, thinking, response = "", "", None
-    started = time.monotonic()
-    expired = threading.Event()
-    with (
-        OpenAI(
-            api_key=api_key, base_url=provider.base_url, timeout=_REQUEST_TIMEOUT, max_retries=0
-        ) as client,
-        client.responses.create(**arguments, stream=True) as stream,
-    ):
-        # A provider can hold a stream open without sending: the deadline closes it.
-        timer = threading.Timer(budget, lambda: (expired.set(), stream.close()))
-        timer.daemon = True
-        timer.start()
-        try:
-            for event in stream:
-                kind = event.type
-                if kind == "response.output_text.delta":
-                    text += event.delta
-                elif kind == "response.reasoning_summary_part.added":
-                    thinking += "\n\n" if thinking else ""
-                    continue
-                elif kind == "response.reasoning_summary_text.delta":
-                    thinking += event.delta
-                elif kind in {"response.completed", "response.incomplete"}:
-                    # An incomplete response is returned too: its caller reports what it held.
-                    response = event.response
-                    continue
-                elif kind in {"response.failed", "error"}:
-                    raise RuntimeError("The model response ended without a complete answer.")
-                else:
-                    continue
-                on_progress(text, thinking)
-        except Exception:
-            if expired.is_set():
-                raise CompletionDeadlineExceededError(
-                    f"Completion deadline exceeded after {budget:g}s"
-                ) from None
-            raise
-        finally:
-            timer.cancel()
-    if response is None:
-        if expired.is_set():
-            raise CompletionDeadlineExceededError(f"Completion deadline exceeded after {budget:g}s")
-        raise RuntimeError("The model stream ended without a complete response.")
-    with suppress(AttributeError, TypeError):
-        object.__setattr__(response, "_response_ms", (time.monotonic() - started) * 1000)
-    return response, thinking
-
-
-def _direct_openai_response(
-    messages,
-    tools,
-    model,
-    max_tokens,
-    retry_deadline,
-    max_attempts,
-    *,
-    tool_choice="auto",
-    response_format=None,
-    reasoning_effort=None,
-    request_kwargs=None,
-    on_progress=None,
-):
-    selected = normalize_model_name((model or _get_default_model()).removeprefix("openai/"))
-    entry = registered_model(selected)
-    if entry is None or entry.vendor != Vendor.OPENAI:
-        raise ValueError("Direct OpenAI requires an OpenAI model from the model registry")
-    items = []
-    for message in messages:
-        if message.get("_responses_output"):
-            # Replay exact provider items, including encrypted reasoning and call IDs.
-            items.extend(message["_responses_output"])
-        elif message["role"] == "tool":
-            items.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": message["tool_call_id"],
-                    "output": message["content"],
-                }
-            )
-        else:
-            if message.get("content"):
-                items.append({"role": message["role"], "content": message["content"]})
-            for call in message.get("tool_calls", []):
-                items.append(
-                    {
-                        "type": "function_call",
-                        "call_id": call["id"],
-                        "name": call["function"]["name"],
-                        "arguments": call["function"]["arguments"],
-                    }
-                )
-    arguments = {
-        "model": selected,
-        "input": items,
-        "store": False,
-        "service_tier": "default",
-        "max_output_tokens": effective_max_tokens(selected, max_tokens),
-    }
-    if entry.supports_reasoning:
-        arguments["reasoning"] = {"effort": reasoning_effort or "medium"}
-        arguments["include"] = ["reasoning.encrypted_content"]
-        if on_progress is not None:
-            # A summary of the reasoning for display; the reasoning itself stays encrypted.
-            arguments["reasoning"]["summary"] = "auto"
-    if tools:
-        arguments["tools"] = [
-            {"type": "function", **tool["function"], "strict": False} for tool in tools
-        ]
-        arguments["tool_choice"] = tool_choice
-    formatted = _response_format_param(response_format)
-    if formatted:
-        arguments["text"] = {"format": {"type": "json_schema", **formatted["json_schema"]}}
-    options = dict(request_kwargs or {})
-    if "max_tokens" in options:
-        arguments["max_output_tokens"] = options.pop("max_tokens")
-    thinking = ""
-    if on_progress is None:
-        response = _do_openai_completion(
-            _provider_client("openai"),
-            arguments,
-            options,
-            retry_deadline,
-            max_attempts,
-            responses_api=True,
-        )
-    else:
-        response, thinking = _stream_openai_response(
-            {**arguments, **options}, retry_deadline, on_progress
-        )
-    output = [item.model_dump(mode="json", exclude_none=True) for item in response.output]
-    calls = [
-        {
-            "id": item["call_id"],
-            "type": "function",
-            "function": {"name": item["name"], "arguments": item["arguments"]},
-        }
-        for item in output
-        if item["type"] == "function_call"
-    ]
-    text = response.output_text.strip()
-    usage = response.usage
-    stats = {
-        "prompt_tokens": _usage_value(usage, "input_tokens"),
-        "completion_tokens": _usage_value(usage, "output_tokens"),
-        "cached_tokens": _usage_value(
-            getattr(usage, "input_tokens_details", None), "cached_tokens"
-        ),
-        "response_ms": getattr(response, "_response_ms", 0),
-        "response_cost": None,
-        "provider": "openai",
-        "provider_id": response.id,
-        "served_model": response.model,
-        "service_tier": response.service_tier,
-        "finish_reason": "tool_calls" if calls else "stop",
-        "assistant_message": {
-            "role": "assistant",
-            "content": text,
-            "tool_calls": calls,
-            "_responses_output": output,
-        },
-        **({"thinking": thinking} if thinking else {}),
-    }
-    estimate = openai_costs.estimate(
-        selected,
-        stats["prompt_tokens"],
-        stats["completion_tokens"],
-        stats["cached_tokens"],
-        _usage_value(getattr(usage, "input_tokens_details", None), "cache_write_tokens"),
-    )
-    if estimate is not None:
-        stats["cost_estimate"] = estimate
-    if response.status != "completed":
-        stats["finish_reason"] = "length" if response.status == "incomplete" else response.status
-        raise IncompleteCompletionError(text, stats)
-    return text, calls, stats
-
-
 def call_llm(
     input_text: str,
     system_prompt: str | None = None,
@@ -794,19 +597,6 @@ def call_llm(
         ]
 
     try:
-        if model_spec is None and completion_provider().name == "openai":
-            text, _, stats = _direct_openai_response(
-                messages,
-                tools or [],
-                model,
-                max_tokens,
-                retry_deadline,
-                max_attempts,
-                response_format=response_format,
-                reasoning_effort=reasoning_effort,
-                request_kwargs=request_kwargs,
-            )
-            return text, stats
         if model_spec is not None:
             if model_spec.params:
                 request_kwargs = {**model_spec.params, **request_kwargs}
@@ -849,7 +639,7 @@ def call_llm(
 
         selected_model_name = normalize_model_name(model) if model else _get_default_model()
         selected_model = openrouter_slug(selected_model_name)
-        client = _openrouter_client()
+        client = openrouter_client()
 
         completion_kwargs: dict = {
             "model": selected_model,
@@ -955,20 +745,9 @@ def call_llm_tools(
     :func:`call_llm` drops ``tool_calls`` whenever the model also returns text;
     this keeps both, which agentic loops need when a model narrates while
     proposing calls. With ``on_progress`` the completion is streamed and sent once: it
-    receives the text and the model's reasoning summary so far, and ``stats["thinking"]``
-    holds the whole summary.
+    receives the text and the reasoning the provider shows so far, and ``stats["thinking"]``
+    holds all of it.
     """
-    if completion_provider().name == "openai":
-        return _direct_openai_response(
-            messages,
-            tools,
-            model,
-            max_tokens,
-            retry_deadline,
-            max_attempts,
-            tool_choice=tool_choice,
-            on_progress=on_progress,
-        )
     if on_progress is not None:
         text, tool_calls, stats = stream_llm_tools(
             messages,
@@ -1061,7 +840,6 @@ def stream_llm_tools(
     model: str | None = None,
     fallback_models: list[str] | None = None,
     on_progress: Callable[[str, list[dict]], None] | None = None,
-    on_generation: Callable[[str], None] | None = None,
     *,
     max_tokens: int = STREAM_MAX_TOKENS,
     tool_choice: Literal["auto", "required"] | None = None,
@@ -1070,9 +848,9 @@ def stream_llm_tools(
 ) -> tuple[str, list[dict[str, Any]], dict]:
     """:func:`call_llm_tools`, streamed. ``on_progress`` receives the text so far and the
     tool calls as far as they are written; ``on_reasoning`` the text and the reasoning the
-    provider shows so far. An exception either raises ends the stream and propagates.
-    ``on_generation`` receives the provider's generation id once the stream starts: the
-    provider bills a stream that started, also one cut off later.
+    provider shows so far. An exception either raises ends the stream and propagates. The
+    provider bills a stream that started, also one cut off later: it is charged once its
+    generation is priced.
 
     Never retried: a stream that started may already be billed.
     """
@@ -1098,8 +876,6 @@ def stream_llm_tools(
                     usage, served = chunk.usage or usage, chunk.model or served
                     if generation is None and chunk.id:
                         generation = chunk.id
-                        if on_generation is not None:
-                            on_generation(generation)
                     for choice in chunk.choices:
                         finish = choice.finish_reason or finish
                         text += choice.delta.content or ""
@@ -1153,8 +929,7 @@ def stream_llm_tools(
     stats["finish_reason"] = finish
     # The provider needs these back unchanged with the reply's tool results.
     stats["reasoning_details"] = list(reasoning.values())
-    shown = _shown_reasoning(reasoning.values())
-    if shown:
+    if shown := _shown_reasoning(reasoning.values()):
         stats["thinking"] = shown
     if stats["finish_reason"] in INCOMPLETE_FINISH_REASONS:
         raise IncompleteCompletionError(text, stats)

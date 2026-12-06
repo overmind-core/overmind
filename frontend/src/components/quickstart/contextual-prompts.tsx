@@ -16,6 +16,7 @@ export function recentPrompts(activity: Pick<Activity, "assets">[]): string[] {
         capability: `Help me test and improve “${name}”.`,
         dataset: `Explore “${name}” and suggest how to use it for training.`,
         evaluation: `Review “${name}” and explain what I should improve next.`,
+        experiment: `Review “${name}” and suggest the next step.`,
         training_job: `Review “${name}” and help me choose the next training experiment.`,
       }[asset.kind];
       if (prompt && !prompts.includes(prompt)) prompts.push(prompt);

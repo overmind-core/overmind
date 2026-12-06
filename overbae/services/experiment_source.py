@@ -12,10 +12,8 @@ from overbae.models import (
     DatasetPipeline,
     DatasetPipelineRun,
     ExperimentExecution,
-    ExperimentNodeExecution,
     ResearchAssignment,
     ResearchExperiment,
-    TrainingExecution,
 )
 from overbae.services import (
     context_graph,
@@ -24,14 +22,10 @@ from overbae.services import (
     research_context_authorship,
     research_experiments,
     research_team,
-    research_training_evidence,
-    training_execution,
-    training_release,
 )
 from overbae.services.datasets import pipeline_graph, pipeline_packages, workbench
 from overbae.services.experiment_compiler import substitute
 from overbae.services.research_tools import source_cell, sources_permitted
-from overbae.services.training_contract import dataset_objective
 
 
 def locate(document, path):
@@ -50,18 +44,6 @@ def locate(document, path):
     selected = next((item for item in document["nodes"] if item["id"] == parts[-1]), None)
     if selected is None:
         raise InputValidationError("The node is unavailable in this revision")
-    if selected["kind"] == "train":
-        edge = next(
-            (
-                edge
-                for edge in document["edges"]
-                if edge["target"] == selected["id"] and edge["input"] == "program"
-            ),
-            None,
-        )
-        selected = next(
-            (item for item in document["nodes"] if edge and item["id"] == edge["source"]), selected
-        )
     return document, selected
 
 
@@ -93,75 +75,8 @@ def recipe_for(experiment, node):
     return recipe
 
 
-def supports_training(node):
-    operation = node.get("operation") or {}
-    return (
-        node["kind"] == "train"
-        and operation.get("tool") == "training"
-        and operation.get("arguments", {}).get("operation") == "create"
-    )
-
-
-def training_source(experiment, document, node, run=None, *, assignment=None):
-    receipts = ExperimentNodeExecution.objects.filter(
-        execution__revision__experiment=experiment,
-        scope__parent__isnull=True,
-        node=node["id"],
-        identity=research_experiments.node_identity(document, node["id"]),
-    )
-    if run:
-        receipts = receipts.filter(execution=run)
-    receipt = (
-        receipts.select_related("action").order_by("-execution__created_at", "-attempt").first()
-    )
-    job = (receipt.outputs.get("model") or {}).get("job") if receipt else None
-    campaign = receipt.action.result.get("id") if receipt and receipt.action_id else None
-    executions = TrainingExecution.objects.filter(job__project=experiment.project).select_related(
-        "program"
-    )
-    execution = (
-        executions.filter(job_id=job).order_by("-created_at").first()
-        if job
-        else executions.filter(job__trial__campaign_id=campaign).order_by("-created_at").first()
-        if campaign
-        else None
-    )
-    if execution:
-        return {
-            "files": execution.program.files,
-            "manifest": execution.program.manifest,
-            "training_program": str(execution.program_id),
-            "training_execution": str(execution.pk),
-        }, "Source retained by the recorded training execution. Edits apply to the next run."
-    if receipt is None and run is None:
-        try:
-            cell = input_cell(experiment, document, node["id"], None, assignment=assignment)
-        except InputValidationError:
-            cell = None
-        if cell is not None:
-            return (
-                training_execution.engine_program(
-                    training_release.current(), dataset_objective(cell)
-                ),
-                "Default engine entrypoint. No training job has executed this source yet. Recipe parameters belong to the training trial.",
-            )
-    return (
-        None,
-        "No retained training program yet. Run the configured recipe before editing its source.",
-    )
-
-
 def inspect(experiment, *, revision, node, run=None, assignment=None):
     document, local, selected = definition(experiment, revision, node)
-    if assignment is not None:
-        saved = experiment.revisions.get(number=revision)
-        projected = research_context_authorship.project_document(assignment, saved)
-        _, readable = locate(projected, node)
-        if selected["kind"] == "program" and any(
-            readable["config"].get(field) != selected["config"].get(field)
-            for field in ("files", "manifest")
-        ):
-            raise InputValidationError("Source for this program is unavailable to this assignment")
     if run is not None:
         run = ExperimentExecution.objects.filter(
             pk=run, revision__experiment=experiment, revision__number=revision
@@ -171,21 +86,7 @@ def inspect(experiment, *, revision, node, run=None, assignment=None):
         document = run.document
         local, selected = locate(document, node)
     recipe = recipe_for(experiment, selected)
-    retained = {}
-    if selected["kind"] == "program":
-        files = selected["config"].get("files", {})
-        manifest = selected["config"].get("manifest", {})
-        kind, reason = "training", ""
-    elif supports_training(selected):
-        program, reason = training_source(experiment, local, selected, run, assignment=assignment)
-        files, manifest = (program["files"], program["manifest"]) if program else ({}, {})
-        kind = "training" if program else "unsupported"
-        retained = {
-            key: program[key]
-            for key in ("training_program", "training_execution")
-            if program and key in program
-        }
-    elif recipe:
+    if recipe:
         files = pipeline_packages.files(recipe.package)
         files.pop("manifest.json", None)
         manifest = recipe.package.manifest
@@ -197,12 +98,9 @@ def inspect(experiment, *, revision, node, run=None, assignment=None):
     else:
         files, manifest, kind = {}, {}, "unsupported"
         reason = (
-            "This training adapter has no connected authored program. Configure its supported settings."
-            if selected["kind"] == "train"
-            else "This step is configured through its operation settings, not retained Python source."
+            "This step is configured through its operation settings, not retained Python source."
         )
     source = {
-        **retained,
         "experiment": str(experiment.pk),
         "revision": revision,
         "node": node,
@@ -220,9 +118,6 @@ def inspect(experiment, *, revision, node, run=None, assignment=None):
         else [],
     }
     if assignment is not None:
-        research_training_evidence.project_packets(
-            experiment.project, source, lambda cells: sources_permitted(assignment, cells)
-        )
         source = research_context_authorship.project_packets(
             assignment, source, lambda cells: sources_permitted(assignment, cells)
         )
@@ -269,48 +164,7 @@ def save(experiment, user, *, expected_version, node, files, manifest, request_k
             f"The experiment changed: expected revision {expected_version}, current revision {experiment.version}. Your source has not been overwritten."
         )
     document, local, selected = definition(experiment, expected_version, node)
-    if supports_training(selected):
-        if not selected["config"].get("trial"):
-            raise InputValidationError(
-                "Configure a training trial before attaching an authored program"
-            )
-        trial = selected["config"]["trial"]
-        trial["procedure"] = "authored"
-        trial["implementation"] = (
-            trial.get("implementation")
-            or "Execute the retained source attached to this training step."
-        )
-        trial.pop("program", None)
-        program_id = f"program_{context_graph.fingerprint(selected['id'])[:20]}"
-        if any(item["id"] == program_id for item in local["nodes"]):
-            raise InputValidationError("The program identity is already used by another node")
-        program = {
-            "id": program_id,
-            "kind": "program",
-            "title": f"{selected['title']} source",
-            "config": {},
-            "operation": None,
-            "position": selected["position"],
-            "notes": "",
-        }
-        local["nodes"].append(program)
-        local["edges"].append(
-            {
-                "source": program_id,
-                "output": "program",
-                "target": selected["id"],
-                "input": "program",
-            }
-        )
-        selected = program
-    if selected["kind"] == "program":
-        manifest = training_execution.validate_program(files=files, manifest=manifest)
-        if manifest.get("parameters"):
-            raise InputValidationError(
-                "Bind recipe parameters through the training trial; this runtime does not accept program parameter overrides"
-            )
-        selected["config"] = {**selected["config"], "files": files, "manifest": manifest}
-    elif selected["kind"] == "transform":
+    if selected["kind"] == "transform":
         previous = recipe_for(experiment, selected)
         if selected.get("operation") and previous is None:
             raise InputValidationError(

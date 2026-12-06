@@ -25,8 +25,8 @@ from overbae.services.experiment_settings import (
     Investigation,
     Publication,
 )
+from overbae.services.mcp.contracts.finetuning import StartFinetuneInput
 from overbae.services.research_contract import TOOLS
-from overbae.services.training_campaign_contract import TrainingRecipe, execution_schema
 
 
 def named(contract):
@@ -49,7 +49,7 @@ OPERATIONS = {
     "train": ("training", "create"),
     "predict": ("prediction", "run"),
     "evaluate": ("benchmark", "run"),
-    "qualify": ("training", "qualify"),
+    "qualify": ("benchmark", "run"),
     "publish": ("serving", "deploy"),
     "validate": ("component", "validate"),
 }
@@ -57,10 +57,8 @@ OPERATIONS = {
 CONFIGURATION = {
     "data": {"cell"},
     "model": {"model", "asset", "fingerprint", "name", "instructions"},
-    "program": {"files", "manifest"},
     "suite": {"asset", "fingerprint"},
     "component": {"asset", "fingerprint", "ports"},
-    "train": {"trial"},
     "compare": named(Comparison),
     "condition": named(Condition),
     "research": named(Investigation),
@@ -69,22 +67,13 @@ CONFIGURATION = {
 }
 # Recorded from the bound cell; never authored.
 DERIVED = {"dataset", "fingerprint", "version"}
-SOURCES = {"data", "model", "program", "suite"}
+SOURCES = {"data", "model", "suite"}
 # Which partition a stage's data input reads when its source is named without an output.
 PARTITION = {
     ("train", "data"): "train",
     ("evaluate", "data"): "development",
     ("predict", "data"): "development",
     ("qualify", "data"): "final",
-}
-# Connections the platform keeps itself. A train stage reserves the sealed partition its
-# model is qualified on, so the campaign records that data before any fitting.
-RESERVED = {
-    "train": {
-        "final": "The sealed partition this model is qualified on, taken from the partition "
-        "that supplies data and recorded before training so it cannot be chosen afterwards. "
-        "Fitting and checkpoint selection never read it. A qualify stage reads it by default."
-    }
 }
 # The serving request fields each operation reads. One request contract serves them all, so
 # a stage offers only its own.
@@ -95,20 +84,15 @@ SERVING = {
 }
 SCRIPT = ("code", "timeout")
 # What a stage call can change about a stage, reported back as the differences it made.
-AUTHORED = ("title", "inputs", "reserved", "settings", "notes")
-RECIPE = set(TrainingRecipe.model_fields)
+AUTHORED = ("title", "inputs", "settings", "notes")
+# What a train stage passes to start_finetune for every run of its campaign.
+RUN = ("hyperparameters", "monitoring", "execution_limits", "name", "use_case")
 SPLIT = {
     "seed": 42,
     "fractions": {"train": 0.7, "development": 0.15, "final": 0.15},
     "group_by": [],
     "stratify_by": None,
     "holdouts": [],
-}
-TRAINING_BUDGET = {
-    "max_seconds": 3600,
-    "max_trials": 1,
-    "max_decisions": 40,
-    "max_concurrent_trials": 1,
 }
 
 
@@ -229,19 +213,16 @@ def stage(document, node):
         if not key.startswith("_") and not (node["kind"] == "data" and key in DERIVED)
     }
     inputs = connections(document, node)
-    reserved = {port: inputs.pop(port) for port in RESERVED.get(node["kind"], ()) if port in inputs}
     if node.get("operation"):
         tool, name, arguments = unwrap(node["operation"])
         settings |= arguments
         if (tool, name) != operation_of(node["kind"], settings, inputs):
             settings["operation"] = f"{tool}.{name}"
         if (tool, name) == ("training", "create"):
-            # Read back under the names it is written with; the first trial is shown only
-            # when it says more than the stage already does.
-            if "defaults" in settings:
-                settings["hyperparameters"] = settings.pop("defaults")
-            if settings.get("trial") == first_trial(node["title"], node.get("notes"), settings):
-                del settings["trial"]
+            # Read back under the names it is written with: the run's settings beside trials.
+            settings |= settings.pop("run", {})
+            for key in ("dataset", "cell", "validation_cell", "base_model"):
+                settings.pop(key, None)
     if node["kind"] != "model" and list(settings.get("model") or ()) == ["model"]:
         settings["model"] = settings["model"]["model"]
     return {
@@ -249,7 +230,6 @@ def stage(document, node):
         "kind": node["kind"],
         "title": node["title"],
         **({"inputs": inputs} if inputs else {}),
-        **({"reserved": reserved} if reserved else {}),
         **({"settings": settings} if settings else {}),
         **({"notes": node["notes"]} if node.get("notes") else {}),
         "outputs": list(resolved(node).outputs),
@@ -275,21 +255,8 @@ def accepted(kind, selected):
     if selected:
         names |= operation_fields(*selected)
     if selected == ("training", "create"):
-        names |= {"hyperparameters", "max_seconds"}
+        names |= set(RUN)
     return names
-
-
-def first_trial(title, notes, arguments):
-    """The trial a train stage launches when its author describes none: the stage itself,
-    on the campaign's starting recipe."""
-    return {
-        "name": title,
-        "hyperparameters": {},
-        "rationale": notes or arguments.get("task") or title,
-        "max_seconds": arguments.get("budget", {}).get(
-            "max_seconds", TRAINING_BUDGET["max_seconds"]
-        ),
-    }
 
 
 def build(kind, title, settings, inputs, notes, *, created):
@@ -308,11 +275,12 @@ def build(kind, title, settings, inputs, notes, *, created):
             settings.pop(name, None)
     # Fields of a nested contract written beside the other settings belong inside it.
     if selected == ("training", "create"):
-        written = created or bool({"defaults", "hyperparameters"} & settings.keys())
-        recipe = merged(settings.pop("defaults", {}), settings.pop("hyperparameters", {}))
-        recipe |= {key: settings.pop(key) for key in list(settings) if key in RECIPE}
-        if written or recipe:
-            settings["defaults"] = recipe
+        run = settings.pop("run", {}) | {key: settings.pop(key) for key in RUN if key in settings}
+        if created:
+            run.setdefault("hyperparameters", {})
+            run.setdefault("name", title)
+        if run:
+            settings["run"] = run
     if selected == ("platform", "create_data_partition"):
         recipe = {key: settings.pop(key) for key in list(settings) if key in SPLIT}
         if recipe:
@@ -343,14 +311,8 @@ def build(kind, title, settings, inputs, notes, *, created):
     if selected == ("platform", "create_data_partition") and created:
         arguments.setdefault("name", title)
         arguments["recipe"] = SPLIT | arguments.get("recipe", {})
-    if selected == ("training", "create"):
-        limit = config.pop("max_seconds", None)
-        budget = (TRAINING_BUDGET if created else {}) | arguments.get("budget", {})
-        arguments["budget"] = budget | ({"max_seconds": limit} if limit else {})
-        if created:
-            arguments.setdefault("metric", "/eval_loss")
-            arguments.setdefault("direction", "minimize")
-        config["trial"] = first_trial(title, notes, arguments) | config.get("trial", {})
+    if selected == ("training", "create") and created:
+        arguments.setdefault("trials", 1)
     operation = (
         {"tool": selected[0], "arguments": envelope(*selected, arguments)} if selected else None
     )
@@ -591,36 +553,22 @@ def reserve(document):
         node for node in document["nodes"] if node["kind"] == "split" and "final" in produced(node)
     ]
     for node in document["nodes"]:
-        if node["kind"] != "train" or wired(node["id"], "final"):
+        if node["kind"] != "qualify" or wired(node["id"], "data"):
             continue
+        model = nodes.get((wired(node["id"], "model") or "").partition(".")[0])
+        if model is None or model["kind"] != "train":
+            continue
+        # A qualify stage reads, by default, the sealed final partition of the split that
+        # feeds its model's training.
         feeding = [
-            nodes.get((wired(node["id"], port) or "").partition(".")[0])
+            nodes.get((wired(model["id"], port) or "").partition(".")[0])
             for port in ("data", "development")
         ]
         source = next((item for item in feeding if item in sealing), None) or (
             sealing[0] if len(sealing) == 1 and any(feeding) else None
         )
         if source:
-            wire(node["id"], "final", f"{source['id']}.final")
-    for node in document["nodes"]:
-        if node["kind"] != "qualify":
-            continue
-        model = nodes.get((wired(node["id"], "model") or "").partition(".")[0])
-        if model is None or model["kind"] != "train":
-            continue
-        data, final = wired(node["id"], "data"), wired(model["id"], "final")
-        if data is None and final:
-            wire(node["id"], "data", final)
-        elif (
-            data
-            and final is None
-            and data
-            not in {
-                wired(model["id"], "data"),
-                wired(model["id"], "development"),
-            }
-        ):
-            wire(model["id"], "final", data)
+            wire(node["id"], "data", f"{source['id']}.final")
 
 
 def apply(project, document, request):
@@ -643,13 +591,8 @@ def apply(project, document, request):
     title = request.title or before.get("title") or COMPONENTS[kind].label
     notes = before.get("notes", "") if request.notes is None else request.notes
     settings = merged(before.get("settings", {}), request.settings or {})
-    inputs = {
-        port: value
-        for port, value in (request.inputs or {}).items()
-        # A reservation is moved by naming other data, never removed.
-        if value is not None or port not in RESERVED.get(kind, ())
-    }
-    wiring = {**before.get("inputs", {}), **before.get("reserved", {}), **inputs}
+    inputs = dict(request.inputs or {})
+    wiring = {**before.get("inputs", {}), **inputs}
     # A value written where the operation's own argument would go is that input's connection.
     selected = operation_of(kind, settings, wiring)
     for argument, source in bound(selected).items() if selected else ():
@@ -735,7 +678,7 @@ def changes(before, after, path=()):
 
 
 # Settings with a default written out when a stage is built, so none is required of an author.
-DEFAULTED = {"split": {"name", "recipe"}, "train": {"budget", "metric", "direction", "trial"}}
+DEFAULTED = {"split": {"name", "recipe"}, "train": {"run", "trials"}}
 MODEL = {
     "description": "A model id from platform(name=get_model_catalog), or a retained candidate "
     'as {"asset": id, "fingerprint": hash}. Omit when a stage output is connected to model.',
@@ -793,9 +736,8 @@ EXAMPLES = {
         "inputs": {"data": "split_0.train", "development": "split_0.development"},
         "settings": {
             "model": "<model id from get_model_catalog>",
-            "task": "Predict whether the passenger survived from the fields in decision.state.",
             "hyperparameters": {"n_epochs": 3, "learning_rate": 0.0001},
-            "max_seconds": 3600,
+            "trials": 1,
         },
     },
     "evaluate": {
@@ -885,7 +827,7 @@ def settings_schema(kind, selected):
         if tool == "platform":
             take(research_services.input_schema(name), fields)
         elif TOOLS[tool].operations[name].payload is not None:
-            take(execution_schema(TOOLS[tool].payload_schema(name)), fields)
+            take(TOOLS[tool].payload_schema(name), fields)
             if "campaign" in fields and selected != ("training", "create"):
                 properties["campaign"] = {"type": "string", "format": "uuid"}
         else:
@@ -914,19 +856,12 @@ def settings_schema(kind, selected):
         )
         required.add("asset")
     if selected == ("training", "create"):
-        properties["hyperparameters"] = {
-            "$ref": "#/$defs/TrainingRecipe",
-            "description": "The starting recipe. Omitted fields take the model's defaults.",
-        }
-        definitions.update(TrainingRecipe.model_json_schema().get("$defs", {}))
-        definitions["TrainingRecipe"] = {
-            key: value
-            for key, value in TrainingRecipe.model_json_schema().items()
-            if key != "$defs"
-        }
-        properties["max_seconds"] = {"type": "integer", "minimum": 60, "default": 3600}
-        for name in ("defaults", "fixed_recipe", "trial"):
-            properties.pop(name, None)
+        run = StartFinetuneInput.model_json_schema()
+        definitions.update(run.get("$defs", {}))
+        for name in RUN:
+            if name in run["properties"]:
+                properties[name] = run["properties"][name]
+        properties.pop("run", None)
     return untitled(
         {
             "type": "object",
@@ -939,20 +874,8 @@ def settings_schema(kind, selected):
 
 
 def catalogue():
-    """The node catalogue as an agent authors from it: reserved connections are named apart
-    from the inputs a stage is given."""
-    return [
-        {
-            **entry,
-            "inputs": [
-                port
-                for port in entry["inputs"]
-                if port["name"] not in RESERVED.get(entry["kind"], ())
-            ],
-            **({"reserved": sorted(RESERVED[entry["kind"]])} if entry["kind"] in RESERVED else {}),
-        }
-        for entry in experiment_catalog.catalogue()
-    ]
+    """The node catalogue as an agent authors from it."""
+    return experiment_catalog.catalogue()
 
 
 def contract(kind, operation=None):
@@ -975,19 +898,15 @@ def contract(kind, operation=None):
                 **({"many": True} if name in component.many else {}),
             }
             for name, type_ in component.inputs.items()
-            if name not in RESERVED.get(kind, ())
         },
-        **({"reserved": RESERVED[kind]} if kind in RESERVED else {}),
         "outputs": dict(component.outputs),
         **(
             {
-                "completion": "The single configured trial waits for its independent campaign monitor "
-                "to finish assessment and select the candidate from retained development measurements. "
-                "It then emits the exact reload-verified selected checkpoint. A connected "
-                "qualify stage also waits for campaign settlement and verifies the exact selected "
-                "checkpoint. Configure monitoring and enough campaign decisions/time for this "
-                "handoff; one trial does not mean one monitoring decision. When monitoring is "
-                "disabled, provide development measurements before qualification."
+                "completion": "The stage starts a campaign of trials runs (1 to 5) on the connected "
+                "train data. After each run the training agent plans the next learning rate and "
+                "epochs, or stops; the campaign keeps the run with the lowest development loss. "
+                "The stage emits that run's checkpoint when the campaign completes. Connect "
+                "development data, or the run splits off its own validation rows."
             }
             if kind == "train" and selected == ("training", "create")
             else {}
@@ -1003,20 +922,6 @@ def contract(kind, operation=None):
                 "set or suite for chat comparisons."
             }
             if selected == ("benchmark", "run")
-            else {}
-        ),
-        **(
-            {
-                "prerequisites": "training.qualify evaluates the campaign's scientifically selected "
-                "trial using retained development measurement. Connect the train stage's model "
-                "output and its reserved final data directly. The flow waits while any campaign "
-                "in the investigation is running or unsettled; the background campaign monitor "
-                "selects the trial when it finishes. No separate selection stage is required. "
-                "Admission then verifies that the connected checkpoint is exactly the selected "
-                "candidate; exhaustion or missing development evidence cannot qualify. Allow "
-                "campaign time beyond the trial for this final evaluation."
-            }
-            if selected == ("training", "qualify")
             else {}
         ),
         "settings": settings_schema(kind, selected),

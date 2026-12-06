@@ -194,28 +194,25 @@ def response_usage(payload: dict, elapsed: float) -> dict[str, Any]:
     ):
         cost = None
 
-    def tokens(*names):
-        for name in names:
-            value = usage.get(name)
-            if type(value) is int and value >= 0:
-                return value
-        return None
+    def tokens(name):
+        value = usage.get(name)
+        return value if type(value) is int and value >= 0 else None
 
     return {
         "response_cost": cost,
         "response_ms": round(elapsed * 1000),
-        "prompt_tokens": tokens("input_tokens", "prompt_tokens"),
-        "completion_tokens": tokens("output_tokens", "completion_tokens"),
+        "prompt_tokens": tokens("input_tokens"),
+        "completion_tokens": tokens("output_tokens"),
         "served_model": str(payload.get("model") or ""),
         "provider": str(payload.get("provider") or "TypeSafe"),
         "request_id": str(payload.get("id") or ""),
     }
 
 
-def post_request(body, *, remaining, endpoint="systemone"):
+def post_request(body, *, remaining):
     provider = PROVIDERS["openrouter"]
     response = httpx.post(
-        f"{provider.base_url}/{endpoint}",
+        f"{provider.base_url}/systemone",
         headers={"Authorization": f"Bearer {provider.key()}", **provider.headers},
         json=body,
         timeout=httpx.Timeout(min(remaining, _TIMEOUT), connect=min(remaining, 5)),
@@ -236,7 +233,7 @@ def post_request(body, *, remaining, endpoint="systemone"):
     return response
 
 
-def request_once(body, *, endpoint="systemone"):
+def request_once(body):
     provider = PROVIDERS["openrouter"]
     if not provider.configured():
         raise DecisionError("not_configured")
@@ -244,11 +241,7 @@ def request_once(body, *, endpoint="systemone"):
     account = hashlib.sha256(provider.key().encode()).hexdigest()[:24]
     reserve_capacity(account, len(_encoded(body)), started + _TIMEOUT)
     try:
-        response = post_request(
-            body,
-            remaining=max(0.1, _TIMEOUT - (time.monotonic() - started)),
-            endpoint=endpoint,
-        )
+        response = post_request(body, remaining=max(0.1, _TIMEOUT - (time.monotonic() - started)))
     except httpx.HTTPError as exc:
         raise DecisionError("submission_unknown", stats={"response_cost": None}) from exc
     if not response.is_success:

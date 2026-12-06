@@ -368,6 +368,88 @@ impl Drop for Reader<'_> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct TraceScoreRow {
+    pub source_type: String,
+    pub source_id: String,
+    pub trace_id: String,
+    pub score: Option<f64>,
+    pub metrics_json: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HealthMetricRow {
+    pub name: String,
+    pub pass_rate: Option<f64>,
+    pub avg_score: Option<f64>,
+    pub scored: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CapabilityHealth {
+    pub traces: i64,
+    pub errors: i64,
+    pub avg_duration_ms: Option<f64>,
+    pub p95_duration_ms: Option<f64>,
+    pub spans: i64,
+    pub scored: i64,
+    pub avg_score: Option<f64>,
+    pub pass_rate: Option<f64>,
+    pub metrics: Vec<HealthMetricRow>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FailureRowData {
+    pub trace_id: String,
+    pub summary: String,
+    pub tools_json: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectTraceStats {
+    pub span_count: i64,
+    pub trace_count: i64,
+    pub error_traces: i64,
+    pub last_start_time_ns: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionSummary {
+    pub span_count: i64,
+    pub trace_count: i64,
+    pub start_time_ns: i64,
+    pub end_time_ns: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DemoSignalRow {
+    pub id: String,
+    pub signal_type: String,
+    pub severity: String,
+    pub service_name: String,
+    pub message: String,
+    pub trace_id: String,
+    pub conversation_id: String,
+    pub dedupe_key: String,
+    pub occurred_at_ms: i64,
+}
+
+fn read_health_counts(row: &Row<'_>) -> duckdb::Result<CapabilityHealth> {
+    let avg_ns: Option<f64> = row.get(2)?;
+    Ok(CapabilityHealth {
+        traces: row.get(0)?,
+        errors: row.get(1)?,
+        avg_duration_ms: avg_ns.map(|v| v / 1_000_000.0),
+        spans: row.get(3)?,
+        ..CapabilityHealth::default()
+    })
+}
+
+fn read_score_metric(row: &Row<'_>) -> duckdb::Result<(Option<f64>, String)> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -900,6 +982,378 @@ impl Store {
             .query_map(params![scan_window, limit as i64], read_span)?
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(spans)
+    }
+
+    pub fn list_trace_scores(&self, trace_id: &str, span_id: &str) -> Result<Vec<TraceScoreRow>> {
+        if !self.table_exists("eval_scores")? {
+            return Ok(Vec::new());
+        }
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT source_type, source_id, trace_id, score, metrics::VARCHAR, created_at_ms
+             FROM eval_scores
+             WHERE (? = '' OR trace_id = ?) AND (? = '' OR source_id = ?)
+             ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![trace_id, trace_id, span_id, span_id],
+                |row| {
+                    Ok(TraceScoreRow {
+                        source_type: row.get(0)?,
+                        source_id: row.get(1)?,
+                        trace_id: row.get(2)?,
+                        score: row.get(3)?,
+                        metrics_json: row.get(4)?,
+                        created_at_ms: row.get(5)?,
+                    })
+                },
+            )?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn capability_health(
+        &self,
+        capability_id: &str,
+        since_ns: i64,
+    ) -> Result<CapabilityHealth> {
+        let conn = self.reader()?;
+        let cap_clause = if capability_id.is_empty() {
+            "TRUE"
+        } else {
+            "json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?"
+        };
+        let sql = format!(
+            "SELECT
+                COUNT(*) FILTER (WHERE parent_span_id IS NULL),
+                COUNT(*) FILTER (WHERE parent_span_id IS NULL AND status_code = 2),
+                AVG(duration_ns) FILTER (WHERE parent_span_id IS NULL),
+                COUNT(*),
+                COUNT(*) FILTER (WHERE status_code = 2)
+             FROM spans
+             WHERE start_time_ns >= ? AND {cap_clause}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let row = if capability_id.is_empty() {
+            stmt.query_row(params![since_ns], read_health_counts)?
+        } else {
+            stmt.query_row(params![since_ns, capability_id], read_health_counts)?
+        };
+        let mut health = row;
+        if health.traces > 0 {
+            let p95_sql = format!(
+                "SELECT quantile_cont(duration_ns, 0.95)
+                 FROM spans
+                 WHERE parent_span_id IS NULL AND start_time_ns >= ? AND {cap_clause}"
+            );
+            let mut p95 = conn.prepare(&p95_sql)?;
+            let ns: Option<f64> = if capability_id.is_empty() {
+                p95.query_row(params![since_ns], |r| r.get(0))?
+            } else {
+                p95.query_row(params![since_ns, capability_id], |r| r.get(0))?
+            };
+            health.p95_duration_ms = ns.map(|v| v / 1_000_000.0);
+        }
+        if self.table_exists("eval_scores")? {
+            let score_sql = format!(
+                "SELECT score, metrics::VARCHAR
+                 FROM eval_scores
+                 WHERE created_at_ms >= ?
+                   AND (? = '' OR source_id IN (
+                       SELECT span_id FROM spans
+                       WHERE json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?
+                   ))"
+            );
+            let since_ms = since_ns / 1_000_000;
+            let mut scores = conn.prepare(&score_sql)?;
+            let mapped = scores.query_map(
+                params![since_ms, capability_id, capability_id],
+                read_score_metric,
+            )?;
+            let mut values = Vec::new();
+            let mut by_name: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            for item in mapped {
+                let (score, metrics) = item?;
+                if let Some(score) = score {
+                    values.push(score);
+                }
+                if let Ok(parsed) = serde_json::from_str::<Value>(&metrics) {
+                    if let Some(obj) = parsed.as_object() {
+                        for (name, metric) in obj {
+                            if let Some(s) = metric.get("score").and_then(|v| v.as_f64()) {
+                                by_name.entry(name.clone()).or_default().push(s);
+                            }
+                        }
+                    }
+                }
+            }
+            health.scored = values.len() as i64;
+            if !values.is_empty() {
+                let sum: f64 = values.iter().sum();
+                health.avg_score = Some(sum / values.len() as f64);
+                let passed = values.iter().filter(|s| **s >= 0.5).count();
+                health.pass_rate = Some(passed as f64 / values.len() as f64);
+            }
+            health.metrics = by_name
+                .into_iter()
+                .map(|(name, scores)| {
+                    let avg = scores.iter().sum::<f64>() / scores.len() as f64;
+                    let passed = scores.iter().filter(|s| **s >= 0.5).count();
+                    HealthMetricRow {
+                        name,
+                        pass_rate: Some(passed as f64 / scores.len() as f64),
+                        avg_score: Some(avg),
+                        scored: scores.len() as i64,
+                    }
+                })
+                .collect();
+        }
+        Ok(health)
+    }
+
+    pub fn list_failures(
+        &self,
+        capability_id: &str,
+        since_ns: i64,
+        limit: i64,
+    ) -> Result<Vec<FailureRowData>> {
+        let conn = self.reader()?;
+        let cap = if capability_id.is_empty() {
+            "TRUE".to_string()
+        } else {
+            "json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?".to_string()
+        };
+        let sql = format!(
+            "SELECT trace_id, status_message, name
+             FROM spans
+             WHERE parent_span_id IS NULL AND status_code = 2 AND start_time_ns >= ? AND {cap}
+             ORDER BY start_time_ns DESC
+             LIMIT ?"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let map = |row: &Row<'_>| {
+            Ok(FailureRowData {
+                trace_id: row.get(0)?,
+                summary: row.get(1)?,
+                tools_json: row.get(2)?,
+            })
+        };
+        let rows = if capability_id.is_empty() {
+            stmt.query_map(params![since_ns, limit], map)?
+                .collect::<duckdb::Result<Vec<_>>>()?
+        } else {
+            stmt.query_map(params![since_ns, capability_id, limit], map)?
+                .collect::<duckdb::Result<Vec<_>>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn project_trace_stats(&self) -> Result<ProjectTraceStats> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                COUNT(*),
+                COUNT(*) FILTER (WHERE parent_span_id IS NULL),
+                COUNT(*) FILTER (WHERE parent_span_id IS NULL AND status_code = 2),
+                COALESCE(MAX(start_time_ns), 0)
+             FROM spans",
+        )?;
+        Ok(stmt.query_row([], |row| {
+            Ok(ProjectTraceStats {
+                span_count: row.get(0)?,
+                trace_count: row.get(1)?,
+                error_traces: row.get(2)?,
+                last_start_time_ns: row.get(3)?,
+            })
+        })?)
+    }
+
+    pub fn session_summary(&self, conversation_id: &str) -> Result<Option<SessionSummary>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT COUNT(*), COUNT(DISTINCT trace_id), COALESCE(MIN(start_time_ns), 0), COALESCE(MAX(end_time_ns), 0)
+             FROM spans
+             WHERE json_extract_string(attributes, '$.\"conversation.id\"') = ?
+                OR json_extract_string(attributes, '$.\"gen_ai.conversation.id\"') = ?",
+        )?;
+        let summary = stmt.query_row(params![conversation_id, conversation_id], |row| {
+            let spans: i64 = row.get(0)?;
+            Ok(SessionSummary {
+                span_count: spans,
+                trace_count: row.get(1)?,
+                start_time_ns: row.get(2)?,
+                end_time_ns: row.get(3)?,
+            })
+        })?;
+        if summary.span_count == 0 {
+            return Ok(None);
+        }
+        Ok(Some(summary))
+    }
+
+    pub fn delete_connector_spans(&self, credential_id: &str) -> Result<i64> {
+        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
+        let changed = conn.execute(
+            "DELETE FROM spans
+             WHERE json_extract_string(resource_attrs, '$.\"connector.credential_id\"') = ?",
+            params![credential_id],
+        )?;
+        Ok(changed as i64)
+    }
+
+    pub fn relabel_capability_spans(&self, credential_id: &str, capability_id: &str) -> Result<i64> {
+        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
+        let patch = serde_json::json!({"overmind.capability.id": capability_id}).to_string();
+        let changed = conn.execute(
+            "UPDATE spans
+             SET attributes = json_merge_patch(attributes, ?::JSON)
+             WHERE json_extract_string(resource_attrs, '$.\"connector.credential_id\"') = ?",
+            params![patch, credential_id],
+        )?;
+        Ok(changed as i64)
+    }
+
+    pub fn import_demo_state(
+        &self,
+        scores: &[TraceScoreRow],
+        events: &[DemoSignalRow],
+    ) -> Result<(i64, i64)> {
+        let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS span_evals (
+                span_id VARCHAR PRIMARY KEY,
+                trace_id VARCHAR NOT NULL,
+                version INTEGER NOT NULL DEFAULT 0,
+                intent VARCHAR NOT NULL DEFAULT '',
+                fingerprint VARCHAR NOT NULL DEFAULT '',
+                has_score BOOLEAN NOT NULL DEFAULT FALSE,
+                score DOUBLE,
+                metrics JSON NOT NULL,
+                partial JSON NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                error VARCHAR NOT NULL DEFAULT '',
+                claimed_at_ms BIGINT,
+                updated_at_ms BIGINT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS trajectory_evals (
+                trace_id VARCHAR PRIMARY KEY,
+                root_span_id VARCHAR NOT NULL,
+                span_count INTEGER NOT NULL DEFAULT 0,
+                has_trajectory BOOLEAN NOT NULL DEFAULT FALSE,
+                score DOUBLE,
+                passed BOOLEAN,
+                metrics JSON NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms BIGINT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS eval_scores (
+                source_type VARCHAR NOT NULL,
+                source_id VARCHAR NOT NULL,
+                trace_id VARCHAR NOT NULL,
+                score DOUBLE,
+                metrics JSON NOT NULL,
+                created_at_ms BIGINT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS signal_events (
+                id VARCHAR PRIMARY KEY,
+                signal_type VARCHAR NOT NULL,
+                severity VARCHAR NOT NULL,
+                service_name VARCHAR NOT NULL,
+                message VARCHAR NOT NULL,
+                details JSON NOT NULL,
+                trace_id VARCHAR NOT NULL,
+                conversation_id VARCHAR,
+                dedupe_key VARCHAR NOT NULL UNIQUE,
+                occurred_at_ms BIGINT NOT NULL,
+                seen_at_ms BIGINT
+            );",
+        )?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let mut n_scores = 0i64;
+        for score in scores {
+            let metrics = if score.metrics_json.is_empty() {
+                "{}".to_string()
+            } else {
+                score.metrics_json.clone()
+            };
+            conn.execute(
+                "INSERT INTO eval_scores (source_type, source_id, trace_id, score, metrics, created_at_ms)
+                 VALUES (?, ?, ?, ?, ?::JSON, ?)",
+                params![
+                    score.source_type,
+                    score.source_id,
+                    score.trace_id,
+                    score.score,
+                    metrics,
+                    score.created_at_ms.max(now)
+                ],
+            )?;
+            if score.source_type == "span" {
+                conn.execute(
+                    "INSERT INTO span_evals (
+                        span_id, trace_id, version, has_score, score, metrics, partial, updated_at_ms
+                     ) VALUES (?, ?, 1, TRUE, ?, ?::JSON, '{}'::JSON, ?)
+                     ON CONFLICT (span_id) DO UPDATE SET has_score = TRUE, score = excluded.score",
+                    params![score.source_id, score.trace_id, score.score, metrics, now],
+                )?;
+            }
+            if score.source_type == "trajectory" {
+                conn.execute(
+                    "INSERT INTO trajectory_evals (
+                        trace_id, root_span_id, has_trajectory, score, passed, metrics, updated_at_ms
+                     ) VALUES (?, ?, TRUE, ?, ?, ?::JSON, ?)
+                     ON CONFLICT (trace_id) DO UPDATE SET has_trajectory = TRUE, score = excluded.score",
+                    params![
+                        score.trace_id,
+                        score.source_id,
+                        score.score,
+                        score.score.unwrap_or(0.0) >= 0.5,
+                        metrics,
+                        now
+                    ],
+                )?;
+            }
+            n_scores += 1;
+        }
+        let mut n_events = 0i64;
+        for event in events {
+            conn.execute(
+                "INSERT INTO signal_events (
+                    id, signal_type, severity, service_name, message, details, trace_id,
+                    conversation_id, dedupe_key, occurred_at_ms
+                 ) VALUES (?, ?, ?, ?, ?, '{}'::JSON, ?, ?, ?, ?)
+                 ON CONFLICT (id) DO NOTHING",
+                params![
+                    event.id,
+                    event.signal_type,
+                    event.severity,
+                    event.service_name,
+                    event.message,
+                    event.trace_id,
+                    event.conversation_id,
+                    event.dedupe_key,
+                    event.occurred_at_ms
+                ],
+            )?;
+            n_events += 1;
+        }
+        Ok((n_scores, n_events))
+    }
+
+    fn table_exists(&self, name: &str) -> Result<bool> {
+        let conn = self.reader()?;
+        let found: Option<String> = conn
+            .query_row(
+                "SELECT table_name FROM information_schema.tables WHERE table_name = ?",
+                params![name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     pub fn list_spans(&self, req: &ListTracesRequest, offset: i64, limit: i64) -> Result<SpanPage> {
@@ -2522,6 +2976,49 @@ impl ListFilters {
             f.span.push(format!("service_name IN ({placeholders})"));
             f.span_args
                 .extend(req.service_names.iter().map(|s| text(s)));
+        }
+        let cap = "json_extract_string(attributes, '$.\"overmind.capability.id\"')";
+        if !req.capability_id.is_empty() {
+            f.span(&format!("{cap} = ?"), Some(text(&req.capability_id)));
+        }
+        if req.unbound_only {
+            f.span(&format!("COALESCE({cap}, '') = ''"), None);
+        }
+        if !req.conversation_id.is_empty() {
+            f.span(
+                "(json_extract_string(attributes, '$.\"conversation.id\"') = ? \
+                 OR json_extract_string(attributes, '$.\"gen_ai.conversation.id\"') = ?)",
+                None,
+            );
+            f.span_args.push(text(&req.conversation_id));
+            f.span_args.push(text(&req.conversation_id));
+        }
+        if let Some(kind) = req.span_kind {
+            f.span("kind = ?", Some(SqlValue::Int(kind)));
+        }
+        if !req.span_type.is_empty() {
+            f.span(
+                "(json_extract_string(attributes, '$.\"overmind.span.type\"') = ? \
+                 OR json_extract_string(attributes, '$.\"overmind.span_type\"') = ?)",
+                None,
+            );
+            f.span_args.push(text(&req.span_type));
+            f.span_args.push(text(&req.span_type));
+        }
+        if !req.signal_type.is_empty() {
+            f.trace.push(
+                "trace_id IN (SELECT trace_id FROM signal_events WHERE signal_type = ?)".into(),
+            );
+            f.trace_args.push(text(&req.signal_type));
+        }
+        match req.has_failure {
+            Some(true) => f.trace.push(
+                "trace_id IN (SELECT trace_id FROM {source} WHERE status_code = 2)".into(),
+            ),
+            Some(false) => f.trace.push(
+                "trace_id NOT IN (SELECT trace_id FROM {source} WHERE status_code = 2)".into(),
+            ),
+            None => {}
         }
 
         // Rows display a summed total, so bounds compare an unreported total as 0.

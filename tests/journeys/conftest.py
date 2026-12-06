@@ -19,6 +19,7 @@ from factories import make_user  # noqa: E402
 
 import overmind  # noqa: E402
 from overbae.models import APIToken  # noqa: E402
+from overbae.tasks.research import advance  # noqa: E402
 
 from .browser import (  # noqa: E402
     FRONTEND,
@@ -99,6 +100,15 @@ def worker(_worker_ledger):
     _worker_ledger.revoke_scheduled()
     failed = {k: v for k, v in _worker_ledger.failed().items() if k not in failed_before}
     assert not failed, f"Background tasks failed: {failed}"
+
+
+@pytest.fixture
+def agent_wakes(monkeypatch) -> list:
+    """A deployment hands each research agent's wake to its Temporal workflow; a journey has
+    no Temporal server, so the wakes are recorded for the journey to run or ignore."""
+    woken = []
+    monkeypatch.setattr(advance, "delay", lambda agent, wake=True: woken.append(agent))
+    return woken
 
 
 @pytest.fixture
@@ -307,7 +317,6 @@ def console(browser, console_url, account, settings, request) -> Console:
     console._browser.call(
         lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
     )
-    console.press("Expand sidebar")
     yield console
     try:
         console.save_evidence(re.sub(r"[^\w.-]+", "_", request.node.nodeid))

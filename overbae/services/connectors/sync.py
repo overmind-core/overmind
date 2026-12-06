@@ -30,6 +30,15 @@ def will_recarve(credential) -> bool:
     return stored != boundary_import_key(credential.capability_mapping)
 
 
+def import_projects(credential) -> set:
+    """Every project whose spans a sync, a new config or a remap of this connector writes
+    or deletes: its own and each config's target."""
+    targets = credential.configs.exclude(target_project=None).values_list(
+        "target_project_id", flat=True
+    )
+    return {credential.project_id, *targets}
+
+
 def connector_imported_spans(credential):
     from django.db import connection
 
@@ -116,20 +125,14 @@ def prepare_connector_sync(credential) -> bool:
     return recarving
 
 
-def import_target(credential):
-    """The project this connector's spans land in: its config's target, else its own."""
-    config = credential.active_config()
-    return config.target_project if config and config.target_project else credential.project
-
-
 def enqueue_connector_sync(credential) -> None:
     """Reset the manual-sync lease and enqueue one connector chunk."""
     from overbae.models import ConnectorCredential
     from overbae.tasks.connector_sync import sync_connector_chunk
 
-    # The chunk skips either row, so queueing one would leave it backfilling for good.
+    # The chunk skips either connector, so a queued one would show "backfilling" for good.
     if not credential.is_active or credential.active_config() is None:
-        raise InputValidationError("Configure and connect this connector before syncing.")
+        raise InputValidationError("Connect and configure this connector before syncing.")
     updates = {
         "next_poll_at": None,
         "sync_error": "",

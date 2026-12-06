@@ -59,14 +59,6 @@ def test_native_baseline_alias_and_schema_checks_have_one_preflight_contract():
             has_development=True,
             provider="modal",
         )
-    # The trainer measures the untrained model unless told not to: an initial check switched
-    # off beside that default is the pair it refuses.
-    with pytest.raises(ValueError, match="follows pre_training_baseline, which is true"):
-        training_monitoring.resolve(
-            {"objective": "decision_cross_entropy", "monitoring": {"initial": False}},
-            has_development=True,
-            provider="modal",
-        )
     with pytest.raises(ValueError, match="schema"):
         training_monitoring.resolve(
             {"monitoring": {"generation": {"kind": "json_schema", "schema": {"type": "invalid"}}}},

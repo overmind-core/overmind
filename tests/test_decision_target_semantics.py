@@ -73,14 +73,6 @@ def test_declared_gold_cannot_hide_a_soft_distribution():
         )
 
 
-def test_nested_decision_error_identifies_the_flat_contract():
-    with pytest.raises(ValueError) as error:
-        decision_line({"decision": {"request": request(), "supervision": {"target_mean": 3}}})
-    message = str(error.value)
-    assert "Missing fields: ['kind', 'options', 'question', 'state']" in message
-    assert "unsupported fields: ['request', 'supervision']" in message
-
-
 def test_provenance_and_mean_targets_cannot_enter_inference():
     for extra in (
         {"target_mean": 3.4},

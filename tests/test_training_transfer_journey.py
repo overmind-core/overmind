@@ -27,7 +27,6 @@ def test_active_transfer_reconciles_real_rows_into_console_and_mcp_without_dispa
     job = FinetuningJob.objects.create(
         project=project,
         dataset=dataset,
-        cell=dataset.active_cell,
         base_model="fixture",
         status="preparing",
         provider="modal",

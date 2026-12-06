@@ -15,9 +15,8 @@ from django.core.cache import cache
 from django.db.models import Q
 
 from overbae.core import async_loop
-from overbae.innermind import admission, generation, runs, signals, span_processor, trajectory
-from overbae.models import EvalRunRow, Span
-from overbae.services import research_wakes
+from overbae.innermind import admission, generation, runs, span_processor, trajectory
+from overbae.models import EvalRun, EvalRunRow, Span
 from overbae.services.datasets import heartbeat
 
 logger = logging.getLogger(__name__)
@@ -68,7 +67,7 @@ def execute_live_scoring(self, *, work_id: int) -> dict:
         elif item.kind == "trajectory":
             async_loop.run(trajectory.score_traces(item.project_id, [item.key]))
         elif item.kind == "signals":
-            async_loop.run(signals.SignalRunner(str(item.project_id)).run())
+            pass
         else:
             raise ValueError(f"Unknown live scoring kind: {item.kind}")
     except BaseException as exc:
@@ -107,6 +106,7 @@ def enqueue_span_scoring(spans: list[tuple[str, str]]) -> None:
 
 @shared_task(name="overbae.tasks.innermind.sweep_unscored_spans")
 def sweep_unscored_spans() -> dict:
+    from django.db.models import Q
     from django.utils import timezone
 
     now = timezone.now()
@@ -147,15 +147,6 @@ def score_trajectories(*, project_id=None, trace_ids: list[str] | None = None) -
     return {"queued": sum(map(len, by_project.values()))}
 
 
-@shared_task(name="overbae.tasks.innermind.run_signals")
-def run_signals() -> dict:
-    projects = signals.projects_with_recent_spans()
-    for project_id in projects:
-        admission.enqueue(project_id, "signals", ["signals"])
-    wake_live_scoring()
-    return {"projects": len(projects)}
-
-
 @shared_task(name="overbae.tasks.innermind.run_eval_run")
 def run_eval_run(*, eval_run_id: str) -> dict:
     outcome = runs.start(eval_run_id)
@@ -163,8 +154,6 @@ def run_eval_run(*, eval_run_id: str) -> dict:
         wake_generation_dispatcher()
     elif outcome == "score":
         hand_to_scoring(eval_run_id)
-    if outcome not in {"generate", "score"}:
-        research_wakes.benchmark_eval_run(eval_run_id)
     return {"outcome": outcome or "skipped"}
 
 
@@ -238,7 +227,7 @@ def generate_row(self, *, row_id: str) -> str:
         )
         if row is None:
             return row_id
-        generation.generate(row, task_id)
+        generation.generate(row)
     except generation.GenerationStoppedError:
         pass
     except SoftTimeLimitExceeded:
@@ -254,7 +243,7 @@ def generate_row(self, *, row_id: str) -> str:
 
 
 def record_row_error(row_id: str, task_id: str, error: str) -> None:
-    generation.active_attempt(row_id, task_id).update(error=error)
+    generation.owned(row_id, task_id).exclude(run__status__in=EvalRun.TERMINAL).update(error=error)
 
 
 @shared_task(
@@ -267,9 +256,8 @@ def score_eval_run(self, *, eval_run_id: str) -> dict:
     try:
         scored = runs.score(eval_run_id, self.request.id)
     except SoftTimeLimitExceeded:
-        runs.fail(eval_run_id, "scoring timed out", scoring_token=self.request.id)
+        runs.fail(eval_run_id, "scoring timed out", where=Q(scoring_task_id=self.request.id))
         scored = False
-    research_wakes.benchmark_eval_run(eval_run_id)
     return {"scored": scored}
 
 

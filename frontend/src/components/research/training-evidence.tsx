@@ -5,17 +5,18 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import api from "@/client";
 import { TerminalResult } from "@/components/ai-components/terminal-result";
 import { TestRunResult } from "@/components/ai-components/test-run-result";
-import { ScriptCode } from "@/components/datasets/notebook/script-code";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LoadingState } from "@/components/ui/spinner";
 import { useFinetuningJobQuery } from "@/hooks/use-finetuning";
 import { errorMessage } from "@/lib/notify";
 import { isTerminalFinetuningStatus } from "@/lib/running-jobs";
-import type { TrainingMonitoring, TrainingObservation } from "@/openapi";
+import type { TrainingMonitoring } from "@/openapi";
 import type { NodeReceipt } from "./document";
 import { trainingWork } from "./node-overview-data";
+import { useTrainingCampaign } from "./training-campaign";
 import { TrainingExecution } from "./training-execution";
+import { trainingHistory } from "./training-history-data";
 import { TrainingRecipe } from "./training-recipe";
 
 export function TrainingEvidence({
@@ -51,15 +52,62 @@ export function TrainingEvidence({
         </label>
       )}
       {selected ? (
-        <TrainingJobEvidence
+        <CampaignEvidence
           campaign={selected.campaign}
           job={selected.job}
-          key={selected.job}
+          key={selected.campaign}
           view={view}
         />
       ) : (
         <p className="text-xs text-muted-foreground">No recorded training job for this node.</p>
       )}
+    </div>
+  );
+}
+
+/** One attempt's campaign: pick one of its runs; the kept run, else the newest, by default. */
+function CampaignEvidence({
+  campaign,
+  job,
+  view,
+}: {
+  campaign: string;
+  job: string;
+  view: "output" | "checks" | "history";
+}) {
+  const owner = useTrainingCampaign(campaign);
+  const [chosen, setChosen] = useState<string>();
+  const trials = owner.data?.trials ?? [];
+  const shown = chosen ?? owner.data?.selectedJob ?? trials.at(-1)?.job ?? job;
+  return (
+    <div className="space-y-3">
+      {trials.length > 1 && (
+        <label className="flex items-center gap-2 text-xs">
+          Training run
+          <select
+            aria-label="Training run"
+            className="h-7 rounded-sm border border-border bg-card px-2"
+            onChange={(event) => setChosen(event.target.value)}
+            value={shown}
+          >
+            {trials.map((trial) => (
+              <option key={trial.job} value={trial.job}>
+                Run {trial.index} · {trial.status}
+                {owner.data?.selectedJob === trial.job ? " · Kept" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {owner.error && (
+        <Alert variant="destructive">
+          {errorMessage(owner.error)}
+          <Button onClick={() => void owner.refetch()} size="xs" variant="outline">
+            Reload campaign
+          </Button>
+        </Alert>
+      )}
+      <TrainingJobEvidence campaign={campaign} job={shown} key={shown} view={view} />
     </div>
   );
 }
@@ -73,37 +121,14 @@ function TrainingJobEvidence({
   campaign: string;
   view: "output" | "checks" | "history";
 }) {
-  const [generation, setGeneration] = useState<string>();
   const jobQuery = useFinetuningJobQuery(job);
-  const executions = useQuery({
-    queryFn: ({ signal }) => api.trainingExecutions.trainingExecutionsList({ job }, { signal }),
-    queryKey: ["training-executions", job],
-    refetchInterval: (query) =>
-      !isTerminalFinetuningStatus(jobQuery.data?.status ?? "") ||
-      query.state.data?.some(
-        (item) => !["completed", "succeeded", "failed", "cancelled", "stopped"].includes(item.state)
-      )
-        ? 5000
-        : false,
-  });
-  const execution =
-    executions.data?.find((item) => item.id === generation) ?? executions.data?.at(-1);
-  const events = useInfiniteQuery({
-    enabled: !!execution && view === "output",
-    getNextPageParam: (last: TrainingObservation[]) =>
-      last.length === 100 ? last.at(-1)?.sequence : undefined,
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) =>
-      api.trainingExecutions.trainingExecutionsEventsList(
-        { after: pageParam, id: execution!.id },
-        { signal }
-      ),
-    queryKey: ["training-execution-events", execution?.id],
-    refetchInterval:
-      execution &&
-      ["completed", "succeeded", "failed", "cancelled", "stopped"].includes(execution.state)
-        ? false
-        : 5000,
+  const ended = isTerminalFinetuningStatus(jobQuery.data?.status ?? "");
+  const agent = useQuery({
+    enabled: view !== "checks",
+    queryFn: ({ signal }) =>
+      api.finetuningJobs.finetuningJobsTrainingAgentRetrieve({ id: job }, { signal }),
+    queryKey: ["training-agent", job],
+    refetchInterval: ended ? false : 5000,
   });
   const checks = useInfiniteQuery({
     enabled: view === "checks",
@@ -116,8 +141,8 @@ function TrainingJobEvidence({
       ),
     queryKey: ["training-monitoring", job],
   });
-  const error = jobQuery.error || executions.error || events.error || checks.error;
-  const observed = events.data?.pages.flat() ?? [];
+  const error = jobQuery.error || agent.error || checks.error;
+  const history = trainingHistory(agent.data);
   return (
     <div className="space-y-3">
       {error && (
@@ -125,9 +150,8 @@ function TrainingJobEvidence({
           {errorMessage(error)}
           <Button
             onClick={() => {
-              void executions.refetch();
               void jobQuery.refetch();
-              if (view === "output") void events.refetch();
+              if (view !== "checks") void agent.refetch();
               if (view === "checks") void checks.refetch();
             }}
             size="xs"
@@ -137,97 +161,65 @@ function TrainingJobEvidence({
           </Button>
         </Alert>
       )}
-      {!execution && executions.isPending && <LoadingState label="Loading training execution" />}
-      {!execution && executions.isSuccess && (
-        <p className="text-xs text-muted-foreground">
-          No retained training execution is available for this job.
-        </p>
-      )}
       {view === "output" && (
-        <section aria-label="Overall training job" className="space-y-2">
-          <h3 className="text-xs font-medium">Overall training job</h3>
-          <TrainingRecipe campaign={campaign} job={job} />
-          <TrainingExecution job={job} onOpenChange={() => {}} open />
-        </section>
-      )}
-      {execution && (
         <>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Job {job}</span>
-            <span>Program {execution.program.fingerprint.slice(0, 12)}</span>
-            <select
-              aria-label="Training generation"
-              className="h-7 rounded-sm border border-border bg-card px-2"
-              onChange={(event) => setGeneration(event.target.value)}
-              value={execution.id}
-            >
-              {executions.data?.map((item) => (
-                <option key={item.id} value={item.id}>
-                  Generation {item.generation} · {item.state}
-                </option>
-              ))}
-            </select>
-          </div>
-          {view === "output" && (
-            <>
-              <TerminalResult
-                command="Retained training events"
-                durationMs={
-                  execution.startedAt && execution.completedAt
-                    ? execution.completedAt.getTime() - execution.startedAt.getTime()
-                    : undefined
-                }
-                output={observed
-                  .map(
-                    (event) =>
-                      `${event.observedAt.toISOString()} ${event.kind}${event.step == null ? "" : ` · step ${event.step}`}\n${typeof event.payload === "string" ? event.payload : JSON.stringify(event.payload, null, 2)}`
-                  )
-                  .join("\n")}
-                status={
-                  ["failed", "error"].includes(execution.state)
-                    ? "failed"
-                    : execution.state === "cancelled"
-                      ? "stopped"
-                      : ["completed", "succeeded"].includes(execution.state)
-                        ? "success"
-                        : "running"
-                }
-              />
-              <p className="text-xs text-muted-foreground">
-                {observed.length} events loaded
-                {events.hasNextPage ? " · More retained events available" : ""}
-              </p>
-              {events.hasNextPage && (
-                <Button
-                  disabled={events.isFetchingNextPage}
-                  onClick={() => void events.fetchNextPage()}
-                  size="xs"
-                  variant="secondary"
-                >
-                  Load more events
-                </Button>
-              )}
-            </>
+          <section aria-label="Overall training job" className="space-y-2">
+            <h3 className="text-xs font-medium">Overall training job</h3>
+            <TrainingRecipe campaign={campaign} job={job} />
+            <TrainingExecution job={job} onOpenChange={() => {}} open />
+          </section>
+          {agent.data && (
+            <TerminalResult
+              command="Training agent"
+              output={history
+                .map(
+                  (entry) =>
+                    `${new Date(entry.createdAt).toISOString()} ${entry.title} · ${entry.state}${entry.reason ? `\n${entry.reason}` : ""}${entry.details.length ? `\n${entry.details.join("\n")}` : ""}`
+                )
+                .join("\n")}
+              status={
+                jobQuery.data?.status === "failed"
+                  ? "failed"
+                  : jobQuery.data?.status === "cancelled"
+                    ? "stopped"
+                    : jobQuery.data?.status === "succeeded"
+                      ? "success"
+                      : "running"
+              }
+            />
           )}
-          {view === "history" && (
-            <>
-              <p className="text-xs text-muted-foreground">
-                Runtime and source are pinned to this execution.
-              </p>
-              <pre className="overflow-auto rounded-sm bg-muted p-2 text-xs">
-                {JSON.stringify(execution.program.manifest, null, 2)}
-              </pre>
-              {Object.entries(execution.program.files).map(([path, source]) => (
-                <details key={path}>
-                  <summary className="cursor-pointer text-xs">{path}</summary>
-                  <ScriptCode source={String(source)} />
-                </details>
+          {agent.isPending && <LoadingState label="Loading training agent" />}
+        </>
+      )}
+      {view === "history" && (
+        <>
+          {agent.isPending ? (
+            <LoadingState label="Loading training history" />
+          ) : history.length ? (
+            <ol className="space-y-3 text-xs">
+              {history.map((entry) => (
+                <li className="space-y-1" key={entry.id}>
+                  <p className="font-medium">
+                    {entry.title} · {entry.state}
+                  </p>
+                  {entry.reason && <p className="text-muted-foreground">{entry.reason}</p>}
+                  {entry.details.map((detail) => (
+                    <p className="text-muted-foreground" key={detail}>
+                      {detail}
+                    </p>
+                  ))}
+                </li>
               ))}
-              <p className="text-xs text-muted-foreground">
-                Observed cost: {execution.costUsd == null ? "Unavailable" : `$${execution.costUsd}`}
-              </p>
-            </>
+            </ol>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              The training agent has not reviewed or changed this run.
+            </p>
           )}
+          <p className="text-xs text-muted-foreground">
+            Observed cost:{" "}
+            {jobQuery.data?.costUsd == null ? "Unavailable" : `$${jobQuery.data.costUsd}`}
+          </p>
         </>
       )}
       {view === "checks" && (

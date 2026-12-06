@@ -4,7 +4,6 @@ import pytest
 from mcp_fixtures import call_tool
 from test_data_first_workflow import workspace
 
-from modal_shared.decisions import decision_request
 from overbae.models import APIToken, DataPartitionPlan, Project
 from overbae.services.decision_providers import catalog
 from overbae.services.mcp.context import MCPContext
@@ -47,21 +46,6 @@ def test_decision_catalog_reports_eligibility_without_claiming_hardware_qualific
     result = call_tool("list_decision_models", {}, context)
     assert not result.isError, result
     options = catalog(project)
-    assert {p["kind"] for p in options} == {"external"}
+    # A benchmark compares OpenRouter models and trained jobs, never training catalogue models.
+    assert not any(p["kind"] == "foundation" for p in options)
     assert all(p["qualification"] == "catalog_eligible" for p in options)
-    request = decision_request(
-        {
-            "state": "A customer service request",
-            "question": "Select the intent",
-            "kind": "choice",
-            "options": [f"Intent {i}" for i in range(77)],
-        }
-    )
-    training = call_tool("list_decision_training_models", {}, context)
-    assert not training.isError
-    trainable = [
-        model for model in training.structuredContent["models"] if model["training_available"]
-    ]
-    assert trainable
-    # Kev models take 26 options; the 77-option request fits the Clef family only.
-    assert any(model["limits"]["options"] >= len(request["options"]) for model in trainable)

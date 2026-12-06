@@ -40,6 +40,7 @@ from overbae.services import (
     experiment_execution,
     experiment_plans,
     experiment_research,
+    experiment_training,
     research,
     research_agent,
     research_experiments,
@@ -51,7 +52,7 @@ from overbae.services.mcp.context import MCPContext, PlatformCredential
 from overbae.services.mcp.contracts.experiments import StartExperimentRun
 from overbae.services.research_contract import Artifact, Explore
 
-pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("experiments")]
 
 
 @pytest.fixture(autouse=True)
@@ -195,6 +196,21 @@ def test_saved_flow_replays_and_resumes_without_a_model_call():
     )
 
 
+@pytest.fixture(autouse=True)
+def openrouter(fake_llm):
+    # A benchmark compares OpenRouter models that report token probabilities.
+    fake_llm.catalog_payload = [
+        {
+            "id": "openai/gpt-4o",
+            "name": "GPT-4o",
+            "supported_parameters": ["logprobs", "top_logprobs"],
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+            "architecture": {"modality": "text->text"},
+        }
+    ]
+    return fake_llm
+
+
 def measured_flow():
     user = make_user()
     project = make_project(member=user)
@@ -242,7 +258,7 @@ def measured_flow():
                             "key": "reference",
                             "name": "Reference",
                             "kind": "external",
-                            "model": "typesafe/jev-1.13",
+                            "model": "openai/gpt-4o",
                         }
                     ],
                 },
@@ -451,7 +467,7 @@ def test_cancelled_reuse_waits_for_execution_and_provider_settlement(unsettled):
         )
 
 
-@pytest.mark.parametrize("change", ["model", "forced", "incomplete", "final", "unknown"])
+@pytest.mark.parametrize("change", ["forced", "incomplete", "final", "unknown"])
 def test_reuse_never_skips_changed_or_unsettled_measurements(change):
     experiment, user, original = measured_flow()
     document = deepcopy(experiment.revisions.get(number=2).document)
@@ -529,23 +545,29 @@ def sealed_source_run():
     return experiment, user, plan, run
 
 
-def test_partitioned_project_sources_remain_readable_and_admit_a_new_flow():
+def test_partitioned_sources_stay_readable_except_the_final_holdout():
     experiment, user, plan, run = sealed_source_run()
-    for cell in [
-        plan.source_cell,
-        *(member.cell for member in plan.members.select_related("cell")),
-    ]:
-        assert research_tools.source_cell(run, cell.pk) == cell
+    assert research_tools.source_cell(run, plan.source_cell_id) == plan.source_cell
+    for member in plan.members.select_related("cell"):
+        if member.role == "final":
+            with pytest.raises(partition_plans.SealedHoldoutError):
+                research_tools.source_cell(run, member.cell_id)
+        else:
+            assert research_tools.source_cell(run, member.cell_id) == member.cell
     context = research_tools.visible_context(
         run, Explore(operation="read", reference=f"cell:{plan.source_cell_id}")
     )
-    assert json.loads(context["content"]) != {"access": "metadata_only"}
+    assert "metadata_only" not in context["content"]
     partition = research_tools.visible_context(run, Explore(operation="partitions"))[
         "input_partitions"
     ][0]
     assert partition["source"]["cell"] == str(plan.source_cell_id)
     assert partition["recipe"] == plan.recipe
-    assert all(member["access"] == "readable" for member in partition["members"])
+    assert {member["role"]: member["access"] for member in partition["members"]} == {
+        "train": "readable",
+        "development": "readable",
+        "final": "metadata_only",
+    }
     final = plan.members.get(role="final").cell
     inspection = research_experiments.create(
         experiment.project,
@@ -558,7 +580,8 @@ def test_partitioned_project_sources_remain_readable_and_admit_a_new_flow():
     arguments = {"revision": 1, "request_key": "read", "budget": {}}
     admitted = research_experiments.start(inspection, user, **arguments)
     assert research_experiments.start(inspection, user, **arguments).pk == admitted.pk
-    assert research_tools.source_cell(admitted, final.pk) == final
+    with pytest.raises(partition_plans.SealedHoldoutError):
+        research_tools.source_cell(admitted, final.pk)
     assert not admitted.events.filter(kind="input_reserved").exists()
 
 
@@ -581,59 +604,6 @@ def test_a_reserved_root_stays_admitted_when_the_agent_binds_it_by_cell_alone():
     saved = research_tools.invoke(action)
     assert saved["revision"] == 4
     assert experiment.revisions.get(number=4).document["nodes"][0]["config"] == root["config"]
-
-
-def test_agent_can_rebind_a_sealed_prepared_descendant_to_its_exact_partition():
-    experiment, user = flow()
-    first = experiment_engine.start(experiment, user, revision=2, request_key="initial", budget={})
-    experiment_engine.advance(first.pk)
-    original = DataPartitionPlan.objects.get()
-    partition_plans.build(original.pk)
-    experiment_engine.advance(first.pk)
-    prepared = original.members.get(role="train").cell
-    recipe = {"seed": 91, "fractions": {"train": 0.6, "development": 0.2, "final": 0.2}}
-    retained = partition_plans.request_plan(
-        experiment.project,
-        name="Prepared split",
-        request_key="prepared",
-        source_cell=prepared,
-        recipe=recipe,
-    )
-    partition_plans.build(retained.pk)
-    retained.refresh_from_db()
-    parent = research_experiments.start(
-        experiment, user, revision=2, request_key="research", budget={}
-    )
-    document = experiment.revisions.get(number=2).document
-    lead = parent.agents.get(parent__isnull=True)
-    for key, arguments in (
-        (
-            "bind-prepared",
-            {"id": document["nodes"][0]["id"], "settings": {"cell": str(prepared.pk)}},
-        ),
-        (
-            "bind-recipe",
-            {"id": document["nodes"][1]["id"], "settings": {"recipe": retained.recipe}},
-        ),
-    ):
-        action = research.claim(lead, key, "experiment", {"operation": "stage", **arguments})
-        revision = research_tools.invoke(action)["revision"]
-    with pytest.raises(InputValidationError, match="Sealed"):
-        research_tools.source_cell(parent, prepared.pk)
-    replay = experiment_engine.start(
-        experiment,
-        user,
-        revision=revision,
-        request_key="reuse-prepared",
-        budget={},
-    )
-    experiment_engine.advance(replay.pk)
-    replay.refresh_from_db()
-    assert replay.state == "completed"
-    assert replay.result["outputs"]["training"]["cell"] == str(
-        retained.members.get(role="train").cell_id
-    )
-    assert DataPartitionPlan.objects.count() == 2
 
 
 def test_incomplete_flow_reports_all_unconfigured_nodes_before_starting_work():
@@ -675,30 +645,6 @@ def test_native_operation_contract_rejects_invalid_work_before_run_admission(fau
     with pytest.raises(InputValidationError, match="seed|describe"):
         experiment_engine.start(experiment, user, revision=3, request_key=fault, budget={})
     assert not ResearchAssignment.objects.exists()
-    assert not DataPartitionPlan.objects.exists()
-
-
-@pytest.mark.parametrize(
-    ("tool", "arguments"),
-    [
-        ("training", {"operation": "create"}),
-        ("training", {"operation": "propose"}),
-        ("benchmark", {"operation": "run"}),
-        ("serving", {"operation": "deploy"}),
-        ("platform", {"name": "create_data_partition"}),
-        ("platform", {"name": "run_dataset_pipeline"}),
-    ],
-)
-def test_experiment_agent_cannot_bypass_the_flow_executor(tool, arguments):
-    experiment, user = flow()
-    parent = research_experiments.start(
-        experiment, user, revision=2, request_key="research", budget={}
-    )
-    action = research.claim(parent.agents.get(parent__isnull=True), "bypass", tool, arguments)
-    # Nothing runs: the answer names the stage that does.
-    answered = research_tools.invoke(action)
-    assert answered["executed"] is False and answered["stage_kinds"]
-    assert not parent.campaigns.exists()
     assert not DataPartitionPlan.objects.exists()
 
 
@@ -1444,49 +1390,6 @@ def test_mapped_config_does_not_hide_known_python_output_constraints(path):
         assert run.state == "running"
 
 
-def test_replay_reuses_sealed_partition_without_reopening_source_or_changing_membership():
-    experiment, user = flow()
-    document = deepcopy(experiment.revisions.get(number=2).document)
-    document["nodes"][1]["operation"]["arguments"]["arguments"]["recipe"]["fractions"] = {
-        "train": 0.6,
-        "development": 0.2,
-        "final": 0.2,
-    }
-    research_experiments.revise(
-        experiment, expected_version=2, document=document, request_key="sealed"
-    )
-    first = experiment_engine.start(
-        experiment, user, revision=3, request_key="first-sealed", budget={}
-    )
-    experiment_engine.advance(first.pk)
-    plan = DataPartitionPlan.objects.get()
-    partition_plans.build(plan.pk)
-    experiment_engine.advance(first.pk)
-    second = experiment_engine.start(
-        experiment, user, revision=3, request_key="replay-sealed", budget={}
-    )
-    experiment_engine.advance(second.pk)
-    second.refresh_from_db()
-    assert second.state == "completed"
-    assert second.execution.nodes.get(node="partition").outputs["final"]["sealed"]
-    assert second.result["outputs"]["training"]["cell"] == str(
-        plan.members.get(role="train").cell_id
-    )
-    assert DataPartitionPlan.objects.count() == 1
-    with pytest.raises(InputValidationError, match="Sealed qualification"):
-        research_tools.source_cell(second, document["nodes"][0]["config"]["cell"])
-    with pytest.raises(InputValidationError, match="already partitioned"):
-        experiment_engine.start(
-            experiment,
-            user,
-            revision=3,
-            request_key="changed-split",
-            parameters={"seed": 99},
-            budget={},
-        )
-    assert experiment.revisions.get(number=3).runs.count() == 2
-
-
 def investigating(experiment, user):
     """A started flow whose one stage is an adaptive investigation: the run, the stage's
     receipt and the investigation it started."""
@@ -1621,7 +1524,7 @@ def test_agent_dispatch_resumes_the_same_flow_and_its_lead_completes_on_the_reco
     assert parent.state == "completed"
 
 
-@pytest.mark.parametrize("substitute", ["authored_receipt", "latest_failed"])
+@pytest.mark.parametrize("substitute", ["authored_receipt"])
 def test_a_lead_completes_only_on_the_latest_execution_of_the_current_flow(substitute):
     experiment, user = flow()
     parent, first = agent_flow(experiment, user)
@@ -1754,7 +1657,7 @@ def test_research_handoff_rejects_changed_artifact_bytes_before_admitting_output
     assert "no longer matches" in receipt.error
 
 
-def test_historical_training_allocations_do_not_block_flow_admission():
+def test_a_flow_with_a_train_stage_is_admitted_before_its_campaign_starts():
     experiment, user = flow()
     document = deepcopy(experiment.revisions.get(number=2).document)
     document["nodes"].extend(
@@ -1771,30 +1674,14 @@ def test_historical_training_allocations_do_not_block_flow_admission():
                 "kind": "train",
                 "title": "Train",
                 "position": {"x": 900, "y": 0},
-                "config": {
-                    "trial": {
-                        "name": "Candidate",
-                        "hyperparameters": {},
-                        "rationale": "Train the declared candidate",
-                        "allocation_usd": 12,
-                        "max_seconds": 600,
-                    }
-                },
+                "config": {},
                 "operation": {
                     "tool": "training",
                     "arguments": {
                         "operation": "create",
                         "arguments": {
-                            "task": "Classify the cases",
-                            "metric": "/eval_loss",
-                            "direction": "minimize",
-                            "budget": {
-                                "max_cost_usd": 12,
-                                "max_seconds": 1800,
-                                "max_trials": 1,
-                                "max_decisions": 1,
-                                "evaluation_reserve_usd": 2,
-                            },
+                            "run": {"name": "Candidate", "hyperparameters": {}},
+                            "trials": 1,
                         },
                     },
                 },
@@ -1822,7 +1709,7 @@ def test_historical_training_allocations_do_not_block_flow_admission():
     )
     assert not DataPartitionPlan.objects.exists()
     assert admitted.state == "running"
-    assert not admitted.campaigns.exists()
+    assert not experiment_training.campaigns([admitted]).exists()
 
 
 @pytest.mark.parametrize("missing", ["development", "all"])

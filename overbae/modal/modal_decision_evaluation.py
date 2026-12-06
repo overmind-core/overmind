@@ -12,13 +12,12 @@ from pathlib import Path
 import modal
 
 from modal_shared import container_meter
-from modal_shared.chat_checkpoint import read_checkpoint
 from modal_shared.compute_usage import ComputeMeter
 from modal_shared.decision_artifact import read_artifact
 from modal_shared.images.train import TRAIN_IMAGES
 from modal_shared.preparation import training_fingerprint
 from modal_shared.serving.artifacts import atomic_json, digest_file
-from modal_shared.stacks import TRAIN_DECISION, TRAIN_U2026_10_7
+from modal_shared.stacks import TRAIN_DECISION
 from modal_shared.training_release import evaluation_identity
 from modal_shared.training_telemetry import read_telemetry
 
@@ -49,22 +48,6 @@ def paths(evaluation_id, model_run):
     ) / model_run if model_run else None
 
 
-def fetch_foundation(directory, foundation):
-    if not foundation or not foundation.get("hf_model"):
-        raise ValueError("Select a catalog foundation or a trained artifact")
-    fetch = modal.Function.from_name("overmind-register", "fetch_base_model")
-    call_path = directory / "base-call.json"
-    if call_path.exists():
-        base = modal.FunctionCall.from_id(json.loads(call_path.read_text())["id"]).get()
-    else:
-        call = fetch.spawn(base_model=foundation["hf_model"])
-        atomic_json(call_path, {"id": call.object_id})
-        volume.commit()
-        base = call.get()
-    weights.reload()
-    return base
-
-
 @app.function(
     image=image,
     cpu=8,
@@ -80,7 +63,18 @@ def prepare(evaluation_id, model_run, input_sha256, *, foundation=None, inferenc
     volume.reload()
     directory, model = paths(evaluation_id, model_run)
     if model is None:
-        base = fetch_foundation(directory, foundation)
+        if not foundation or not foundation.get("hf_model"):
+            raise ValueError("Select a catalog foundation or a trained artifact")
+        fetch = modal.Function.from_name("overmind-register", "fetch_base_model")
+        call_path = directory / "base-call.json"
+        if call_path.exists():
+            base = modal.FunctionCall.from_id(json.loads(call_path.read_text())["id"]).get()
+        else:
+            call = fetch.spawn(base_model=foundation["hf_model"])
+            atomic_json(call_path, {"id": call.object_id})
+            volume.commit()
+            base = call.get()
+        weights.reload()
         request = {
             "artifact_identity": "base:" + base["base_identity"],
             "input_sha256": input_sha256,
@@ -264,139 +258,6 @@ def predict(evaluation_id, model_run, *, base_only=False, inference=None):
         count = sum(1 for _ in stream)
     if count != report["ready_decisions"]:
         raise ValueError("Prediction coverage differs from the prepared inputs")
-    receipt = {
-        "compute_usage": meter.snapshot(),
-        "decisions": count,
-        "artifact_identity": report["artifact_identity"],
-        "base_only": base_only,
-        "input_sha256": report["input_sha256"],
-        "predictions_sha256": digest_file(result),
-        "runtime_fingerprint": training_fingerprint(assets),
-    }
-    atomic_json(directory / f"{label}.json", receipt)
-    volume.commit()
-    return receipt
-
-
-@app.function(
-    image=TRAIN_IMAGES[TRAIN_U2026_10_7],
-    cpu=8,
-    memory=32768,
-    timeout=300,
-    startup_timeout=30,
-    volumes={"/data": volume, "/weights": weights},
-)
-def prepare_chat(evaluation_id, model_run, input_sha256, *, foundation=None, inference=None):
-    meter = ComputeMeter(cpu=8, memory_gib=32)
-    volume.reload()
-    directory, model = paths(evaluation_id, model_run)
-    if model is None:
-        base = fetch_foundation(directory, foundation)
-        identity = "base:" + base["base_identity"]
-        training = {
-            "model": foundation["model"],
-            "stack": TRAIN_U2026_10_7,
-            "base_path": base["base_model_path"],
-            "base_identity": base["base_identity"],
-        }
-    else:
-        checkpoint = read_checkpoint(model / "final")
-        identity = checkpoint["identity"]
-        training = json.loads((model / "final" / "training.json").read_text())
-        if training["stack"] != TRAIN_U2026_10_7:
-            raise ValueError("This chat qualification image does not match the training stack")
-    source = directory / "inputs.jsonl"
-    if digest_file(source) != input_sha256:
-        raise ValueError("Tool-evaluation inputs changed")
-    inputs = [json.loads(line) for line in source.read_text().splitlines()]
-    if not inputs:
-        raise ValueError("Tool qualification requires a nonempty frozen suite")
-    for row in inputs:
-        expected = (
-            {"messages"} if inference["generation"]["kind"] == "rouge" else {"messages", "tools"}
-        )
-        if set(row) != {"key", "input_sha256", "input"} or set(row["input"]) != expected:
-            raise ValueError("Chat prediction worker accepts only the frozen input contract")
-    (directory / "failures.jsonl").write_text("")
-    report = {
-        "artifact_identity": identity,
-        "input_sha256": input_sha256,
-        "ready_decisions": len(inputs),
-        "training": training,
-        "context_length": inference["context_length"],
-        "max_new_tokens": inference["generation"]["max_new_tokens"],
-        "failures_sha256": digest_file(directory / "failures.jsonl"),
-        "compute_usage": meter.snapshot(),
-    }
-    atomic_json(directory / "preparation.json", report)
-    volume.commit()
-    return report
-
-
-@app.function(
-    image=TRAIN_IMAGES[TRAIN_U2026_10_7],
-    gpu="H100",
-    cpu=8,
-    memory=32768,
-    timeout=600,
-    startup_timeout=30,
-    volumes={"/data": volume, "/weights": weights},
-)
-def predict_chat(evaluation_id, model_run, *, base_only=False, inference=None):
-    meter = ComputeMeter(gpu_type="H100", gpu_count=1, cpu=8, memory_gib=32)
-    volume.reload()
-    weights.reload()
-    directory, model = paths(evaluation_id, model_run)
-    report = json.loads((directory / "preparation.json").read_text())
-    if digest_file(directory / "inputs.jsonl") != report["input_sha256"]:
-        raise ValueError("Prepared tool inputs changed")
-    label = "base" if base_only else "candidate"
-    result = directory / f"{label}.jsonl"
-    result.unlink(missing_ok=True)
-    with tempfile.TemporaryDirectory(prefix="tool-predictions-") as temporary:
-        work = Path(temporary)
-        request = {
-            **report["training"],
-            "artifact_identity": report["artifact_identity"],
-            "context_length": report["context_length"],
-            "max_new_tokens": report["max_new_tokens"],
-            "base_only": base_only,
-            "checkpoint": str(model / "final") if model else None,
-            "inputs": str(directory / "inputs.jsonl"),
-            "output": str(result),
-            "batch_size": min((inference or {}).get("batch_size", 8), 16),
-        }
-        atomic_json(work / "request.json", request)
-        with (directory / f"{label}.log").open("a") as log:
-            process = subprocess.Popen(
-                [sys.executable, str(assets / "evaluate_tools.py"), str(work / "request.json")],
-                cwd=work,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-            )
-            cursor = {
-                "offset": 0,
-                "chunks": [],
-                "completed": 0,
-                "runtime_fingerprint": training_fingerprint(assets),
-            }
-            try:
-                while process.poll() is None:
-                    try:
-                        publish_progress(directory, label, work, report, cursor)
-                    except Exception as exc:
-                        print(f"Progress publication failed: {exc}", flush=True)
-                    time.sleep(5)
-                if process.returncode:
-                    raise subprocess.CalledProcessError(process.returncode, process.args)
-                publish_progress(directory, label, work, report, cursor)
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    process.wait(timeout=30)
-    count = sum(1 for _ in result.open())
-    if count != report["ready_decisions"]:
-        raise ValueError("Tool prediction coverage differs from the frozen suite")
     receipt = {
         "compute_usage": meter.snapshot(),
         "decisions": count,

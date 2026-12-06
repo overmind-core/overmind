@@ -13,17 +13,10 @@ from pathlib import Path
 
 import modal
 from django.conf import settings
-from django.db import models, transaction
+from django.db import transaction
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 from modal.exception import ConnectionError as ModalConnectionError
-from modal.exception import (
-    FunctionTimeoutError,
-    InputCancellation,
-    InternalError,
-    NotFoundError,
-    ServiceError,
-)
+from modal.exception import InternalError, NotFoundError, ServiceError
 
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.modelfam import resolve
@@ -40,20 +33,8 @@ from overbae.modal.model_registry import (
     get_unsloth_image,
 )
 from overbae.modal.training_type import training_context_length, training_enabled
-from overbae.models import (
-    DecisionJob,
-    FinetuningJob,
-    Project,
-    ProjectMembership,
-    TrainingPreparation,
-)
-from overbae.services import (
-    operational_progress,
-    provider_calls,
-    training_provider,
-    training_release,
-)
-from overbae.services.context_graph import canonical, fingerprint
+from overbae.models import DecisionJob, FinetuningJob, Project, TrainingPreparation
+from overbae.services import operational_progress, training_release
 from overbae.services.datasets import heartbeat
 from overbae.services.datasets import rows as row_store
 from overbae.services.datasets import use as dataset_use
@@ -64,7 +45,6 @@ from overbae.services.finetuning_policy import (
 )
 from overbae.services.finetuning_validator import row_to_finetuning_line
 from overbae.services.training_contract import dataset_objective
-from overbae.services.training_execution import reported_total_steps
 
 logger = logging.getLogger(__name__)
 
@@ -112,11 +92,11 @@ def request_preparation(
         raise InputValidationError("This model does not support the selected training type.")
     maximum = training_context_length(model_config, training_type)
     validate_requested_context_length(context_length, model_max=maximum)
-    dataset_use.check(cell.dataset, "train", cell=cell)
-    if validation_cell is not None:
-        if validation_cell.dataset.project_id != cell.dataset.project_id:
-            raise InputValidationError("Both datasets must belong to the same project.")
-        dataset_use.check(validation_cell.dataset, "development", cell=validation_cell)
+    for target in (cell, validation_cell):
+        if target is not None:
+            if target.dataset.project_id != cell.dataset.project_id:
+                raise InputValidationError("Both datasets must belong to the same project.")
+            dataset_use.check(target.dataset, "train", cell=target)
     objective = dataset_objective(cell)
     if objective in DECISION_OBJECTIVES and training_type != "lora":
         raise InputValidationError("Native decision training currently supports LoRA only.")
@@ -155,256 +135,83 @@ def request_preparation(
             "deadline": timezone.now() + timedelta(hours=24),
         },
     )
+    if preparation.state == "cancelled":
+        if preparation.remote_id and not stop_remote(preparation):
+            raise InputValidationError(
+                "The cancelled preprocessing call has not stopped yet. Try again shortly."
+            )
+        # A cancelled preparation stopped its remote call; a new request starts it again.
+        TrainingPreparation.objects.filter(pk=preparation.pk, state="cancelled").update(
+            state="queued",
+            remote_id="",
+            report={},
+            error="",
+            deadline=timezone.now() + timedelta(hours=24),
+            touched_at=timezone.now(),
+        )
+        preparation.refresh_from_db()
     return preparation
 
 
-def pending(preparations):
-    return preparations.filter(
-        models.Q(state__in=["queued", "starting", "running"])
-        | (
-            models.Q(submission__has_key="intent_at")
-            & ~models.Q(submission__has_key="exit_confirmed_at")
-        )
-    )
+def cancel_for_job(job) -> TrainingPreparation | None:
+    """Stops the job's preparation and its remote call, unless another live job waits on it."""
+    if not job.preparation_id:
+        return None
+    with transaction.atomic():
+        prep = TrainingPreparation.objects.select_for_update().get(pk=job.preparation_id)
+        waiting = prep.training_jobs.exclude(pk=job.pk).exclude(status__in=FINISHED_JOBS).exists()
+        if prep.state not in {"queued", "starting", "running"} or waiting:
+            return None
+        prep.state = "cancelled"
+        prep.save(update_fields=["state", "touched_at"])
+    if prep.remote_id:
+        stop_remote(prep)
+    operational_progress.preparation(prep)
+    return prep
 
 
-@transaction.atomic
+def stop_remote(prep) -> bool:
+    """Cancels a cancelled preparation's remote call and forgets it once Modal acknowledges.
+    An unacknowledged cancel keeps the call id, so the reconciler tries again."""
+    try:
+        modal.FunctionCall.from_id(prep.remote_id).cancel()
+    except NotFoundError:
+        pass
+    except Exception:
+        logger.warning("Preparation %s remote cancel was not acknowledged", prep.pk)
+        return False
+    TrainingPreparation.objects.filter(
+        pk=prep.pk, state="cancelled", remote_id=prep.remote_id
+    ).update(remote_id="")
+    prep.remote_id = ""
+    return True
+
+
 def retry_preparation(preparation):
-    current = TrainingPreparation.objects.select_for_update().get(pk=preparation.pk)
-    if (
-        current.state != "failed"
-        or not current.report.get("retryable")
-        or pending(TrainingPreparation.objects.filter(pk=current.pk)).exists()
-        or (current.remote_id and not current.submission.get("exit_confirmed_at"))
-    ):
+    if preparation.state != "failed" or not preparation.report.get("retryable"):
         raise InputValidationError("This preprocessing operation cannot be retried safely.")
-    history = list(current.submission.get("history", []))
-    if current.submission:
-        history.append(
-            {
-                **{key: value for key, value in current.submission.items() if key != "history"},
-                "provider_id": current.remote_id,
-            }
-        )
-    current.state, current.remote_id, current.report, current.error = "queued", "", {}, ""
-    current.submission = {"history": history} if history else {}
-    current.deadline = timezone.now() + timedelta(hours=24)
-    current.save(
-        update_fields=[
-            "state",
-            "remote_id",
-            "report",
-            "error",
-            "submission",
-            "deadline",
-            "touched_at",
-        ]
+    if preparation.remote_id:
+        modal.FunctionCall.from_id(preparation.remote_id).cancel()
+    TrainingPreparation.objects.filter(
+        pk=preparation.pk, state="failed", touched_at=preparation.touched_at
+    ).update(
+        state="queued",
+        remote_id="",
+        report={},
+        error="",
+        deadline=timezone.now() + timedelta(hours=24),
+        touched_at=timezone.now(),
     )
     preparation.refresh_from_db()
     sync_setup_jobs(preparation)
     return preparation
 
 
-def record_observation(prep, **changes):
-    with transaction.atomic():
-        current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
-        if current.submission.get("attempt") != prep.submission.get("attempt"):
-            return None
-        current.submission = {**current.submission, **changes}
-        current.save(update_fields=["submission", "touched_at"])
-        return current
-
-
-def complete(prep, report, *, terminal_state):
-    with transaction.atomic():
-        current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
-        if (
-            current.submission.get("attempt") != prep.submission.get("attempt")
-            or current.remote_id != prep.remote_id
-            or current.submission.get("exit_confirmed_at")
-        ):
-            return
-        current.submission.update(
-            exit_confirmed_at=timezone.now().isoformat(), terminal_state=terminal_state
-        )
-        if current.submission.get("cancel_requested_at"):
-            report = {"retryable": True, "error": current.error or "Preprocessing was cancelled."}
-        current.state = (
-            "failed" if report.get("error") else "ready" if report["ready"] else "incompatible"
-        )
-        current.report, current.error = report, report.get("error", "")
-        current.save(update_fields=["state", "report", "error", "submission", "touched_at"])
-    # Wake after committing the provider receipt; periodic inspection recovers lost delivery.
-    from overbae.services import research_wakes
-
-    for campaign_id in (
-        current.training_jobs.exclude(trial__isnull=True)
-        .values_list("trial__campaign_id", flat=True)
-        .distinct()
-    ):
-        research_wakes.campaign(campaign_id)
-
-
-def inspect_call(prep):
-    try:
-        call = modal.FunctionCall.from_id(prep.remote_id)
-        if prep.submission.get("cancel_requested_at"):
-            try:
-                call.cancel(terminate_containers=True)
-            except Exception as error:
-                record_observation(prep, observation_error=str(error)[:1000])
-        try:
-            raw = call.get(timeout=0)
-        except (InputCancellation, FunctionTimeoutError) as error:
-            if provider_calls.finished(call):
-                complete(
-                    prep,
-                    {"retryable": True, "error": str(error) or "Preprocessing stopped."},
-                    terminal_state="stopped",
-                )
-            return
-        except TimeoutError:
-            observe_progress(prep)
-            return
-        except Exception as error:
-            if provider_calls.finished(call):
-                complete(
-                    prep,
-                    {
-                        "retryable": True,
-                        "error": str(error)[:1000] or "Preprocessing worker failed.",
-                    },
-                    terminal_state="failed",
-                )
-            else:
-                record_observation(prep, observation_error=str(error)[:1000])
-            return
-        if provider_calls.finished(call):
-            complete(prep, validate_preparation_report(raw), terminal_state="returned")
-    except (InputCancellation, Exception) as error:
-        record_observation(prep, observation_error=str(error)[:1000])
-
-
 @transaction.atomic
-def request_stop(job):
-    if not job.preparation_id:
-        return
-    prep = TrainingPreparation.objects.select_for_update().get(pk=job.preparation_id)
-    if prep.training_jobs.exclude(status__in=["failed", "cancelled", "succeeded"]).exists():
-        return
-    if not pending(TrainingPreparation.objects.filter(pk=prep.pk)).exists():
-        return
-    prep.submission.setdefault("cancel_requested_at", timezone.now().isoformat())
-    prep.error = "Preprocessing was cancelled."
-    prep.save(update_fields=["submission", "error", "touched_at"])
-    from overbae.tasks.training_preparation import inspect_preparation
-
-    transaction.on_commit(lambda: inspect_preparation.delay(str(prep.pk)))
-
-
-@transaction.atomic
-def resolve_intent(preparation, *, provider_id, receipt, operator):
-    current = (
-        TrainingPreparation.objects.select_for_update()
-        .select_related("cell__dataset")
-        .get(pk=preparation.pk)
-    )
-    if not ProjectMembership.objects.filter(
-        project_id=current.cell.dataset.project_id,
-        project__is_active=True,
-        user_id=operator.pk,
-        user__is_active=True,
-    ).exists():
-        raise InputValidationError("Intent resolution requires active project membership")
-    submission = current.submission
-    if (
-        not submission.get("intent_at")
-        or not isinstance(receipt, dict)
-        or not isinstance(provider_id, str)
-        or not provider_id
-        or len(provider_id) > 255
-    ):
-        raise InputValidationError("Resolve a retained preparation submission intent")
-    expected = {
-        "provider_id": provider_id,
-        **{
-            name: submission.get(name)
-            for name in (
-                "preparation",
-                "attempt",
-                "signature",
-                "app",
-                "function",
-                "environment",
-                "rows_sha256",
-            )
-        },
-    }
-    if any(receipt.get(name) != value for name, value in expected.items()) or not receipt.get(
-        "source"
-    ):
-        raise InputValidationError(
-            "The creation receipt must identify this exact provider intent and its source"
-        )
-    if len(canonical(receipt).encode()) > 32768:
-        raise InputValidationError("Creation receipts are limited to 32 KiB")
-    identity = fingerprint({"receipt": receipt, "operator": str(operator.pk)})
-    prior = submission.get("intent_resolution")
-    if prior:
-        if prior["fingerprint"] != identity:
-            raise InputValidationError("This intent already has a different retained resolution")
-        return current
-    if current.remote_id not in {"", provider_id}:
-        raise InputValidationError("A resolution cannot replace an acknowledged provider identity")
-    current.remote_id = provider_id
-    current.submission["intent_resolution"] = {
-        "receipt": receipt,
-        "operator": str(operator.pk),
-        "fingerprint": identity,
-        "at": timezone.now().isoformat(),
-        "verification": "operator_attestation",
-    }
-    current.save(update_fields=["remote_id", "submission", "touched_at"])
-    from overbae.tasks.training_preparation import inspect_preparation
-
-    transaction.on_commit(lambda: inspect_preparation.delay(str(current.pk)))
-    return current
-
-
-@transaction.atomic
-def retain_consumer(prep, job_id):
-    current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
-    if not current.submission.get("attempt") or current.submission.get("exit_confirmed_at"):
-        return
-    if (
-        not current.training_jobs.filter(pk=job_id)
-        .exclude(status__in=["failed", "cancelled", "succeeded"])
-        .exists()
-    ):
-        return
-    consumers = current.submission.setdefault("consumers", [])
-    if str(job_id) not in consumers:
-        consumers.append(str(job_id))
-        current.save(update_fields=["submission", "touched_at"])
-
-
-@transaction.atomic
-def begin_preparation(cell, model, context_length, *, user, retry_failed=False, **kwargs):
-    Project.objects.select_for_update().get(pk=cell.dataset.project_id)
+def begin_preparation(cell, model, context_length, *, user, **kwargs):
+    Project.objects.lock(cell.dataset.project_id)
     prep = request_preparation(cell, model, context_length, **kwargs)
-    retrying = retry_failed and prep.state == "failed"
-    if retrying:
-        retry_preparation(prep)
-    if not prep.training_jobs.exists() or (
-        retrying
-        and not prep.training_jobs.exclude(
-            status__in=[
-                FinetuningJob.Status.FAILED,
-                FinetuningJob.Status.CANCELLED,
-                FinetuningJob.Status.SUCCEEDED,
-            ]
-        ).exists()
-    ):
+    if not prep.training_jobs.exclude(status=FinetuningJob.Status.CANCELLED).exists():
         FinetuningJob.objects.create(
             project_id=prep.cell.dataset.project_id,
             dataset=prep.cell.dataset,
@@ -430,8 +237,6 @@ def begin_preparation(cell, model, context_length, *, user, retry_failed=False, 
     if decision_catalog_model(model):
         for training_job in prep.training_jobs.all():
             DecisionJob.objects.get_or_create(finetuning_job=training_job)
-    for job_id in prep.training_jobs.values_list("pk", flat=True):
-        retain_consumer(prep, job_id)
     sync_setup_jobs(prep)
     return prep
 
@@ -509,9 +314,7 @@ def sync_setup_jobs(prep):
         },
     }
     # Only setup jobs follow the tokenization receipt; launched and cancelled jobs own their state.
-    prep.training_jobs.filter(requested_configuration={}, trial__isnull=True).exclude(
-        status="cancelled"
-    ).update(
+    prep.training_jobs.filter(requested_configuration={}).exclude(status="cancelled").update(
         status=status,
         progress=progress,
         error_message=preparation_error(prep) if failed else "",
@@ -581,26 +384,6 @@ def observe_progress(prep):
 
 def live_progress_for_job(job):
     progress = dict(job.progress) if isinstance(job.progress, dict) else {}
-    if job.status == "deploying":
-        deployment = getattr(job, "deployed_model", None)
-        progress["stage"] = (
-            "deployment_queued"
-            if deployment is None or deployment.status == "queued"
-            else "deploying"
-        )
-        progress["stage_label"] = (
-            "Queued for deployment"
-            if progress["stage"] == "deployment_queued"
-            else "Deploying model"
-        )
-    if progress.get("total_steps") is None:
-        execution = job.executions.order_by("-generation").first()
-        total = reported_total_steps(execution) if execution else None
-        if total is not None:
-            progress["total_steps"] = total
-            step = progress.get("trained_steps")
-            if type(step) is int:
-                progress["percent"] = min(100.0, 100.0 * step / total)
     binding = progress.get("preparation")
     if (
         job.status not in {"preparing", "preprocessing", "awaiting_launch"}
@@ -626,34 +409,6 @@ def live_progress_for_job(job):
     return progress
 
 
-def admitted_consumers(prep):
-    # Submission authority checks campaign admission, which imports preprocessing.
-    from overbae.services import training_submission
-
-    project = Project.objects.filter(pk=prep.cell.dataset.project_id, is_active=True).first()
-    if project is None:
-        return False, []
-    jobs = list(prep.training_jobs.select_related("trial__campaign__research_assignment"))
-    admitted = []
-    for job in jobs:
-        if (
-            job.is_terminal
-            or not ProjectMembership.objects.filter(
-                project_id=job.project_id,
-                project__is_active=True,
-                user_id=job.triggered_by_id,
-                user__is_active=True,
-            ).exists()
-        ):
-            continue
-        try:
-            training_submission.require_authority(job, continuation=True)
-        except InputValidationError:
-            continue
-        admitted.append(str(job.pk))
-    return not jobs or bool(admitted), admitted
-
-
 def advance(preparation_id):
     now = timezone.now()
     with transaction.atomic():
@@ -662,74 +417,38 @@ def advance(preparation_id):
             .select_related("cell", "validation_cell")
             .get(pk=preparation_id)
         )
-        if prep.submission.get("exit_confirmed_at") or (
-            prep.state in {"ready", "incompatible", "failed"}
-            and not prep.submission.get("intent_at")
-        ):
+        if prep.state in {"ready", "incompatible", "failed", "cancelled"}:
+            if prep.state == "cancelled" and prep.remote_id:
+                stop_remote(prep)
             return
-        # Old active receipts can be inspected, but never submitted a second time.
-        if prep.state in {"starting", "running"} and not prep.submission.get("attempt"):
-            prep.submission.update(
-                attempt=str(uuid.uuid4()), intent_at=prep.touched_at.isoformat(), historical=True
-            )
-        allowed, consumers = admitted_consumers(prep)
-        if not allowed:
-            prep.submission.setdefault("cancel_requested_at", now.isoformat())
-            prep.error = "Preprocessing execution authority ended."
-        expired = prep.deadline <= now
-        if expired:
-            prep.submission.setdefault("cancel_requested_at", now.isoformat())
-            prep.error = "Preprocessing exceeded its deadline."
-        if (expired or prep.submission.get("cancel_requested_at")) and not prep.submission.get(
-            "intent_at"
-        ):
-            prep.state, prep.report = "failed", {"retryable": True}
-            prep.save(update_fields=["state", "error", "report", "submission", "touched_at"])
+        if prep.deadline <= now:
+            prep.report = {"retryable": prep.state == "queued" or bool(prep.remote_id)}
+            prep.state, prep.error = "failed", "Preprocessing exceeded its 24-hour deadline."
+            prep.save(update_fields=["state", "error", "report", "touched_at"])
             return
-        starting = prep.state == "queued" and not prep.submission.get("intent_at")
-        if starting:
-            prep.state = "starting"
-            prep.submission.update(
-                attempt=str(uuid.uuid4()),
-                claimed_at=now.isoformat(),
-                consumers=consumers,
-            )
-        elif prep.state == "starting" and not prep.submission.get("intent_at"):
-            if parse_datetime(
-                prep.submission.get("preflight_touched_at", prep.submission["claimed_at"])
-            ) >= now - timedelta(seconds=heartbeat.STALE_SECONDS):
+        if prep.state == "starting":
+            if prep.touched_at >= now - timedelta(seconds=heartbeat.STALE_SECONDS):
                 return
-            # The worker stopped before it asked Modal for anything, so it starts again
-            # under a new attempt; the old one can no longer write.
-            starting = True
-            prep.submission.pop("preflight_touched_at", None)
-            prep.submission.update(
-                attempt=str(uuid.uuid4()), claimed_at=now.isoformat(), consumers=consumers
-            )
-        prep.save(update_fields=["state", "error", "submission", "touched_at"])
-    if not starting:
-        if prep.remote_id:
-            inspect_call(prep)
-        return
-
-    def touch():
-        with transaction.atomic():
-            current = (
-                TrainingPreparation.objects.select_for_update()
-                .filter(
-                    pk=prep.pk,
-                    state="starting",
-                    submission__attempt=prep.submission["attempt"],
-                    submission__intent_at__isnull=True,
+            if prep.report.get("submitting"):
+                prep.state, prep.error = (
+                    "failed",
+                    "Preprocessing submission was interrupted before acknowledgement.",
                 )
-                .first()
-            )
-            if current is not None:
-                current.submission["preflight_touched_at"] = timezone.now().isoformat()
-                current.save(update_fields=["submission", "touched_at"])
-
+                prep.save(update_fields=["state", "error", "touched_at"])
+                return
+            # The worker stopped before it asked Modal for anything, so it starts again.
+            prep.state = "queued"
+        starting = prep.state == "queued"
+        if starting:
+            prep.state, prep.attempt = "starting", uuid.uuid4()
+            prep.save(update_fields=["state", "attempt", "touched_at"])
     # The export, the volume slot and the upload can each take minutes.
-    beat = heartbeat.start(touch, owner=f"training preparation {prep.pk}")
+    beat = heartbeat.start(
+        lambda: TrainingPreparation.objects.filter(
+            pk=prep.pk, state="starting", attempt=prep.attempt
+        ).update(touched_at=timezone.now()),
+        owner=f"training preparation {prep.pk}",
+    )
     try:
         if starting:
             training_release.verify(prep.config["runtime"])
@@ -745,32 +464,30 @@ def advance(preparation_id):
             total_rows = prep.cell.rows + (prep.validation_cell.rows if prep.validation_cell else 0)
             report_interval = max(1, min(1000, total_rows // 10))
 
-            def report_export(stage, completed_rows):
-                with transaction.atomic():
-                    current = (
-                        TrainingPreparation.objects.select_for_update()
-                        .filter(
-                            pk=prep.pk,
-                            state="starting",
-                            submission__attempt=prep.submission["attempt"],
-                        )
-                        .first()
-                    )
-                    if current is None:
-                        return
-                    current.submission["preflight_touched_at"] = timezone.now().isoformat()
-                    current.report = {
+            def report_export(stage, completed_rows, **marks):
+                held = TrainingPreparation.objects.filter(
+                    pk=prep.pk, state="starting", attempt=prep.attempt
+                ).update(
+                    report={
                         "progress": {
                             "stage": stage,
                             "completed_rows": completed_rows,
                             "total_rows": total_rows,
-                        }
-                    }
-                    current.save(update_fields=["report", "submission", "touched_at"])
-                operational_progress.preparation(
-                    prep,
-                    {"stage": stage, "completed_rows": completed_rows, "total_rows": total_rows},
+                        },
+                        **marks,
+                    },
+                    touched_at=timezone.now(),
                 )
+                if held:
+                    operational_progress.preparation(
+                        prep,
+                        {
+                            "stage": stage,
+                            "completed_rows": completed_rows,
+                            "total_rows": total_rows,
+                        },
+                    )
+                return held
 
             completed_rows = 0
             report_export("exporting", completed_rows)
@@ -824,106 +541,54 @@ def advance(preparation_id):
                 "prepare_" + train_function_name(prep.config["stack"]),
                 environment_name=prep.config["runtime"]["environment"],
             )
-            function.info()
-            limits = [
-                hp["execution_limits"]
-                for hp in prep.training_jobs.values_list("hyperparameters", flat=True)
-                if hp.get("execution_limits")
-            ]
-            if limits:
-                cost_limits = [
-                    item["max_cost_usd"] for item in limits if item["max_cost_usd"] is not None
-                ]
-                lease = training_provider.compute_allowance(
-                    {
-                        "max_seconds": min(item["max_seconds"] for item in limits),
-                        "max_cost_usd": min(cost_limits) * 0.1 if cost_limits else None,
-                    },
-                    gpu_type="H100",
-                    gpu_count=0,
-                    cpu_count=8,
-                    memory_gib=8,
-                )
-                function = function.with_options(
-                    timeout=lease["seconds"],
-                    scaledown_window=2,
-                    buffer_containers=0,
-                    retries=0,
-                    cpu=(8, 8),
-                    memory=(8192, 8192),
-                )
-                # A Function timeout is per attempt; the persisted deadline also bounds retries.
-                prep.deadline = min(
-                    prep.deadline, timezone.now() + timedelta(seconds=lease["seconds"] + 30)
-                )
-            with transaction.atomic():
-                current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
-                if (
-                    current.state != "starting"
-                    or current.submission.get("attempt") != prep.submission["attempt"]
-                    or current.deadline <= timezone.now()
-                    or current.submission.get("cancel_requested_at")
-                ):
-                    return
-                allowed, consumers = admitted_consumers(current)
-                if not allowed:
-                    current.submission.setdefault("cancel_requested_at", timezone.now().isoformat())
-                    current.state, current.error, current.report = (
-                        "failed",
-                        "Preprocessing execution authority ended.",
-                        {"retryable": True},
-                    )
-                    current.save(
-                        update_fields=["state", "error", "report", "submission", "touched_at"]
-                    )
-                    return
-                current.submission["consumers"] = sorted(
-                    set(current.submission.get("consumers", [])) | set(consumers)
-                )
-                current.deadline = min(current.deadline, prep.deadline)
-                current.submission.update(
-                    intent_at=timezone.now().isoformat(),
-                    preparation=str(prep.pk),
-                    signature=prep.signature,
-                    app=prep.config["runtime"]["app"],
-                    environment=prep.config["runtime"]["environment"],
-                    function="prepare_" + train_function_name(prep.config["stack"]),
-                    rows_sha256=digest,
-                )
-                current.save(update_fields=["deadline", "submission", "touched_at"])
-                prep = current
+            # From here a lost worker may have started a paid call it never recorded. A worker
+            # whose start was handed to another attempt stops before it calls Modal.
+            if not report_export("uploading", completed_rows, submitting=True):
+                return
             call = function.spawn(
                 str(prep.id), {**prep.config, "rows_path": "/data" + remote, "rows_sha256": digest}
             )
-            with transaction.atomic():
-                current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
-                if current.submission.get("attempt") != prep.submission["attempt"]:
-                    raise InputValidationError(
-                        "Preparation submission attempt changed before acknowledgement"
-                    )
-                if current.remote_id not in {"", call.object_id}:
-                    raise InputValidationError("Preparation already has another provider identity")
-                current.remote_id = call.object_id
-                if not current.submission.get("exit_confirmed_at"):
-                    current.state = "running"
-                current.submission["acknowledged_at"] = timezone.now().isoformat()
-                current.save(update_fields=["state", "remote_id", "submission", "touched_at"])
-            if current.submission.get("cancel_requested_at"):
-                inspect_call(current)
+            if not TrainingPreparation.objects.filter(
+                pk=prep.pk, state="starting", attempt=prep.attempt
+            ).update(state="running", remote_id=call.object_id, touched_at=timezone.now()):
+                # Cancelled during submission: nothing else holds this call's ID.
+                call.cancel()
+        else:
+            report = validate_preparation_report(
+                modal.FunctionCall.from_id(prep.remote_id).get(timeout=0)
+            )
+            state = (
+                "failed" if report.get("error") else "ready" if report["ready"] else "incompatible"
+            )
+            TrainingPreparation.objects.filter(
+                pk=prep.pk, state="running", remote_id=prep.remote_id
+            ).update(
+                state=state,
+                report=report,
+                error=report.get("error", ""),
+                touched_at=timezone.now(),
+            )
+    except TimeoutError:
+        if not starting:
+            observe_progress(prep)
+        return
+    except (ModalConnectionError, InternalError, ServiceError):
+        # An observer failure is not a remote failure. Keep its handle until the deadline.
+        return
     except Exception as exc:
-        with transaction.atomic():
-            current = TrainingPreparation.objects.select_for_update().get(pk=prep.pk)
-            if current.submission.get("attempt") != prep.submission.get("attempt"):
-                return
-            if current.submission.get("intent_at"):
-                current.submission["observation_error"] = str(exc)[:1000]
-                current.save(update_fields=["submission", "touched_at"])
-                return
-            volume_busy = "too many layers" in str(exc).lower()
-            current.state = "queued" if volume_busy else "failed"
-            current.error = "" if volume_busy else str(exc)[:1000]
-            current.report = {} if volume_busy else {"retryable": isinstance(exc, NotFoundError)}
-            current.save(update_fields=["state", "error", "report", "touched_at"])
+        # Modal squashes volume layers in the background and asks the caller to wait.
+        # Leaving the shared preparation failed makes every later job for this signature fail too.
+        volume_busy = starting and "too many layers" in str(exc).lower()
+        TrainingPreparation.objects.filter(
+            pk=prep.pk, state__in=["starting", "running"], attempt=prep.attempt
+        ).update(
+            state="queued" if volume_busy else "failed",
+            error="" if volume_busy else str(exc)[:1000],
+            report={}
+            if volume_busy
+            else {"retryable": not starting or isinstance(exc, NotFoundError)},
+            touched_at=timezone.now(),
+        )
     finally:
         beat.set()
 
@@ -944,7 +609,6 @@ def ready_for_job(job, context_length):
             prep.error or "Exact preprocessing is not ready for this training configuration."
         )
     FinetuningJob.objects.filter(pk=job.pk).update(preparation=prep)
-    retain_consumer(prep, job.pk)
     return prep
 
 
@@ -998,7 +662,6 @@ def for_job(job):
             training_type=kind,
         )
     FinetuningJob.objects.filter(pk=job.pk).update(preparation=prep)
-    retain_consumer(prep, job.pk)
     return prep
 
 

@@ -9,7 +9,6 @@ from . import (  # noqa: E402
     cleanup_modal,
     cleanup_tmp,
     connector_sync,
-    context_graph,
     dataset_context,
     datasets,
     feedback,
@@ -24,13 +23,13 @@ from . import (  # noqa: E402
     research,
     slack,
     training_agent,
+    training_campaigns,
     training_experiments,
     training_preparation,
 )
 from .dataset_context import refresh_dataset_context
 
 __all__ = [
-    "slack",
     "assistant",
     "billing",
     "capability_rebind",
@@ -47,12 +46,13 @@ __all__ = [
     "inference_requests",
     "innermind",
     "queue_metrics",
-    "research",
-    "training_agent",
-    "context_graph",
     "model_deployment",
     "process_span",
     "refresh_dataset_context",
+    "research",
+    "slack",
+    "training_agent",
+    "training_campaigns",
     "training_experiments",
     "training_preparation",
 ]

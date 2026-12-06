@@ -86,11 +86,12 @@ export const BLOCKS = {
   evaluate: {
     description: "Candidates, dataset and benchmark tests",
     group: "Evaluation",
-    inputs: ["predictions", "data", "model", "suite"],
+    inputs: ["predictions", "data", "model", "suite", "scores"],
     inputTypes: {
       data: "data",
       model: "model",
       predictions: "predictions",
+      scores: "scores",
       suite: "suite",
     },
     label: "Evaluate",
@@ -98,9 +99,9 @@ export const BLOCKS = {
     operations: [
       ["workspace", "python"],
       ["score", "run"],
+      ["score", "native"],
       ["benchmark", "run"],
       ["training", "inspect"],
-      ["training", "qualify"],
     ],
     outputs: ["scores"],
     outputTypes: {
@@ -161,21 +162,19 @@ export const BLOCKS = {
   iterate: {
     description: "Repeat a subflow with an explicit stop rule and attempt bound",
     group: "Control",
-    inputs: ["data", "model", "scores", "program"],
+    inputs: ["data", "model", "scores"],
     inputTypes: {
       data: "data",
       model: "model",
-      program: "program",
       scores: "scores",
     },
     label: "Iterate",
     many: [],
     operations: [],
-    outputs: ["data", "model", "scores", "program"],
+    outputs: ["data", "model", "scores"],
     outputTypes: {
       data: "data",
       model: "model",
-      program: "program",
       scores: "scores",
     },
     required: [],
@@ -201,12 +200,11 @@ export const BLOCKS = {
   map: {
     description: "Execute explicit candidates using one shared recipe and pinned inputs",
     group: "Models",
-    inputs: ["data", "development", "model", "program", "suite"],
+    inputs: ["data", "development", "model", "suite"],
     inputTypes: {
       data: "data",
       development: "data",
       model: "model",
-      program: "program",
       suite: "suite",
     },
     label: "Variants",
@@ -273,21 +271,6 @@ export const BLOCKS = {
     required: ["data", "model"],
     selectable: true,
   },
-  program: {
-    description: "Versioned Python files and their runtime contract",
-    group: "Inputs",
-    inputs: [],
-    inputTypes: {},
-    label: "Training program",
-    many: [],
-    operations: [],
-    outputs: ["program"],
-    outputTypes: {
-      program: "program",
-    },
-    required: [],
-    selectable: true,
-  },
   publish: {
     description:
       "Publish a qualified model with an exact serving allocation and optional verification checks",
@@ -317,10 +300,7 @@ export const BLOCKS = {
     },
     label: "Qualify",
     many: [],
-    operations: [
-      ["training", "qualify"],
-      ["benchmark", "run"],
-    ],
+    operations: [["benchmark", "run"]],
     outputs: ["scores"],
     outputTypes: {
       scores: "scores",
@@ -331,21 +311,19 @@ export const BLOCKS = {
   research: {
     description: "Evidence-driven investigation with scoped deliverables",
     group: "Research",
-    inputs: ["data", "model", "scores", "program"],
+    inputs: ["data", "model", "scores"],
     inputTypes: {
       data: "data",
       model: "model",
-      program: "program",
       scores: "scores",
     },
     label: "Research",
     many: [],
     operations: [],
-    outputs: ["data", "model", "scores", "program"],
+    outputs: ["data", "model", "scores"],
     outputTypes: {
       data: "data",
       model: "model",
-      program: "program",
       scores: "scores",
     },
     required: [],
@@ -391,21 +369,19 @@ export const BLOCKS = {
   subflow: {
     description: "A pinned reusable flow revision and its declared outputs",
     group: "Control",
-    inputs: ["data", "model", "scores", "program"],
+    inputs: ["data", "model", "scores"],
     inputTypes: {
       data: "data",
       model: "model",
-      program: "program",
       scores: "scores",
     },
     label: "Subflow",
     many: [],
     operations: [],
-    outputs: ["data", "model", "scores", "program"],
+    outputs: ["data", "model", "scores"],
     outputTypes: {
       data: "data",
       model: "model",
-      program: "program",
       scores: "scores",
     },
     required: [],
@@ -444,22 +420,19 @@ export const BLOCKS = {
     selectable: true,
   },
   train: {
-    description: "Training implementation, recipe, checkpoints and monitoring",
+    description: "Training runs in a campaign, their checks and the kept checkpoint",
     group: "Models",
-    inputs: ["data", "model", "development", "final", "program"],
+    inputs: ["data", "model", "development"],
     inputTypes: {
       data: "data",
       development: "data",
-      final: "data",
       model: "model",
-      program: "program",
     },
     label: "Train",
     many: [],
     operations: [
       ["workspace", "python"],
       ["training", "create"],
-      ["training", "select"],
     ],
     outputs: ["model"],
     outputTypes: {

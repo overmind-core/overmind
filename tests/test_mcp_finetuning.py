@@ -26,6 +26,7 @@ from overbae.services.mcp import tools_finetuning
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext, bind_context
 from overbae.services.mcp.resources import read_resource
+from overbae.services.training_cancellation import cancel as cancel_training
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("mcp-surface")]
 
@@ -153,6 +154,29 @@ def test_exact_preparation_has_pollable_project_scoped_receipt(settings, monkeyp
     other = _context()
     denied = _call("get_job", {"kind": receipt["kind"], "id": receipt["id"]}, other)
     assert denied.isError
+
+
+def test_preparation_after_a_cancel_returns_the_new_training_job(settings, monkeypatch):
+    settings.FINETUNING_BACKEND = "modal"
+    context = _context(permission=["read", "write", "train"])
+    dataset = frozen_dataset(context.project, TRAIN_ROWS, contract="train")
+    monkeypatch.setattr(tools_finetuning.inspect_preparation, "delay", lambda *a: None)
+    arguments = {
+        "dataset": str(dataset.id),
+        "base_model": "Qwen/Qwen3.5-9B",
+        "context_length": 4096,
+    }
+    first = _call("prepare_training_data", arguments, context).structuredContent
+    cancel_training(FinetuningJob.objects.get(pk=first["training_job"]["id"]))
+
+    again = _call("prepare_training_data", arguments, context)
+    assert not again.isError, again.structuredContent
+    training = again.structuredContent["training_job"]
+    assert training["id"] != first["training_job"]["id"]
+    assert training["status"] == "preprocessing"
+    receipt = again.structuredContent["job"]
+    poll = _call("get_job", {"kind": receipt["kind"], "id": receipt["id"]}, context)
+    assert poll.structuredContent["details"]["training_job"] == training["id"]
 
 
 def test_readiness_rejects_wrong_intent():

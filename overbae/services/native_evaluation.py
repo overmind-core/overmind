@@ -2,7 +2,6 @@ import hashlib
 import json
 import logging
 import math
-import re
 import shutil
 import sqlite3
 import tempfile
@@ -15,9 +14,7 @@ import httpx
 import modal
 from celery.exceptions import SoftTimeLimitExceeded
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
-from pydantic import ValidationError
 
 from modal_shared.decision_inference import input_digest
 from modal_shared.decision_metrics import score_decision
@@ -31,14 +28,10 @@ from overbae.models import (
     FinetuningJob,
     NativeEvaluationPlan,
     Project,
-    ProjectMembership,
     ResearchAssignment,
-    TrainingCampaign,
     TrainingExperiment,
 )
-from overbae.services import generation_evaluation, provider_calls, text_evaluation, tool_evaluation
 from overbae.services.compute_costs import estimate_usage
-from overbae.services.context_graph import fingerprint
 from overbae.services.datasets import heartbeat, paths, rows, use
 from overbae.services.datasets.examples import prepare_native_record
 from overbae.services.decision_benchmark_scoring import compare_suite, records
@@ -50,44 +43,59 @@ from overbae.services.decision_providers import (
     qualify_participants,
     recover_request,
 )
-from overbae.services.evaluation_contract import InferenceSettings
 from overbae.services.evaluation_inputs import artifact_lock, replacing
 from overbae.services.training_release import current
 
 logger = logging.getLogger(__name__)
 
+PURPOSES = ("development", "final")
 TEMPERATURES = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
-COLLECTOR_LEASE_SECONDS = 1260
-LOCAL_STAGES = {"verify_inputs", "fit_calibration", "score"}
-
-
-class NativeSubmissionRejectedError(InputValidationError):
-    pass
-
-
-def reconcilable(plans=None):
-    plans = NativeEvaluationPlan.objects.all() if plans is None else plans
-    return plans.filter(deleted_at=None).filter(
-        ~Q(
-            state__in=[
-                "draft",
-                "prepared",
-                "paused",
-                "completed",
-                "cancelled",
-                "failed",
-                "submission_unknown",
-            ]
-        )
-        | Q(state="paused", config__has_key="cancellation")
-    )
 
 
 def require_available(plan):
     if plan.deleted_at is not None:
         raise InputValidationError("This evaluation has been deleted. Create a new evaluation.")
-    if plan.config.get("cancellation"):
-        raise InputValidationError("This evaluation was cancelled. Create a new evaluation.")
+
+
+@transaction.atomic
+def request_cancel(plan, *, user):
+    """Marks the plan cancelling; its next advance stops the provider calls and ends it."""
+    plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
+    require_available(plan)
+    if plan.state in {"completed", "cancelling", "cancelled"}:
+        return plan
+    plan.state = "cancelling"
+    plan.config = {
+        **plan.config,
+        "cancellation": {"requested_at": timezone.now().isoformat(), "by": str(user.pk)},
+    }
+    plan.save()
+    # The task module imports this service; a top-level import would be circular.
+    from overbae.tasks.native_evaluation import advance_plan
+
+    transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)))
+    return plan
+
+
+def stop_calls(plan) -> None:
+    """Cancels every unfinished provider call, best effort: a failed stop is recorded on the
+    call and the plan still ends, so a cancel can never hang on the provider."""
+    calls = {}
+    for stage, call in plan.calls.items():
+        if call.get("state") in {"completed", "failed", "cancelled"}:
+            calls[stage] = call
+            continue
+        stopped = {**call, "state": "cancelled"}
+        if call.get("id"):
+            try:
+                modal.FunctionCall.from_id(call["id"]).cancel(terminate_containers=True)
+            except Exception as exc:  # noqa: BLE001 — recorded on the call, never blocks the cancel
+                logger.warning("Provider call %s did not confirm cancellation: %s", call["id"], exc)
+                stopped["cancellation_error"] = str(exc)[:500]
+        calls[stage] = stopped
+    plan.calls = calls
+    plan.state = "cancelled"
+    plan.save()
 
 
 @transaction.atomic
@@ -131,44 +139,38 @@ def runtime():
     }
 
 
-def decision_rows(cell):
-    """Training and development rows of a decision dataset: each holds its request and its
-    target in one object, which a development measurement reads as the example and its
-    reference."""
+def training_decisions(cell) -> bool:
     report = (cell.intent_report or {}).get("train") or {}
     return bool(report.get("ok")) and report.get("format") == "decision"
 
 
-def decision_example(row):
-    if isinstance(row.input, dict) and row.input.get("decision") is not None:
+def check_suite(cell, purpose):
+    """A final measurement reads a readable evaluation dataset of native decisions; a
+    development one also reads decision training rows, whose targets are the references."""
+    if purpose == "development" and training_decisions(cell):
+        return
+    if purpose == "final" and cell.dataset.intent != "eval":
+        raise InputValidationError("A final evaluation reads an evaluation dataset")
+    if not cell.fits("eval")[0]:
+        raise InputValidationError("Select a technically readable evaluation version")
+    evaluation = (cell.intent_report or {}).get("eval", {})
+    if evaluation.get("input_type") != "decision" or any(
+        k != "decision" and v for k, v in evaluation.get("input_types", {}).items()
+    ):
+        raise InputValidationError(
+            "Evaluation suites must contain native decision inputs and separate references."
+        )
+
+
+def suite_example(row):
+    """A row's decision request and its reference, from evaluation or training rows."""
+    if isinstance(row.input, dict) and "decision" in row.input:
         return row.input["decision"], row.expected_output
     decision = row.extra.get("decision")
     if not isinstance(decision, dict):
         return None, row.expected_output
     example = prepare_native_record({}, dict(decision), "eval")
     return example["input"]["decision"], example["expected_output"]
-
-
-def validate_suite(project, cell, *, purpose, generation=None):
-    if cell.dataset.project_id != project.pk:
-        raise InputValidationError("Evaluation suites must belong to this project.")
-    if generation is not None:
-        generation_evaluation.check_cell(cell, purpose=purpose)
-        return
-    if purpose == "final" and cell.dataset.intent != "eval":
-        raise InputValidationError("Final qualification requires an evaluation dataset")
-    readable, reason = cell.fits("eval")
-    if not readable and purpose == "development" and decision_rows(cell):
-        return
-    if not readable:
-        raise InputValidationError(f"Evaluation data is not readable: {reason}")
-    evaluation = (cell.intent_report or {}).get("eval", {})
-    if evaluation.get("input_type") != "decision" or any(
-        key != "decision" and value for key, value in evaluation.get("input_types", {}).items()
-    ):
-        raise InputValidationError(
-            "Evaluation suites must contain native decision inputs and separate references."
-        )
 
 
 @transaction.atomic
@@ -186,29 +188,20 @@ def create_plan(
     inference=None,
     job=None,
     triggered_by=None,
-    generation=None,
     purpose="final",
     pinned_runtime=None,
 ):
-    if purpose not in {"development", "final"}:
-        raise InputValidationError("Choose development or final evaluation")
-    if generation is not None:
-        if generation.get("kind") not in {"tool_calls", "rouge"} or calibration_cell is not None:
-            raise InputValidationError(
-                "Chat qualification supports sealed tool calls or ROUGE text comparison without calibration"
-            )
-        if (
-            type(generation.get("max_new_tokens")) is not int
-            or not 1 <= generation["max_new_tokens"] <= 4096
-        ):
-            raise InputValidationError("Declare a bounded generation output limit")
     if calibration_cell is not None and calibration_cell.id == final_cell.id:
         raise InputValidationError("Calibration and final suites must be separate frozen cells.")
     suites = {"final": final_cell}
     if calibration_cell is not None:
         suites = {"calibration": calibration_cell, **suites}
+    if purpose not in PURPOSES:
+        raise InputValidationError("Choose a development or final evaluation")
     for cell in suites.values():
-        validate_suite(project, cell, purpose=purpose, generation=generation)
+        if cell.dataset.project_id != project.pk:
+            raise InputValidationError("Evaluation suites must belong to this project.")
+        check_suite(cell, purpose)
     if (
         type(bootstrap_samples) is not int
         or not 2 <= bootstrap_samples <= 10000
@@ -216,22 +209,35 @@ def create_plan(
         or not 0 <= seed <= 2**32 - 1
     ):
         raise InputValidationError("Supply 2–10000 bootstrap samples and a nonnegative 32-bit seed")
-    try:
-        inference = InferenceSettings.model_validate(inference or {}).model_dump()
-    except ValidationError as exc:
-        raise InputValidationError("Invalid native inference settings") from exc
-    Project.objects.select_for_update().get(pk=project.pk)
+    inference = {
+        "context_length": 8192,
+        "batch_size": 64,
+        "padded_tokens": 32768,
+        "concurrency": 8,
+        **(inference or {}),
+    }
+    bounds = {
+        "context_length": (128, 131072),
+        "batch_size": (1, 256),
+        "padded_tokens": (128, 262144),
+        "concurrency": (1, 16),
+    }
+    if set(inference) != set(bounds) or any(
+        type(inference[k]) is not int or not a <= inference[k] <= b for k, (a, b) in bounds.items()
+    ):
+        raise InputValidationError("Invalid native inference settings")
+    Project.objects.lock(project.pk)
     existing = NativeEvaluationPlan.objects.filter(project=project, request_key=request_key).first()
     if existing:
         require_available(existing)
-    selected = qualify_participants(project, participants, tool_calls=generation is not None)
+    selected = qualify_participants(project, participants)
     if baseline not in {p["key"] for p in selected}:
         raise InputValidationError("Choose one of the participants as the baseline")
     config = {
         "purpose": purpose,
-        **({"generation": generation} if generation else {}),
         "runtime": existing.config["runtime"]
         if existing
+        # A final qualification runs on the runtime its frozen protocol names.
         else pinned_runtime or runtime()
         if any(p["kind"] != "external" for p in selected)
         else {"adapter": "systemone", **evaluation_identity(Path(__file__).resolve().parents[2])},
@@ -351,9 +357,8 @@ def participants(plan):
 
 
 def preparation_identity(participant):
-    return (
-        (participant.get("job") or participant["key"]) + ":" + participant.get("instructions", "")
-    )
+    """Participants share prepared inputs when they run one model with one prompt."""
+    return participant.get("job") or participant["key"], participant.get("instructions", "")
 
 
 def preparation_groups(plan):
@@ -383,99 +388,6 @@ def directory(plan, role):
     return paths.media_root() / "native-evaluations" / str(plan.pk) / role
 
 
-def prediction_snapshot(plan, participant):
-    if plan.state != "completed" or plan.config.get("generation"):
-        raise InputValidationError("Select a completed native decision evaluation")
-    selected = next((item for item in participants(plan) if item["key"] == participant), None)
-    if selected is None:
-        raise InputValidationError("Select a retained evaluation participant")
-    stage = plan.calls.get(f"final_{participant}", {})
-    receipt = stage.get("receipt", {})
-    report = (
-        plan.results.get("comparisons", {}).get(participant, {}).get("raw", {}).get("candidate", {})
-    )
-    checksum = report.get("predictions_sha256")
-    if stage.get("state") != "completed" or not checksum:
-        raise InputValidationError("The participant has no completed prediction receipt")
-    seal_suite(plan, "final")
-    source = directory(plan, "final")
-    prediction_file = source / f"{participant}.jsonl"
-    if digest_file(prediction_file) != checksum:
-        raise InputValidationError("Retained native prediction bytes changed")
-    provider_checksum = receipt.get("predictions_sha256")
-    reused = plan.config.get("reuse", {}).get(participant)
-    if reused:
-        if reused["stages"]["final"]["predictions_sha256"] != checksum:
-            raise InputValidationError("Reused native prediction identity changed")
-    elif provider_checksum:
-        provider_file = (
-            prediction_file if receipt.get("partial") else source / f"{participant}-provider.jsonl"
-        )
-        if digest_file(provider_file) != provider_checksum:
-            raise InputValidationError("Retained provider prediction bytes changed")
-    if digest_file(source / "manifest.json") != report.get("suite_manifest_sha256"):
-        raise InputValidationError("Retained native population changed")
-
-    def keyed(path, field):
-        result = {}
-        for item in records(path):
-            key = str(item[field])
-            if key in result:
-                raise InputValidationError("Native evidence contains duplicate row identities")
-            result[key] = item
-        return result
-
-    inputs = keyed(source / "inputs.jsonl", "key")
-    references = keyed(source / "references.jsonl", "key")
-    invalid = keyed(source / "failures.jsonl", "source_row")
-    predictions = keyed(prediction_file, "key")
-    if (
-        inputs.keys() != references.keys()
-        or inputs.keys() & invalid.keys()
-        or predictions.keys() - inputs.keys()
-    ):
-        raise InputValidationError("Native predictions do not match the frozen source population")
-    materialized = {}
-    for key, request in inputs.items():
-        reference, prediction = references[key], predictions.get(key)
-        if reference["input_sha256"] != request["input_sha256"]:
-            raise InputValidationError("Native reference identity differs from its input")
-        error, output = "Missing retained prediction", None
-        if prediction is not None:
-            if prediction.get("input_sha256") != request["input_sha256"]:
-                raise InputValidationError("Native prediction identity differs from its input")
-            decision = request["decision"]
-            try:
-                if prediction.get("kind") != decision["kind"]:
-                    raise ValueError("Prediction kind differs from the frozen input")
-                score_decision(decision, reference["reference"], prediction)
-                output = {
-                    "kind": decision["kind"],
-                    "options": decision["options"],
-                    "probabilities": prediction["probabilities"],
-                    "log_probabilities": prediction["log_probabilities"],
-                }
-                error = ""
-            except (ValueError, TypeError, KeyError) as exc:
-                error = str(exc)
-        materialized[key] = {"output": output, "error": error}
-    for key, item in invalid.items():
-        materialized[key] = {"output": None, "error": item["error"]}
-    return {
-        "origin": {
-            "evaluation": str(plan.pk),
-            "phase": plan.config.get("purpose", "final"),
-            "participant": selected,
-            "cell": str(plan.final_cell_id),
-            "source_fingerprint": plan.config["suites"]["final"]["fingerprint"],
-            "predictions_sha256": checksum,
-            "manifest_sha256": digest_file(source / "manifest.json"),
-            "receipt": receipt,
-        },
-        "rows": materialized,
-    }
-
-
 def seal_suite(plan, role):
     with artifact_lock(directory(plan, role)):
         return write_suite(plan, role)
@@ -494,10 +406,6 @@ def write_suite(plan, role):
         ):
             raise InputValidationError("Sealed native evaluation files changed.")
         return target / "inputs.jsonl"
-    if plan.config.get("generation"):
-        if plan.config["generation"]["kind"] == "rouge":
-            return text_evaluation.write_suite(cell, target)
-        return tool_evaluation.write_suite(cell, target)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
         staging = Path(temporary) / "suite"
@@ -509,7 +417,7 @@ def write_suite(plan, role):
             (staging / "failures.jsonl").open("w") as failures,
         ):
             for row in rows.iter_rows(cell):
-                request, reference = decision_example(row)
+                request, reference = suite_example(row)
                 benchmark = str(
                     row.extra.get("benchmark") or row.extra.get("source") or cell.dataset.name
                 )
@@ -724,61 +632,6 @@ def fit_calibration(plan):
     return plan.calibration
 
 
-def require_execution_authority(plan):
-    # Research tools call native evaluation admission.
-    from overbae.services import execution_mandates
-
-    plan.refresh_from_db(fields=["config", "state"])
-    if not Project.objects.filter(pk=plan.project_id, is_active=True).exists():
-        raise NativeSubmissionRejectedError("Evaluation project is inactive")
-    if plan.config.get("cancellation"):
-        raise NativeSubmissionRejectedError("Evaluation cancellation prevents new work")
-    authorize = (
-        execution_mandates.require_continuation
-        if plan.config.get("authorization", {}).get("scope") == "saved_participants_and_suites"
-        else execution_mandates.require
-    )
-    for campaign in TrainingCampaign.objects.filter(evaluation_id=plan.pk).select_related(
-        "research_assignment"
-    ):
-        if campaign.state not in {"running", "evaluating"} or campaign.deadline <= timezone.now():
-            raise NativeSubmissionRejectedError("Campaign qualification authority ended")
-        if not ProjectMembership.objects.filter(
-            project_id=campaign.project_id,
-            project__is_active=True,
-            user_id=campaign.created_by_id,
-            user__is_active=True,
-        ).exists():
-            raise NativeSubmissionRejectedError("Campaign execution authority was revoked")
-        if campaign.research_assignment_id:
-            try:
-                authorize(campaign.research_assignment, "qualify")
-            except InputValidationError as exc:
-                raise NativeSubmissionRejectedError(str(exc)) from exc
-    deadline = (plan.config.get("research") or {}).get("deadline")
-    if deadline and datetime.fromisoformat(deadline) <= timezone.now():
-        raise NativeSubmissionRejectedError("Evaluation execution deadline ended")
-    owner_id = (plan.config.get("research") or {}).get("assignment")
-    if owner_id:
-        owner = ResearchAssignment.objects.filter(pk=owner_id, project_id=plan.project_id).first()
-        if owner is None:
-            raise NativeSubmissionRejectedError("Evaluation execution owner is unavailable")
-        try:
-            authorize(owner, "qualify" if plan.config.get("purpose") == "final" else "evaluate")
-        except InputValidationError as exc:
-            raise NativeSubmissionRejectedError(str(exc)) from exc
-    elif (
-        plan.triggered_by_id
-        and not ProjectMembership.objects.filter(
-            project_id=plan.project_id,
-            project__is_active=True,
-            user_id=plan.triggered_by_id,
-            user__is_active=True,
-        ).exists()
-    ):
-        raise NativeSubmissionRejectedError("Evaluation execution authority was revoked")
-
-
 def submit(plan, stage):
     require_execution_authority(plan)
     role, participant, preparing, group = provider_stage(plan, stage)
@@ -787,46 +640,17 @@ def submit(plan, stage):
     model = None
     if participant.get("job"):
         model = FinetuningJob.objects.get(pk=participant["job"], project_id=plan.project_id)
-        artifact = re.fullmatch(
-            r"modal/([A-Za-z0-9_-]+)/final", (model.result or {}).get("model", "")
-        )
-        if artifact is None:
-            raise InputValidationError("The selected model has no published Modal artifact")
-        model_run = artifact.group(1)
+        model_run = model.remote_job_id.split(":", 1)[0]
     else:
         model_run = None
-    name = "prepare" if preparing else "predict"
-    if plan.config.get("generation"):
-        name += "_chat"
-    function = modal.Function.from_name(
-        selected["app"], name, environment_name=selected["environment"]
-    )
-    try:
-        function.info()
-    except Exception as exc:
-        # Resolution cannot dispatch work, so this failure is safe to retry without a call ID.
-        raise NativeSubmissionRejectedError(
-            f"Evaluation runtime {selected['app']}/{name} could not be resolved: {exc}"
-        ) from exc
     if preparing:
         source = seal_suite(plan, role)
         volume = modal.Volume.from_name("overmind-sft", environment_name=selected["environment"])
-        try:
-            with volume.batch_upload(force=True) as upload:
-                upload.put_file(source, f"/decision-evaluations/{evaluation_id}/inputs.jsonl")
-        except Exception as exc:
-            raise NativeSubmissionRejectedError(
-                f"Evaluation inputs could not be staged before submission: {exc}"
-            ) from exc
-        if lease := plan.config.get("resource_leases", {}).get("prepare"):
-            function = function.with_options(
-                timeout=lease["seconds"],
-                retries=0,
-                cpu=(8, 8),
-                memory=(32768, 32768),
-                scaledown_window=2,
-                buffer_containers=0,
-            )
+        with volume.batch_upload() as upload:
+            upload.put_file(source, f"/decision-evaluations/{evaluation_id}/inputs.jsonl")
+        function = modal.Function.from_name(
+            selected["app"], "prepare", environment_name=selected["environment"]
+        )
         require_execution_authority(plan)
         return function.spawn(
             evaluation_id,
@@ -836,22 +660,11 @@ def submit(plan, stage):
             inference={
                 **plan.config["inference"],
                 "instructions": participant.get("instructions", ""),
-                **(
-                    {"generation": plan.config["generation"], "model": participant["model"]}
-                    if plan.config.get("generation")
-                    else {}
-                ),
             },
         ).object_id
-    if lease := plan.config.get("resource_leases", {}).get("predict"):
-        function = function.with_options(
-            timeout=lease["seconds"],
-            retries=0,
-            cpu=(8, 8),
-            memory=(32768, 32768),
-            scaledown_window=2,
-            buffer_containers=0,
-        )
+    function = modal.Function.from_name(
+        selected["app"], "predict", environment_name=selected["environment"]
+    )
     require_execution_authority(plan)
     return function.spawn(
         evaluation_id,
@@ -863,10 +676,8 @@ def submit(plan, stage):
 
 def collect(plan, stage, receipt):
     role, participant, preparing, group = provider_stage(plan, stage)
-    if preparing and participant.get("instructions", "") != receipt.get("instructions", ""):
-        raise InputValidationError(
-            "Prepared prompt instructions differ from the frozen participant"
-        )
+    if preparing and receipt.get("instructions", "") != participant.get("instructions", ""):
+        raise InputValidationError("Prepared instructions differ from the frozen participant")
     native_label = "base" if participant["kind"] == "foundation" else "candidate"
     filename = "failures.jsonl" if preparing else f"{native_label}.jsonl"
     checksum = receipt["failures_sha256" if preparing else "predictions_sha256"]
@@ -914,18 +725,12 @@ def collect(plan, stage, receipt):
                     json.dumps(
                         {
                             **prediction,
-                            **(
-                                {}
-                                if plan.config.get("generation")
-                                else {
-                                    "log_probabilities": [
-                                        math.log(max(p, plan.config["logarithm_floor"]))
-                                        for p in prediction["probabilities"]
-                                    ]
-                                    if plan.config["logarithm_floor"] is not None
-                                    else prediction["log_probabilities"]
-                                }
-                            ),
+                            "log_probabilities": [
+                                math.log(max(p, plan.config["logarithm_floor"]))
+                                for p in prediction["probabilities"]
+                            ]
+                            if plan.config["logarithm_floor"] is not None
+                            else prediction["log_probabilities"],
                         }
                     )
                     + "\n"
@@ -934,18 +739,6 @@ def collect(plan, stage, receipt):
 
 def comparison(plan, role, arm, calibrated_output):
     source = directory(plan, role)
-    if plan.config.get("generation"):
-        if plan.config["generation"]["kind"] == "rouge":
-            return text_evaluation.compare(
-                source,
-                baseline=plan.config["baseline"],
-                candidate=arm,
-                seed=plan.config["seed"],
-                samples=plan.config["bootstrap_samples"],
-            )
-        return tool_evaluation.compare(
-            source, baseline=plan.config["baseline"], candidate=arm, seed=plan.config["seed"]
-        )
     mode = "calibrated" if calibrated_output else "raw"
     baseline = plan.config["baseline"]
     destination = source / "comparisons" / arm / mode
@@ -1003,9 +796,7 @@ def cost_record(plan):
             if stage in {"verify_inputs", "fit_calibration", "score"}:
                 continue
             if provider_stage(plan, stage)[1]["key"] == participant["key"]:
-                receipt = call.get("receipt") or {}
-                if not receipt.get("reused_from"):
-                    compute.append(receipt.get("compute_usage", {}))
+                compute.append((call.get("receipt") or {}).get("compute_usage", {}))
         result[participant["key"]] = {
             "recorded_training_usd": float(job.cost_usd)
             if job and job.cost_usd is not None
@@ -1016,7 +807,6 @@ def cost_record(plan):
             if job
             else "not_applicable",
             "recorded_evaluation_api_usd": sum(usage.get("response_cost") or 0 for usage in usages),
-            "reused_predictions": plan.config.get("reuse", {}).get(participant["key"]),
             "unknown_api_attempts": sum(usage.get("response_cost") is None for usage in usages),
             "native_compute": estimate_usage(compute)
             if participant["kind"] != "external"
@@ -1181,149 +971,12 @@ def score(plan):
     return summary
 
 
-def attach_settlement_call(plan, *, stage, call_id, user):
-    if (
-        user is None
-        or not ProjectMembership.objects.filter(
-            project_id=plan.project_id, user_id=user.pk, user__is_active=True
-        ).exists()
-    ):
-        raise InputValidationError("An active project member must recover the provider identity")
-    if (
-        stage not in stage_sequence(plan)
-        or stage in LOCAL_STAGES
-        or provider_stage(plan, stage)[1]["kind"] == "external"
-        or not isinstance(call_id, str)
-        or not re.fullmatch(r"fc-[A-Za-z0-9_-]{1,252}", call_id)
-    ):
-        raise InputValidationError(
-            "Select the retained native stage and its existing provider call ID"
-        )
-    call = dict(plan.calls.get(stage, {}))
-    if call.get("submission_rejected") or call.get("id") != call_id:
-        raise InputValidationError(
-            "Supply the recorded provider call ID; missing identities require operator reconciliation"
-        )
-    plan.calls = {**plan.calls, stage: call}
-    plan.config = {
-        **plan.config,
-        "cancellation": plan.config.get("cancellation")
-        or {"requested_at": timezone.now().isoformat()},
-    }
-    if not call.get("exit_confirmed_at"):
-        call["state"] = "running"
-        plan.state = "paused"
-    plan.save(update_fields=["calls", "config", "state", "updated_at"])
-    return plan
-
-
-@transaction.atomic
-def resolve_intent(plan, *, stage, provider_id, receipt, operator):
-    # This operator-only service is exposed by the local management command, never MCP or REST.
-    from overbae.tasks.native_evaluation import advance_plan
-
-    plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-    if not ProjectMembership.objects.filter(
-        project_id=plan.project_id, user_id=operator.pk, user__is_active=True
-    ).exists():
-        raise InputValidationError("Intent resolution requires active project membership")
-    if (
-        stage not in stage_sequence(plan)
-        or stage in LOCAL_STAGES
-        or provider_stage(plan, stage)[1]["kind"] == "external"
-        or not isinstance(provider_id, str)
-        or not re.fullmatch(r"fc-[A-Za-z0-9_-]{1,252}", provider_id)
-        or not isinstance(receipt, dict)
-        or len(json.dumps(receipt).encode()) > 32768
-    ):
-        raise InputValidationError(
-            "Resolve a retained native stage with a bounded provider receipt"
-        )
-    call = dict(plan.calls.get(stage, {}))
-    expected = {
-        "evaluation": str(plan.pk),
-        "stage": stage,
-        "provider_id": provider_id,
-        "request_key": plan.request_key,
-        "runtime": plan.config.get("runtime", {}),
-        "intent_at": call.get("intent_at") or call.get("lease_started_at"),
-    }
-    if any(receipt.get(key) != value for key, value in expected.items()) or not receipt.get(
-        "source"
-    ):
-        raise InputValidationError("The creation receipt must bind this exact evaluation intent")
-    identity = fingerprint({"receipt": receipt, "operator": str(operator.pk)})
-    prior = call.get("identity_recovery")
-    if prior:
-        if prior.get("fingerprint") != identity:
-            raise InputValidationError("This intent already has a different retained resolution")
-        return plan
-    if call.get("submission_rejected") or (
-        call.get("id") != provider_id
-        and (call.get("id") or call.get("state") not in {"submitting", "submission_unknown"})
-    ):
-        raise InputValidationError("Resolve only the original unresolved native provider call")
-    call.update(
-        id=provider_id,
-        state="running",
-        identity_recovery={
-            "actor": str(operator.pk),
-            "source": "operator_attestation",
-            "receipt": receipt,
-            "fingerprint": identity,
-            "attached_at": timezone.now().isoformat(),
-        },
-    )
-    plan.calls = {**plan.calls, stage: call}
-    if plan.state == "cancelled":
-        plan.config = {
-            **plan.config,
-            "cancellation": plan.config.get("cancellation")
-            or {"requested_at": timezone.now().isoformat()},
-        }
-    try:
-        require_execution_authority(plan)
-    except NativeSubmissionRejectedError:
-        plan.config = {
-            **plan.config,
-            "cancellation": plan.config.get("cancellation")
-            or {"requested_at": timezone.now().isoformat()},
-        }
-    plan.state = "paused" if plan.config.get("cancellation") else "running"
-    plan.save(update_fields=["calls", "config", "state", "updated_at"])
-    transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)))
-    return plan
-
-
 @transaction.atomic
 def resume(plan, *, stage=None, call_id=None, user=None):
-    from overbae.services import (
-        execution_mandates,
-        research_science,
-    )  # Research scientific admission also reads native evaluation receipts.
-
-    plan = NativeEvaluationPlan.objects.get(pk=plan.pk)
-    if stage is not None and call_id is not None:
-        if plan.calls.get(stage, {}).get("id") != call_id:
-            raise InputValidationError(
-                "Missing provider identities require operator reconciliation"
-            )
-        try:
-            require_execution_authority(plan)
-        except NativeSubmissionRejectedError:
-            plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-            return attach_settlement_call(plan, stage=stage, call_id=call_id, user=user)
-    owner = (plan.config.get("research") or {}).get("assignment")
-    if owner:
-        assignment = ResearchAssignment.objects.filter(pk=owner, project_id=plan.project_id).first()
-        if assignment is None:
-            raise InputValidationError("The evaluation's research owner is unavailable")
-        research_science.experiment_for(assignment, lock=True)
-        execution_mandates.require(
-            assignment, "qualify" if plan.config.get("purpose") == "final" else "evaluate"
-        )
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
     require_available(plan)
+    if user is not None:
+        plan.config = {**plan.config, "resumed_by": str(user.pk)}
     if plan.state == "paused" and stage is None:
         plan.state, plan.error = "running", ""
         plan.save()
@@ -1334,14 +987,7 @@ def resume(plan, *, stage=None, call_id=None, user=None):
         and not (
             stage in stage_sequence(plan) and provider_stage(plan, stage)[1]["kind"] == "external"
         )
-        and (
-            not call_id
-            or (
-                call_id != plan.calls.get(stage, {}).get("id")
-                and plan.calls.get(stage, {}).get("state")
-                not in {"submitting", "submission_unknown"}
-            )
-        )
+        and (not call_id or call_id != plan.calls.get(stage, {}).get("id"))
     ):
         raise InputValidationError("Supply the recorded provider call ID to recover collection")
     if plan.state not in {"paused", "failed", "submission_unknown"}:
@@ -1358,12 +1004,12 @@ def resume(plan, *, stage=None, call_id=None, user=None):
         if (
             local
             or external
-            or not re.fullmatch(r"fc-[A-Za-z0-9_-]{1,252}", call_id)
-            or call.get("id") != call_id
+            or not call_id.startswith("fc-")
+            or (call.get("id") and call["id"] != call_id)
         ):
             raise InputValidationError("Supply the existing native provider call ID")
         call.update(id=call_id, state="running")
-    elif not local and not external and not call.get("id") and not call.get("submission_rejected"):
+    elif not local and not external and not call.get("id"):
         raise InputValidationError(
             "An unresolved native submission requires its existing provider call ID"
         )
@@ -1384,7 +1030,6 @@ def resume(plan, *, stage=None, call_id=None, user=None):
         plan.calls = {k: v for k, v in plan.calls.items() if k != pending}
     else:
         call["state"] = "running"
-        call.pop("submission_rejected", None)
         plan.calls = {**plan.calls, pending: call}
     plan.state, plan.error = pending, ""
     plan.save()
@@ -1456,8 +1101,8 @@ def reuse_predictions(plan, *, source, participant, source_participant):
         return {k: v for k, v in participant.items() if k not in {"key", "name"}}
 
     if identity(target_arm) != identity(source_arm) or any(
-        plan.config.get(key) != source.config.get(key)
-        for key in ("suites", "runtime", "inference", "logarithm_floor", "generation")
+        plan.config[key] != source.config[key]
+        for key in ("suites", "runtime", "inference", "logarithm_floor")
     ):
         raise InputValidationError(
             "Prediction reuse requires identical sources, model identities, runtime and inference conditions"
@@ -1517,11 +1162,14 @@ def collect_reused(plan, role, participant):
 
 
 def ready_stages(plan):
-    if (
-        plan.deleted_at is not None
-        or plan.config.get("cancellation")
-        or plan.state in {"draft", "prepared", "paused", "completed"}
-    ):
+    if plan.deleted_at is not None or plan.state in {
+        "draft",
+        "prepared",
+        "paused",
+        "completed",
+        "cancelling",
+        "cancelled",
+    }:
         return []
     if plan.calls.get("verify_inputs", {}).get("state") != "completed":
         retry_at = plan.calls.get("verify_inputs", {}).get("retry_at")
@@ -1568,158 +1216,18 @@ def ready_stages(plan):
     return ready
 
 
-def observed(call):
-    """Whether a collector may still hold this call. One whose worker was lost never returns
-    its lease: once the call has ended and its provider deadline has passed, nothing reads it."""
-    if not call.get("lease"):
-        return False
-    started = call.get("lease_started_at")
-    if (
-        started
-        and (timezone.now() - datetime.fromisoformat(started)).total_seconds()
-        >= COLLECTOR_LEASE_SECONDS
-    ):
-        return False
-    deadline = call.get("provider_deadline_at")
-    return not (
-        call.get("state") in {"completed", "cancelled"}
-        and deadline
-        and datetime.fromisoformat(deadline) < timezone.now()
-    )
-
-
-@transaction.atomic
-def request_cancel(plan, *, user=None):
-    # The task imports this service; dispatch only after the cancellation intent commits.
-    from overbae.tasks.native_evaluation import advance_plan
-
-    plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-    if plan.state in {"completed", "cancelled"} or plan.config.get("cancellation"):
-        return plan
-    require_available(plan)
-    plan.config = {
-        **plan.config,
-        "cancellation": {
-            "requested_at": timezone.now().isoformat(),
-            **({"by": str(user.pk)} if user else {}),
-        },
-    }
-    plan.state = "paused"
-    plan.save(update_fields=["config", "state", "updated_at"])
-    transaction.on_commit(lambda: advance_plan.delay(str(plan.pk)), robust=True)
-    return plan
-
-
-def cancel(plan, *, actor=None):
-    from overbae.services import research_team  # Research tools admit cancellation locally.
-
-    with transaction.atomic():
-        if actor is not None:
-            research_team.current_turn(actor)
-        plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-        if plan.state in {"completed", "cancelled"}:
-            return plan
-        plan.config = {
-            **plan.config,
-            "cancellation": plan.config.get("cancellation")
-            or {"requested_at": timezone.now().isoformat()},
-        }
-        plan.state = "paused"
-        plan.save(update_fields=["config", "state", "updated_at"])
-    for stage, call in plan.calls.items():
-        if call.get("id") and call.get("state") not in {"completed", "cancelled"}:
-            remote = modal.FunctionCall.from_id(call["id"])
-            error = ""
-            try:
-                remote.cancel(terminate_containers=True)
-            except Exception as exc:
-                error = str(exc)[:1000]
-            finished = provider_calls.finished(remote)
-            with transaction.atomic():
-                current = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-                saved = current.calls.get(stage, {})
-                if saved.get("id") == call["id"]:
-                    current.calls = {
-                        **current.calls,
-                        stage: {
-                            **saved,
-                            "state": "cancelled" if finished else "running",
-                            "cancel_requested_at": saved.get("cancel_requested_at")
-                            or timezone.now().isoformat(),
-                            **(
-                                {
-                                    "cancelled_at": timezone.now().isoformat(),
-                                    "exit_confirmed_at": timezone.now().isoformat(),
-                                }
-                                if finished
-                                else {}
-                            ),
-                            **({"cancellation_error": error} if error else {}),
-                        },
-                    }
-                    current.save(update_fields=["calls"])
-    with transaction.atomic():
-        current = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-        for stage, call in current.calls.items():
-            if observed(call):
-                continue
-            external = next(
-                (
-                    (role, participant["key"])
-                    for role in ("calibration", "final")
-                    for participant in current.config.get("participants", [])
-                    if participant["kind"] == "external" and stage == f"{role}_{participant['key']}"
-                ),
-                None,
-            )
-            settled_external = (
-                external is not None
-                and not current.requests.filter(
-                    role=external[0],
-                    participant=external[1],
-                    state__in=["submitting", "running", "submission_unknown"],
-                ).exists()
-            )
-            if (stage in LOCAL_STAGES or call.get("local") or settled_external) and call.get(
-                "state"
-            ) not in {
-                "completed",
-                "cancelled",
-            }:
-                call.update(state="cancelled", cancelled_at=timezone.now().isoformat())
-            if call.get("state") in {"completed", "cancelled"}:
-                call.pop("lease", None)
-                call.pop("lease_started_at", None)
-        unresolved = (
-            any(
-                observed(call)
-                or call.get("state") in {"running", "submitting", "submission_unknown"}
-                for call in current.calls.values()
-            )
-            or current.requests.filter(
-                state__in=["submitting", "running", "submission_unknown"]
-            ).exists()
-        )
-        if not unresolved:
-            current.state = "cancelled"
-        current.save(update_fields=["calls", "state", "updated_at"])
-        return current
-
-
 @transaction.atomic
 def pause(plan):
     plan = NativeEvaluationPlan.objects.select_for_update().get(pk=plan.pk)
-    if plan.state in {"completed", "cancelled"}:
-        return plan
     require_available(plan)
-    if plan.state != "draft":
+    if plan.state not in {"draft", "completed", "cancelling", "cancelled"}:
         plan.state = "paused"
         plan.save()
     return plan
 
 
 def settle(plan):
-    if plan.state in {"paused", "cancelled"}:
+    if plan.state in {"paused", "cancelling", "cancelled"}:
         return
     if plan.state == "preparing" and plan.calls.get("verify_inputs", {}).get("state") in {
         "running",
@@ -1788,21 +1296,8 @@ def record_failure(call, exc, *, can_retry):
         else "failed",
         error="Automatic recovery exhausted."
         if transient and can_retry
-        # An evaluation function refuses its inputs with a ValueError that says why.
-        else str(exc)[:300]
-        if isinstance(exc, ValueError) and str(exc)
         else "The stage could not be verified. Inspect retained provider receipts and diagnostics.",
     )
-
-
-def failure(plan):
-    """Why a plan that did not complete stopped: what each stage that failed reported."""
-    reported = [
-        f"{stage}: {call['error']}"
-        for stage, call in plan.calls.items()
-        if call.get("error") and call.get("state") != "retrying"
-    ]
-    return "; ".join(dict.fromkeys(reported)) or plan.error
 
 
 def advance(plan_id, *, stage=None):
@@ -1813,22 +1308,6 @@ def advance(plan_id, *, stage=None):
         retain_partial,
     )
 
-    observed = NativeEvaluationPlan.objects.get(pk=plan_id)
-    if not observed.config.get("cancellation"):
-        try:
-            require_execution_authority(observed)
-        except NativeSubmissionRejectedError:
-            cancel(observed)
-            return
-    expired = any(
-        call.get("provider_deadline_at")
-        and call.get("state") not in {"completed", "cancelled"}
-        and datetime.fromisoformat(call["provider_deadline_at"]) <= timezone.now()
-        for call in observed.calls.values()
-    )
-    if observed.config.get("cancellation") or expired:
-        cancel(observed)
-        return
     with transaction.atomic():
         plan = (
             NativeEvaluationPlan.objects.select_for_update(of=("self",))
@@ -1837,7 +1316,21 @@ def advance(plan_id, *, stage=None):
             )
             .get(pk=plan_id)
         )
-        if plan.deleted_at is not None:
+        if plan.deleted_at is not None or plan.state == "cancelled":
+            return
+        if plan.state == "cancelling":
+            stop_calls(plan)
+            return
+        try:
+            require_execution_authority(plan)
+        except NativeSubmissionRejectedError as exc:
+            plan.state = "cancelling"
+            plan.config = {
+                **plan.config,
+                "cancellation": {"requested_at": timezone.now().isoformat(), "reason": exc.detail},
+            }
+            plan.save(update_fields=["state", "config", "updated_at"])
+            stop_calls(plan)
             return
         failed_jobs = {
             str(job.pk): job.status
@@ -1872,7 +1365,7 @@ def advance(plan_id, *, stage=None):
         stage = stage or next(iter(available), None)
         if stage not in available:
             return
-        local = stage in LOCAL_STAGES
+        local = stage in {"verify_inputs", "fit_calibration", "score"}
         reused = not local and provider_stage(plan, stage)[1]["key"] in plan.config.get("reuse", {})
         external = not local and provider_stage(plan, stage)[1]["kind"] == "external"
         preparation_unavailable = False
@@ -1903,24 +1396,9 @@ def advance(plan_id, *, stage=None):
             **call,
             "state": "submitting" if starting else "running",
             "lease": lease,
-            "lease_started_at": timezone.now().isoformat(),
             "lease_until": heartbeat.lease_end().isoformat(),
-            "local": local or reused or preparation_unavailable,
             "last_queue_wait_seconds": queue_wait,
         }
-        if starting and not (local or reused or external or preparation_unavailable):
-            lease_policy = plan.config.get("resource_leases", {}).get(
-                "prepare" if preparing else "predict"
-            )
-            if lease_policy:
-                call.setdefault("intent_at", timezone.now().isoformat())
-                call.setdefault(
-                    "provider_deadline_at",
-                    (
-                        datetime.fromisoformat(call["intent_at"])
-                        + timedelta(seconds=lease_policy["seconds"] + 32)
-                    ).isoformat(),
-                )
         plan.calls = {**plan.calls, stage: call}
         preparing_only = plan.state == "preparing"
         if not preparing_only:
@@ -1953,49 +1431,18 @@ def advance(plan_id, *, stage=None):
             elif starting:
                 call["id"] = submit(plan, stage)
                 receipt = None
-            elif call.get("cancel_requested_at"):
-                remote = modal.FunctionCall.from_id(call["id"])
-                try:
-                    remote.cancel(terminate_containers=True)
-                except Exception as exc:
-                    call["cancellation_error"] = str(exc)[:1000]
-                if provider_calls.finished(remote):
-                    call["exit_confirmed_at"] = timezone.now().isoformat()
-                    receipt = call.get("receipt")
-                    if receipt is None:
-                        receipt = retain_partial(plan, stage)
-                        call.pop("partial_error", None)
-                else:
-                    receipt = None
             else:
-                remote = modal.FunctionCall.from_id(call["id"])
-                receipt = remote.get(timeout=0)
-                if provider_calls.finished(remote):
-                    collect(plan, stage, receipt)
-                    call["exit_confirmed_at"] = timezone.now().isoformat()
-                    call.pop("progress_error", None)
-                else:
-                    call["receipt"] = receipt
-                    receipt = None
+                receipt = modal.FunctionCall.from_id(call["id"]).get(timeout=0)
+                collect(plan, stage, receipt)
+                call.pop("progress_error", None)
             call.update(
                 state="completed"
                 if receipt is not None and (not external or reused or receipt["completed"])
                 else "running",
-                receipt=receipt["report"]
-                if stage == "score" and receipt is not None
-                else receipt
-                if receipt is not None
-                else call.get("receipt"),
+                receipt=receipt["report"] if stage == "score" and receipt is not None else receipt,
             )
-            if not call.get("cancel_requested_at"):
-                call.pop("error", None)
-                call.pop("consecutive_failures", None)
-        except NativeSubmissionRejectedError as exc:
-            call.update(state="failed", submission_rejected=True, error=str(exc))
-            call["recovery"] = [
-                *call.get("recovery", []),
-                {"at": timezone.now().isoformat(), "outcome": "not_submitted", "reason": str(exc)},
-            ]
+            call.pop("error", None)
+            call.pop("consecutive_failures", None)
         except TimeoutError as exc:
             if local or external or reused or starting or receipt is not None:
                 record_failure(
@@ -2015,10 +1462,10 @@ def advance(plan_id, *, stage=None):
                     call["progress_error"] = (
                         "Live worker progress is unavailable; retained results remain available."
                     )
-        except (Exception, modal.exception.InputCancellation) as exc:
+        except Exception as exc:
             logger.exception("Native evaluation stage failed: %s %s", plan_id, stage)
             record_failure(call, exc, can_retry=local or external or reused or bool(call.get("id")))
-        if call["state"] == "failed" and not local and not call.get("submission_rejected"):
+        if call["state"] == "failed" and not local:
             if not external and not reused and call.get("id"):
                 try:
                     collect_progress(plan, stage, call)
@@ -2031,26 +1478,11 @@ def advance(plan_id, *, stage=None):
                     )
             try:
                 call["receipt"] = retain_partial(plan, stage)
-                call.pop("partial_error", None)
+                call["state"] = "completed"
             except Exception:
-                call["partial_error"] = "Partial evaluation results could not be retained."
                 logger.exception(
                     "Partial evaluation results could not be retained: %s %s", plan_id, stage
                 )
-            if not external and not reused and call.get("id"):
-                # Evidence export cannot release ownership of an unconfirmed provider call.
-                call.setdefault("cancel_requested_at", timezone.now().isoformat())
-                try:
-                    finished = provider_calls.finished(modal.FunctionCall.from_id(call["id"]))
-                except Exception:
-                    finished = False
-                if finished:
-                    call["exit_confirmed_at"] = timezone.now().isoformat()
-                    call["state"] = "failed" if call.get("partial_error") else "completed"
-                else:
-                    call["state"] = "running"
-            else:
-                call["state"] = "failed" if call.get("partial_error") else "completed"
         elif call["state"] == "failed" and stage == "fit_calibration":
             calibration = {
                 "arms": {},
@@ -2075,14 +1507,7 @@ def advance(plan_id, *, stage=None):
             )
             call.pop("enqueued_at", None)
             call.pop("lease", None)
-            call.pop("lease_started_at", None)
             call.pop("lease_until", None)
-            if locked.calls.get(stage, {}).get("state") == "cancelled":
-                call = {
-                    **call,
-                    "state": "cancelled",
-                    "cancelled_at": locked.calls[stage]["cancelled_at"],
-                }
             locked.calls = {**locked.calls, stage: call}
             if (
                 stage == "verify_inputs"
@@ -2091,19 +1516,13 @@ def advance(plan_id, *, stage=None):
                 and locked.state != "paused"
             ):
                 locked.state = "prepared"
-            elif (
-                stage == "score"
-                and call["state"] == "completed"
-                and not locked.config.get("cancellation")
-            ):
+            elif stage == "score" and call["state"] == "completed":
                 locked.state, locked.results = "completed", receipt
             else:
                 settle(locked)
             locked.save()
     finally:
         beat.set()
-    if locked.config.get("cancellation"):
-        cancel(locked)
     refresh_safely(locked)
 
 
@@ -2139,3 +1558,156 @@ def describe(plan):
         "created_at": plan.created_at.isoformat(),
         "updated_at": plan.updated_at.isoformat(),
     }
+
+
+class NativeSubmissionRejectedError(InputValidationError):
+    pass
+
+
+def decision_rows(cell):
+    """Training and development rows of a decision dataset: each holds its request and its
+    target in one object, which a development measurement reads as the example and its
+    reference."""
+    report = (cell.intent_report or {}).get("train") or {}
+    return bool(report.get("ok")) and report.get("format") == "decision"
+
+
+def validate_suite(project, cell, *, purpose):
+    if cell.dataset.project_id != project.pk:
+        raise InputValidationError("Evaluation suites must belong to this project.")
+    if purpose == "final" and cell.dataset.intent != "eval":
+        raise InputValidationError("Final qualification requires an evaluation dataset")
+    readable, reason = cell.fits("eval")
+    if not readable and purpose == "development" and decision_rows(cell):
+        return
+    if not readable:
+        raise InputValidationError(f"Evaluation data is not readable: {reason}")
+    evaluation = (cell.intent_report or {}).get("eval", {})
+    if evaluation.get("input_type") != "decision" or any(
+        key != "decision" and value for key, value in evaluation.get("input_types", {}).items()
+    ):
+        raise InputValidationError(
+            "Evaluation suites must contain native decision inputs and separate references."
+        )
+
+
+def prediction_snapshot(plan, participant):
+    if plan.state != "completed":
+        raise InputValidationError("Select a completed native decision evaluation")
+    selected = next((item for item in participants(plan) if item["key"] == participant), None)
+    if selected is None:
+        raise InputValidationError("Select a retained evaluation participant")
+    stage = plan.calls.get(f"final_{participant}", {})
+    receipt = stage.get("receipt", {})
+    report = (
+        plan.results.get("comparisons", {}).get(participant, {}).get("raw", {}).get("candidate", {})
+    )
+    checksum = report.get("predictions_sha256")
+    if stage.get("state") != "completed" or not checksum:
+        raise InputValidationError("The participant has no completed prediction receipt")
+    seal_suite(plan, "final")
+    source = directory(plan, "final")
+    prediction_file = source / f"{participant}.jsonl"
+    if digest_file(prediction_file) != checksum:
+        raise InputValidationError("Retained native prediction bytes changed")
+    provider_checksum = receipt.get("predictions_sha256")
+    reused = plan.config.get("reuse", {}).get(participant)
+    if reused:
+        if reused["stages"]["final"]["predictions_sha256"] != checksum:
+            raise InputValidationError("Reused native prediction identity changed")
+    elif provider_checksum:
+        provider_file = (
+            prediction_file if receipt.get("partial") else source / f"{participant}-provider.jsonl"
+        )
+        if digest_file(provider_file) != provider_checksum:
+            raise InputValidationError("Retained provider prediction bytes changed")
+    if digest_file(source / "manifest.json") != report.get("suite_manifest_sha256"):
+        raise InputValidationError("Retained native population changed")
+
+    def keyed(path, field):
+        result = {}
+        for item in records(path):
+            key = str(item[field])
+            if key in result:
+                raise InputValidationError("Native evidence contains duplicate row identities")
+            result[key] = item
+        return result
+
+    inputs = keyed(source / "inputs.jsonl", "key")
+    references = keyed(source / "references.jsonl", "key")
+    invalid = keyed(source / "failures.jsonl", "source_row")
+    predictions = keyed(prediction_file, "key")
+    if (
+        inputs.keys() != references.keys()
+        or inputs.keys() & invalid.keys()
+        or predictions.keys() - inputs.keys()
+    ):
+        raise InputValidationError("Native predictions do not match the frozen source population")
+    materialized = {}
+    for key, request in inputs.items():
+        reference, prediction = references[key], predictions.get(key)
+        if reference["input_sha256"] != request["input_sha256"]:
+            raise InputValidationError("Native reference identity differs from its input")
+        error, output = "Missing retained prediction", None
+        if prediction is not None:
+            if prediction.get("input_sha256") != request["input_sha256"]:
+                raise InputValidationError("Native prediction identity differs from its input")
+            decision = request["decision"]
+            try:
+                if prediction.get("kind") != decision["kind"]:
+                    raise ValueError("Prediction kind differs from the frozen input")
+                score_decision(decision, reference["reference"], prediction)
+                output = {
+                    "kind": decision["kind"],
+                    "options": decision["options"],
+                    "probabilities": prediction["probabilities"],
+                    "log_probabilities": prediction["log_probabilities"],
+                }
+                error = ""
+            except (ValueError, TypeError, KeyError) as exc:
+                error = str(exc)
+        materialized[key] = {"output": output, "error": error}
+    for key, item in invalid.items():
+        materialized[key] = {"output": None, "error": item["error"]}
+    return {
+        "origin": {
+            "evaluation": str(plan.pk),
+            "phase": plan.config.get("purpose", "final"),
+            "participant": selected,
+            "cell": str(plan.final_cell_id),
+            "source_fingerprint": plan.config["suites"]["final"]["fingerprint"],
+            "predictions_sha256": checksum,
+            "manifest_sha256": digest_file(source / "manifest.json"),
+            "receipt": receipt,
+        },
+        "rows": materialized,
+    }
+
+
+def require_execution_authority(plan):
+    """A research run's evaluation submits provider work only while that run may still
+    evaluate. Evaluations a person started are not checked here."""
+    owner_id = (plan.config.get("research") or {}).get("assignment")
+    if not owner_id:
+        return
+    # Lazy: research tools call evaluation admission.
+    from overbae.services import execution_mandates  # noqa: PLC0415
+
+    plan.refresh_from_db(fields=["config", "state"])
+    if not Project.objects.filter(pk=plan.project_id, is_active=True).exists():
+        raise NativeSubmissionRejectedError("Evaluation project is inactive")
+    authorize = (
+        execution_mandates.require_continuation
+        if plan.config.get("authorization", {}).get("scope") == "saved_participants_and_suites"
+        else execution_mandates.require
+    )
+    deadline = plan.config["research"].get("deadline")
+    if deadline and datetime.fromisoformat(deadline) <= timezone.now():
+        raise NativeSubmissionRejectedError("Evaluation execution deadline ended")
+    owner = ResearchAssignment.objects.filter(pk=owner_id, project_id=plan.project_id).first()
+    if owner is None:
+        raise NativeSubmissionRejectedError("Evaluation execution owner is unavailable")
+    try:
+        authorize(owner, "qualify" if plan.config.get("purpose") == "final" else "evaluate")
+    except InputValidationError as exc:
+        raise NativeSubmissionRejectedError(str(exc)) from exc

@@ -14,8 +14,7 @@
 
 import { mapValues } from '../runtime';
 /**
- * Exactly one of ``uploads``, ``upload_id``, ``text``, ``rows``, ``traces`` or ``llm_calls``;
- * a new dataset also takes ``datasets``, alone or beside ``uploads``.
+ * Exactly one of ``uploads``, ``upload_id``, ``text``, ``rows``, ``traces`` or ``llm_calls``.
  * ``traces`` is a traces-list selection or ``{"trace_ids": [...]}``.
  * ``llm_calls`` is ``{capability_id, since, until?, model?, limit?}``.
  * @export
@@ -34,12 +33,6 @@ export interface SourceRequest {
      * @memberof SourceRequest
      */
     uploads?: Array<string>;
-    /**
-     * Datasets whose published versions become sources of a new dataset. Members with the same column names and types stack into one source; each other member lands as a dataset listed in source_spec.separate_sources.
-     * @type {Array<string>}
-     * @memberof SourceRequest
-     */
-    datasets?: Array<string>;
     /**
      *
      * @type {string}
@@ -91,7 +84,6 @@ export function SourceRequestFromJSONTyped(json: any, ignoreDiscriminator: boole
 
         'uploadId': json['upload_id'] == null ? undefined : json['upload_id'],
         'uploads': json['uploads'] == null ? undefined : json['uploads'],
-        'datasets': json['datasets'] == null ? undefined : json['datasets'],
         'filename': json['filename'] == null ? undefined : json['filename'],
         'text': json['text'] == null ? undefined : json['text'],
         'rows': json['rows'] == null ? undefined : json['rows'],
@@ -113,7 +105,6 @@ export function SourceRequestToJSONTyped(value?: SourceRequest | null, ignoreDis
 
         'upload_id': value['uploadId'],
         'uploads': value['uploads'],
-        'datasets': value['datasets'],
         'filename': value['filename'],
         'text': value['text'],
         'rows': value['rows'],

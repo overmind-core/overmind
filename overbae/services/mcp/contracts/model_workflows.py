@@ -3,8 +3,6 @@ from uuid import UUID
 
 from pydantic import Field
 
-from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS, Participant
-from overbae.services.evaluation_contract import InferenceSettings as NativeInferenceSettings
 from overbae.services.mcp.contracts.common import MCPModel, ResourceLinkContract
 from overbae.services.training_plan_contract import TrainingPlanRequest
 from overbae.services.training_policies import TrainingConstraints
@@ -28,8 +26,11 @@ class PartitionRecipe(MCPModel):
     holdouts: list[HoldoutRule] = Field(default_factory=list, max_length=20)
 
 
-class InferenceSettings(NativeInferenceSettings, MCPModel):
-    pass
+class InferenceSettings(MCPModel):
+    context_length: int = Field(default=8192, ge=128, le=131072)
+    batch_size: int = Field(default=64, ge=1, le=256)
+    padded_tokens: int = Field(default=32768, ge=128, le=262144)
+    concurrency: int = Field(default=8, ge=1, le=16)
 
 
 class PerformanceWorkload(MCPModel):
@@ -59,8 +60,14 @@ class CreatePartitionInput(MCPModel):
     recipe: PartitionRecipe
 
 
-class ParticipantInput(Participant, MCPModel):
-    pass
+class ParticipantInput(MCPModel):
+    key: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
+    name: str = Field(min_length=1, max_length=255)
+    kind: Literal["foundation", "trained", "external"]
+    model: str | None = None
+    job: UUID | None = None
+    served_model: str | None = None
+    instructions: str = Field(default="", max_length=8000)
 
 
 class CreateComparisonInput(MCPModel):
@@ -68,13 +75,12 @@ class CreateComparisonInput(MCPModel):
     request_key: str = Field(min_length=1, max_length=128)
     final_cell: UUID
     calibration_cell: UUID | None = None
-    participants: list[ParticipantInput] = Field(
-        min_length=1, max_length=MAX_EVALUATION_PARTICIPANTS
-    )
+    participants: list[ParticipantInput] = Field(min_length=1, max_length=8)
     baseline: str
     bootstrap_samples: int = Field(default=1000, ge=2, le=10000)
     seed: int = Field(default=73491, ge=0, le=4294967295)
     inference: InferenceSettings | None = None
+    purpose: Literal["development", "final"] = "final"
 
 
 class ResumeComparisonInput(MCPModel):

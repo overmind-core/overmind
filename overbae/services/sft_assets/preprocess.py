@@ -15,7 +15,6 @@ from modal_shared.decision_encoding import RENDERER, DecisionEncoder
 from modal_shared.decisions import DECISION_OBJECTIVES, TARGET_FIELDS
 from modal_shared.preparation import preparation_failure, processor_fingerprint
 from modal_shared.serving.artifacts import atomic_json
-from modal_shared.tool_evaluation import freeze_case
 from modal_shared.training_data import file_digest, row_key
 
 SHARD_ROWS = 10_000
@@ -88,15 +87,7 @@ def preprocess_rows(
                 raise ValueError("No supervised next-token targets")
             if len(ids) > context_length:
                 raise ValueError(f"{len(ids)} tokens exceeds context length {context_length}")
-            tool_case = freeze_case(row)
-            emit(
-                {
-                    "key": row_key(row),
-                    "input_ids": ids,
-                    "labels": labels,
-                    **({"tool_evaluation": tool_case} if tool_case else {}),
-                }
-            )
+            emit({"key": row_key(row), "input_ids": ids, "labels": labels})
             accepted += 1
             if len(previews) < 3:
                 spans = []

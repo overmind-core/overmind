@@ -166,32 +166,26 @@ update the report when the outcome changes.
   `list_objects` searches names and filters kinds, status, capability, time,
   or native request keys. `inspect_dependencies` pages direct consumers and
   routing; indirect/external references remain unknown.
-
 - **Recovery.** For mutations exposing an optional catalogue `request_key`,
   reuse it unchanged and inspect `inspect_mutation` after a disconnect.
   Pending/unknown receipts do not authorize replay. A retryable error releases
   the key, so retry with the same key. Any other refusal stays on its receipt;
   fix the cause and use a new key. Native request-key workflows retain their
   own receipts and are discoverable with `list_objects`.
-
 - **Lineage.** `inspect_model_lineage` joins pinned cells, preparation,
   evaluation references, deployment and active routing. Follow its training
   resource for recipe/checkpoint details; absent pins remain unknown.
-
 - **Async jobs.** Poll returned job references with `get_job(kind, id)`, or inspect up to eight with `inspect_jobs`. Pass its cursor as `after` with `timeout_seconds` (0–30) to wait for changes.
   Source landing uses `kind=dataset_run`; transformations use the returned `kind=dataset_pipeline` and run ID. Other supported kinds include
   `eval_run`, `finetune_job`, `deployment` and `model_activation`.
-
 - `inspect_operation` reads a linked operational receipt, with `after`/`limit`
   pagination over its durable events. It never wakes a worker. Distinguish observed
   state, heartbeat and forward progress; shared-pool telemetry does not prove a
   particular adapter or application is ready.
-
 - Chat-UI-only helpers (`propose_plan`, `suggest_navigation`) are not exposed
   on MCP. The server does not expose generic delete or API-proxy tools. Use the
   returned structured fields and resource links rather than guessing older
   endpoint-shaped names.
-
 - **Experiment automation.** Select the project and existing experiment first.
   `configure_experiment_trigger` takes `operation=create|update|disable`, optional
   trigger ID and `payload={request_key, expected_version?, settings?}`. Create and
@@ -212,39 +206,41 @@ Use only these implemented names and inspect their schemas at call time. Each
 group's owning skill carries its workflow.
 
 - Discovery: `search_objects` searches up to eight explicit accessible projects and reports partial coverage; `list_objects`, `get_project_overview`, `inspect_dependencies`, `inspect_model_lineage`.
-
 - Recovery: `inspect_jobs`, `inspect_mutation`.
-
 - Observability: `inspect_capability_health`, `query_failures`, `query_traces`, `get_job`.
-
 - Signals: `list_signals`, `set_signal_subscription`.
-
 - Credits: `get_credit_usage` pages the project's charges by service, cause (such as `eval_run` and its id), experiment and run; the project's owner pays for every charge, at the provider's price. `get_credit_balance` reports account balance, which can be negative, usage by service and `background_paused`, with `since` for task budgets. `overmind credits balance` and `overmind credits usage` read the same from a shell. Read the `credit_reporting` field of `overmind://interface/current` for scope and budget limits.
-
 - Instrumentation: `get_instrumentation_plan`, `verify_instrumentation`.
-
 - Datasets: `list_datasets`, `inspect_dataset`, `query_dataset`,
   `start_dataset`, `create_dataset_from_traces`, `create_dataset_from_llm_calls`,
   `inspect_dataset_workbench`, `save_dataset_pipeline`, `run_dataset_pipeline`,
-  `import_dataset_version`, `update_dataset`, `cancel_dataset`.
-
+  `prepare_dataset`, `import_dataset_version`, `update_dataset`, `cancel_dataset`.
 - Evaluations: `check_evaluation_readiness`, `create_eval_matrix_row`, `revise_eval_matrix_row`, `delete_eval_matrix_row`,
   `create_eval_set`, `run_evaluation`, `compare_evaluations`.
-
 - Training: `get_model_catalog`, `check_finetune_readiness`, `estimate_finetune`,
   `start_finetune`, `save_training_plan`, `create_training_experiment`.
-
 - Serving: `retry_deployment`, `set_active_model`, `set_benchmark_model`,
   `run_inference`, `get_model_swap_prompt`.
-
 - Connectors: `inspect_connectors`, `configure_connector`, `sync_connector`.
-
 - Experiments: `inspect_experiment`, `configure_experiment_trigger`,
   `submit_experiment_event`, `start_experiment_run`, `save_experiment_source`,
   `preview_experiment_cell`. Read the connected schemas before mutation. Trigger
   configuration retains an explicit execution mandate and immutable source grants;
   an event receipt is not proof of admission. Use `automation=true` to inspect
   trigger fires and `decisions=true` for scientific decisions, with bounded pages.
+  `inspect_experiment(plan=true)` returns the exact plan that `start_experiment_run`
+  admits.
+- Research: `start_research_assignment`, `inspect_research_assignment`,
+  `answer_research_question`, `resume_research_assignment`,
+  `stop_research_assignment`, `qualify_research_model`. See
+  [Training: research execution](../overmind-training/SKILL.md#research-execution).
+- Workshop agent: `start_workshop_task`, `inspect_workshop_task`,
+  `send_workshop_message`, `control_workshop_message`, `control_workshop_task`. See
+  [Datasets: Workshop agent](../overmind-datasets/SKILL.md#workshop-agent).
+- Context: `inspect_context_graph` pages typed project entities and their
+  upstream and downstream edges; `capture_context` pins a purpose-scoped snapshot
+  by request key; `refresh_context_graph` rebuilds the index from retained records
+  without provider work. Training and workshop views withhold evaluation results.
 
 ## How the workflows chain
 

@@ -294,9 +294,7 @@ def test_existing_native_training_run_receives_decision_identity():
 
 
 @pytest.mark.django_db
-def test_name_resolution_before_a_provider_call_is_replayed(
-    monkeypatch, django_capture_on_commit_callbacks
-):
+def test_name_resolution_before_a_provider_call_is_replayed(monkeypatch):
     user = make_user()
     project = make_project(member=user)
     dataset = decision_dataset(project)
@@ -309,17 +307,13 @@ def test_name_resolution_before_a_provider_call_is_replayed(
         max_retries=0,
     )
     calls = []
-    monkeypatch.setattr(
-        finetuning.run_finetuning, "apply_async", lambda **kwargs: calls.append(kwargs)
-    )
+    monkeypatch.setattr(finetuning, "run_finetuning", lambda **kwargs: calls.append(kwargs))
     reason = "[Errno -3] Temporary failure in name resolution"
-    with django_capture_on_commit_callbacks(execute=True):
-        finetuning._handle_failure(job, reason)
-        assert calls == []
+    finetuning._handle_failure(job, reason)
     job.refresh_from_db()
     assert job.status == FinetuningJob.Status.QUEUED
     assert job.retry_count == 1
-    assert calls == [{"kwargs": {"job_id": str(job.id)}, "countdown": 15}]
+    assert calls == [{"job_id": str(job.id)}]
 
     job.retry_count = 2
     job.status = FinetuningJob.Status.PREPARING
@@ -340,4 +334,4 @@ def test_name_resolution_before_a_provider_call_is_replayed(
     finetuning._handle_failure(acknowledged, reason)
     acknowledged.refresh_from_db()
     assert acknowledged.status == FinetuningJob.Status.FAILED
-    assert calls == [{"kwargs": {"job_id": str(job.id)}, "countdown": 15}]
+    assert calls == [{"job_id": str(job.id)}]

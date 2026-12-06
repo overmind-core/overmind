@@ -41,15 +41,14 @@ MAX_INPUT = 256 * 1024 * 1024
 SETTLE_SECONDS = 45
 # A directory snapshot takes seconds; routine writes share one instead of each paying for it.
 CHECKPOINT_SECONDS = 120
+REQUIREMENTS = Path(__file__).resolve().parents[2] / "docker/workshop/requirements.txt"
 logger = logging.getLogger(__name__)
 
 
 def image():
     return (
         modal.Image.debian_slim(python_version="3.13")
-        .pip_install_from_requirements(
-            str(Path(__file__).resolve().parents[2] / "docker/workshop/requirements.txt")
-        )
+        .pip_install_from_requirements(str(REQUIREMENTS))
         .add_local_python_source("agent_runtime", copy=True)
     )
 
@@ -211,7 +210,7 @@ def network_secrets(agent, saved):
     if not saved.get("network"):
         return []
     values = {"OVERMIND_NETWORK": "1"}
-    if "huggingface" in saved["network"]["credentials"]:
+    if "huggingface" in saved["network"].get("credentials", []):
         values["HF_TOKEN"] = agent_mcp.credential(agent.assignment.project, "huggingface")
     return [modal.Secret.from_dict(values)]
 
@@ -330,7 +329,9 @@ def attach(agent, *, initialize=True):
             raise InputValidationError(
                 "Workspace creation acknowledgement is unknown; reconcile the saved lease before creating another"
             ) from None
-        runtime_image = image()
+        # A missing file or a failed build surfaces here, before the lease claims a sandbox
+        # the provider was never asked for.
+        runtime_image = image().build(app)
         try:
             require_authority(agent, "prepare")
             saved = save_lease(agent, saved, creation_started=True)

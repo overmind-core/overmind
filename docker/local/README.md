@@ -1,6 +1,6 @@
 # Local workspace deployment
 
-Run the tabbed workspace from one checkout using the repository-root `docker-compose.local.yml`. Python services bind the source directories in that checkout; there are no per-file overrides or release-directory mounts. The frontend uses Vite development mode and the API reloads Python source. Restart the Research driver after changing its code. Rebuild and recreate the collector after changing its Rust source.
+Run the tabbed workspace from one checkout using the repository-root `docker-compose.local.yml`. Python services bind the source directories in that checkout; there are no per-file overrides or release-directory mounts. The frontend uses Vite development mode and the API reloads Python source. Rebuild and recreate the collector after changing its Rust source.
 
 ```sh
 docker compose -p overmind-research-home -f docker-compose.local.yml build api collector
@@ -21,7 +21,7 @@ Local settings are deliberately outside Git:
 
 - `.env.runtime.local`: retained API, worker, provider and telemetry settings.
 - `.env.sandbox.local`: the sandbox's scoped settings.
-- `.env.compose.local`: `RESEARCH_LOCAL_CREATED_SINCE`, and optional comma-separated `RESEARCH_LOCAL_EXPERIMENT_IDS`.
+- `.env.compose.local`: local compose overrides.
 
 These are private files in the checkout, containing configuration only. Keep them when moving the checkout and never commit them. Changing local source does not change deployed Modal workers.
 
@@ -57,7 +57,7 @@ Each Celery queue has a dedicated consumer. Scientific planner calls run on the 
 
 ECS releases require provisioned `research-agent` and `workshop-agent` services connected to the deployment's Temporal namespace. Release preflight checks both services before migrations; the release updates their commands and images alongside the other workers. This local compose file does not provision remote infrastructure.
 
-`python manage.py local_research_driver` preserves the scoped local reconciliation loop. Only flow research and experiments selected by the local cutoff or explicit IDs are eligible. Active assignments, ongoing campaigns and owners with unfinished measurement or decision receipts are reconciled every pass; settled historical cleanup rotates through ten assignments per pass. Ordinary benchmarks and qualifications on completed owners retain their original plan/action identities during recovery. Missing executor deliveries can retry after 300 seconds, or 30 seconds for benchmarks and qualifications, when the broker has no delivery and a fresh worker observation begun after dispatch shows the task absent. Unknown, stale or active worker observations keep executor delivery suppressed. The idempotent Temporal wake retains its 300-second fallback without worker inventory. Retries keep the original record identity and still pass the domain's admission and provider-submission checks. The driver refuses other Redis broker databases; do not replace it with an unrestricted scheduler against the retained database. It drains retained wakes only for eligible assignments and compares saved wait evidence, so a lost notification can wake an existing Temporal execution. Unknown training acknowledgements and pending publications use their original retained identities. There is no beat here, so the driver also fires the due triggers of those experiments once a minute.
+The optional `scheduler` profile starts main’s Celery beat scheduler. It is disabled by default against the retained local database. Enable it only after validating that database’s migration history and reviewing its pending work. The former native-training reconciliation driver is not compatible with main’s backend.
 
 The `slack-notifications` service dispatches only configured Slack project notifications to the existing `io` worker every 30 seconds. It does not start beat or admit research, evaluation or training work. Its OAuth app configuration and approval steps are in `docs/integrations/slack.md`.
 
@@ -89,68 +89,9 @@ Never run journey cleanup against the application's Redis databases 14 and 15.
 
 ## Migrate retained Research state
 
-Stop the local application services before applying the authority schema. This
-checkout's model code expects the new columns; existing API, Research, Workshop,
-driver and Celery processes must not read or advance the database midway through
-the cutover. Retain a restorable backup using the database's normal backup process.
-The separate infrastructure stack remains in place.
-
-Run the read-only preflight against the selected database. Resolve every reported
-authority issue before the backfill. The additive migration is
-`0093_research_execution_authority`; `0094_campaign_decision_ownership` performs
-the backfill, `0095_research_trigger_firings` installs ownership constraints and
-trigger receipts, and `0096_research_trigger_scans` adds bounded scan records.
-
-```sh
-docker compose -p overmind-research-home -f docker-compose.local.yml stop
-docker compose -p overmind-research-home -f docker-compose.local.yml build api
-docker compose -p overmind-research-home -f docker-compose.local.yml run --rm --no-deps api python manage.py research_autonomy_preflight
-docker compose -p overmind-research-home -f docker-compose.local.yml run --rm --no-deps api python manage.py migrate overbae 0093_research_execution_authority --noinput
-```
-
-If a mapping is required, create a reviewed JSON array of entries with
-`entity_type` (`assignment` or `campaign`), `entity` UUID, the row's exact
-`expected_fingerprint`, and its explicit `mandate`. Validate it with
-`research_autonomy_preflight --mapping PATH --operator USER_UUID`. This validates
-within a transaction and rolls it back. Add `--apply-mapping` to retain the same
-mapping after validation. The operator must be an active member of each mapped
-project. Mount the reviewed mapping file read-only into the one-off API container;
-the compose source mounts do not include `scratch/`.
-
-Campaign mappings require the additive schema first. Existing mappings are
-immutable; changed scope, stale row fingerprints, broadened parent authority or
-unsupported controls must be resolved, not bypassed. Run preflight again after
-retaining mappings, then apply the remaining migrations and check the schema
-before starting application services.
-
-```sh
-docker compose -p overmind-research-home -f docker-compose.local.yml run --rm --no-deps api python manage.py research_autonomy_preflight
-docker compose -p overmind-research-home -f docker-compose.local.yml run --rm --no-deps api python manage.py migrate --noinput
-docker compose -p overmind-research-home -f docker-compose.local.yml run --rm --no-deps api python manage.py migrate --check
-docker compose -p overmind-research-home -f docker-compose.local.yml up -d --no-build
-```
-
-Backfills preserve original request keys, fingerprints, provider call identities
-and retained execution limits. Historical triggers are disabled with
-`mandate_update_required`; inspect and configure an explicit mandate before
-re-enabling them. Re-enable starts a new effective interval without catch-up.
-An unknown provider acknowledgement is reconciled from its saved identity and
-must never be resubmitted. These data migrations are irreversible; restore a
-verified backup or apply a forward repair instead of attempting a schema downgrade
-after new authority or trigger records have been written.
-
-The local driver reconciles standalone training through preparation, execution,
-artifact publication, background assessment and deployment notification. Set
-`RESEARCH_LOCAL_PROJECT_IDS` and `RESEARCH_LOCAL_TRAINING_CREATED_SINCE` to discover
-new jobs in an explicit project/time scope. The training cutoff is independent of
-`RESEARCH_LOCAL_CREATED_SINCE`; omitting it does not admit historical standalone jobs.
-`RESEARCH_LOCAL_TRAINING_JOB_IDS` additionally selects exact older jobs, restricted
-to the project scope when configured. Recreate `research-driver` after changing its
-environment. Research operators for eligible experiments are reconciled separately
-from authoring chat. Remove completed qualification IDs when their assessments and
-deployment outcomes have settled. Never enable unrestricted beat to repair a missed
-local lifecycle transition.
-
-The same assignment scope redelivers queued partition work and partitions whose
-worker lease expired. It keeps the original action and partition identities and
-leaves active leases untouched.
+Main's migration history is authoritative. The branch's native-training database
+has a different schema and applied history; do not run the merged code against it
+or fake migrations to bypass that difference. Preserve a database backup and use
+a separately migrated database until retained records have been explicitly
+converted and validated. Normal migrations on databases following main also add
+the project Slack and MCP integrations.

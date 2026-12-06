@@ -17,7 +17,6 @@ from overbae.api.auth_registration import LocalSessionView, OnboardingView, User
 from overbae.api.auth_token_views import PublicTokenObtainPairView, PublicTokenRefreshView
 from overbae.api.billing import (
     BillingAccountView,
-    BillingExperimentsView,
     BillingLedgerView,
     CreditTopUpConfirmView,
     CreditTopUpView,
@@ -60,6 +59,7 @@ from overbae.api.native_evaluation import NativeEvaluationViewSet
 from overbae.api.otel_projection import ProjectSpansView
 from overbae.api.otlp import otlp_traces
 from overbae.api.overwatch_agent import OverwatchQueryView
+from overbae.api.project_setup import ProjectSetupView
 from overbae.api.public_models import PublicModelLibraryDetailView, PublicModelLibraryListView
 from overbae.api.research import ResearchViewSet
 from overbae.api.research_experiments import ResearchExperimentViewSet
@@ -69,13 +69,12 @@ from overbae.api.research_runtime import (
     NativeDispatchView,
     RuntimeBootstrapView,
     RuntimeHeartbeatView,
+    model_completion,
 )
 from overbae.api.robots import robots_txt
-from overbae.api.signal_views import SignalEventViewSet, SignalSubscriptionViewSet
 from overbae.api.slack import SlackCallbackView, SlackIntegrationViewSet
 from overbae.api.sync import SyncView
-from overbae.api.training_agent import TrainingAgentRunViewSet, TrainingExecutionViewSet
-from overbae.api.training_campaigns import TrainingCampaignViewSet
+from overbae.api.training_agent import TrainingCampaignViewSet
 from overbae.api.training_experiments import TrainingExperimentViewSet
 from overbae.api.training_plans import TrainingPlanViewSet
 from overbae.api.training_preparation import TrainingPreparationViewSet
@@ -105,14 +104,13 @@ router.register("assistant-threads", AssistantThreadViewSet, basename="assistant
 router.register("research-assignments", ResearchViewSet, basename="research-assignment")
 router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
 router.register("experiment-assets", ExperimentAssetViewSet, basename="experiment-asset")
-router.register("training-campaigns", TrainingCampaignViewSet, basename="training-campaign")
-router.register("training-executions", TrainingExecutionViewSet, basename="training-execution")
-router.register("training-agent-runs", TrainingAgentRunViewSet, basename="training-agent-run")
+router.register("workshop-tasks", WorkshopTaskViewSet, basename="workshop-task")
+router.register("context-graphs", ContextGraphViewSet, basename="context-graph")
+router.register("context-snapshots", ContextSnapshotViewSet, basename="context-snapshot")
 router.register("dataset-transfers", DatasetTransferViewSet, basename="dataset-transfer")
 router.register(
     "dataset-pipeline-packages", DatasetPipelinePackageViewSet, basename="dataset-pipeline-package"
 )
-router.register("workshop-tasks", WorkshopTaskViewSet, basename="workshop-task")
 router.register("dataset-pipelines", DatasetPipelineViewSet, basename="dataset-pipeline")
 router.register(
     "dataset-pipeline-bindings", DatasetPipelineBindingViewSet, basename="dataset-pipeline-binding"
@@ -120,8 +118,7 @@ router.register(
 # Must precede ``projects`` so ``…/memberships`` is not captured as a project id.
 router.register("data-explorations", DataExplorationViewSet, basename="data-exploration")
 router.register(r"training-experiments", TrainingExperimentViewSet, basename="training-experiment")
-router.register("context-graphs", ContextGraphViewSet, basename="context-graph")
-router.register("context-snapshots", ContextSnapshotViewSet, basename="context-snapshot")
+router.register(r"training-campaigns", TrainingCampaignViewSet, basename="training-campaign")
 router.register(r"decision-jobs", DecisionJobViewSet, basename="decision-job")
 router.register("training-plans", TrainingPlanViewSet, basename="training-plan")
 router.register(
@@ -163,18 +160,18 @@ router.register(r"eval-sets", EvalSetViewSet, basename="evalset")
 router.register(r"eval-runs", EvalRunViewSet, basename="evalrun")
 router.register(r"eval-run-rows", EvalRunRowViewSet, basename="evalrunrow")
 router.register(r"eval-scores", EvalScoreViewSet, basename="evalscore")
-router.register(r"signal-subscriptions", SignalSubscriptionViewSet, basename="signalsubscription")
-router.register(r"signal-events", SignalEventViewSet, basename="signalevent")
 
 
 urlpatterns = [
+    path("api/slack/callback/", SlackCallbackView.as_view(), name="slack-callback"),
+    path("api/mcp-connections/callback/", McpCallbackView.as_view(), name="mcp-callback"),
+    # The research executor calls these with its agent's signed runtime token.
     path("api/internal/research/bootstrap/", RuntimeBootstrapView.as_view()),
     path("api/internal/research/heartbeat/", RuntimeHeartbeatView.as_view()),
     path("api/internal/research/messages/", MessageAcknowledgementView.as_view()),
     path("api/internal/research/tools/", NativeDispatchView.as_view()),
     path("api/internal/research/events/", EventProjectionView.as_view()),
-    path("api/slack/callback/", SlackCallbackView.as_view(), name="slack-callback"),
-    path("api/mcp-connections/callback/", McpCallbackView.as_view(), name="mcp-callback"),
+    path("api/internal/research/model/chat/completions", model_completion),
 ]
 # Register internal Overwatch metrics only when an admin token is configured.
 if settings.SALES_DASHBOARD_TOKEN:
@@ -271,6 +268,7 @@ urlpatterns += [
     path("api/v1/models/<path:model_id>", model_detail, name="v1-model-detail"),
     path("api/", include(router.urls)),
     path("api/agent/", AgentGraphView.as_view(), name="agent-graph"),
+    path("api/project-setup/", ProjectSetupView.as_view(), name="project-setup"),
     path("api/v1/sync", SyncView.as_view(), name="toml-sync"),
     path("api/models/catalog/", ModelCatalogView.as_view(), name="model-catalog"),
     # Unauthenticated: powers the marketing site's /library pages.
@@ -296,7 +294,6 @@ urlpatterns += [
     path("api/auth/token/refresh/", PublicTokenRefreshView.as_view(), name="token_refresh"),
     path("api/billing/account/", BillingAccountView.as_view(), name="billing-account"),
     path("api/billing/ledger/", BillingLedgerView.as_view(), name="billing-ledger"),
-    path("api/billing/experiments/", BillingExperimentsView.as_view(), name="billing-experiments"),
     path("api/billing/topup/", CreditTopUpView.as_view(), name="billing-topup"),
     path(
         "api/billing/topup/confirm/",

@@ -54,18 +54,15 @@ import {
   McpOauthApi,
   ModelsApi,
   NativeEvaluationsApi,
+  ProjectSetupApi,
   ProjectsApi,
   ResearchAssignmentsApi,
   ResearchExperimentsApi,
   ResponseError,
   SessionsApi,
-  SignalEventsApi,
-  SignalSubscriptionsApi,
   SlackIntegrationsApi,
   TracesApi,
-  TrainingAgentRunsApi,
   TrainingCampaignsApi,
-  TrainingExecutionsApi,
   TrainingExperimentsApi,
   TrainingPlansApi,
   TrainingPreparationsApi,
@@ -429,13 +426,14 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export class API {
   mcpConnections: McpConnectionsApi;
+  slackIntegrations: SlackIntegrationsApi;
   mcpOauth: McpOauthApi;
   agent: AgentApi;
+  projectSetup: ProjectSetupApi;
   capabilities: CapabilitiesApi;
   auth: AuthApi;
   billing: BillingApi;
   connectorCredentials: ConnectorCredentialsApi;
-  slackIntegrations: SlackIntegrationsApi;
   datasets: DatasetsApi;
   workshopTasks: WorkshopTasksApi;
   datasetPipelines: DatasetPipelinesApi;
@@ -448,9 +446,6 @@ export class API {
   finetuningJobs: FinetuningJobsApi;
   uploads: UploadsApi;
   trainingPreparations: TrainingPreparationsApi;
-  trainingExecutions: TrainingExecutionsApi;
-  trainingAgentRuns: TrainingAgentRunsApi;
-  trainingCampaigns: TrainingCampaignsApi;
   researchAssignments: ResearchAssignmentsApi;
   researchExperiments: ResearchExperimentsApi;
   experimentAssets: ExperimentAssetsApi;
@@ -458,6 +453,7 @@ export class API {
   contextSnapshots: ContextSnapshotsApi;
   dataPartitions: DataPartitionsApi;
   nativeEvaluations: NativeEvaluationsApi;
+  trainingCampaigns: TrainingCampaignsApi;
   trainingExperiments: TrainingExperimentsApi;
   trainingPlans: TrainingPlansApi;
   decisionJobs: DecisionJobsApi;
@@ -476,8 +472,6 @@ export class API {
   evalRuns: EvalRunsApi;
   evalRunRows: EvalRunRowsApi;
   evalScores: EvalScoresApi;
-  signalEvents: SignalEventsApi;
-  signalSubscriptions: SignalSubscriptionsApi;
   activity: ActivityApi;
   assistantThreads: AssistantThreadsApi;
 
@@ -485,13 +479,14 @@ export class API {
     this.activity = new ActivityApi(this.cfg);
     this.assistantThreads = new AssistantThreadsApi(this.cfg);
     this.mcpConnections = new McpConnectionsApi(this.cfg);
+    this.slackIntegrations = new SlackIntegrationsApi(this.cfg);
     this.mcpOauth = new McpOauthApi(this.cfg);
     this.agent = new AgentApi(this.cfg);
+    this.projectSetup = new ProjectSetupApi(this.cfg);
     this.capabilities = new CapabilitiesApi(this.cfg);
     this.auth = new AuthApi(this.cfg);
     this.billing = new BillingApi(this.cfg);
     this.connectorCredentials = new ConnectorCredentialsApi(this.cfg);
-    this.slackIntegrations = new SlackIntegrationsApi(this.cfg);
     this.datasets = new DatasetsApi(this.cfg);
     this.workshopTasks = new WorkshopTasksApi(this.cfg);
     this.datasetPipelines = new DatasetPipelinesApi(this.cfg);
@@ -504,9 +499,6 @@ export class API {
     this.finetuningJobs = new FinetuningJobsApi(this.cfg);
     this.uploads = new UploadsApi(this.cfg);
     this.trainingPreparations = new TrainingPreparationsApi(this.cfg);
-    this.trainingExecutions = new TrainingExecutionsApi(this.cfg);
-    this.trainingAgentRuns = new TrainingAgentRunsApi(this.cfg);
-    this.trainingCampaigns = new TrainingCampaignsApi(this.cfg);
     this.researchAssignments = new ResearchAssignmentsApi(this.cfg);
     this.researchExperiments = new ResearchExperimentsApi(this.cfg);
     this.experimentAssets = new ExperimentAssetsApi(this.cfg);
@@ -514,6 +506,7 @@ export class API {
     this.contextSnapshots = new ContextSnapshotsApi(this.cfg);
     this.dataPartitions = new DataPartitionsApi(this.cfg);
     this.nativeEvaluations = new NativeEvaluationsApi(this.cfg);
+    this.trainingCampaigns = new TrainingCampaignsApi(this.cfg);
     this.trainingExperiments = new TrainingExperimentsApi(this.cfg);
     this.trainingPlans = new TrainingPlansApi(this.cfg);
     this.decisionJobs = new DecisionJobsApi(this.cfg);
@@ -528,8 +521,6 @@ export class API {
     this.evalRuns = new EvalRunsApi(this.cfg);
     this.evalRunRows = new EvalRunRowsApi(this.cfg);
     this.evalScores = new EvalScoresApi(this.cfg);
-    this.signalEvents = new SignalEventsApi(this.cfg);
-    this.signalSubscriptions = new SignalSubscriptionsApi(this.cfg);
   }
 }
 

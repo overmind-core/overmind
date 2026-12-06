@@ -59,9 +59,37 @@ def _request(context: MCPContext) -> dict:
     return {"request": SimpleNamespace(user=context.user)}
 
 
+def _sentences(detail, where: str, nested=False) -> str:
+    """A serializer's errors as its own sentences, without DRF's reprs. A nested error names
+    where it is, as ``targets[1].model_ref``; a field's own error stays plain."""
+    if isinstance(detail, dict):
+        found = [
+            _sentences(
+                value,
+                where
+                if key == "non_field_errors"
+                else f"{where}[{key}]"
+                if str(key).isdigit()
+                else f"{where}.{key}",
+                True,
+            )
+            for key, value in detail.items()
+        ]
+    elif isinstance(detail, list):
+        found = [
+            _sentences(value, f"{where}[{index}]", True)
+            if isinstance(value, dict)
+            else _sentences(value, where, nested)
+            for index, value in enumerate(detail)
+        ]
+    else:
+        return f"{where}: {detail}" if nested else str(detail)
+    return " ".join(text for text in found if text)
+
+
 def _invalid(code: str, message: str, error: DRFValidationError) -> MCPError:
     detail = error.detail if isinstance(error.detail, dict) else {"detail": error.detail}
-    fields = {str(key): str(value)[:240] for key, value in detail.items()}
+    fields = {str(key): _sentences(value, str(key))[:240] for key, value in detail.items()}
     first = next(iter(fields.values()), "")
     return MCPError(code, f"{message} {first}".strip()[:500], fields=fields)
 
@@ -244,7 +272,7 @@ def _create_eval_set_sync(payload: CreateEvalSetInput, context: MCPContext) -> C
             "project": str(context.project.id),
             "capability": str(capability.id) if capability else None,
             "rows": [str(row.id) for row in rows],
-            "criteria": payload.criteria,
+            "criteria": [c.model_dump(exclude_none=True) for c in payload.criteria or []] or None,
         },
         context=_request(context),
     )
@@ -260,7 +288,10 @@ def _create_eval_set_sync(payload: CreateEvalSetInput, context: MCPContext) -> C
         capability.save(update_fields=["active_eval_set"])
     eval_set.refresh_from_db()
     return CreateEvalSetOutput(
-        summary=f"Eval set {eval_set.name} created with {len(eval_set.matrix_snapshot())} criteria.",
+        summary=(
+            f"Eval set {eval_set.name} created with {len(eval_set.matrix_snapshot())} "
+            f"{'criteria' if eval_set.criteria is not None else 'rows'}."
+        ),
         eval_set=_set_contract(eval_set),
         resource_links=[resource_link("eval-sets", str(eval_set.id), eval_set.name)],
     )
@@ -336,7 +367,9 @@ def _run_sync(payload: RunEvaluationInput, context: MCPContext) -> RunEvaluation
         ) from error
     try:
         created = serializer.save(triggered_by=context.user)
-    except (runs.RunError, DRFValidationError) as error:
+    except DRFValidationError as error:
+        raise _invalid("evaluation_not_ready", "The evaluation was refused.", error) from None
+    except runs.RunError as error:
         raise MCPError("evaluation_not_ready", str(error)[:500]) from None
     rows = []
     links = []
@@ -464,7 +497,8 @@ def register_evaluation_tools(catalog) -> None:
         (
             "create_eval_set",
             "Create eval set",
-            "Create an offline benchmark with judge or deterministic criteria, or group existing rows. "
+            "Create an offline benchmark from its own judge or Python criteria, or group eval "
+            "matrix rows into a named set, optionally the capability's active set. "
             "Does not start a run.",
             CreateEvalSetInput,
             CreateEvalSetOutput,

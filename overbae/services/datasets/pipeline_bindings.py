@@ -8,9 +8,9 @@ from django.db import transaction
 from django.db.models import Max, Q
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Cell, Dataset, DatasetPipeline, DatasetPipelineBinding, Project
 from overbae.services.datasets import land, measure, paths, selection, store, workbench
-from overbae.services.datasets.lifecycle import DatasetError
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ def save(
     }
     fingerprint = workbench.digest(specification)
     with transaction.atomic():
-        Project.objects.select_for_update().get(pk=project.pk)
+        Project.objects.lock(project.pk)
         current = (
             DatasetPipelineBinding.objects.select_for_update()
             .select_related("pipeline")

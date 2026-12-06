@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from rest_framework.test import APIClient
 
 from overbae.models import Dataset, Project, ProjectMembership, User
-from overbae.services.datasets import files, land, paths, preparation
+from overbae.services.datasets import files, paths
 
 pytestmark = pytest.mark.covers("data-logic")
 
@@ -173,54 +173,6 @@ def test_multiple_files_land_in_order_and_split_across_the_combined_rows(client_
     assert all(not files.upload_data_path(upload_id).exists() for upload_id in ids)
 
 
-@pytest.mark.django_db(transaction=True)
-def test_a_selection_stacks_matching_sources_and_lands_the_rest_separately(client_project):
-    client, project = client_project
-
-    def create(name, source):
-        for upload_id in source.get("uploads", []):
-            files.inspect_upload(upload_id, size=files.upload_received(upload_id))
-        response = client.post(
-            "/api/datasets/",
-            {"project": str(project.id), "name": name, "source": source},
-            format="json",
-        )
-        assert response.status_code == 201, response.data
-        dataset = Dataset.objects.get(pk=response.data["id"])
-        assert dataset.state == Dataset.State.IDLE, dataset.error
-        return dataset
-
-    existing = create(
-        "Existing", {"uploads": [_upload("old.csv", b"input,expected_output\nq0,a0\nq1,a1\n")]}
-    )
-    selection = create(
-        "Selection",
-        {
-            "uploads": [
-                _upload("new.csv", b"input,expected_output\nq2,a2\n"),
-                _upload("other.csv", b"question\nwhy\nhow\n"),
-            ],
-            "datasets": [str(existing.id)],
-        },
-    )
-
-    stacked = read_table(paths.cell_path(selection.id, selection.source.id))
-    assert stacked["input"].tolist() == ["q2", "q0", "q1"]
-    assert stacked["source_row"].tolist() == [0, 1, 2]
-    [member] = selection.source_spec["combined_from"]
-    assert (member["dataset"], member["offset"], member["rows"]) == (str(existing.id), 1, 2)
-    [separate] = selection.source_spec["separate_sources"]
-    other = Dataset.objects.get(pk=separate["dataset"], project=project)
-    assert read_table(paths.cell_path(other.id, other.source.id))["question"].tolist() == [
-        "why",
-        "how",
-    ]
-    assert existing.cells.count() == 1 and existing.source.rows == 2
-    assert (existing.source.pk, selection.source.pk) in preparation.copied_source_edges(
-        project.id, {existing.source.pk}
-    )
-
-
 @pytest.mark.parametrize("split", [False, True])
 def test_an_upload_lands_only_as_the_file_it_was_inspected_as(client_project, split):
     client, project = client_project
@@ -251,8 +203,6 @@ def test_invalid_multi_file_sources_are_rejected_before_creation(client_project)
         {"uploads": [str(uuid.uuid4()) for _ in range(101)]},
         {"uploads": [upload_id], "upload_id": upload_id},
         {"uploads": [upload_id], "rows": [{"input": "one"}]},
-        {"datasets": [str(uuid.uuid4())]},
-        {"datasets": [str(uuid.uuid4())], "rows": [{"input": "one"}]},
     ):
         response = client.post(
             "/api/datasets/", {"project": str(project.id), "source": source}, format="json"
@@ -261,45 +211,60 @@ def test_invalid_multi_file_sources_are_rejected_before_creation(client_project)
     assert not Dataset.objects.filter(project=project).exists()
 
 
-def test_import_preview_settings_are_used_when_original_bytes_land(client_project):
+@pytest.mark.django_db(transaction=True)
+def test_reading_options_set_how_a_delimited_file_previews_and_lands(client_project):
     client, project = client_project
-    content = "André;12\nZoë;14\n".encode("windows-1252")
-    upload_id = _upload("people.csv", content)
-    options = {"delimiter": ";", "encoding": "windows-1252", "header": False}
-    response = client.post(
-        f"/api/uploads/{upload_id}/inspect/",
-        {"size": len(content), "preview": True, "read_options": options},
-        format="json",
+    content = "Café;3\nThé;4\n".encode("windows-1252")
+    upload_id = _upload("menu.csv", content)
+    url = f"/api/uploads/{upload_id}/inspect/"
+    plain = client.post(url, {"size": len(content), "preview": True}, format="json")
+    assert plain.status_code == 400
+    options = {"delimiter": "semicolon", "encoding": "windows-1252", "header": False}
+    read = client.post(
+        url, {"size": len(content), "preview": True, "options": options}, format="json"
     )
-    assert response.status_code == 200, response.data
-    assert response.data["preview"] == [
-        {"column_1": "André", "column_2": "12"},
-        {"column_1": "Zoë", "column_2": "14"},
+    assert read.status_code == 200, read.data
+    assert read.data["rows"] == 2
+    assert read.data["columns"] == ["column_1", "column_2"]
+    assert read.data["preview"] == [
+        {"column_1": "Café", "column_2": "3"},
+        {"column_1": "Thé", "column_2": "4"},
     ]
-    landed = land.read_uploads([upload_id], project_id=project.id)
-    assert [row["column_1"] for row in landed.rows] == ["André", "Zoë"]
-    assert landed.spec["sources"][0]["extraction"]["read_options"] == options
-    assert files.upload_data_path(upload_id).read_bytes() == content
+    refused = client.post(url, {"size": len(content), "options": {"delimiter": "x"}}, format="json")
+    assert refused.status_code == 400
+    body = {"project": str(project.id), "name": "Menu", "source": {"uploads": [upload_id]}}
+    created = client.post("/api/datasets/", body, format="json")
+    assert created.status_code == 201, created.data
+    dataset = Dataset.objects.get(pk=created.data["id"])
+    assert dataset.state == Dataset.State.IDLE, dataset.error
+    landed = read_table(paths.cell_path(dataset.id, dataset.source.id))
+    assert landed["column_1"].tolist() == ["Café", "Thé"]
+    assert landed["column_2"].tolist() == [3, 4]
 
 
-def test_excel_preview_sheet_selection_keeps_the_first_data_row(tmp_path):
+@pytest.mark.django_db(transaction=True)
+def test_a_chosen_sheet_is_the_only_one_that_lands(client_project, tmp_path):
+    client, project = client_project
     workbook = Workbook()
-    workbook.active.title = "First"
-    workbook.active.append(["unused"])
-    workbook.active.append(["ignored"])
-    sheet = workbook.create_sheet("Selected")
-    sheet.append(["alpha", 1])
-    sheet.append(["beta", 2])
-    path = tmp_path / "sheets.xlsx"
+    workbook.active.title = "orders"
+    for row in (["id"], ["a"], ["b"]):
+        workbook.active.append(row)
+    notes = workbook.create_sheet("notes")
+    for row in (["note"], ["first"]):
+        notes.append(row)
+    path = tmp_path / "book.xlsx"
     workbook.save(path)
     content = path.read_bytes()
-    upload_id = _upload(path.name, content)
-    result = files.inspect_upload(
-        upload_id,
-        size=len(content),
-        preview=True,
-        read_options={"sheet": "Selected", "header": False},
+    upload_id = _upload("book.xlsx", content)
+    every = files.inspect_upload(upload_id, size=len(content), preview=True)
+    assert (every["rows"], every["sheets"], every["columns"]) == (3, ["orders", "notes"], ["id"])
+    chosen = files.inspect_upload(
+        upload_id, size=len(content), preview=True, options={"sheet": "notes"}
     )
-    assert result["sheets"] == ["First", "Selected"]
-    assert result["preview"][0] == {"column_1": "alpha", "column_2": "1"}
-    assert [row["column_1"] for row in land.read_uploads([upload_id]).rows] == ["alpha", "beta"]
+    assert (chosen["rows"], chosen["preview"]) == (1, [{"note": "first"}])
+    body = {"project": str(project.id), "name": "Notes", "source": {"uploads": [upload_id]}}
+    created = client.post("/api/datasets/", body, format="json")
+    assert created.status_code == 201, created.data
+    dataset = Dataset.objects.get(pk=created.data["id"])
+    assert dataset.state == Dataset.State.IDLE, dataset.error
+    assert read_table(paths.cell_path(dataset.id, dataset.source.id))["note"].tolist() == ["first"]

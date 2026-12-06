@@ -181,6 +181,35 @@ def test_query_traces_exact_session_counts_root_traces():
     }
 
 
+def test_query_traces_span_rows_carry_their_own_usage():
+    context, capability, _ = _context()
+    trace = "3" * 32
+    calls = [("call-one", 10, 0.5), ("call-two", 30, 1.5)]
+    Span.objects.bulk_create(
+        [
+            Span(
+                span_id=span_id,
+                trace_id=trace,
+                project=context.project,
+                capability=capability,
+                name="chat",
+                start_time_ns=index,
+                attributes={"genai.total_tokens": tokens, "genai.cost": cost},
+                usage={"genai.total_tokens": tokens, "genai.cost": cost},
+            )
+            for index, (span_id, tokens, cost) in enumerate(calls)
+        ]
+    )
+
+    async def invoke(all_spans):
+        return await CATALOG.call("query_traces", {"all_spans": all_spans, "limit": 10}, context)
+
+    spans = async_to_sync(invoke)(True).structuredContent["traces"]
+    assert {(r["span_id"], r["total_tokens"], r["total_cost"]) for r in spans} == set(calls)
+    traces = async_to_sync(invoke)(False).structuredContent["traces"]
+    assert [(r["total_tokens"], r["total_cost"]) for r in traces] == [(40, 2.0)]
+
+
 @pytest.mark.parametrize("status", ["error", "2"])
 def test_error_status_aliases_return_error_traces(status):
     context, capability, _ = _context()
@@ -194,34 +223,3 @@ def test_error_status_aliases_return_error_traces(status):
         )
     result = call_tool("query_traces", {"status": status}, context)
     assert [trace["trace_id"] for trace in result.structuredContent["traces"]] == ["2" * 32]
-
-
-def test_span_rows_carry_their_own_usage_and_trace_rows_the_trace_total():
-    context, capability, _ = _context()
-    trace_id = "c" * 32
-    usage = {"genai.model": "m", "genai.total_tokens": 40, "cost": 0.5}
-    Span.objects.bulk_create(
-        [
-            Span(span_id="usage-root", trace_id=trace_id, project=context.project, name="run"),
-            Span(
-                span_id="usage-call",
-                trace_id=trace_id,
-                parent_span_id="usage-root",
-                project=context.project,
-                name="chat",
-                start_time_ns=1,
-                attributes=usage,
-                usage=usage,
-            ),
-        ]
-    )
-
-    def rows(all_spans):
-        result = call_tool("query_traces", {"trace_id": trace_id, "all_spans": all_spans}, context)
-        return {
-            row["name"]: (row["total_tokens"], row["total_cost"], row["model"])
-            for row in result.structuredContent["traces"]
-        }
-
-    assert rows(False) == {"run": (40, 0.5, "m")}
-    assert rows(True) == {"run": (None, None, None), "chat": (40, 0.5, "m")}

@@ -1,17 +1,47 @@
-import type { ReactNode } from "react";
+import { isValidElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 
 import remarkGfm from "remark-gfm";
 
+import { useCopy } from "@/components/ui/block-actions";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
 import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 
 export interface MarkdownContentProps {
   children: string;
   compact?: boolean;
+  chat?: boolean;
   dividers?: boolean;
   className?: string;
   renderCodeBlock?: (source: string, language?: string) => ReactNode;
+}
+
+function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children);
+  return "";
+}
+
+function CopyableBlock({ children }: { children: ReactNode }) {
+  const { copied, copy } = useCopy(textOf(children).replace(/\n$/u, ""));
+  return (
+    <div className="relative min-w-0 rounded-sm bg-muted">
+      <pre className="overflow-x-auto py-2.5 pr-11 pl-3 whitespace-pre">{children}</pre>
+      <Button
+        aria-label={copied ? "Copied" : "Copy code"}
+        className="absolute top-1.5 right-1.5 text-muted-foreground"
+        onClick={copy}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        {copied ? <Icon.success className="size-3.5" /> : <Icon.copy className="size-3.5" />}
+      </Button>
+    </div>
+  );
 }
 
 /** Import the wrapper in `markdown.tsx`, not this module, so react-markdown and
@@ -19,12 +49,19 @@ export interface MarkdownContentProps {
 export default function MarkdownContentImpl({
   children,
   compact = false,
+  chat = false,
   dividers = true,
   className,
   renderCodeBlock,
 }: MarkdownContentProps) {
   return (
-    <div className={cn(PROSE, compact ? "text-xs" : "text-sm leading-relaxed", className)}>
+    <div
+      className={cn(
+        PROSE,
+        chat ? "chat-prose" : compact ? "text-xs" : "text-sm leading-relaxed",
+        className
+      )}
+    >
       <ReactMarkdown
         components={{
           a: ({ href, children }) => {
@@ -96,6 +133,7 @@ export default function MarkdownContentImpl({
           ),
           p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
           pre: ({ children, node }) => {
+            if (chat && !renderCodeBlock) return <CopyableBlock>{children}</CopyableBlock>;
             const code = node?.children[0];
             if (renderCodeBlock && code?.type === "element" && code.tagName === "code") {
               const source = code.children

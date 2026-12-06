@@ -365,7 +365,7 @@ def chat_completions(request: Request) -> Response | StreamingHttpResponse:
     try:
         temperature = float(data.get("temperature", 1.0) or 0.0)
         if not math.isfinite(temperature):
-            raise ValueError
+            raise ValueError("temperature")
         max_tokens = reserve_output(data)["max_tokens"]
     except (TypeError, ValueError):
         return Response(

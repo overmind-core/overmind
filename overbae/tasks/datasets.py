@@ -45,8 +45,8 @@ def _ensure_contract(dataset) -> bool:
 
 def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bool:
     from overbae.models import Dataset
-    from overbae.services.datasets import attachments, llm_calls
     from overbae.services.datasets import land as landing
+    from overbae.services.datasets import llm_calls
 
     if split:
         train_records, eval_records = llm_calls.hash_split(read.rows, int(split["eval_percent"]))
@@ -79,25 +79,19 @@ def _land_llm_calls(targets, read, *, user, split, infer_capability: bool) -> bo
                     infer_capability=infer_capability,
                 )
     else:
-        shaped = landing.Landing(
-            llm_calls.shape(read.rows, targets[0].intent),
-            kind=Dataset.SourceKind.LLM_CALLS,
-            spec=read.spec,
-            manifest=llm_calls.manifest_for(targets[0].intent),
+        target = targets[0]
+        landing.commit(
+            target,
+            landing.Landing(
+                llm_calls.shape(read.rows, target.intent),
+                kind=Dataset.SourceKind.LLM_CALLS,
+                spec=read.spec,
+                manifest=llm_calls.manifest_for(target.intent),
+            ),
+            user=user,
+            state=Dataset.State.IDLE,
+            infer_capability=infer_capability,
         )
-        with transaction.atomic():
-            target = Dataset.objects.select_for_update().get(pk=targets[0].pk)
-            if target.cells.exists():
-                # More calls for an existing dataset are a new version, like any other source.
-                attachments.commit(target, shaped, user=user)
-            else:
-                landing.commit(
-                    target,
-                    shaped,
-                    user=user,
-                    state=Dataset.State.IDLE,
-                    infer_capability=infer_capability,
-                )
     return all(_ensure_contract(target) for target in targets)
 
 
@@ -311,18 +305,24 @@ def _execute_landing(
     upload_ids = source.get("uploads") or []
     try:
         if upload_ids:
-            read = landing.read_uploads(upload_ids, on_progress=file_progress, **extraction)
+            read = landing.single(
+                landing.read_uploads(upload_ids, on_progress=file_progress, **extraction)
+            )
         elif upload_id:
             filename = source.get("filename") or files.upload_filename(upload_id) or "upload"
             path = files.upload_data_path(upload_id)
             if not path.exists():
                 raise landing.LandError("The upload has expired. Start it again.")
-            read = landing.read_file(
-                path,
-                json_rows_field=source.get("json_rows_field"),
-                filename=filename,
-                on_progress=lambda detail: file_progress({"completed": 0, "total": 1, **detail}),
-                **extraction,
+            read = landing.single(
+                landing.read_file(
+                    path,
+                    json_rows_field=source.get("json_rows_field"),
+                    filename=filename,
+                    on_progress=lambda detail: file_progress(
+                        {"completed": 0, "total": 1, **detail}
+                    ),
+                    **extraction,
+                )
             )
         elif source.get("rows") is not None:
             read = landing.read_rows(list(source["rows"]), spec={"pasted": True})
@@ -343,11 +343,20 @@ def _execute_landing(
                 {"completed": total, "total": total, "stage": "publishing", "rows": len(read.rows)}
             )
         if source.get("llm_calls") is not None:
-            if not _land_llm_calls(
-                targets, read, user=user, split=split, infer_capability=infer_capability
-            ):
-                return {"status": "failed"}
-            return _landed(targets)
+            if split or not attachment_request:
+                if not _land_llm_calls(
+                    targets, read, user=user, split=split, infer_capability=infer_capability
+                ):
+                    return {"status": "failed"}
+                return _landed(targets)
+            # More calls for an existing dataset are its next version, like any other
+            # attached source: the version a job or evaluation used stays as it was.
+            read = landing.Landing(
+                llm_calls.shape(read.rows, dataset.intent),
+                kind=Dataset.SourceKind.LLM_CALLS,
+                spec=read.spec,
+                manifest=llm_calls.manifest_for(dataset.intent),
+            )
         if split:
             cut = {
                 "eval_percent": int(split["eval_percent"]),
@@ -451,10 +460,9 @@ def reap_stuck_runs() -> dict[str, Any]:
     from datetime import timedelta
 
     from overbae.models import Dataset, DatasetPipelineRun
-    from overbae.services.datasets import imports, preparation_workflow
+    from overbae.services.datasets import imports
 
     imports.reconcile()
-    expired = preparation_workflow.expire()
 
     now = timezone.now()
     from overbae.services.datasets.workbench import expire_runs
@@ -495,7 +503,7 @@ def reap_stuck_runs() -> dict[str, Any]:
         _emit(
             dataset_id, {"type": "run_failed", "error": "The worker stopped before this finished."}
         )
-    return {"reaped": len(ids), "preparations_expired": expired}
+    return {"reaped": len(ids)}
 
 
 @shared_task(

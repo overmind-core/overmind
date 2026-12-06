@@ -10,15 +10,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
-from factories import (
-    api_key_client,
-    make_connector,
-    make_member,
-    make_project,
-    make_user,
-    member_client,
-    sync_until_live,
-)
+from factories import make_connector, make_project, member_client, sync_until_live
 from fakes.vendors import LangfuseAPI, Step
 
 from overbae.api.serializers import ConnectorCredentialSerializer
@@ -529,97 +521,113 @@ def test_a_chunk_without_new_traces_keeps_the_import_active(credential, langfuse
         assert sync_progress(credential).state != "waiting"
 
 
-@pytest.mark.covers("tenancy")
-def test_a_key_that_cannot_reach_the_import_target_cannot_drive_the_connector(credential, langfuse):
-    user = make_user()
-    make_member(user, credential.project)
-    target = make_project(member=user)
-    save_sync_config(credential, target_project=target)
-    _traces(langfuse, 2)
-    sync_until_live(credential)
-    pinned = api_key_client(user, credential.project)
-    base = f"/api/connector-credentials/{credential.id}"
-
-    assert pinned.post(f"{base}/config/", {}, format="json").status_code == 403
-    assert pinned.post(f"{base}/sync/").status_code == 403
-    mapping = {"source": "trace_name", "assignments": {}}
-    assert pinned.put(f"{base}/capability-mapping/", mapping, format="json").status_code == 403
-    assert Span.objects.filter(project=target).count() == 2
-
-
-def test_a_stored_secret_stays_with_the_host_and_vendor_it_was_entered_for(credential, langfuse):
-    client = member_client(credential.project)
-    url = f"/api/connector-credentials/{credential.id}/"
-
-    moved = client.patch(url, {"base_url": "https://elsewhere.example"}, format="json")
-    swapped = client.patch(url, {"connector_type": "langsmith"}, format="json")
-    renamed = client.patch(url, {"base_url": langfuse.host, "name": "renamed"}, format="json")
-
-    assert (moved.status_code, swapped.status_code, renamed.status_code) == (400, 400, 200)
-    credential.refresh_from_db()
-    assert (credential.base_url, credential.connector_type) == (langfuse.host, "langfuse")
-    assert not [call for call in langfuse.requests if "elsewhere" in call.url]
-
-
-def test_a_config_is_bounded_and_saving_it_again_keeps_the_import(credential, langfuse):
-    client = member_client(credential.project)
-    url = f"/api/connector-credentials/{credential.id}/config/"
-
-    for refused in (
-        {"lookback_days": 0},
-        {"lookback_days": 366},
-        {"lookback_days": 99999999999},
-        {"source_project_id": "s" * 129},
-    ):
-        assert client.post(url, refused, format="json").status_code == 400, refused
-
-    first = client.post(url, {"source_project_id": "lf-project"}, format="json").json()
-    _traces(langfuse, 2)
-    sync_until_live(credential)
-    again = client.post(url, {"source_project_id": "lf-project"}, format="json").json()
-
-    assert again["version"] == first["version"]
-    assert _spans(credential) == 2
-
-
-def test_only_a_configured_connected_connector_is_queued(credential, langfuse, continuations):
-    client = member_client(credential.project)
-    draft = ConnectorCredential.objects.create(
-        project=credential.project, name="draft", connector_type="langfuse", api_key="other"
-    )
-
-    assert client.post(f"/api/connector-credentials/{draft.id}/sync/").status_code == 400
-    assert client.delete(f"/api/connector-credentials/{credential.id}/").status_code == 204
-    assert client.post(f"/api/connector-credentials/{credential.id}/sync/").status_code == 400
-
-    assert continuations == []
-    assert set(ConnectorCredential.objects.values_list("sync_status", flat=True)) == {"idle"}
-
-
-@pytest.mark.covers("recovery")
-def test_the_poller_resumes_a_backfill_whose_chunk_died_without_auto_sync(
+def test_the_poller_resumes_a_backfill_whose_worker_died_with_auto_sync_off(
     credential, continuations
 ):
-    expired = timezone.now() - timedelta(minutes=1)
     ConnectorCredential.objects.filter(id=credential.id).update(
-        sync_status="backfilling", next_poll_at=expired, auto_sync_enabled=False
-    )
-    finished = make_connector("langfuse", project=credential.project)
-    ConnectorCredential.objects.filter(id=finished.id).update(
-        sync_status="live", next_poll_at=expired
+        sync_status=ConnectorCredential.SyncStatus.BACKFILLING,
+        next_poll_at=timezone.now() - timedelta(minutes=1),
     )
 
     assert connector_sync.poll_connectors()["enqueued"] == 1
     assert continuations == [str(credential.id)]
 
 
-def test_malformed_connector_input_is_refused_not_stored(credential):
-    client = member_client(credential.project)
-    url = f"/api/connector-credentials/{credential.id}/"
+def test_saving_the_same_settings_again_keeps_the_running_import(credential):
+    cursor = {"mode": "live", "watermark": "2026-01-01T00:00:00Z"}
+    ConnectorCredential.objects.filter(pk=credential.pk).update(sync_cursor=cursor)
+    active = credential.active_config()
 
-    client.patch(url, {"capability_mapping": ["not", "a", "mapping"]}, format="json")
+    saved = save_sync_config(credential, lookback_days=active.lookback_days)
+
+    credential.refresh_from_db()
+    assert saved.pk == active.pk
+    assert credential.sync_cursor == cursor
+
+
+@pytest.mark.parametrize("state", ["draft", "disconnected"])
+def test_a_sync_of_an_unconfigured_or_disconnected_connector_is_refused(credential, state):
+    if state == "draft":
+        credential.configs.all().delete()
+    else:
+        ConnectorCredential.objects.filter(pk=credential.pk).update(is_active=False)
+
+    response = member_client(credential.project).post(
+        reverse("connectorcredential-sync", args=[credential.id])
+    )
+
+    assert response.status_code == 400
+    credential.refresh_from_db()
+    assert credential.sync_status != ConnectorCredential.SyncStatus.BACKFILLING
+
+
+@pytest.mark.covers("tenancy")
+def test_a_member_cannot_sync_config_or_remap_into_a_project_they_cannot_reach(credential):
+    from overbae.models import ConnectorSyncConfig
+
+    elsewhere = make_project()
+    ConnectorSyncConfig.objects.filter(credential=credential).update(target_project=elsewhere)
+    client = member_client(credential.project)
+
+    for name, body in (
+        ("connectorcredential-sync", None),
+        ("connectorcredential-config", {"lookback_days": 9}),
+    ):
+        assert (
+            client.post(reverse(name, args=[credential.id]), body, format="json").status_code == 403
+        )
+    remap = client.put(
+        reverse("connectorcredential-capability-mapping", args=[credential.id]),
+        {"source": "trace_name", "names": ["x"]},
+        format="json",
+    )
+    assert remap.status_code == 403
+    # New credentials start a sync into every target, so they need the same reach.
+    rotate = client.patch(
+        reverse("connectorcredential-detail", args=[credential.id]),
+        {"api_key": "pk-new", "api_secret": "sk-new"},
+        format="json",
+    )
+    assert rotate.status_code == 403
+    assert credential.configs.count() == 1
+
+
+@pytest.mark.covers("tenancy")
+def test_a_stored_secret_is_not_sent_to_a_new_host_or_vendor(credential):
+    client = member_client(credential.project)
+    url = reverse("connectorcredential-detail", args=[credential.id])
+
+    moved = client.patch(url, {"base_url": "https://collector.example"}, format="json")
+    switched = client.patch(url, {"connector_type": "langsmith"}, format="json")
+
+    assert (moved.status_code, switched.status_code) == (400, 400)
+    credential.refresh_from_db()
+    assert (credential.base_url, credential.connector_type) != (
+        "https://collector.example",
+        "langsmith",
+    )
+
+
+def test_lookback_days_out_of_range_or_not_a_number_is_refused(credential):
+    client = member_client(credential.project)
+    config = client.post(
+        reverse("connectorcredential-config", args=[credential.id]),
+        {"lookback_days": 10**12},
+        format="json",
+    )
+    discover = client.get(
+        f"/api/connector-credentials/{credential.id}/discover-capabilities/",
+        {"lookback_days": "a week"},
+    )
+    assert (config.status_code, discover.status_code) == (400, 400)
+
+
+def test_a_mapping_to_a_capability_the_project_does_not_have_is_refused(credential):
+    response = member_client(credential.project).put(
+        reverse("connectorcredential-capability-mapping", args=[credential.id]),
+        {"source": "trace_name", "names": ["x"], "assignments": {"x": "No Such Capability"}},
+        format="json",
+    )
+    assert response.status_code == 400
     credential.refresh_from_db()
     assert credential.capability_mapping == {}
-    assert client.get("/api/connector-credentials/", {"project": "not-a-uuid"}).status_code == 400
-    discovered = client.get(f"{url}discover-capabilities/", {"lookback_days": "abc"})
-    assert discovered.status_code == 400

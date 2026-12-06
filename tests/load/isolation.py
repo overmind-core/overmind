@@ -115,6 +115,5 @@ def test_slow_project_cannot_occupy_all_interactive_workers(live_api, profile_wo
     Path("/tmp/overmind-interactive-isolation.json").write_text(json.dumps(result, indent=2))
     for run_id in noisy:
         identities[0][2].call("cancel_dataset_pipeline_run", {"run": run_id})
-    quiet_run = DatasetPipelineRun.objects.get(pk=quiet)
-    assert quiet_run.state == "completed", quiet_run.error
+    assert DatasetPipelineRun.objects.get(pk=quiet).state == "completed"
     assert elapsed < 5, result

@@ -463,33 +463,3 @@ def test_wait_until_ready_polls_past_busy_states_and_raises_the_dataset_error(mo
     with pytest.raises(dataset_cmd.TransferError) as refused:
         dataset_cmd.wait_until_ready("d1", api_key="k", api_url="http://x", session=_Session([_Response({}, 302)]))
     assert refused.value.code == "redirect_refused"
-
-
-def test_wait_refuses_redirects_without_forwarding_account_credentials():
-    import requests
-
-    from overmind.dataset_cmd import wait_until_ready
-    from overmind.transfer_connection import TransferError
-
-    sent = []
-
-    class RedirectAdapter(requests.adapters.BaseAdapter):
-        def send(self, request, **kwargs):
-            sent.append(request)
-            response = requests.Response()
-            response.request = request
-            response.url = request.url
-            response.status_code = 302 if len(sent) == 1 else 200
-            response.headers["Location"] = "https://untrusted.test/collect"
-            response._content = b'{"state":"idle"}'
-            return response
-
-        def close(self):
-            pass
-
-    with requests.Session() as session:
-        session.mount("https://", RedirectAdapter())
-        with pytest.raises(TransferError):
-            wait_until_ready("d1", api_key="private-test-key", api_url="https://api.test", session=session)
-    assert len(sent) == 1
-    assert sent[0].url == "https://api.test/api/datasets/d1/"

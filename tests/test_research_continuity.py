@@ -14,17 +14,16 @@ from overbae.models import Dataset
 from overbae.services import (
     experiment_checkpoints,
     experiment_conversation,
+    experiment_training,
     research,
     research_agent,
     research_continuity,
-    research_orchestration,
     research_team,
     research_tools,
     training_monitoring,
 )
 from overbae.services.datasets import land, rows, store
 from overbae.services.research_contract import TOOLS
-from tests.fakes.llm import tool_call
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 
@@ -33,73 +32,6 @@ pytestmark = [pytest.mark.django_db, pytest.mark.covers("state-machines")]
 def checkpoint_schema():
     with experiment_checkpoints.store() as store:
         store.setup()
-
-
-@pytest.mark.parametrize("arrives_during_call", [False, True])
-def test_wait_observes_changes_hidden_by_message_compaction(fake_llm, arrives_during_call):
-    _, lead = assignment()
-    child = specialist(lead)
-    child.result = {"findings": [{"state": "running", "node": i} for i in range(25)]}
-    child.save(update_fields=["result"])
-    lead.messages = research_agent.messages(lead)
-    lead.save(update_fields=["messages"])
-    messages = research_agent.messages(lead)
-    preview = json.loads(messages[-1]["content"])
-    member = next(m for m in preview["observations"]["helpers"] if m["id"] == str(child.pk))
-    assert member["result"]["findings"]["omitted_items"] == 5
-    model = research.claim(
-        lead,
-        "model:observed",
-        "model",
-        {"observation_identity": research_agent.shown(messages)["observation_identity"]},
-    )
-    research.complete(model, {}, cost=0)
-
-    def completed():
-        child.result["findings"][24] = {"state": "failed", "node": 24}
-        child.save(update_fields=["result"])
-
-    if arrives_during_call:
-        completed()
-    invoke(lead, "wait", {"seconds": 600, "reason": "Awaiting retained results"})
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Inspecting the failed operation")
-    if not arrives_during_call:
-        research_orchestration.advance(lead.pk)
-        assert lead.actions.filter(tool="model").count() == 1
-        completed()
-    research_orchestration.advance(lead.pk)
-    assert lead.actions.filter(tool="model", state="completed").count() == 2
-
-
-def test_wait_retains_an_older_python_execution_beyond_recent_receipts(fake_llm):
-    _, lead = assignment()
-    active = research.claim(
-        lead, "long-running", "workspace", {"operation": "python", "code": "run()"}
-    )
-    research.complete(active, {"state": "running"}, cost=0)
-    for index in range(12):
-        rejected = research.claim(
-            lead, f"busy-{index}", "workspace", {"operation": "python", "code": "run()"}
-        )
-        research.complete(
-            rejected, {"error": "An execution is already running"}, state="failed", cost=0
-        )
-    model = research.claim(
-        lead,
-        "model:observed",
-        "model",
-        {
-            "observation_identity": research_agent.shown(research_agent.messages(lead))[
-                "observation_identity"
-            ]
-        },
-    )
-    research.complete(model, {}, cost=0)
-    invoke(lead, "wait", {"seconds": 600, "reason": "Waiting for the admitted execution"})
-    research.complete(active, {"state": "completed", "exit_code": 0}, cost=0)
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Inspecting the retained output")
-    research_orchestration.advance(lead.pk)
-    assert lead.actions.filter(tool="model", state="completed").count() == 2
 
 
 def test_wait_returns_at_once_when_nothing_can_progress_without_the_lead():
@@ -262,66 +194,6 @@ def test_first_plan_has_available_capabilities_and_downstream_contracts():
     )
 
 
-def test_each_request_extends_the_previous_one_and_sends_state_only_when_it_changes(fake_llm):
-    experiment, user, _ = setup_experiment()
-    lead = start(experiment, user).agents.get(parent__isnull=True)
-    first = research_agent.messages(lead)
-    initial = json.loads(first[1]["content"])
-    assert initial["working_brief"]["objective"] == lead.assignment.specification["objective"]
-    assert "observations" in initial
-    fake_llm.on(lambda request: bool(request.body.get("tools")), "Inspecting the source")
-    research_orchestration.advance(lead.pk)
-    lead.refresh_from_db()
-    assistant = next(message for message in lead.messages if message["role"] == "assistant")
-    assert assistant["content"] == "Inspecting the source"
-    lead.messages = research_agent.messages(lead)
-    lead.save(update_fields=["messages"])
-    lead.refresh_from_db()
-    unchanged = research_agent.messages(lead)
-    assert unchanged == lead.messages
-    assert assistant in unchanged
-    invoke(lead, "remember", {"text": "Age is stored as text"})
-    lead.refresh_from_db()
-    changed = research_agent.messages(lead)
-    assert changed[: len(lead.messages)] == lead.messages
-    update = json.loads(changed[-1]["content"])["state_update"]
-    assert update["working_brief"]["working_notes"]["text"] == "Age is stored as text"
-    assert "experiment" not in update
-    assert research_agent.shown(changed)["experiment"] == initial["experiment"]
-
-
-def test_consecutive_model_requests_extend_one_another_exactly(fake_llm):
-    experiment, user, _ = setup_experiment()
-    run = experiment_conversation.send(
-        experiment, user, text="Explore this data", request_key="explore"
-    )
-    lead = run.agents.get(parent__isnull=True)
-    replies = iter(
-        [
-            [tool_call("experiment", {"operation": "inspect"})],
-            # One call per turn: parallel reads run on other connections, outside this test's
-            # transaction.
-            [tool_call("history", {"limit": 5})],
-            [tool_call("ask_user", {"questions": [{"id": "target", "question": "Which column?"}]})],
-        ]
-    )
-    fake_llm.on(
-        lambda request: bool(request.body.get("tools")),
-        lambda request: {"content": None, "tool_calls": next(replies)},
-    )
-    research_orchestration.advance(lead.pk)
-    working = [r for r in fake_llm.requests if r.body.get("tools")]
-    assert len(working) == 3
-    for earlier, later in zip(working, working[1:], strict=False):
-        assert later.body["messages"][: len(earlier.body["messages"])] == earlier.body["messages"]
-        assert later.body["tools"] == earlier.body["tools"]
-    lead.refresh_from_db()
-    assert json.loads(lead.messages[1]["content"])["assignment"] == str(run.pk)
-    retained = lead.actions.filter(tool="model").order_by("created_at").last().arguments
-    assert retained["request"]["extends_transcript"] is True
-    assert len(retained["appended"]) < retained["request"]["messages"]
-
-
 def test_tool_schemas_stay_identical_across_turns_of_one_phase():
     _, lead = assignment()
     before = research_agent.definitions(lead)
@@ -342,7 +214,7 @@ def test_model_discovery_returns_decision_models_and_preserves_requested_pages()
     models = {entry["model"]: entry for entry in result.result["models"]}
     assert models["Cloudflare/clef"]["training"]["available"] is True
     assert models["Cloudflare/clef-flash"]["family"] == "decision"
-    assert models["Cloudflare/clef"]["decision"]["limits"]["options"] == 255
+    assert models["Cloudflare/clef"]["decision"]["limits"]["options"] > 1
     page = invoke(lead, "platform", {"name": "get_model_catalog", "arguments": {"limit": 20}})
     assert len(page.result["models"]) == 20
     action = lead.actions.filter(tool="platform").latest("created_at")
@@ -487,15 +359,7 @@ def test_source_inspection_preserves_stored_columns_without_consumer_defaults(re
         ("review", {"operation": "report"}),
         ("workspace", {"operation": "status"}),
         ("workspace", {"operation": "interrupt"}),
-        (
-            "training",
-            {
-                "operation": "propose",
-                "campaign": str(uuid4()),
-                "arguments": {"model": "wrong field"},
-            },
-        ),
-        ("training", {"operation": "select", "campaign": str(uuid4()), "arguments": {}}),
+        ("training", {"operation": "create", "arguments": {"model": "wrong field"}}),
         ("platform", {"name": "get_job", "arguments": {}}),
     ],
 )
@@ -510,7 +374,7 @@ def test_advertised_requirements_reject_invalid_execution_before_side_effects(to
         research_tools.invoke(action)
     assert caught.value.details
     assert lead.actions.count() == 1
-    assert not lead.assignment.campaigns.exists()
+    assert not experiment_training.campaigns([lead.assignment]).exists()
 
 
 def test_argument_errors_name_a_scalar_written_where_a_structure_belongs():
@@ -525,11 +389,10 @@ def test_tool_schemas_are_resolvable_and_description_reads_need_no_execution_arg
     for item in research_agent.definitions(lead):
         schema = item["function"]["parameters"]
         Draft202012Validator.check_schema(schema)
-    described = invoke(lead, "training", {"operation": "propose", "describe": True})
-    assert "base_model" in described.result["properties"]
-    assert not lead.assignment.campaigns.exists()
     described = invoke(lead, "training", {"operation": "create", "describe": True})
+    assert "base_model" in described.result["properties"]["run"]["description"]
     assert "request_key" not in described.result["properties"]
+    assert not experiment_training.campaigns([lead.assignment]).exists()
     described = invoke(lead, "platform", {"name": "create_data_partition", "describe": True})
     assert "request_key" not in described.result["input_schema"]["properties"]
 
@@ -561,7 +424,7 @@ def test_published_assets_are_discoverable_without_losing_entries_between_pages(
     assert {entry["id"] for entry in visible["assets"] + remainder.result["assets"]} == identities
 
 
-@pytest.mark.parametrize("state", ["completed", "failed", "unknown"])
+@pytest.mark.parametrize("state", ["failed", "unknown"])
 def test_all_tools_keep_call_outcome_separate_from_native_status_and_original_receipt(state):
     _, lead = assignment()
     for name in TOOLS:

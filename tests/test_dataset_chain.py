@@ -5,6 +5,7 @@ import uuid
 import pytest
 from conftest import EVAL_ROWS, TRAIN_ROWS, frozen_dataset, import_version
 
+from overbae.core.errors import DatasetError
 from overbae.models import Capability, Cell, Dataset, EvalRun, Project
 from overbae.services.datasets import diff, land, lifecycle, paths, store, use
 
@@ -93,9 +94,9 @@ def test_run_executes_queued_cells_in_order_and_numbers_versions():
 
 def test_use_refuses_a_wrong_intent_and_a_failing_contract():
     dataset = _landed(_project(), ROWS, intent="eval")
-    with pytest.raises(lifecycle.DatasetError, match="needs train"):
+    with pytest.raises(DatasetError, match="needs train"):
         use.use(dataset, "train")
-    with pytest.raises(lifecycle.DatasetError, match="no input column"):
+    with pytest.raises(DatasetError, match="no input column"):
         use.use(dataset, "eval")
 
 
@@ -124,7 +125,7 @@ def test_use_marks_the_cell_and_starts_a_new_major(django_assert_num_queries):
     # Everything the used cell reads is frozen with it.
     keep.refresh_from_db()
     assert keep.frozen and shape.frozen and not later.frozen
-    with pytest.raises(lifecycle.DatasetError, match="fixed"):
+    with pytest.raises(DatasetError, match="fixed"):
         lifecycle.set_intent(dataset, "train")
     # A second use of the same cell changes nothing.
     assert use.use(dataset, "eval", cell=shape).used_at == cell.used_at
@@ -155,7 +156,7 @@ def test_a_used_cell_is_protected_and_blocks_deletion():
     cell = use.use(dataset, "eval")
     EvalRun.objects.create(project=project, name="r", dataset=dataset, cell=cell)
     assert "used by runs" in lifecycle.delete_blocked_reason(dataset)
-    with pytest.raises(lifecycle.DatasetError):
+    with pytest.raises(DatasetError):
         lifecycle.delete_dataset(dataset)
     assert Cell.objects.filter(pk=cell.pk).exists()
 

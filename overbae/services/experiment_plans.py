@@ -84,7 +84,7 @@ def work(project, document, reused, path=(), prior=None, forced=()):
                 else "execute"
                 if resource
                 else "reference"
-                if node["kind"] in {"data", "model", "suite", "program"}
+                if node["kind"] in {"data", "model", "suite"}
                 else "coordinate",
                 "resource": resource,
                 "receipt": str(previous.pk) if previous else None,

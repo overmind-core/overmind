@@ -5,13 +5,7 @@ from django.utils import timezone
 
 from overbae.celery import app as celery_app
 from overbae.models import FinetuningJob, FinetuningJobEvent
-from overbae.services import (
-    deployment,
-    training_execution,
-    training_monitoring,
-    training_preparation,
-    training_provider,
-)
+from overbae.services import deployment, training_monitoring, training_preparation
 from overbae.services.activity import asset, record, update_task
 from overbae.services.finetuning_eval import cancel_related_evals
 from overbae.services.finetuning_runner import get_runner
@@ -22,47 +16,9 @@ logger = logging.getLogger(__name__)
 def cancel(job):
     with transaction.atomic():
         current = FinetuningJob.objects.select_for_update().get(pk=job.pk)
-        for publication in training_provider.pending_publications(current.executions.all()):
-            training_provider.request_publication_stop(publication)
         if current.is_terminal:
-            training_preparation.request_stop(current)
             job.refresh_from_db()
             return job
-        execution = (
-            current.executions.select_for_update()
-            .exclude(state__in=["succeeded", "failed", "stopped"])
-            .order_by("-generation")
-            .first()
-        )
-        if execution:
-            control = training_execution.request_control(
-                execution,
-                request_key="user-stop",
-                expected_revision=execution.revision,
-                operation="stop",
-                arguments={},
-                origin="user",
-                reason="Stop requested by user",
-            )
-            current.agent_runs.filter(state="queued").update(
-                state="cancelled", completed_at=timezone.now()
-            )
-            if execution.submission or execution.provider_id:
-                current.progress = {**current.progress, "phase": "stopping"}
-                current.save(update_fields=["progress", "updated_at"])
-                job.refresh_from_db()
-                return job
-            # Provider claim writes its intent under this same execution lock.
-            now = timezone.now()
-            execution.state = "stopped"
-            execution.completed_at = now
-            execution.save(update_fields=["state", "completed_at"])
-            control.state = "superseded"
-            control.receipt = {
-                "reason": "cancelled_before_provider_admission",
-                "non_submission_confirmed_at": now.isoformat(),
-            }
-            control.save(update_fields=["state", "receipt"])
         FinetuningJob.objects.filter(pk=job.pk).update(
             status=FinetuningJob.Status.CANCELLED,
             completed_at=timezone.now(),
@@ -82,7 +38,6 @@ def cancel(job):
             task_id=current.pk,
             assets=assets,
         )
-    training_preparation.request_stop(current)
     remote_error = ""
     if current.remote_job_id:
         try:
@@ -101,6 +56,7 @@ def cancel(job):
             error_message=f"Cancelled (remote cancel warning: {remote_error})"
         )
     job.refresh_from_db()
+    training_preparation.cancel_for_job(job)
     deployment.stop_for_cancelled_job(job.pk)
     training_monitoring.interrupt(job, reason="cancelled")
     if job.remote_job_id:
@@ -121,7 +77,7 @@ def cancel(job):
         message="Cancelled by user",
         data={
             "status": "cancelled",
-            "remote_acknowledged": not bool(remote_error) if current.remote_job_id else None,
+            "remote_acknowledged": not bool(remote_error),
             **({"remote_error": remote_error} if remote_error else {}),
         },
     )

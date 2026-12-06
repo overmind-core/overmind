@@ -3,7 +3,6 @@ from contextvars import ContextVar
 from uuid import UUID
 
 from django.db import connection, transaction
-from django.db.models import Q
 from django.utils import timezone
 from jsonschema import Draft202012Validator
 
@@ -17,6 +16,7 @@ from overbae.models import (
 from overbae.services import (
     agent_mcp,
     context_graph,
+    experiment_training,
     research_evidence,
     research_notes,
     research_requests,
@@ -454,20 +454,16 @@ def prepare_handoff(action, request):
         )
     reviewable_states = {"completed"}
     if request.verification_verdict in {"failed", "insufficient"}:
-        reviewable_states |= {"failed", "stopped", "exhausted"}
+        reviewable_states |= {"failed", "cancelled"}
     campaigns = list(
         research_evidence.campaigns(agent.assignment, observe=True)
-        .select_related("selected_trial__job", "evaluation")
-        .filter(
-            Q(state__in=reviewable_states)
-            | Q(state="selected", final_cell__isnull=True, selected_trial__isnull=False),
-            pk__in=request.reviewed_campaigns,
-        )
+        .select_related("selected")
+        .filter(state__in=reviewable_states, pk__in=request.reviewed_campaigns)
     )
     if len(campaigns) != len(set(request.reviewed_campaigns)):
         raise InputValidationError(
-            "Review this assignment's settled campaigns. A passed verdict requires completed "
-            "qualification, or a selected development-only campaign without a final dataset."
+            "Review this assignment's settled campaigns. A passed verdict requires a completed "
+            "campaign with a kept run."
         )
     if agent.role == "evaluation" and request.outcome == "completed":
         findings = [finding for item in resolved for finding in item["findings"]]
@@ -530,19 +526,16 @@ def prepare_handoff(action, request):
 
 
 def campaign_binding(campaign):
-    job = campaign.selected_trial.job if campaign.selected_trial_id else None
+    job = campaign.selected
+    checkpoint = experiment_training.checkpoint(job) if job else None
     return {
         "id": str(campaign.pk),
-        "selected_trial": str(campaign.selected_trial_id),
-        "evaluation": str(campaign.evaluation_id),
+        "selected_job": str(campaign.selected_id),
         "state": campaign.state,
-        "model_identity": job.result.get("artifact_identity") if job else None,
-        "checkpoint_selection": job.result.get("checkpoint_selection") if job else None,
-        "evaluation_fingerprint": context_graph.fingerprint(
-            {"config": campaign.evaluation.config, "results": campaign.evaluation.results}
-        )
-        if campaign.evaluation_id
-        else None,
+        "model_identity": checkpoint["identity"] if checkpoint else None,
+        "best_development_loss": experiment_training.selection(campaign).get(
+            "best_development_loss"
+        ),
     }
 
 
@@ -579,11 +572,8 @@ def require_verification(assignment, artifacts):
     expected_campaigns = {
         str(item.pk): campaign_binding(item)
         for item in research_evidence.campaigns(assignment, observe=True)
-        .select_related("selected_trial__job", "evaluation")
-        .filter(
-            Q(state="completed")
-            | Q(state="selected", final_cell__isnull=True, selected_trial__isnull=False)
-        )
+        .select_related("selected")
+        .filter(state="completed", selected__isnull=False)
     }
     verified, campaigns, verification_records = {}, {}, {}
     for handoff in accepted_verifications(assignment):

@@ -139,6 +139,25 @@ def test_create_rejects_capability_from_other_project():
     mock_apply.assert_not_called()
 
 
+def test_create_refuses_a_version_sent_without_its_dataset():
+    u, p, _, ds = _setup_project_with_dataset()
+    foreign = _dataset(make_capability(make_project("foreign")))
+
+    r = auth_client(u).post(
+        reverse("finetuningjob-list"),
+        _job_payload(
+            project_id=str(p.id),
+            dataset_id=str(ds.id),
+            validation_cell=str(foreign.active_cell.id),
+        ),
+        format="json",
+    )
+
+    assert r.status_code == 400
+    assert "validation_cell" in r.data
+    assert not FinetuningJob.objects.filter(project=p).exists()
+
+
 def test_retrieve_404_for_foreign_job():
     u, _, _, _ = _setup_project_with_dataset()
     _, p2, _, ds2 = _setup_project_with_dataset()
@@ -197,23 +216,54 @@ def test_events_endpoint_returns_events_for_job():
     assert {row["message"] for row in r.data} == {"one", "two"}
 
 
-@pytest.mark.parametrize("field", ["validation_cell", "eval_cell"])
-def test_create_rejects_a_data_version_sent_without_its_dataset(field):
+@pytest.mark.covers("state-machines")
+def test_a_run_still_working_is_not_deleted_and_max_retries_is_server_owned():
     u, p, _, ds = _setup_project_with_dataset()
-    foreign = _dataset(make_capability(make_project("foreign")))
-    payload = _job_payload(project_id=str(p.id), dataset_id=str(ds.id))
-    payload.pop("eval_dataset")
-    payload.pop("eval_set")
-    payload |= {
-        "eval_model_before": False,
-        "eval_model_after": False,
-        field: str(foreign.active_cell.id),
-    }
+    running = FinetuningJob.objects.create(
+        project=p, dataset=ds, base_model="m", status=FinetuningJob.Status.RUNNING
+    )
+    ended = FinetuningJob.objects.create(
+        project=p, dataset=ds, base_model="m", status=FinetuningJob.Status.CANCELLED
+    )
+    client = auth_client(u)
 
-    with patch(CELERY_PATH) as mock_apply:
-        r = auth_client(u).post(reverse("finetuningjob-list"), payload, format="json")
+    refused = client.delete(reverse("finetuningjob-detail", kwargs={"id": running.id}))
+    client.patch(
+        reverse("finetuningjob-detail", kwargs={"id": running.id}),
+        {"max_retries": 99},
+        format="json",
+    )
+    deleted = client.delete(reverse("finetuningjob-detail", kwargs={"id": ended.id}))
 
-    assert r.status_code == 400, r.data
-    assert field in r.data
+    assert (refused.status_code, deleted.status_code) == (400, 204)
+    running.refresh_from_db()
+    assert running.max_retries == 0
+    assert not FinetuningJob.objects.filter(pk=ended.pk).exists()
+
+
+def test_a_launch_or_estimate_with_an_unusable_optimizer_setting_is_refused():
+    u, p, _, ds = _setup_project_with_dataset()
+    client = auth_client(u)
+
+    launch = client.post(
+        reverse("finetuningjob-list"),
+        _job_payload(
+            project_id=str(p.id), dataset_id=str(ds.id), hyperparameters={"learning_rate": "NaN"}
+        ),
+        format="json",
+    )
+    estimate = client.post(
+        reverse("finetuningjob-estimate"),
+        {
+            "dataset_id": str(ds.id),
+            "base_model": "Qwen/Qwen3.5-4B",
+            "n_epochs": 2,
+            "use_lora": True,
+            "hyperparameters": [1],
+        },
+        format="json",
+    )
+
+    assert (launch.status_code, estimate.status_code) == (400, 400)
+    assert "hyperparameters" in launch.data and "hyperparameters" in estimate.data
     assert not FinetuningJob.objects.filter(project=p).exists()
-    mock_apply.assert_not_called()

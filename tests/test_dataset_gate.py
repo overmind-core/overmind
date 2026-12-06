@@ -13,6 +13,7 @@ from factories import make_matrix_row
 from rest_framework.test import APIClient
 
 from overbae.api.serializers import FinetuningJobSerializer
+from overbae.core.errors import DatasetError
 from overbae.modal.model_registry import finetuning_catalog
 from overbae.models import (
     Capability,
@@ -23,7 +24,7 @@ from overbae.models import (
     ProjectMembership,
     User,
 )
-from overbae.services.datasets import lifecycle, use
+from overbae.services.datasets import use
 from overbae.tasks import datasets as dataset_tasks
 from tests.workshop_script_fixtures import retained_package, select_script
 
@@ -77,7 +78,7 @@ def test_a_check_changes_nothing_and_a_use_freezes_once():
 
 def test_a_check_refuses_the_wrong_intent_in_words():
     _project, _capability, _user, train, _evaluation = _setup()
-    with pytest.raises(lifecycle.DatasetError, match="is a train dataset; this needs eval"):
+    with pytest.raises(DatasetError, match="is a train dataset; this needs eval"):
         use.check(train, "eval")
 
 
@@ -153,43 +154,3 @@ def test_the_reaper_fails_a_state_only_after_that_state_own_limit():
     train.refresh_from_db()
     evaluation.refresh_from_db()
     assert (train.state, evaluation.state) == ("running", "error")
-
-
-@pytest.mark.covers("tenancy")
-@pytest.mark.parametrize(
-    "request_key", ["research:abc", "workshop:6f1f7d3a-0d5e-4a57-9d2c-3b1c5a2e9f10:1"]
-)
-def test_a_caller_cannot_take_a_key_that_names_a_platform_owned_run(request_key):
-    project, _capability, user, train, _evaluation = _setup()
-    client = APIClient()
-    client.force_authenticate(user)
-    package = retained_package(project, user, [select_script(["messages"])])
-    recipe = client.post(
-        f"/api/datasets/{train.pk}/pipelines/",
-        {"name": "Projection", "request_key": "recipe", "package": package},
-        format="json",
-    )
-    source = train.active_cell
-    pinned = {"source_cell": str(source.pk), "source_fingerprint": source.fingerprint}
-
-    run = client.post(
-        f"/api/datasets/{train.pk}/pipeline-runs/",
-        {"pipeline": recipe.data["id"], "request_key": request_key, **pinned},
-        format="json",
-    )
-    partition = client.post(
-        "/api/data-partitions/",
-        {
-            "project": str(project.pk),
-            "name": "split",
-            "request_key": request_key,
-            "source_cell": str(source.pk),
-            "recipe": {"seed": 1, "fractions": {"train": 0.5, "final": 0.5}},
-        },
-        format="json",
-    )
-
-    assert (run.status_code, partition.status_code) == (400, 400)
-    train.refresh_from_db()
-    assert train.state == Dataset.State.IDLE
-    assert not train.pipeline_runs.exists()

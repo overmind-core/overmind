@@ -67,6 +67,49 @@ class CancelFinetuneOutput(MCPModel):
     resource: ResourceLinkContract
 
 
+class ControlTrainingInput(MCPModel):
+    job: UUID
+    operation: Literal[
+        "set_learning_rate",
+        "set_clip_norm",
+        "checkpoint",
+        "restore_checkpoint",
+        "finish",
+        "stop",
+    ]
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        description="{value} for set_learning_rate and set_clip_norm; {step} for restore_checkpoint.",
+    )
+    reason: str = Field(default="", max_length=1200)
+    request_key: str = Field(min_length=1, max_length=128)
+
+
+class ControlTrainingOutput(MCPModel):
+    summary: str
+    control: dict[str, Any]
+    resource: ResourceLinkContract
+
+
+class StartTrainingCampaignInput(MCPModel):
+    run: dict[str, Any] = Field(
+        description="The start_finetune arguments every run shares, without request_key. "
+        "Each run after the first gets the learning rate and epochs the agent plans."
+    )
+    trials: int = Field(ge=1, le=5, description="The most runs the campaign starts.")
+    request_key: str = Field(min_length=1, max_length=128)
+
+
+class TrainingCampaignOutput(MCPModel):
+    summary: str
+    campaign: dict[str, Any]
+    resource: ResourceLinkContract
+
+
+class CancelTrainingCampaignInput(MCPModel):
+    campaign: UUID
+
+
 class CheckFinetuneReadinessInput(FinetuneSelectionInput):
     dataset: str = Field(min_length=1, max_length=255)
     capability: str | None = Field(
@@ -153,7 +196,7 @@ class CheckFinetuneReadinessOutput(MCPModel):
 class EstimateFinetuneInput(FinetuneSelectionInput):
     hyperparameters: dict[str, Any] = Field(
         default_factory=dict,
-        description="batch_size is the effective optimizer batch; omit gradient_accumulation_steps and per_device_train_batch_size. lora_r: 8,16,32,64,128,256,320,512. lora_alpha: 2*lora_r.",
+        description="Model recipe. batch_size is the effective optimizer batch; do not supply gradient_accumulation_steps or per_device_train_batch_size. lora_r must be 8, 16, 32, 64, 128, 256, 320, or 512. lora_alpha is twice lora_r.",
     )
     dataset: str = Field(min_length=1, max_length=255)
     base_model: str = Field(min_length=1, max_length=255)
@@ -212,6 +255,12 @@ class PrepareTrainingOutput(MCPModel):
 
 class StartFinetuneInput(MCPModel):
     monitoring: TrainingMonitoringPolicy | None = None
+    execution_limits: dict[str, Any] | None = Field(
+        default=None,
+        description="Give the run to the training agent within these limits: max_cost_usd, "
+        "max_seconds, max_reviews, max_interventions, learning_rate [low, high], clip_norm "
+        "[low, high]. Omitted fields take the defaults. Modal only; not for decision training.",
+    )
     request_key: str | None = Field(
         default=None,
         min_length=1,
@@ -258,7 +307,7 @@ class StartFinetuneInput(MCPModel):
     use_case: str = Field(default="", max_length=10_000)
     hyperparameters: dict[str, Any] | None = Field(
         default=None,
-        description="batch_size is the effective optimizer batch; omit gradient_accumulation_steps and per_device_train_batch_size. lora_r: 8,16,32,64,128,256,320,512. lora_alpha: 2*lora_r. Native decisions accept pre_training_baseline (boolean, default true); false skips only the initial development evaluation.",
+        description="Model recipe. batch_size is the effective optimizer batch; do not supply gradient_accumulation_steps or per_device_train_batch_size. lora_r must be 8, 16, 32, 64, 128, 256, 320, or 512. lora_alpha is twice lora_r. Native decisions accept pre_training_baseline (boolean, default true); false skips only the initial development evaluation.",
     )
     group_id: UUID | None = None
 

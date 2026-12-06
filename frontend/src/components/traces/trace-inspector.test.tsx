@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SpanRow } from "@/hooks/use-traces";
-import type { TraceReceiptStep, TraceUsage } from "@/openapi";
+import type { TraceReceiptCall, TraceUsage } from "@/openapi";
 import { TraceDataProvider } from "./contexts/TraceDataContext";
 import { TraceSelectionProvider } from "./contexts/TraceSelectionContext";
 import { SpanDetailView } from "./SpanDetailView";
@@ -53,7 +53,7 @@ function Fixture({
   children: React.ReactNode;
   spans?: SpanRow[];
   usage?: TraceUsage;
-  receipt?: TraceReceiptStep[];
+  receipt?: TraceReceiptCall[];
   initialSpanId?: string;
 }) {
   return (
@@ -66,7 +66,7 @@ function Fixture({
 }
 afterEach(cleanup);
 
-const call: TraceReceiptStep = {
+const call: TraceReceiptCall = {
   cacheReadTokens: 50,
   cacheWriteTokens: null,
   inputTokens: 100,

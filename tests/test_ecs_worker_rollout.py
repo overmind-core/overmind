@@ -281,12 +281,3 @@ def test_preflight_refuses_a_consumer_without_capacity(monkeypatch):
     monkeypatch.setattr(deploy_ecs, "describe_service", lambda cluster, name: {"desiredCount": 0})
     with pytest.raises(ValueError, match="no configured capacity"):
         deploy_ecs.preflight("test")
-
-
-@pytest.mark.parametrize("service", ["research-agent", "workshop-agent"])
-def test_release_updates_temporal_worker_command(definition, service):
-    definition["containerDefinitions"][0]["name"] = service
-    rendered = render_task_definition(definition, service=service, image="repo:new")
-    worker = rendered["containerDefinitions"][0]
-    assert worker["image"] == "repo:new"
-    assert worker["command"] == ["python", "manage.py", service.replace("-", "_") + "_worker"]

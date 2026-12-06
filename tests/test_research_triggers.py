@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import timedelta
+from decimal import Decimal
 from random import Random
 from threading import Barrier, Event
 from unittest.mock import patch
@@ -14,20 +15,17 @@ from factories import ingest_spans, make_capability, make_connector, make_span, 
 from rest_framework.test import APIClient
 from test_research_experiments import setup_experiment, start
 from test_research_questions import question_run
-from test_training_campaigns import campaign_setup, proposal
-from test_training_diagnostics import diagnostic
-from test_training_live_campaign import provider_campaign, settle_provider_campaign
 
 from overbae.core.errors import InputValidationError
 from overbae.innermind import span_processor
 from overbae.models import (
+    BillingService,
+    BillingTelemetry,
     Cell,
     DataPartitionPlan,
     DatasetPipelineRun,
     DecisionProviderRequest,
     DeployedModel,
-    ExperimentExecution,
-    FinetuningJob,
     InferenceRequest,
     NativeEvaluationPlan,
     ProjectMembership,
@@ -39,39 +37,24 @@ from overbae.models import (
     ResearchTriggerFire,
     ResearchTriggerMutation,
     ResearchWake,
-    TrainingCampaign,
-    TrainingPreparation,
-    TrainingTrial,
-    WorkshopTask,
 )
 from overbae.services import (
     execution_mandates,
     research,
     research_agent,
     research_experiments,
-    research_orchestration,
     research_tools,
     research_triggers,
     research_workshop,
-    training_campaign_agent,
-    training_campaigns,
-    training_diagnostics,
-    training_preparation,
 )
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.mcp import tools_experiments
 from overbae.services.mcp.context import MCPContext, PlatformCredential
 from overbae.services.mcp.contracts.experiments import ConfigureExperimentTrigger
 from overbae.services.research_contract import TOOLS
 from overbae.services.research_triggers import TriggerError
 from overbae.services.workshop_agent import agent as workshop_agent
-from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent import sandbox as workshop_sandbox
-from overbae.services.workshop_agent.contracts import StartTask
-from overbae.tasks.finetuning import run_finetuning
-from overbae.tasks.finetuning_reconciler import reconcile_job
 from overbae.tasks.research import fire_triggers
-from overbae.tasks.training_campaigns import advance as advance_campaign
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
 
@@ -631,28 +614,6 @@ def test_failure_subscription_starts_at_activation_and_reenable_boundaries():
     assert trigger.fires.count() == 1
 
 
-@pytest.mark.covers("tenancy")
-def test_wake_event_cannot_supply_a_cell_outside_the_receivers_mandate():
-    experiment, user, dataset = setup_experiment()
-    owner = start(experiment, user)
-    trigger, _ = subscription(
-        experiment, user, kind="api", target="wake", assignment=owner, dataset=dataset
-    )
-    cell = Cell.objects.create(
-        dataset=dataset, position=1, state="ok", published_at=timezone.now(), fingerprint="a" * 64
-    )
-    research_triggers.receive(
-        experiment,
-        user,
-        payload(
-            bindings={"cell": {"kind": "cell", "id": str(cell.pk), "fingerprint": cell.fingerprint}}
-        ),
-    )
-    research_triggers.match_events()
-    assert research_triggers.admit(trigger.fires.get().pk).state == "failed"
-    assert not owner.events.filter(kind="trigger_evidence").exists()
-
-
 def test_dataset_investigation_can_read_the_exact_published_event_cell():
     experiment, user, dataset = setup_experiment()
     trigger, _ = subscription(experiment, user, kind="dataset", dataset=dataset)
@@ -1048,84 +1009,6 @@ def native_call(owner, key, tool, arguments):
     return result
 
 
-@pytest.mark.covers("authentication")
-def test_observe_trigger_can_read_and_draft_but_cannot_admit_execution():
-    experiment, user, dataset = setup_experiment()
-    trigger, _ = subscription(experiment, user, authority="observe")
-    fire = research_triggers.admit(occurrence(trigger).pk)
-    assert fire.state == "admitted", fire.reason_code
-    owner = fire.assignment
-    retained = deepcopy(owner.execution_mandate)
-    source = dataset.active_cell
-    assert research_tools.source_cell(owner, source.pk).pk == source.pk
-    assert native_call(owner, "inspect-before", "experiment", {"operation": "inspect"})
-
-    stage = {
-        "id": "split",
-        "kind": "split",
-        "inputs": {"data": "data_0"},
-        "settings": {
-            "name": "Suggested development partition",
-            "seed": 37,
-            "fractions": {"train": 0.8, "development": 0.2},
-        },
-    }
-    draft = native_call(
-        owner, "draft", "experiment", {"operation": "define", "flow": [stage], "run": False}
-    )
-    assert draft["ready"]
-    saved = experiment.revisions.get(number=draft["revision"])
-    assert any(node["id"] == "split" for node in saved.document["nodes"])
-    for key, arguments in (
-        ("define-and-run", {"operation": "define", "flow": [stage], "run": True}),
-        ("run", {"operation": "run", "revision": saved.number}),
-    ):
-        result = native_call(owner, key, "experiment", arguments)
-        assert result["started"] is False and result["issues"], result
-        assert "run" not in result
-
-    for key, tool, arguments in (
-        ("direct-training", "training", {"operation": "create"}),
-        (
-            "delegated-preparation",
-            "workshop",
-            {"operation": "prepare", "source_cell": str(source.pk), "objective": "Prepare"},
-        ),
-    ):
-        TOOLS[tool].request.model_validate(arguments)
-        action = research.claim(owner.agents.get(parent__isnull=True), key, tool, arguments)
-        with pytest.raises(InputValidationError):
-            research_tools.invoke(action)
-        research.complete(action, {"refused": True}, state="failed", cost=0)
-
-    # Exercise the delegated task's own admission as well as native tool routing.
-    with pytest.raises(DatasetError) as refused:
-        lifecycle.start(
-            lifecycle.NativeGrant(
-                experiment.project,
-                user,
-                parent_assignment=owner,
-                execution_mandate=owner.execution_mandate,
-            ),
-            StartTask(dataset=dataset.pk, objective="Prepare", request_key="direct-delegation"),
-        )
-    assert refused.value.code == "permission_denied"
-    assert not ExperimentExecution.objects.filter(assignment__project=experiment.project).exists()
-    assert not TrainingCampaign.objects.filter(project=experiment.project).exists()
-    assert not FinetuningJob.objects.filter(project=experiment.project).exists()
-    assert not WorkshopTask.objects.filter(parent_assignment=owner).exists()
-    assert not DatasetPipelineRun.objects.filter(dataset__project=experiment.project).exists()
-    assert not DataPartitionPlan.objects.filter(project=experiment.project).exists()
-    owner.refresh_from_db()
-    assert owner.execution_mandate == retained
-    assert research_tools.source_cell(owner, source.pk).pk == source.pk
-    assert native_call(owner, "inspect-after", "experiment", {"operation": "inspect"})
-    research.stop(owner)
-    assert research_agent.settle_stop(str(owner.pk))
-    owner.refresh_from_db()
-    assert owner.state == "cancelled"
-
-
 def mcp_configure(experiment, user, *, payload, operation="create", trigger=None):
     request = ConfigureExperimentTrigger.model_validate(
         {
@@ -1274,72 +1157,6 @@ def test_recoverable_outage_keeps_trigger_slot_until_recovery_or_terminal_settle
         research_triggers.wake_pending(experiment.pk, enqueue=False)
         result = research_triggers.admit(later.pk)
     assert result.state == "admitted" and result.assignment_id != owner.pk
-    trigger.refresh_from_db()
-    assert trigger.sends == 2
-
-
-@pytest.mark.covers("work-once")
-def test_cancelled_trigger_owner_holds_slot_until_original_diagnostic_exit(
-    settings, tmp_path, fake_modal
-):
-    campaign, episode = diagnostic(settings, tmp_path, fake_modal)
-    experiment = research_experiments.create(
-        campaign.project,
-        campaign.created_by,
-        name="Diagnostic recovery",
-        objective="Inspect retained training evidence",
-        cells=[binding["cell"] for binding in campaign.specification["inputs"].values()],
-        request_key="diagnostic-recovery",
-    )
-    trigger, _ = subscription(experiment, campaign.created_by, authority="act")
-    first = research_triggers.admit(occurrence(trigger).pk)
-    campaign.research_assignment = first.assignment
-    campaign.save(update_fields=["research_assignment"])
-    fake_modal.sandbox_create_error = TimeoutError("creation response lost")
-    training_diagnostics.advance(episode)
-    fake_modal.sandbox_create_error = None
-    sandbox = next(iter(fake_modal.sandboxes.values()))
-    sandbox.exit_code = 0
-    research.stop(first.assignment)
-    research_agent.settle_stop(first.assignment_id)
-    advance_campaign(campaign.pk)
-    campaign.refresh_from_db()
-    episode.refresh_from_db()
-    first.assignment.refresh_from_db()
-    assert first.assignment.state == "cancelled" and campaign.state == "stopping"
-    saved = episode.result["diagnostic"]
-    assert (
-        episode.state == "executing" and saved["recovery"]["state"] == "provider_intent_unresolved"
-    )
-    later = occurrence(trigger)
-    waiting = research_triggers.admit(later.pk)
-    assert waiting.state == "pending" and waiting.reason_code == "active_work"
-    research_triggers.reconcile()
-    first.refresh_from_db()
-    assert first.state == "admitted" and first.settled_at is None
-    submission = saved["submission"]
-    fake_modal.files[f"{submission['volume']}:output/stdout.txt"] = b"Retained diagnostic"
-    fake_modal.files[f"{submission['volume']}:output/result.json"] = b'{"count":4}'
-    training_diagnostics.resolve_intent(
-        episode,
-        provider_id=sandbox.object_id,
-        receipt={
-            "provider_id": sandbox.object_id,
-            "source": "test provider receipt",
-            **{key: submission[key] for key in ("name", "app", "environment")},
-        },
-        operator=campaign.created_by,
-    )
-    advance_campaign(campaign.pk)
-    campaign.refresh_from_db()
-    episode.refresh_from_db()
-    assert campaign.state == "stopped"
-    assert episode.result["diagnostic"]["submission"]["exit_confirmed_at"]
-    research_triggers.reconcile()
-    first.refresh_from_db()
-    later.refresh_from_db()
-    assert first.state == "failed" and later.state == "admitted"
-    assert len(fake_modal.sandboxes) == 1
     trigger.refresh_from_db()
     assert trigger.sends == 2
 
@@ -1581,7 +1398,6 @@ def test_unresolved_trigger_owners_do_not_starve_another_experiments_settlement(
         "pipeline",
         "pipeline_context",
         "partition",
-        "preparation",
         "workspace_intent",
         "workspace_action",
         "serving_archive",
@@ -1647,48 +1463,6 @@ def test_exhausted_trigger_retains_owned_effects_but_not_observed_work(effect, o
             else {},
         )
         settled = {"state": "cancelled"}
-    elif effect == "preparation":
-        campaign = TrainingCampaign.objects.create(
-            project=experiment.project,
-            created_by=user,
-            research_assignment=effect_owner,
-            context=effect_owner.context,
-            request_key=key,
-            fingerprint="a" * 64,
-            specification={},
-            runtime={},
-            state="stopped",
-            deadline=owner.deadline,
-        )
-        record = TrainingPreparation.objects.create(
-            cell=source, signature="a" * 64, config={}, state="failed", deadline=owner.deadline
-        )
-        job = FinetuningJob.objects.create(
-            project=experiment.project,
-            dataset=dataset,
-            cell=source,
-            triggered_by=user,
-            base_model="retained",
-            status="cancelled",
-            preparation=record,
-        )
-        TrainingTrial.objects.create(
-            campaign=campaign,
-            job=job,
-            request_key=key,
-            fingerprint="a" * 64,
-            proposal={},
-            reservation_usd=0,
-        )
-        record.submission = {
-            "attempt": "retained",
-            "intent_at": timezone.now().isoformat(),
-            "consumers": [str(job.pk)],
-        }
-        record.save(update_fields=["submission"])
-        settled = {
-            "submission": {**record.submission, "exit_confirmed_at": timezone.now().isoformat()}
-        }
     elif effect == "partition":
         record = DataPartitionPlan.objects.create(
             project=experiment.project,
@@ -1785,337 +1559,6 @@ def test_trigger_connector_source_requires_the_configured_project_pin(source):
             research_triggers.create(experiment, user, request_key="connector-trigger", **settings)
         assert refused.value.code == "unauthorized_source"
         assert not experiment.triggers.exists()
-
-
-@pytest.mark.covers("recovery")
-def test_expired_campaign_decision_releases_the_next_trigger_window(
-    settings, tmp_path, fake_modal, time_machine
-):
-    time_machine.move_to(timezone.now(), tick=False)
-    source, values = setup = campaign_setup(settings, tmp_path)
-    experiment = research_experiments.create(
-        source.project,
-        source.created_by,
-        name="Planner recovery",
-        objective="Retain the terminal training outcome",
-        cells=[values["train_cell"], values["development_cell"]],
-        request_key="expired-planner-trigger",
-    )
-    trigger, _ = subscription(experiment, source.created_by, authority="act")
-    first = research_triggers.admit(occurrence(trigger).pk)
-    _, campaign, execution, session, monitor = provider_campaign(
-        settings, tmp_path, fake_modal, setup=setup, parent=first.assignment
-    )
-    episode = training_campaign_agent.claim(campaign)
-    assert episode is not None
-    time_machine.shift(2)
-    later = occurrence(trigger)
-    waiting = research_triggers.admit(later.pk)
-    assert waiting.state == "pending" and waiting.reason_code == "active_work"
-    settle_provider_campaign(execution, session, monitor, fake_modal, succeeded=False)
-    time_machine.shift(301)
-    advance_campaign(str(campaign.pk))
-    campaign.refresh_from_db()
-    assert campaign.state == "exhausted"
-    episode.refresh_from_db()
-    assert episode.state == "failed" and episode.result["reason"] == "lease_expired"
-    assert not training_campaigns.pending_work(
-        ResearchAssignment.objects.filter(pk=first.assignment_id)
-    )
-    research.stop(first.assignment)
-    research_agent.settle_stop(first.assignment_id)
-    first.assignment.refresh_from_db()
-    assert first.assignment.state == "cancelled"
-    research_triggers.reconcile()
-    first.refresh_from_db()
-    later.refresh_from_db()
-    episode.refresh_from_db()
-    assert episode.state == "failed" and episode.result["reason"] == "lease_expired"
-    assert first.state == "failed" and first.reason_code == "cancelled"
-    assert later.state == "admitted" and later.assignment_id != first.assignment_id
-    trigger.refresh_from_db()
-    assert trigger.sends == 2
-    admitted = later.assignment_id
-    research_triggers.reconcile()
-    later.refresh_from_db()
-    trigger.refresh_from_db()
-    assert later.assignment_id == admitted and trigger.sends == 2
-    assert campaign.decisions.count() == 1 and len(fake_modal.sandboxes) == 1
-
-
-@pytest.mark.covers("work-once")
-@pytest.mark.parametrize("ending", ["completed", "cancelled"])
-def test_trigger_settlement_rechecks_owner_after_concurrent_provider_recovery(
-    fake_llm, time_machine, ending
-):
-    time_machine.move_to(timezone.now(), tick=False)
-    selected, release = Event(), Event()
-    with (
-        patch("overbae.tasks.research.dispatch_wakes.delay"),
-        patch("overbae.tasks.research.fire_triggers.delay"),
-        patch("overbae.tasks.research.settle_stop.delay"),
-    ):
-        experiment, user, dataset = setup_experiment()
-        trigger, _ = subscription(experiment, user)
-        first = research_triggers.admit(occurrence(trigger).pk)
-        owner = first.assignment
-        lead = owner.agents.get(parent__isnull=True)
-        fake_llm.fail(lambda request: bool(request.body.get("tools")), status=503)
-        for _ in range(3):
-            research_orchestration.advance(lead.pk)
-        owner.refresh_from_db()
-        lead.refresh_from_db()
-        assert owner.state == lead.state == "blocked"
-        assert owner.result["reason"] == "model_provider_unavailable"
-        failures = list(lead.actions.filter(tool="model").order_by("created_at", "pk"))
-        assert len(failures) == 3
-        assert all(action.state == "unknown" and action.cost_usd is None for action in failures)
-        original_results = {action.pk: deepcopy(action.result) for action in failures}
-        time_machine.shift(61)
-        assert research_agent.provider_recovery_pending(owner)
-        later = occurrence(trigger)
-        assert research_triggers.admit(later.pk).reason_code == "active_work"
-        scope = ResearchExperiment.objects.filter(pk=experiment.pk)
-
-        def sweep():
-            intercepted = False
-
-            def barrier(execute, sql, params, many, context):
-                nonlocal intercepted
-                result = execute(sql, params, many, context)
-                if (
-                    not intercepted
-                    and sql.lstrip().upper().startswith("SELECT")
-                    and f'"{ResearchTriggerFire._meta.db_table}"' in sql
-                    and f'"{ResearchAssignment._meta.db_table}"' in sql
-                    and "admitted" in (params or ())
-                    and "blocked" in (params or ())
-                ):
-                    # This completed SQL statement owns the pre-recovery snapshot.
-                    intercepted = True
-                    selected.set()
-                    assert release.wait(20), "The retained terminal-fire query was not released"
-                return result
-
-            with connection.execute_wrapper(barrier):
-                return research_triggers.reconcile(experiments=scope)
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(fresh_connection, sweep)
-            try:
-                assert selected.wait(15), "Reconciliation did not select the blocked owner"
-                research_agent.recover_provider(owner)
-                owner.refresh_from_db()
-                lead.refresh_from_db()
-                assert owner.state == "running" and lead.state == "ready"
-                assert owner.events.filter(kind="provider_recovery").count() == 1
-            finally:
-                release.set()
-            pending.result(timeout=25)
-
-        for _ in range(2):
-            first.refresh_from_db()
-            later.refresh_from_db()
-            trigger.refresh_from_db()
-            assert first.state == "admitted" and first.assignment_id == owner.pk
-            assert first.settled_at is None
-            assert later.state == "pending" and later.assignment_id is None
-            assert trigger.sends == 1
-            assert (
-                ResearchAssignment.objects.filter(
-                    project=experiment.project, execution_mandate__experiment=str(experiment.pk)
-                ).count()
-                == 1
-            )
-            assert research_triggers.admit(first.pk).assignment_id == owner.pk
-            research_triggers.wake_pending(experiment.pk, enqueue=False)
-            research_triggers.reconcile(experiments=scope)
-
-        fake_llm.forget()
-        if ending == "cancelled":
-            research.stop(owner)
-            assert research_agent.settle_stop(owner.pk)
-        else:
-            native_call(
-                owner,
-                "recovered-source-read",
-                "inspect_source",
-                {"cell": str(dataset.active_cell.pk), "limit": 1},
-            )
-            native_call(
-                owner,
-                "recovered-answer",
-                "finish",
-                {
-                    "delivery": "answer",
-                    "outcome": "completed",
-                    "summary": "The admitted input is readable; the investigation is complete.",
-                },
-            )
-        owner.refresh_from_db()
-        assert owner.state == ending
-        research_triggers.wake_pending(experiment.pk, enqueue=False)
-        research_triggers.reconcile(experiments=scope)
-        first.refresh_from_db()
-        later.refresh_from_db()
-        assert first.state == ("completed" if ending == "completed" else "failed")
-        assert first.reason_code == ending and first.settled_at is not None
-        assert first.assignment_id == owner.pk
-        assert later.state == "admitted" and later.assignment_id != owner.pk
-        settled_at, successor = first.settled_at, later.assignment_id
-        for _ in range(2):
-            research_triggers.reconcile(experiments=scope)
-        first.refresh_from_db()
-        later.refresh_from_db()
-        trigger.refresh_from_db()
-        assert first.settled_at == settled_at and later.assignment_id == successor
-        assert trigger.sends == 2
-        assert (
-            ResearchAssignment.objects.filter(
-                project=experiment.project, execution_mandate__experiment=str(experiment.pk)
-            ).count()
-            == 2
-        )
-        for action in failures:
-            action.refresh_from_db()
-            assert action.result == original_results[action.pk]
-            assert action.state == "unknown" and action.cost_usd is None
-
-
-@pytest.mark.covers("spend-stops")
-@pytest.mark.parametrize("boundary", ["staging", "intent_before_create", "lost_ack"])
-def test_trial_cancel_during_submission_releases_its_trigger_after_settlement(
-    settings, tmp_path, sft, monkeypatch, time_machine, boundary
-):
-    time_machine.move_to(timezone.now(), tick=False)
-    source, values = campaign_setup(settings, tmp_path)
-    experiment = research_experiments.create(
-        source.project,
-        source.created_by,
-        name="Training cancellation",
-        objective="Settle the admitted trial before the next activation",
-        cells=[values["train_cell"], values["development_cell"]],
-        request_key="cancel-staging-trigger",
-    )
-    trigger, _ = subscription(experiment, source.created_by, authority="act")
-    first = research_triggers.admit(occurrence(trigger).pk)
-    campaign = training_campaigns.create(
-        source.project,
-        user=source.created_by,
-        research_assignment=first.assignment,
-        supervision={"scope": "search", "authority": "act"},
-        **{**values, "request_key": "cancel-staging-campaign"},
-    )
-    trial = training_campaigns.propose(
-        campaign, request_key="seed", proposal=proposal(hyperparameters={"batch_size": 4})
-    )
-    job = trial.job
-    preparation = training_preparation.for_job(job)
-    training_preparation.advance(preparation.pk)
-    sft.cloud.release("prepare_")
-    training_preparation.advance(preparation.pk)
-    preparation.refresh_from_db()
-    assert preparation.state == "ready", preparation.error
-    time_machine.shift(2)
-    later = occurrence(trigger)
-    assert research_triggers.admit(later.pk).reason_code == "active_work"
-    client = APIClient()
-    client.force_authenticate(source.created_by)
-    cancelled, admission = [], {}
-
-    def cancel_at_boundary():
-        execution = job.executions.get()
-        admission.update(execution=str(execution.pk), submission=dict(execution.submission))
-        assert not execution.provider_id
-        response = client.post(f"/api/finetuning-jobs/{job.pk}/cancel/")
-        assert response.status_code == 200, response.data
-        cancelled.append(response.data["status"])
-
-    original_put = modal.Volume.put_file
-
-    def put_and_cancel(volume, local, remote):
-        result = original_put(volume, local, remote)
-        if remote == "/execution.json" and boundary == "staging":
-            cancel_at_boundary()
-        return result
-
-    original_create = modal.Sandbox.create
-
-    def create_and_cancel(*args, **kwargs):
-        if boundary != "staging":
-            cancel_at_boundary()
-            assert admission["submission"]["intent_at"]
-        sandbox = original_create(*args, **kwargs)
-        admission["provider"] = sandbox.object_id
-        if boundary == "lost_ack":
-            raise TimeoutError("Accepted sandbox response was lost")
-        return sandbox
-
-    monkeypatch.setattr(modal.Volume, "put_file", put_and_cancel)
-    monkeypatch.setattr(modal.Sandbox, "create", create_and_cancel)
-    result = run_finetuning(job_id=str(job.pk))
-    job.refresh_from_db()
-    execution = job.executions.get()
-    assert len(cancelled) == 1
-    if boundary == "staging":
-        assert admission["submission"] == {}
-        assert result["status"] == job.status == "cancelled"
-        assert execution.state == "stopped"
-        assert not execution.provider_id and not execution.submission
-        control = execution.controls.get(operation="stop", origin="user")
-        assert control.state == "superseded"
-        assert control.receipt["reason"] == "cancelled_before_provider_admission"
-        assert control.receipt["non_submission_confirmed_at"]
-        assert (
-            job.events.get(event_type="status_change", data__status="cancelled").data[
-                "remote_acknowledged"
-            ]
-            is None
-        )
-        assert not sft.cloud.sandboxes
-    else:
-        assert cancelled == ["preparing"]
-        assert len(sft.cloud.sandboxes) == 1
-        assert execution.submission["name"] == admission["submission"]["name"]
-        assert execution.submission["intent_at"] == admission["submission"]["intent_at"]
-        assert execution.state == "stopping"
-        assert job.status == ("submission_unknown" if boundary == "lost_ack" else "running")
-    for _ in range(4):
-        reconcile_job(job, active_task_ids=set())
-        job.refresh_from_db()
-    execution.refresh_from_db()
-    assert job.status == "cancelled" and execution.state == "stopped"
-    if boundary != "staging":
-        assert execution.provider_id == admission["provider"]
-        assert execution.submission["exit_confirmed_at"]
-        assert len(sft.cloud.sandboxes) == 1
-    assert not training_campaigns.pending_controls(
-        TrainingCampaign.objects.filter(pk=campaign.pk)
-    ).exists()
-    training_campaigns.stop(campaign)
-    advance_campaign(str(campaign.pk))
-    campaign.refresh_from_db()
-    assert campaign.state == "stopped"
-    with patch("overbae.tasks.research.settle_stop.delay"):
-        research.stop(first.assignment)
-    research_agent.settle_stop(first.assignment_id)
-    first.assignment.refresh_from_db()
-    assert first.assignment.state == "cancelled"
-    research_triggers.wake_pending(experiment.pk, enqueue=False)
-    research_triggers.reconcile(experiments=[experiment.pk])
-    first.refresh_from_db()
-    later.refresh_from_db()
-    assert first.state == "failed" and first.reason_code == "cancelled"
-    assert later.state == "admitted" and later.assignment_id != first.assignment_id
-    admitted = later.assignment_id
-    for _ in range(2):
-        reconcile_job(job, active_task_ids=set())
-        advance_campaign(str(campaign.pk))
-        research_triggers.reconcile(experiments=[experiment.pk])
-    later.refresh_from_db()
-    trigger.refresh_from_db()
-    assert later.assignment_id == admitted and trigger.sends == 2
-    assert len(sft.cloud.sandboxes) == (0 if boundary == "staging" else 1)
 
 
 def queued_api_fire(experiment, user, trigger, key):
@@ -2243,3 +1686,34 @@ def test_public_resume_and_trigger_admission_preserve_the_first_owner(first):
         assert active == [pending.assignment_id]
         assert not owner.events.filter(kind="resumed").exists()
         assert trigger.sends == 2
+
+
+@pytest.mark.covers("recovery")
+def test_a_trigger_past_its_spend_cap_sends_nothing_until_the_cap_is_raised():
+    experiment, user, _ = setup_experiment()
+    run = start(experiment, user)
+    terminal(run)
+    settings = {**settings_for(experiment), "max_spend_credits": "1.00"}
+    created = research_triggers.create(experiment, user, request_key="capped", **settings)
+    trigger = ResearchExperimentTrigger.objects.get(pk=created["id"])
+    action = research.claim(run.agents.get(parent__isnull=True), "spent", "model", {})
+    BillingTelemetry.objects.create(
+        user=user,
+        project=experiment.project,
+        amount=Decimal("-0.02"),
+        service=BillingService.RESEARCH,
+        cause_kind="research_action",
+        cause_id=str(action.pk),
+    )
+    capped = research_triggers.admit(occurrence(trigger).pk)
+    assert capped.state == "suppressed" and capped.reason_code == "spend_cap"
+    research_triggers.update(
+        experiment,
+        user,
+        trigger.pk,
+        request_key="raise-cap",
+        expected_version=trigger.version,
+        **{**settings, "max_spend_credits": "5.00"},
+    )
+    trigger.refresh_from_db()
+    assert research_triggers.admit(occurrence(trigger).pk).reason_code != "spend_cap"

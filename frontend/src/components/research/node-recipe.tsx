@@ -1,12 +1,10 @@
 // Row alignment and inline controls follow AI SDK Agents model-settings.
 import { useId, useState } from "react";
 
-import { useQuery } from "@tanstack/react-query";
-
-import api from "@/client";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
+import { useFinetuningJobQuery } from "@/hooks/use-finetuning";
 import type { EditorBlock } from "./canvas-document";
 import type { NodeReceipt } from "./document";
 import {
@@ -29,17 +27,12 @@ export function NodeRecipe({
   onChange: (block: EditorBlock) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  // Overrides are the campaign's run settings; a scripted Train node has none to edit.
+  const editable = !locked && (!block.tool || block.tool === "training");
   const work = trainingWork(receipt);
-  const query = useQuery({
-    enabled: !!work,
-    queryFn: () => api.trainingCampaigns.trainingCampaignsRetrieve({ id: work!.campaign }),
-    queryKey: ["training-campaign", work?.campaign],
-    staleTime: 30_000,
-  });
-  const trials = query.data?.record.trials as
-    | { job: string; accepted_recipe?: Record<string, unknown> }[]
-    | undefined;
-  const executed = trials?.find((trial) => trial.job === work?.job)?.accepted_recipe;
+  // The run's own hyperparameters are the recipe it executed.
+  const query = useFinetuningJobQuery(work?.job);
+  const executed = query.data?.hyperparameters as Record<string, unknown> | undefined;
   const overrides = trainingOverrides(block);
   const configured = Object.keys(overrides).length > 0;
   const values = configured || editing ? overrides : executed;
@@ -61,7 +54,7 @@ export function NodeRecipe({
                 ? "Executed recipe"
                 : "Recipe"}
         </span>
-        {!locked && (
+        {editable && (
           <Button
             aria-expanded={editing}
             aria-label={editing ? "Close recipe settings" : "Edit training recipe"}
@@ -82,7 +75,7 @@ export function NodeRecipe({
             >
               <dt>{field.label}</dt>
               <dd className="tabular-nums">
-                {editing && !locked ? (
+                {editing && editable ? (
                   <RecipeValue
                     field={field}
                     key={`${field.key}:${overrides[field.key] ?? "default"}`}

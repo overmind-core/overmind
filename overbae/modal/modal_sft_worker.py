@@ -26,11 +26,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -44,13 +44,13 @@ from modal_shared.decision_artifact import read_artifact, seal_artifact
 from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.preparation import run_preparation_process
 from modal_shared.serving.artifacts import atomic_json
+from modal_shared.training_control import STORE as CONTROL_STORE
+from modal_shared.training_control import write_inbox
 from modal_shared.training_data import materialize_files
 from modal_shared.training_failure import failure_receipt
-from modal_shared.training_monitoring import fingerprint
 from modal_shared.training_monitoring_runtime import freeze_run_files
 from modal_shared.training_release import identity
 from modal_shared.training_telemetry import read_telemetry, record_heartbeat, record_stage
-from training_runtime.artifacts import verify
 
 RELEASE = (
     identity(Path(__file__).resolve().parents[2])
@@ -91,50 +91,6 @@ weights_vol = modal.Volume.from_name(WEIGHTS_VOLUME_NAME, create_if_missing=True
 inference_secret = modal.Secret.from_name("overmind-inference")
 
 
-@app.function(image=light_image, volumes={DATA_MOUNT: sft_vol}, timeout=3600, startup_timeout=30)
-def publish_native_training(*, run_id, volume_name, manifest, identity):
-    if not re.fullmatch(r"ft-[a-f0-9-]{36}-[a-f0-9]{8}", run_id) or not re.fullmatch(
-        r"training-execution-[a-f0-9-]{36}", volume_name
-    ):
-        raise ValueError("Invalid retained execution identity")
-    if fingerprint(manifest) != identity:
-        raise ValueError("Artifact manifest identity differs")
-    destination = _run_dir(run_id) / "final"
-    if destination.exists():
-        verify(destination, manifest)
-    else:
-        source = modal.Volume.from_name(volume_name)
-        with tempfile.TemporaryDirectory(dir=_run_dir(run_id), prefix="publish-") as temp:
-            candidate = Path(temp) / "artifact"
-            candidate.mkdir()
-            for name in manifest["files"]:
-                path = candidate / name
-                if not path.resolve().is_relative_to(candidate.resolve()) or "\\" in name:
-                    raise ValueError("Artifact path escapes its package")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("wb") as output:
-                    for chunk in source.read_file(f"output/{name}"):
-                        output.write(chunk)
-            verify(candidate, manifest)
-            candidate.rename(destination)
-        sft_vol.commit()
-    artifact = (
-        read_artifact(destination)
-        if (destination / "artifact.json").exists()
-        else read_checkpoint(destination)
-    )
-    return {
-        "execution_artifact": identity,
-        "artifact_identity": artifact["identity"],
-        "retained_path": f"runs/{run_id}/final",
-        **(
-            {"reload_verification": artifact["verification"], "training": artifact["training"]}
-            if "verification" in artifact
-            else {}
-        ),
-    }
-
-
 def _gpu_string(gpu_type: str, count: int) -> str:
     return gpu_type if count <= 1 else f"{gpu_type}:{count}"
 
@@ -153,6 +109,23 @@ def _write_meta(run_dir: Path, **fields) -> None:
             meta = {}
     meta.update(fields)
     meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+
+
+def _relay_controls(run_id: str, inbox: Path, stop: threading.Event) -> None:
+    """Copy the platform's requested changes for this run into the training process's
+    inbox. The training process reads a local file at each step; only this thread talks
+    to Modal."""
+    store = modal.Dict.from_name(CONTROL_STORE, create_if_missing=True)
+    written = None
+    while not stop.wait(10):
+        try:
+            commands = store.get(run_id, None) or []
+        except Exception:  # noqa: BLE001 — a missed read is retried on the next tick
+            logging.getLogger(__name__).warning("Training controls unavailable", exc_info=True)
+            continue
+        if commands != written:
+            write_inbox(inbox, commands)
+            written = commands
 
 
 def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_count=1) -> dict:
@@ -221,6 +194,13 @@ def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_coun
     if hf_token:
         child_env["HF_TOKEN"] = hf_token
         child_env["HUGGING_FACE_HUB_TOKEN"] = hf_token
+    child_env["TRAINING_CONTROL_FILE"] = str(work_dir / "training-controls.json")
+    relay_stop = threading.Event()
+    threading.Thread(
+        target=_relay_controls,
+        args=(run_id, work_dir / "training-controls.json", relay_stop),
+        daemon=True,
+    ).start()
 
     # A timer commit stacks a layer per job every few seconds, and Modal then
     # rejects new writers. Step files publish through Modal's background commit.
@@ -236,28 +216,38 @@ def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_coun
         # one-time patching) do not reset between calls — a second job inherits a
         # corrupted `trl` import. One training process per job, no shared Python state.
         log_path = run_dir / "train_stdout.log"
-        with (
-            open(local_log, "ab") as log_f,
-            subprocess.Popen(  # noqa: S603
-                [sys.executable, f"{_ASSETS_REMOTE_DIR}/train.py"],
-                cwd=work_dir,
-                env=child_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-            ) as proc,
-        ):
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                sys.stdout.buffer.write(line)
-                sys.stdout.buffer.flush()
-                log_f.write(line)
-                log_f.flush()
-            proc.wait()
-        if local_log.exists():
-            shutil.copy2(local_log, log_path)
-        sft_vol.commit()
-        if proc.returncode != 0:
-            raise RuntimeError(f"train.py exited with code {proc.returncode}")
+        for verify in [False, True] if native else [False]:
+            phase_env = {**child_env, "DECISION_VERIFY_CHECKPOINT": "1" if verify else "0"}
+            with (
+                open(local_log, "ab") as log_f,
+                subprocess.Popen(  # noqa: S603
+                    [sys.executable, f"{_ASSETS_REMOTE_DIR}/train.py"],
+                    cwd=work_dir,
+                    env=phase_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                ) as proc,
+            ):
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    sys.stdout.buffer.write(line)
+                    sys.stdout.buffer.flush()
+                    log_f.write(line)
+                    log_f.flush()
+                proc.wait()
+            if local_log.exists():
+                shutil.copy2(local_log, log_path)
+            sft_vol.commit()
+            if proc.returncode != 0:
+                raise RuntimeError(f"train.py exited with code {proc.returncode}")
+        # A custom tokenizer keeps its vocabulary beside tokenizer.json.
+        # Publication rejects a checkpoint that does not contain one.
+        staged_tokenizer = run_dir / "tokenizer"
+        if staged_tokenizer.is_dir():
+            for path in staged_tokenizer.iterdir():
+                dest = candidate_dir / path.name
+                if path.is_file() and not dest.exists():
+                    shutil.copy2(path, dest)
         if native:
             report = json.loads((run_dir / "decision-reload-verification.json").read_text())
             result["artifact_identity"] = seal_artifact(candidate_dir, report)["identity"]
@@ -273,6 +263,7 @@ def _run_training(run_id: str, env: dict[str, str], *, gpu_type="H100", gpu_coun
         sft_vol.commit()
         raise
     finally:
+        relay_stop.set()
         atomic_json(usage_path, [*previous_usage, meter.snapshot()])
         sft_vol.commit()
 
@@ -341,7 +332,6 @@ def _register_train(fn_name: str, image: modal.Image) -> None:
         cpu=8,
         memory=8192,
         timeout=23 * 60 * 60,
-        startup_timeout=30,
         volumes={DATA_MOUNT: sft_vol},
         secrets=[inference_secret],
     )(prepare)
@@ -462,10 +452,11 @@ def mark_cancelled(run_id: str) -> dict:
     image=light_image,
     timeout=3600,
     startup_timeout=300,
+    # One Python thread hashes, indexes and copies rows while the volume mount does its I/O;
+    # the monitoring plan holds one identity per row.
     cpu=(2, 2),
     memory=(8192, 8192),
     retries=0,
-    scaledown_window=2,
     volumes={DATA_MOUNT: sft_vol},
 )
 def upload_dataset(

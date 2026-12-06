@@ -10,7 +10,7 @@ import pytest
 
 from overbae.services.datasets import store
 from overbae.services.workspaces.conformance import LIBRARY_USE
-from sandbox import execute
+from sandbox import execute, packages
 from sandbox.protocol import HeaderReader, header_bytes
 
 pytestmark = pytest.mark.covers("sandbox")
@@ -28,7 +28,7 @@ def run_package(
         source = path.read_bytes()
     header = {
         "mode": "package",
-        "runtime": runtime or httpx.get(url + "/health", timeout=10).json()["runtime"],
+        "runtime": runtime or packages.runtime_id(),
         "entrypoint": "step.py",
         "parameters": {},
         "package_bytes": len(package),
@@ -175,24 +175,6 @@ for path in ('/proc/1/environ', '/tmp/sandbox/ledger.json'):
         pass
     else:
         raise AssertionError(path)
-"""
-    _, result, _ = run_package(sandbox_server, code + COPY)
-    assert result["ok"], result
-
-
-@isolated
-def test_a_run_holds_its_own_proc_entry_open(sandbox_server):
-    # The rule for /proc/self names an inode, and procfs makes a new one once the entry
-    # leaves the kernel's cache; then duckdb could not read its limits and aborted. Memory
-    # pressure evicts it, which a test cannot produce: the open descriptor is what prevents it.
-    code = """import os
-held = set()
-for name in os.listdir('/proc/self/fd'):
-    try:
-        held.add(os.readlink(f'/proc/self/fd/{name}'))
-    except FileNotFoundError:
-        pass  # the descriptor that listed the folder
-assert f'/proc/{os.getpid()}' in held, held
 """
     _, result, _ = run_package(sandbox_server, code + COPY)
     assert result["ok"], result

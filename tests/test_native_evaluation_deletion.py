@@ -107,9 +107,7 @@ def test_delete_hides_lists_and_retains_references_receipts_and_report(evaluatio
     assert retained["input_required"] is False
 
 
-@pytest.mark.parametrize(
-    "state", ["draft", "prepared", "paused", "failed", "completed", "cancelled"]
-)
+@pytest.mark.parametrize("state", ["draft", "prepared", "paused", "failed", "completed"])
 def test_idle_runs_can_be_deleted_and_stale_tasks_do_not_restart_them(evaluation, state):
     client, plan = evaluation
     plan.state = state

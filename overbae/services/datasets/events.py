@@ -1,6 +1,6 @@
-"""One live channel per dataset. An event names what changed, and an open page reads it
-again from the API: Postgres is the record, so an event that is lost costs only a delay,
-and a page that connects reads the current state, not a history."""
+"""One live channel per dataset, and one per experiment. An event names what changed, and an
+open page reads it again from the API: Postgres is the record, so an event that is lost costs
+only a delay, and a page that connects reads the current state, not a history."""
 
 from __future__ import annotations
 
@@ -35,12 +35,17 @@ def channel(dataset_id: Any) -> str:
 
 
 def publish(dataset_id: Any, event: dict[str, Any]) -> None:
+    publish_to(channel(dataset_id), event)
+
+
+def publish_to(name: str, event: dict[str, Any]) -> None:
+    """Send an event on a channel: a dataset's, or another record's such as an experiment."""
     try:
         r = client()
         if r is not None:
-            r.publish(channel(dataset_id), json.dumps(event, default=str))
+            r.publish(name, json.dumps(event, default=str))
     except Exception:  # noqa: BLE001 — events are advisory, never fatal
-        logger.warning("dataset event publish failed for %s", dataset_id, exc_info=True)
+        logger.warning("event publish failed on %s", name, exc_info=True)
 
 
 @lru_cache(maxsize=4)

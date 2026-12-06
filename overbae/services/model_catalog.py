@@ -11,10 +11,8 @@ import os
 import requests
 from django.core.cache import cache
 
-from overbae.core import openai_costs
 from overbae.core.model_registry import (
     OPENROUTER_MODEL_SLUGS,
-    completion_provider,
     is_decision_model,
     normalize_model_name,
     openrouter_configured,
@@ -182,7 +180,7 @@ def estimate_cost(
     completion_tokens: int | None,
     cached_tokens: int | None = None,
 ) -> float | None:
-    """USD estimate from the configured provider's pricing. ``None`` — an honest absence, never a
+    """USD cost from OpenRouter list pricing. ``None`` — an honest absence, never a
     fabricated ``0`` — when the model, the catalog or the price is missing. Catalog
     prices are $/1M tokens.
 
@@ -190,9 +188,6 @@ def estimate_cost(
     the provider's cache-read rate, an order of magnitude under fresh input; charging
     it as fresh input overstates a long agent conversation several times over.
     """
-    if completion_provider().name == "openai":
-        quote = openai_costs.estimate(model_name, prompt_tokens, completion_tokens, cached_tokens)
-        return quote["estimated_usd"] if quote else None
     slug = pricing_slug(model_name)
     if slug is None:
         return None

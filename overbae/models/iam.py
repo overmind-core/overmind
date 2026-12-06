@@ -88,6 +88,13 @@ class IntegrationType(models.TextChoices):
     SDK = "sdk", "SDK"
 
 
+class ProjectManager(models.Manager):
+    def lock(self, pk):
+        # FOR NO KEY UPDATE: each commit of a row that references the project takes FOR KEY
+        # SHARE on this row, and under FOR UPDATE every one of them would wait for this lock.
+        return self.select_for_update(no_key=True).get(pk=pk)
+
+
 class Project(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
@@ -108,6 +115,8 @@ class Project(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ProjectManager()
 
     class Meta:
         ordering = ["-created_at"]

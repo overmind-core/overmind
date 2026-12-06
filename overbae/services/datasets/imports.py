@@ -17,9 +17,8 @@ from django.db.models import DateTimeField, Exists, ExpressionWrapper, F, Q, Val
 from django.db.models.functions import Least
 from django.utils import timezone
 
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
-    Cell,
     ConnectorSyncRun,
     Dataset,
     DatasetImport,
@@ -28,18 +27,9 @@ from overbae.models import (
     User,
 )
 from overbae.services.activity import asset, record, source_ready, update_task
-from overbae.services.datasets import (
-    events,
-    files,
-    heartbeat,
-    llm_calls,
-    operations,
-    paths,
-)
+from overbae.services.datasets import events, files, heartbeat, llm_calls, operations, paths
 from overbae.services.datasets import land as landing
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.datasets.progress import ProgressThrottle
-from overbae.services.datasets.rows import verify
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +41,7 @@ MAX_ATTEMPTS = 3
 MAX_PUBLICATIONS = 8
 RECONCILE_BATCH = 40
 PUBLISH_LEASE_SECONDS = 30
+WORKER_STOPPED = "The import worker stopped before publication. Its source is retained."
 
 
 @dataclass(frozen=True)
@@ -213,8 +204,7 @@ def publish(run_id):
         run.save(
             update_fields=["publish_attempts", "publish_owner", "next_publish_at", "updated_at"]
         )
-        # Research ownership remains on the durable receipt loaded by the worker.
-        inputs = {key: value for key, value in run.inputs.items() if key != "research_action"}
+        inputs = run.inputs
     try:
         with current_app.connection_for_write(
             connect_timeout=5,
@@ -255,26 +245,22 @@ def _block(run, code, error):
     Dataset.objects.filter(pk__in=_target_ids(run), state=Dataset.State.LANDING).update(
         state=Dataset.State.ERROR, error=run.error, updated_at=timezone.now()
     )
-    # Lazy: the assistant reaches the MCP catalog, which imports this module.
-    from overbae.services.assistant.turn import wake_dataset
-
     for dataset_id in _target_ids(run):
         transaction.on_commit(
             lambda dataset_id=dataset_id: events.publish(
                 dataset_id, {"dataset_id": str(dataset_id), "type": "land_failed", "error": error}
             )
         )
-        # A message sent with the upload waited for this source; it is read once the
-        # source's error is committed, or a turn could still see it landing.
-        transaction.on_commit(lambda dataset_id=dataset_id: wake_dataset(dataset_id), robust=True)
 
 
 def require_owner(run):
+    """A landing a Research flow admitted lands only while that run may still import its
+    traces and prepare data."""
     if "research_action" not in run.inputs:
         return
-    # Native Research admission creates landing receipts through this service.
-    from overbae.services import context_graph, execution_mandates
-    from overbae.services.connectors import imports as connector_imports
+    # Lazy: native Research admission creates landing receipts through this service.
+    from overbae.services import context_graph, execution_mandates  # noqa: PLC0415
+    from overbae.services.connectors import imports as connector_imports  # noqa: PLC0415
 
     try:
         identifier = uuid.UUID(str(run.inputs["research_action"]))
@@ -467,11 +453,7 @@ def resume_dataset(dataset):
         .first()
     )
     if run is not None and worker_stopped(run):
-        _block(
-            run,
-            "worker_timeout",
-            "The import worker stopped before publication. Its source is retained.",
-        )
+        _block(run, "worker_timeout", WORKER_STOPPED)
     if run is not None and run.state != DatasetImport.State.BLOCKED:
         run = None
     if run is None and (work := stopped_draft(dataset)) is not None:
@@ -484,6 +466,7 @@ def resume_dataset(dataset):
 
 
 def worker_stopped(run):
+    """The reconciler blocks this run on its next pass; a resume need not wait for it."""
     return (
         run.state == DatasetImport.State.RUNNING
         and run.lease_until is not None
@@ -621,11 +604,7 @@ def reconcile():
                     run.attempts >= MAX_ATTEMPTS
                     or DatasetLandingWork.objects.filter(pk=run.pk).exists()
                 ):
-                    _block(
-                        run,
-                        "worker_timeout",
-                        "The import worker stopped before publication. Its source is retained.",
-                    )
+                    _block(run, "worker_timeout", WORKER_STOPPED)
                 else:
                     try:
                         _requeue(run)
@@ -669,62 +648,6 @@ def _landing_progress(run, targets):
     return ProgressThrottle(progress)
 
 
-def _separate_source(run, index, group, user):
-    """A source the selection could not stack into the working one, as a dataset. A
-    retried import finds the dataset it landed before."""
-    if group.reference:
-        dataset = group.reference.dataset
-    else:
-        dataset, _ = Dataset.objects.get_or_create(
-            pk=uuid.uuid5(run.dataset_id, f"source:{index}"),
-            defaults={
-                "project_id": run.dataset.project_id,
-                "name": group.name,
-                "created_by": user,
-            },
-        )
-        if dataset.source is None:
-            try:
-                landing.commit(
-                    dataset,
-                    group.landing(),
-                    user=user,
-                    infer_capability=run.inputs.get("infer_capability", True),
-                )
-            except BaseException:
-                Dataset.objects.filter(pk=dataset.pk, cells__isnull=True).delete()
-                raise
-    return {"dataset": str(dataset.pk), "name": dataset.name}
-
-
-def _read_selection(run, source, progress, extraction):
-    cells = []
-    for pin in source.get("datasets") or []:
-        cell = (
-            Cell.objects.select_related("dataset")
-            .filter(
-                pk=pin["cell"],
-                fingerprint=pin["fingerprint"],
-                state=Cell.State.OK,
-                dataset__project_id=run.dataset.project_id,
-            )
-            .first()
-        )
-        if cell is None:
-            raise landing.LandError("A selected dataset changed. Select it again.")
-        verify(cell)
-        cells.append(cell)
-    working, *others = landing.read_sources(
-        source.get("uploads") or [], cells, on_progress=progress, **extraction
-    )
-    read = working.landing()
-    if not others:
-        return read
-    user = User.objects.filter(pk=run.inputs.get("user_id") or None).first()
-    separate = [_separate_source(run, index, group, user) for index, group in enumerate(others)]
-    return replace(read, spec={**read.spec, "separate_sources": separate})
-
-
 def _read_parts(run, targets, progress):
     source = run.inputs["source"]
     split = run.inputs.get("split")
@@ -732,47 +655,33 @@ def _read_parts(run, targets, progress):
         "project_id": run.dataset.project_id,
         "ocr_languages": source.get("ocr_languages", []),
     }
-    if (
-        source.get("uploads")
-        and not source.get("datasets")
-        and not source.get("pasted")
-        and not split
-    ):
-        groups = landing.read_upload_groups(source["uploads"], on_progress=progress, **extraction)
-        return _column_groups(run, targets[0], groups), Dataset.State.IDLE
-    if source.get("pasted"):
-        read = replace(
-            landing.read_uploads(source["uploads"], on_progress=progress, **extraction),
-            spec={"pasted": True},
-        )
-    elif source.get("uploads") and split:
-        read = landing.read_uploads(source["uploads"], on_progress=progress, **extraction)
-    elif source.get("uploads") or source.get("datasets"):
-        read = _read_selection(run, source, progress, extraction)
+    if source.get("uploads"):
+        groups = landing.read_uploads(source["uploads"], on_progress=progress, **extraction)
+        if source.get("pasted"):
+            groups = [replace(landing.single(groups), spec={"pasted": True})]
     elif source.get("upload_id"):
-        groups = landing.read_file_groups(
+        groups = landing.read_file(
             files.upload_data_path(source["upload_id"]),
             filename=source.get("filename") or files.upload_filename(source["upload_id"]),
             json_rows_field=source.get("json_rows_field"),
             on_progress=progress,
             **extraction,
         )
-        if not split:
-            return _column_groups(run, targets[0], groups), Dataset.State.IDLE
-        read = landing.single(groups)
     elif source.get("traces") is not None:
-        read = landing.read_traces(
-            run.dataset.project_id,
-            source["traces"],
-            on_progress=lambda done: events.publish(
-                run.dataset_id,
-                {
-                    "dataset_id": str(run.dataset_id),
-                    "type": "land_progress",
-                    "traces": done,
-                },
-            ),
-        )
+        groups = [
+            landing.read_traces(
+                run.dataset.project_id,
+                source["traces"],
+                on_progress=lambda done: events.publish(
+                    run.dataset_id,
+                    {
+                        "dataset_id": str(run.dataset_id),
+                        "type": "land_progress",
+                        "traces": done,
+                    },
+                ),
+            )
+        ]
     elif source.get("llm_calls") is not None:
         read = llm_calls.read(
             run.dataset.project_id,
@@ -821,7 +730,8 @@ def _read_parts(run, targets, progress):
     else:
         raise landing.LandError("No saved source is available.")
     if not split:
-        return [(targets[0], read)], Dataset.State.IDLE
+        return _column_groups(run, targets[0], groups), Dataset.State.IDLE
+    read = landing.single(groups)
     cut = {
         "eval_percent": int(split["eval_percent"]),
         "position": split["position"],
@@ -955,6 +865,7 @@ def execute(task_id, inputs):
             locked.state = DatasetImport.State.COMPLETE
 
             update_task(dataset.project_id, "dataset_run", dataset.pk, "completed")
+            # The exact versions this landing published, for a flow that binds what it imported.
             locked.result = {
                 "rows": rows,
                 "cells": {str(target.pk): str(result.cell_id) for target, result in prepared},
@@ -993,24 +904,12 @@ def execute(task_id, inputs):
         fail(claimed, str(exc), code=getattr(exc, "code", "import_failed"))
         return {"status": "failed", "error": str(exc)}
     except BaseException:
-        fail(
-            claimed,
-            "The import worker stopped before publication. Its source is retained.",
-            code="worker_timeout",
-        )
+        fail(claimed, WORKER_STOPPED, code="worker_timeout")
         raise
     finally:
         beat.set()
-        # Lazy: the assistant reaches the MCP catalog, which imports this module.
-        from overbae.services.assistant.turn import wake_dataset
-
         try:
             for target_id in [] if retrying else _target_ids(run):
                 operations.finished(target_id, task_id=str(run.pk))
-                # A message sent with the upload waited for its source, landed or failed.
-                try:
-                    wake_dataset(target_id)
-                except Exception:  # noqa: BLE001 - the next message wakes the conversation
-                    logger.exception("assistant not woken for dataset %s", target_id)
         finally:
             shutil.rmtree(stage, ignore_errors=True)

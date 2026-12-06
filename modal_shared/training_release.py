@@ -1,6 +1,7 @@
 import hashlib
 from pathlib import Path
 
+from modal_shared import training_control
 from modal_shared.preparation import processor_fingerprint, training_fingerprint
 
 
@@ -19,10 +20,8 @@ def identity(root):
     root = Path(root)
     assets = root / "overbae/services/sft_assets"
     digest = hashlib.sha256()
-    for folder in (root / "modal_shared", assets, root / "training_runtime"):
-        for path in sorted(folder.rglob("*")):
-            if not path.is_file() or path.suffix not in {".py", ".jinja", ".jinja2"}:
-                continue
+    for folder in (root / "modal_shared", assets):
+        for path in sorted(folder.rglob("*.py")):
             digest.update(str(path.relative_to(root)).encode())
             digest.update(path.read_bytes())
     digest.update((root / "overbae/modal/modal_sft_worker.py").read_bytes())
@@ -34,6 +33,7 @@ def identity(root):
         "processor": processor_fingerprint(assets),
         "training": training_fingerprint(assets),
         "data_format": data_format,
+        "controls": training_control.VERSION,
     }
 
 

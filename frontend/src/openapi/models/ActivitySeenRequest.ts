@@ -32,7 +32,7 @@ export interface ActivitySeenRequest {
      */
     ids: Array<string>;
     /**
-     *
+     * Every unseen event up to `through`; `ids` is ignored.
      * @type {boolean}
      * @memberof ActivitySeenRequest
      */

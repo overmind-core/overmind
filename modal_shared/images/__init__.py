@@ -31,5 +31,5 @@ attach_modelfam = attach_modal_shared
 attach_serving_args = attach_modal_shared
 
 
-def attach_sft_assets(image: modal.Image, *, copy: bool = False) -> modal.Image:
-    return image.add_local_dir(str(_ASSETS_DIR), remote_path=_ASSETS_REMOTE, copy=copy)
+def attach_sft_assets(image: modal.Image) -> modal.Image:
+    return image.add_local_dir(str(_ASSETS_DIR), remote_path=_ASSETS_REMOTE)

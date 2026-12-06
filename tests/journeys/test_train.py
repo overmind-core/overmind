@@ -132,28 +132,20 @@ def test_train(
     def finetune():
         return workshop.read(f"overmind://finetunes/{job}")
 
-    until(
-        beat,
-        lambda: fake_modal.pending("prepare_"),
-        PREPARE,
-        TRAIN,
-        "overbae.tasks.training_agent.reconcile",
-    )
-    beat(PREPARE, TRAIN, "overbae.tasks.training_agent.reconcile")
-    assert not fake_modal.sandboxes
+    until(beat, lambda: fake_modal.pending("prepare_"), PREPARE, TRAIN)
+    beat(PREPARE, TRAIN)
+    assert not fake_modal.called("sft_")
 
     fake_modal.release("prepare_")
-    until(
-        beat, lambda: fake_modal.sandboxes, PREPARE, TRAIN, "overbae.tasks.training_agent.reconcile"
-    )
+    until(beat, lambda: fake_modal.called("sft_"), PREPARE, TRAIN)
     order = [name for _, name, _, _ in fake_modal.log]
     assert order.index("upload_dataset") < order.index(
-        next(n for kind, n, _, _ in fake_modal.log if kind == "sandbox")
+        next(n for n in order if n.startswith("sft_"))
     )
     pinned = {c["id"]: c for c in workshop.call("inspect_dataset", {"dataset": train})["cells"]}
     assert pinned[finetune()["cell"]]["frozen"] is True
 
-    sft.release_training()
+    fake_modal.release("sft_")
 
     def benchmarked():
         state = finetune()
@@ -228,13 +220,6 @@ def test_train(
     )
     console.goto(f"/training?projectId={project}&groupId={group}&jobId={job}")
     console.sees("Live model")
-    console.goto(f"/training?projectId={project}&job={job}")
-    console.sees("Training agent")
-    console.sees("Program authoring", exact=False)
-    console._browser.call(lambda: console._page.get_by_text("Training program", exact=True).click())
-    console.sees("train.py", exact=True)
-    console.save_evidence("native-training-agent")
-    console.goto(f"/training?projectId={project}&groupId={group}&jobId={job}")
     console._browser.call(
         lambda: console._page.get_by_role(
             "button", name=re.compile("^Copy a prompt switching to ")

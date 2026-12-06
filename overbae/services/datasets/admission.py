@@ -11,9 +11,9 @@ from django.db import connection, transaction
 from django.db.models import Exists, F, OuterRef, Subquery
 from django.utils import timezone
 
+from overbae.core.errors import DatasetError
 from overbae.models import Dataset, DatasetImport, DatasetLandingWork, Project
 from overbae.services.datasets.imports import MAX_ATTEMPTS, validate_sources
-from overbae.services.datasets.lifecycle import DatasetError
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("admitted", "running")
@@ -390,14 +390,6 @@ def reconcile(publish):
                 lease_until=None,
                 updated_at=now,
             )
-            # Lazy: the assistant reaches the MCP catalog, which imports this module.
-            from overbae.services.assistant.turn import wake_dataset
-
-            # A message sent with the upload waited for its source; landing has ended.
-            for target in targets:
-                transaction.on_commit(
-                    lambda dataset_id=target.pk: wake_dataset(dataset_id), robust=True
-                )
     DatasetLandingWork.objects.filter(state="waiting").exclude(dataset__state="landing").update(
         state="cancelled", finished_at=now, updated_at=now
     )

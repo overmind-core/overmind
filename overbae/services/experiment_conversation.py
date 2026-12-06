@@ -26,6 +26,7 @@ from overbae.services import (
     execution_mandates,
     experiment_preflight,
     experiment_stages,
+    experiment_training,
     research,
     research_experiments,
     research_questions,
@@ -488,7 +489,7 @@ def conversation(experiment):
         )
     training_jobs = {
         str(trial.campaign_id): trial.job
-        for trial in TrainingTrial.objects.filter(campaign__research_assignment__in=runs)
+        for trial in TrainingTrial.objects.filter(campaign__in=experiment_training.campaigns(runs))
         .select_related("job")
         .order_by("created_at")
     }

@@ -139,3 +139,15 @@ def test_declarations_keep_the_entrypoint_module_when_class_names_repeat(tmp_pat
         name: [{"expectation": f"{name} result is accurate", "span_name": f"Agent.{name}_result"}]
         for name in ("browser", "helper")
     }
+
+
+def test_the_chassis_command_refuses_a_missing_root_without_a_traceback(tmp_path):
+    from typer.testing import CliRunner
+
+    from overmind.__main__ import app
+
+    result = CliRunner().invoke(app, ["chassis", "--root", str(tmp_path / "missing")])
+
+    assert result.exit_code == 2
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert not (tmp_path / "missing").exists()

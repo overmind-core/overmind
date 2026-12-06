@@ -18,14 +18,14 @@ from overbae.models import (
 from overbae.services import (
     benchmark_evaluations,
     context_graph,
+    experiment_training,
     model_catalog,
     native_evaluation,
+    provider_pricing,
     research,
     research_evidence,
     research_science,
     research_team,
-    training_campaigns,
-    training_provider,
 )
 from overbae.services.decision_providers import (
     catalog,
@@ -43,11 +43,9 @@ def candidate_identity(participant):
 def qualification_descriptor(assignment, request, *, retained=None):
     if request.eval_set or request.suite:
         return benchmark_evaluations.qualification_descriptor(assignment, request)
-    generation = request.generation.model_dump(mode="json") if request.generation else None
     qualified = qualify_participants(
         assignment.project,
         [p.model_dump(mode="json", exclude_none=True) for p in request.participants],
-        tool_calls=generation is not None,
     )
     cell = Cell.objects.filter(pk=request.cell, dataset__project=assignment.project).first()
     if cell is None:
@@ -115,24 +113,25 @@ def qualification_descriptor(assignment, request, *, retained=None):
                 .first()
             )
             selected = (
-                training_campaigns.selection_evidence(trial, trial.campaign.specification["metric"])
-                if trial
+                experiment_training.selection(trial.campaign)
+                if trial and trial.campaign.selected_id == trial.job_id
                 else None
             )
             job = FinetuningJob.objects.filter(
                 project=assignment.project, pk=participant["job"]
             ).first()
-            published = training_campaigns.published_checkpoint(job) if job else None
-            if published and published["eligible"]:
+            published = experiment_training.handoff(job) if job else None
+            if published and published["state"] == "ready":
                 checkpoint = published["checkpoint"]["identity"]
+                artifact = job.result.get("artifact_identity")
                 if proof is not None and (
-                    not published["artifact_identity"]
-                    or proof.get("artifact_identity") != published["artifact_identity"]
+                    not artifact or proof.get("artifact_identity") != artifact
                 ):
                     proof = None
                 if (
                     selected
                     and selected["eligible"]
+                    and selected["best_development_loss"] is not None
                     and not participant.get("instructions")
                     and proof is None
                 ):
@@ -183,7 +182,6 @@ def qualification_descriptor(assignment, request, *, retained=None):
         "candidates": candidates,
         "sealed": [{"cell": str(cell.pk), "fingerprint": cell.fingerprint}],
         "protocol": {
-            "generation": generation,
             "baseline": request.baseline,
             "inference": request.inference.model_dump(mode="json"),
             "bootstrap_samples": 1000,
@@ -390,12 +388,40 @@ def reconcile(assignment, *, cancelling=False):
     for plan in plans(assignment):
         expired = datetime.fromisoformat(plan.config["research"]["deadline"]) <= timezone.now()
         if active(plan) and (cancelling or expired):
-            native_evaluation.cancel(plan)
+            native_evaluation.request_cancel(plan, user=assignment.created_by)
+
+
+def compute_allowance(limits, *, gpu_type, gpu_count, cpu_count=8, memory_gib=32):
+    card = provider_pricing.current_rates()
+    gpu = provider_pricing.gpu_rate(card, gpu_type)
+    cpu, memory = (
+        card["rates"].get(key) for key in ("cpu_hour_cost_sandbox", "mem_gib_hour_cost_sandbox")
+    )
+    if any(
+        type(rate) not in {float, int} or not math.isfinite(rate) or rate <= 0
+        for rate in (gpu, cpu, memory)
+    ):
+        raise InputValidationError(
+            "Current GPU, CPU and memory rates are required before benchmark admission"
+        )
+    # Reserve 20% for unmetered provider overhead; this is not an actual bill.
+    per_second = gpu * gpu_count + (cpu_count * cpu + memory_gib * memory) / 3600
+    duration = limits["max_seconds"]
+    if limits.get("max_cost_usd") is not None:
+        duration = min(duration, int(limits["max_cost_usd"] * 0.8 / per_second))
+    if duration < 60:
+        raise InputValidationError("The execution budget does not cover a one-minute compute lease")
+    return {
+        "seconds": duration,
+        "rate_card": card,
+        "compute_usd_per_second": per_second,
+        "basis": "reserved GPU/CPU/memory estimate; excludes storage and provider adjustments",
+    }
 
 
 def owned_campaigns(assignment):
     return TrainingCampaign.objects.filter(project=assignment.project).filter(
-        Q(research_assignment_id__in=research_evidence.owners(assignment))
+        Q(pk__in=experiment_training.campaigns(research_evidence.owners(assignment)).values("pk"))
         | Q(pk__in=research_evidence.campaigns(assignment).values("pk"))
     )
 
@@ -406,7 +432,7 @@ def admitted_jobs(assignment):
         for job in FinetuningJob.objects.filter(project=assignment.project).prefetch_related(
             "retained_checkpoints"
         )
-        if training_campaigns.published_checkpoint(job)["eligible"]
+        if experiment_training.handoff(job)["state"] == "ready"
     }
 
 
@@ -482,7 +508,6 @@ def invoke(action, request):
             ),
         }
     participants = [p.model_dump(mode="json", exclude_none=True) for p in request.participants]
-    generation = request.generation.model_dump(mode="json") if request.generation else None
     owned = plans(assignment)
     if request.operation == "inspect":
         if not request.evaluation:
@@ -513,13 +538,14 @@ def invoke(action, request):
         plan = owned.filter(pk=request.evaluation).first()
         if plan is None:
             raise InputValidationError("Select an evaluation owned by this assignment")
-        native_evaluation.cancel(plan, actor=agent)
+        research_team.current_turn(agent)
+        native_evaluation.request_cancel(plan, user=assignment.created_by)
         return describe(plan)
-    return create(action, request, participants, generation)
+    return create(action, request, participants)
 
 
 @transaction.atomic
-def create(action, request, participants, generation):
+def create(action, request, participants):
     # Research tools own source admission and import this native service for dispatch.
     from overbae.services.research_tools import experiment_partitions, source_cell
 
@@ -559,21 +585,16 @@ def create(action, request, participants, generation):
         # A later run of the experiment compares the models an earlier run trained, on the
         # final split an earlier run made.
         partitions = experiment_partitions(assignment)
-        campaigns = research_evidence.experiment_campaigns(assignment)
-        finals = (
-            {
-                str(c)
-                for c in partitions.filter(members__role="final").values_list(
-                    "members__cell_id", flat=True
-                )
-            }
-            | {str(c) for c in campaigns.values_list("final_cell_id", flat=True)}
-            | set(assignment.specification.get("sealed_cells", []))
-        )
+        finals = {
+            str(c)
+            for c in partitions.filter(members__role="final").values_list(
+                "members__cell_id", flat=True
+            )
+        } | set(assignment.specification.get("sealed_cells", []))
         if str(request.cell) not in finals or request.cell is None:
             raise InputValidationError(
                 "Final comparison requires a sealed final cell from this experiment: a "
-                "partition's final member, a campaign's final dataset or an admitted sealed cell"
+                "partition's final member or an admitted sealed cell"
             )
         owners = [str(key) for key in research_evidence.investigation(assignment)]
         if (
@@ -592,9 +613,7 @@ def create(action, request, participants, generation):
             ).exists()
         ):
             raise InputValidationError("This sealed comparison has already been admitted")
-        if campaigns.filter(final_cell_id=request.cell, evaluation__isnull=False).exists():
-            raise InputValidationError("This sealed comparison has already been admitted")
-        cell = source_cell(assignment, request.cell)
+        cell = source_cell(assignment, request.cell, platform_reads=True)
         descriptor = qualification_descriptor(
             assignment,
             request,
@@ -624,13 +643,12 @@ def create(action, request, participants, generation):
         participants=participants,
         baseline=request.baseline,
         inference=request.inference.model_dump(),
-        generation=generation,
         purpose=request.phase,
         pinned_runtime=descriptor["protocol"]["runtime"] if request.phase == "final" else None,
         triggered_by=assignment.created_by,
     )
     leases = {
-        stage: training_provider.compute_allowance(
+        stage: compute_allowance(
             {"max_seconds": seconds, "max_cost_usd": None},
             gpu_type="H100",
             gpu_count=gpus,
@@ -664,47 +682,6 @@ def create(action, request, participants, generation):
             "admitted_seconds": request.max_seconds,
         },
     }
-    if request.phase == "final":
-        bindings = {}
-        admitted_campaigns = TrainingCampaign.objects.filter(
-            research_assignment_id__in=research_evidence.investigation(assignment),
-            project=assignment.project,
-        )
-        selected_jobs = {
-            str(job)
-            for job in admitted_campaigns.filter(final_cell=cell, state="selected").values_list(
-                "selected_trial__job_id", flat=True
-            )
-        }
-        included_jobs = {
-            p.get("job") for p in plan.config["participants"] if p["kind"] == "trained"
-        }
-        if selected_jobs - included_jobs:
-            raise InputValidationError(
-                "Include every selected candidate bound to this final cell in one frozen comparison"
-            )
-        for participant in plan.config["participants"]:
-            if participant["kind"] != "trained":
-                continue
-            campaigns = admitted_campaigns.select_for_update().filter(
-                selected_trial__job_id=participant.get("job"), final_cell=cell
-            )
-            for campaign in campaigns:
-                if campaign.state != "selected" or campaign.evaluation_id:
-                    raise InputValidationError(
-                        "Qualify each selected campaign once through its frozen comparison"
-                    )
-                if campaign.specification.get("qualification") != generation:
-                    raise InputValidationError("Use the campaign's declared qualification protocol")
-                if (campaign.deadline - timezone.now()).total_seconds() < request.max_seconds:
-                    raise InputValidationError(
-                        "The benchmark exceeds the remaining campaign deadline"
-                    )
-                campaign.evaluation = plan
-                campaign.state = "evaluating"
-                campaign.save(update_fields=["evaluation", "state"])
-                bindings[str(campaign.pk)] = participant["key"]
-        plan.config["research"]["campaigns"] = bindings
     plan.save(update_fields=["config"])
     native_evaluation.launch(plan, user=assignment.created_by)
     research.complete(allocation, {"evaluation": str(plan.pk)})

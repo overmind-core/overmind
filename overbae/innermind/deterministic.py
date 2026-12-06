@@ -93,7 +93,7 @@ FORBIDDEN_ATTRS = frozenset(
         "popen",
         "spawn",
         "fork",
-        # A traceback, generator or coroutine hands out the frames of the runner itself.
+        # A traceback, generator or coroutine leads to the runner's own frames.
         "tb_frame",
         "tb_next",
         "gi_frame",
@@ -380,7 +380,7 @@ def audit(source: str) -> str | None:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             violations.append("import is not allowed")
         elif isinstance(node, (ast.Attribute, ast.MatchClass)):
-            # A class pattern reads attributes by keyword, the same access under another syntax.
+            # A class pattern reads attributes by keyword: the same access, other syntax.
             names = [node.attr] if isinstance(node, ast.Attribute) else node.kwd_attrs
             for name in names:
                 if name.startswith("_") or name in FORBIDDEN_ATTRS:

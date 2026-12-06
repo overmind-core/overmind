@@ -3,8 +3,7 @@
 A value no record holds is ``None``: an unreported token count or cost is unknown, not zero.
 """
 
-from django.db.models import Avg, F, Min, OuterRef, Q, Subquery, Sum, Window
-from django.db.models.functions import Lag
+from django.db.models import Avg, F, Min, OuterRef, Q, Subquery, Sum
 from django.utils import timezone
 
 from overbae.models import (
@@ -12,10 +11,8 @@ from overbae.models import (
     ResearchAssignment,
     ResearchTriggerEvent,
     ResearchTriggerFire,
-    TrainingCampaignDecision,
-    TrainingControl,
 )
-from overbae.services import research_requests
+from overbae.services import experiment_training, research_requests
 
 NAMESPACE = "Overmind/Research"
 PUBLISHED = (
@@ -31,11 +28,7 @@ def automation(experiment):
         project_id=experiment.project_id,
     )
     fires = ResearchTriggerFire.objects.filter(trigger__experiment=experiment)
-    decisions = TrainingCampaignDecision.objects.filter(campaign__research_assignment__in=owners)
-    controls = TrainingControl.objects.filter(
-        execution__job__trial__campaign__research_assignment__in=owners,
-        verification__state="pending",
-    )
+    campaigns = experiment_training.campaigns(owners.values_list("pk", flat=True))
     now = timezone.now()
 
     def age(query, field):
@@ -57,18 +50,6 @@ def automation(experiment):
         .filter(decided_at__isnull=False)
         .aggregate(delay=Avg(F("decided_at") - F("received_at")))["delay"]
     )
-    unchanged = (
-        decisions.annotate(
-            previous=Window(
-                expression=Lag("input__observation__fingerprint"),
-                partition_by=[F("campaign_id")],
-                order_by="revision",
-            )
-        )
-        .filter(input__observation__fingerprint=F("previous"))
-        .exclude(input__observation__fingerprint="")
-        .count()
-    )
     return {
         "pending_fires": fires.filter(state="pending").count(),
         "oldest_pending_fire_seconds": age(fires.filter(state="pending"), "received_at"),
@@ -77,22 +58,10 @@ def automation(experiment):
             total=Sum("duplicate_deliveries")
         )["total"]
         or 0,
-        "stale_decisions": decisions.filter(result__reason="lease_expired").count(),
-        "decisions_with_unchanged_evidence": unchanged,
-        "pending_verifications": controls.count(),
-        "oldest_pending_verification_seconds_since_request": age(controls, "created_at"),
-        "unresolved_diagnostic_acknowledgements": decisions.filter(
-            result__diagnostic__submission__intent_at__isnull=False
+        "unresolved_training_acknowledgements": campaigns.filter(
+            trials__job__status="submission_unknown"
         )
-        .filter(
-            Q(result__diagnostic__submission__provider_id__isnull=True)
-            | Q(result__diagnostic__submission__provider_id="")
-        )
-        .count(),
-        "unresolved_training_acknowledgements": owners.filter(
-            campaigns__trials__job__status="submission_unknown"
-        )
-        .values("campaigns__trials__job_id")
+        .values("trials__job_id")
         .distinct()
         .count(),
     }

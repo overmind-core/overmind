@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 // covers: console-logic
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { NodeReceipt } from "./document";
 import { TrainingEvidence } from "./training-evidence";
 
-const network = vi.hoisted(() => ({ events: vi.fn(), executions: vi.fn(), job: vi.fn() }));
+const network = vi.hoisted(() => ({ agent: vi.fn(), campaign: vi.fn(), job: vi.fn() }));
 vi.mock("@/client", () => ({
   default: {
     finetuningJobs: {
@@ -17,12 +17,9 @@ vi.mock("@/client", () => ({
         valid_loss: [],
       }),
       finetuningJobsRetrieve: network.job,
+      finetuningJobsTrainingAgentRetrieve: network.agent,
     },
-    trainingCampaigns: { trainingCampaignsRetrieve: async () => ({ record: { trials: [] } }) },
-    trainingExecutions: {
-      trainingExecutionsEventsList: network.events,
-      trainingExecutionsList: network.executions,
-    },
+    trainingCampaigns: { trainingCampaignsRetrieve: network.campaign },
   },
 }));
 afterEach(() => {
@@ -38,21 +35,15 @@ const attempt: NodeReceipt = {
   current: true,
   identity: "identity",
   node: "train",
-  outputs: { model: { campaign: "campaign", job: "job", kind: "model" } },
+  outputs: { model: { campaign: "campaign", job: "second", kind: "model" } },
   result: null,
   revision: 1,
   started_at: null,
-  state: "running",
-  tool: "train",
+  state: "completed",
+  tool: "training",
 };
-const execution = (id: string, generation: number) => ({
-  generation,
-  id,
-  program: { files: {}, fingerprint: id, manifest: {} },
-  state: "succeeded",
-});
 
-it("discovers a later execution after an empty list and keeps job metrics outside the selected generation", async () => {
+it("shows the kept run by default and the agent history of the run a person picks", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -61,31 +52,47 @@ it("discovers a later execution after an empty list and keeps job metrics outsid
       disconnect() {}
     }
   );
-  network.job.mockResolvedValue({ status: "running" });
-  network.executions
-    .mockResolvedValueOnce([])
-    .mockResolvedValue([execution("first", 1), execution("second", 2)]);
-  network.events.mockImplementation(async ({ id }) => [
-    { kind: "metric", observedAt: new Date(), payload: id, sequence: 1 },
-  ]);
+  network.campaign.mockResolvedValue({
+    completedAt: new Date(),
+    maxTrials: 2,
+    selectedJob: "second",
+    trials: [
+      { index: 1, job: "first", reason: "First run", recipe: {}, status: "succeeded" },
+      { index: 2, job: "second", reason: "Lower rate", recipe: {}, status: "succeeded" },
+    ],
+  });
+  network.job.mockImplementation(async ({ id }: { id: string }) => ({
+    costUsd: null,
+    hyperparameters: {},
+    id,
+    status: "succeeded",
+  }));
+  network.agent.mockImplementation(async ({ id }: { id: string }) => ({
+    checkpoints: [],
+    controls: [],
+    reviews: [
+      {
+        createdAt: new Date("2026-12-03T12:00:00Z"),
+        id,
+        reason: "check",
+        state: "completed",
+        step: 10,
+        summary: `Reviewed ${id}`,
+      },
+    ],
+  }));
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <TrainingEvidence attempts={[attempt]} view="output" />
+      <TrainingEvidence attempts={[attempt]} view="history" />
     </QueryClientProvider>
   );
-  await screen.findByText("No retained training execution is available for this job.");
-  await waitFor(() => expect(screen.getByLabelText("Training generation")).toBeTruthy(), {
-    timeout: 6500,
-  });
-  fireEvent.change(screen.getByLabelText("Training generation"), { target: { value: "first" } });
+  expect(await screen.findByText("Reviewed second")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Training run"), { target: { value: "first" } });
+  expect(await screen.findByText("Reviewed first")).toBeTruthy();
   await waitFor(() =>
-    expect(network.events).toHaveBeenCalledWith({ after: 0, id: "first" }, expect.anything())
+    expect(network.agent).toHaveBeenCalledWith({ id: "first" }, expect.anything())
   );
-  expect(
-    within(screen.getByRole("region", { name: "Overall training job" })).queryByLabelText(
-      "Training generation"
-    )
-  ).toBeNull();
+  expect(screen.getByText("Observed cost: Unavailable")).toBeTruthy();
   await act(async () => client.clear());
-}, 10000);
+});

@@ -10,11 +10,10 @@ from rest_framework.views import APIView
 
 from overbae.api.scoping import project_ids_for
 from overbae.api.serializers import FinetuningJobListSerializer, FinetuningJobSerializer
-from overbae.core.errors import InputValidationError
+from overbae.core.errors import DatasetError, InputValidationError
 from overbae.modal.decision_catalog import options as decision_model_options
 from overbae.models import Dataset, DecisionJob, Project
 from overbae.services import decision_jobs
-from overbae.services.datasets.lifecycle import DatasetError
 from overbae.services.training_cancellation import cancel as cancel_training
 
 

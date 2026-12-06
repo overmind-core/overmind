@@ -14,8 +14,10 @@ REGRESSED = "regressed"
 UNCHANGED = "unchanged"
 ADDED = "added"
 REMOVED = "removed"
+# Neither run has a paired score: there is nothing to call unchanged.
+UNMEASURED = "unmeasured"
 # Attention order: regressions and lost coverage first, then gains, then noise.
-STATUS_ORDER = {REGRESSED: 0, REMOVED: 1, ADDED: 2, IMPROVED: 3, UNCHANGED: 4}
+STATUS_ORDER = {REGRESSED: 0, REMOVED: 1, ADDED: 2, IMPROVED: 3, UNCHANGED: 4, UNMEASURED: 5}
 
 
 def headline(summary: dict | None) -> float | None:
@@ -28,7 +30,7 @@ def classify(baseline: float | None, candidate: float | None) -> tuple[float | N
     if candidate is None and baseline is not None:
         return None, REMOVED
     if candidate is None and baseline is None:
-        return None, UNCHANGED
+        return None, UNMEASURED
     delta = candidate - baseline
     if delta > EPSILON:
         return delta, IMPROVED
@@ -37,17 +39,13 @@ def classify(baseline: float | None, candidate: float | None) -> tuple[float | N
     return delta, UNCHANGED
 
 
-def latest_scores(run: EvalRun) -> dict[str, EvalScore]:
-    """The newest score per row; a re-scored row appends rather than replaces."""
-    latest: dict[str, EvalScore] = {}
-    for score in run.scores.order_by("source_id", "-created_at"):
-        latest.setdefault(score.source_id, score)
-    return latest
+def scores_by_row(run: EvalRun) -> dict[str, EvalScore]:
+    return {score.source_id: score for score in run.scores.all()}
 
 
 def compare(baseline: EvalRun, candidate: EvalRun) -> dict:
     """Scores only rows both runs scored, so a row one run skipped never moves the delta."""
-    base_rows, cand_rows = latest_scores(baseline), latest_scores(candidate)
+    base_rows, cand_rows = scores_by_row(baseline), scores_by_row(candidate)
     paired = sorted(set(base_rows) & set(cand_rows))
     scored_pairs = [
         k for k in paired if base_rows[k].score is not None and cand_rows[k].score is not None

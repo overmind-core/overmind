@@ -19,7 +19,7 @@ function ActiveTraining({
   onInspect: () => void;
 }) {
   const owner = useTrainingCampaign(work.campaign);
-  const job = trainingJob(owner.data?.record, work.job);
+  const job = trainingJob(owner.data, work.job);
   const [open, setOpen] = useState(true);
   return (
     <TrainingExecution

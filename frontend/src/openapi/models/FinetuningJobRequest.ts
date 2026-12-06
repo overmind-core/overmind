@@ -189,12 +189,6 @@ export interface FinetuningJobRequest {
      * @memberof FinetuningJobRequest
      */
     modelTier?: FinetuningJobRequestModelTierEnum;
-    /**
-     *
-     * @type {number}
-     * @memberof FinetuningJobRequest
-     */
-    maxRetries?: number;
 }
 
 
@@ -273,7 +267,6 @@ export function FinetuningJobRequestFromJSONTyped(json: any, ignoreDiscriminator
         'hyperparameters': json['hyperparameters'] == null ? undefined : json['hyperparameters'],
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
         'modelTier': json['model_tier'] == null ? undefined : json['model_tier'],
-        'maxRetries': json['max_retries'] == null ? undefined : json['max_retries'],
     };
 }
 
@@ -315,6 +308,5 @@ export function FinetuningJobRequestToJSONTyped(value?: FinetuningJobRequest | n
         'hyperparameters': value['hyperparameters'],
         'group_id': value['groupId'],
         'model_tier': value['modelTier'],
-        'max_retries': value['maxRetries'],
     };
 }

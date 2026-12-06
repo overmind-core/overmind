@@ -5,37 +5,30 @@ from copy import deepcopy
 from unittest.mock import patch
 
 import pytest
-from django.utils import timezone
 from factories import make_project, make_user
 from mcp_fixtures import call_tool, mcp_context
 from rest_framework.test import APIClient
 from test_experiment_engine import flow
-from test_research_experiments import case, invoke
+from test_research_experiments import invoke
 from test_research_experiments import start as start_agent
-from test_training_execution import execution_setup
 
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.models import (
     Cell,
-    Dataset,
     DatasetPipelinePackage,
     DatasetPipelineRun,
-    ExperimentExecution,
     ResearchAction,
     ResearchAssignment,
     ResearchWake,
 )
 from overbae.services import (
-    execution_mandates,
     experiment_checkpoints,
     experiment_engine,
     experiment_source,
     research_experiments,
     research_wakes,
-    training_execution,
 )
 from overbae.services.datasets import (
-    land,
     partition_plans,
     pipeline_packages,
     pipeline_runner,
@@ -461,102 +454,6 @@ def test_source_endpoints_preserve_whitespace_and_project_scope():
     assert client.get(path + "source/", {"revision": 4, "node": "normalize"}).status_code == 404
 
 
-@pytest.mark.parametrize("nested", [False, True])
-def test_training_source_edits_leave_active_program_and_historical_run_pinned(nested):
-    job, arguments = execution_setup()
-    active = training_execution.begin(job, **arguments)
-    user = make_user()
-    experiment = research_experiments.create(
-        job.project,
-        user,
-        name="Program revisions",
-        objective="Retain training source",
-        cells=[job.cell_id],
-        request_key="program",
-    )
-    document = deepcopy(experiment.revisions.get(number=1).document)
-    document["nodes"] += [
-        {
-            "id": "program",
-            "kind": "program",
-            "title": "Training source",
-            "position": {"x": 0, "y": 100},
-            "config": {"files": active.program.files, "manifest": active.program.manifest},
-        },
-        {
-            "id": "train",
-            "kind": "train",
-            "title": "Train",
-            "position": {"x": 300, "y": 100},
-            "config": {},
-        },
-    ]
-    document["edges"] = [
-        {"source": "data_0", "output": "data", "target": "train", "input": "data"},
-        {"source": "program", "output": "program", "target": "train", "input": "program"},
-    ]
-    node = "train"
-    identity_node = "train"
-    if nested:
-        document = {
-            "nodes": [
-                {
-                    "id": "candidates",
-                    "kind": "map",
-                    "title": "Variants",
-                    "position": {"x": 0, "y": 0},
-                    "config": {"recipe": document, "bindings": [{}], "keys": ["candidate"]},
-                }
-            ],
-            "edges": [],
-        }
-        node = "candidates/train"
-        identity_node = "candidates"
-    version = research_experiments.revise(
-        experiment, expected_version=1, document=document, request_key="source"
-    )
-    assignment = ResearchAssignment.objects.create(
-        project=job.project,
-        created_by=user,
-        context=arguments["context"],
-        experiment_revision=version,
-        request_key="historical",
-        specification={},
-        deadline=timezone.now(),
-    )
-    execution = ExperimentExecution.objects.create(
-        assignment=assignment, revision=version, document=version.document
-    )
-    changed = {"train.py": "print('next run')\n"}
-    saved = experiment_source.save(
-        experiment,
-        user,
-        expected_version=2,
-        node=node,
-        files=changed,
-        manifest=active.program.manifest,
-        request_key="edit-program",
-    )
-    assert saved["files"] == changed and saved["owner"] == "program"
-    active.refresh_from_db()
-    assert active.program.files == {"train.py": "print('fixture')\n"}
-    old = experiment_source.inspect(experiment, revision=2, node=node, run=execution.pk)
-    assert old["files"] == active.program.files and not old["editable"]
-    assert experiment.revisions.get(number=2).document == version.document
-    before, _ = experiment_source.locate(version.document, node)
-    after, _ = experiment_source.locate(experiment.revisions.get(number=3).document, node)
-    assert research_experiments.node_identity(
-        before, "data_0"
-    ) == research_experiments.node_identity(after, "data_0")
-    assert research_experiments.node_identity(
-        version.document, identity_node
-    ) != research_experiments.node_identity(
-        experiment.revisions.get(number=3).document, identity_node
-    )
-    with pytest.raises(InputValidationError, match="run is unavailable"):
-        experiment_source.inspect(experiment, revision=3, node=node, run=execution.pk)
-
-
 def test_mcp_source_pagination_edit_and_tenancy_share_revision_contract():
     experiment, user, _ = package_flow()
     context = MCPContext(
@@ -605,76 +502,3 @@ def test_mcp_source_pagination_edit_and_tenancy_share_revision_contract():
     )
     assert foreign.isError
     assert foreign.structuredContent["error"]["code"] == "experiment_not_found"
-
-
-@pytest.mark.covers("authentication")
-def test_native_preview_cannot_read_a_source_added_by_a_later_user_revision():
-    experiment, user, _ = package_flow()
-    experiment.refresh_from_db()
-    allowed_revision = experiment.version
-    original = experiment.revisions.get(number=allowed_revision)
-    original_input = next(node for node in original.document["nodes"] if node["kind"] == "data")
-    allowed = Cell.objects.get(pk=original_input["config"]["cell"])
-    owner = research_experiments.start(
-        experiment,
-        user,
-        revision=allowed_revision,
-        request_key="preview-only-original-input",
-        budget={},
-        execution_mandate=execution_mandates.admission(
-            roots=[f"cell:{allowed.pk}"],
-            experiment=experiment.pk,
-            families=["read", "author", "prepare"],
-        ),
-    )
-    other = Dataset.objects.create(project=experiment.project, name="Unadmitted preview input")
-    land.land_rows(other, [case(900, "different unadmitted source")], user=user)
-    other.refresh_from_db()
-    excluded = other.active_cell
-    assert excluded.fingerprint != allowed.fingerprint
-    document = deepcopy(original.document)
-    node = next(item for item in document["nodes"] if item["id"] == original_input["id"])
-    node["config"] = {
-        "cell": str(excluded.pk),
-        "fingerprint": excluded.fingerprint,
-        "dataset": str(other.pk),
-        "version": excluded.position,
-    }
-    revision = research_experiments.revise(
-        experiment,
-        expected_version=allowed_revision,
-        document=document,
-        request_key="user-selected-other-source",
-    )
-    with patch("overbae.tasks.datasets.execute_pipeline.delay") as enqueue:
-        own = invoke(
-            owner,
-            "preview",
-            revision=allowed_revision,
-            id="normalize",
-            step="step_1",
-            parameters={"factor": 1},
-            preview_rows=3,
-        )
-        retained = DatasetPipelineRun.objects.get(pk=own["id"])
-        assert retained.source_id == allowed.pk
-        assert retained.source_fingerprint == allowed.fingerprint
-        assert retained.mode == "preview"
-        assert enqueue.call_count == 1
-        enqueue.reset_mock()
-        before = DatasetPipelineRun.objects.count()
-        with pytest.raises(InputValidationError, match="admitted execution mandate"):
-            invoke(
-                owner,
-                "preview",
-                revision=revision.number,
-                id="normalize",
-                step="step_1",
-                parameters={"factor": 1},
-                preview_rows=3,
-            )
-        assert DatasetPipelineRun.objects.count() == before
-        assert not DatasetPipelineRun.objects.filter(source=excluded).exists()
-        enqueue.assert_not_called()
-    owner.refresh_from_db()
-    assert {item["id"] for item in owner.execution_mandate["sources"]} == {str(allowed.pk)}

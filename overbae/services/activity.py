@@ -13,7 +13,6 @@ from overbae.models import (
     ActivityClient,
     ActivityRead,
     Capability,
-    DatasetPipelineRun,
     FinetuningJob,
 )
 from overbae.services.datasets import events
@@ -27,6 +26,7 @@ AGENTS = (
     (re.compile(r"^gemini[- ]cli\b"), "gemini", "Gemini CLI"),
     (re.compile(r"^opencode\b"), "opencode", "OpenCode"),
     (re.compile(r"^overmind assistant$"), "overmind", "Overmind assistant"),
+    (re.compile(r"^overmind experiment$"), "overmind", "Experiment"),
 )
 
 
@@ -55,7 +55,7 @@ def connection_actor(context):
 
 def connected(context):
     # The platform's own clients connect nothing: no agent was set up.
-    if context.client_name in ("overmind-transfer", "overmind assistant"):
+    if context.client_name == "overmind-transfer" or actor(context.client_name)[0] == "overmind":
         return
     actor_kind, actor_name = connection_actor(context)
     ActivityClient.objects.get_or_create(
@@ -219,24 +219,22 @@ def visible(user, project_ids, project_id=None, *, include_account=True):
     )
 
 
-@transaction.atomic
-def mark_seen(query, user, through, *, ids):
+def mark_seen(query, user, through, *, ids=None):
+    """Marks unseen feed events up to `through` as seen; `ids` limits it to those events."""
     through = min(through, timezone.now())
-    unread = feed_events(query, through).filter(seen=False)
+    events = feed_events(query, through).filter(seen=False)
     if ids is not None:
-        unread = unread.filter(pk__in=ids)
-    event_ids = list(unread.order_by("pk").values_list("pk", flat=True))
-    if not event_ids:
-        return 0
+        events = events.filter(pk__in=ids)
+    reads = [
+        ActivityRead(activity_id=pk, user=user, seen_at=through)
+        for pk in events.values_list("pk", flat=True)
+    ]
     ActivityRead.objects.bulk_create(
-        [ActivityRead(activity_id=pk, user=user, seen_at=through) for pk in event_ids],
-        ignore_conflicts=True,
+        reads, update_conflicts=True, unique_fields=["activity", "user"], update_fields=["seen_at"]
     )
-    ActivityRead.objects.filter(user=user, activity_id__in=event_ids, seen_at__lt=through).update(
-        seen_at=through
-    )
-    changed(user_id=user.pk)
-    return len(event_ids)
+    if reads:
+        changed(user_id=user.pk)
+    return len(reads)
 
 
 def update_task(project_id, kind, identity, status):
@@ -293,6 +291,16 @@ def mcp_succeeded(name, definition, output, context):
             **attribution,
         )
         return
+    if name in {"save_dataset_pipeline", "run_dataset_pipeline"}:
+        if (output.get("run") or {}).get("mode") == "preview":
+            return
+        datasets = [item for item in output_assets(output) if item["kind"] == "dataset"]
+        if len(datasets) == 1:
+            assets = datasets
+            if context.experiment is not None:
+                assets.append(asset("experiment", context.experiment.pk, context.experiment.name))
+            preparing(project_id, datasets[0]["id"], assets, **attribution)
+            return
     if name == "cancel_finetune":
         event = Activity.objects.filter(
             key=f"cancel-training:{output['id']}", project_id=project_id
@@ -344,12 +352,6 @@ def mcp_succeeded(name, definition, output, context):
             action = "Started training run"
         elif name == "prepare_training_data":
             action = "Requested training data preparation for"
-        if name in {"run_dataset_pipeline", "prepare_dataset"}:
-            action = (
-                "Requested a transformation preview for"
-                if (output.get("run") or {}).get("mode") == "preview"
-                else "Requested a transformation of"
-            )
         record(
             key=f"mcp-{'cancel' if cancelling else 'task'}:{project_id}:{job['kind']}:{job['id']}",
             project_id=project_id,
@@ -387,9 +389,7 @@ def mcp_succeeded(name, definition, output, context):
             key=f"mcp-change:{project_id}:{name}:{digest}",
             project_id=project_id,
             kind="asset_changed",
-            action="Saved a transformation for"
-            if name == "save_dataset_pipeline"
-            else action_label(name),
+            action=action_label(name),
             assets=output_assets(output),
             **attribution,
         )
@@ -505,6 +505,58 @@ def repository_synced(project, snapshot, capabilities):
         )
 
 
+def _preparation_key(project_id, dataset_id):
+    # A dataset's preparations follow one another: the next one opens once the last published.
+    published = Activity.objects.filter(
+        project_id=project_id,
+        task_kind="dataset_preparation",
+        task_id=str(dataset_id),
+        status="completed",
+    ).count()
+    return f"preparation:{dataset_id}:{published}"
+
+
+def preparing(project_id, dataset_id, assets, **attribution):
+    """One row for a dataset's preparation, from its first saved script or run to its
+    publication: later scripts and runs move the same row; a preview adds none."""
+    record(
+        key=_preparation_key(project_id, dataset_id),
+        project_id=project_id,
+        kind="task_requested",
+        action="Preparing",
+        task_kind="dataset_preparation",
+        task_id=dataset_id,
+        status="running",
+        assets=assets,
+        **attribution,
+    )
+    update_task(project_id, "dataset_preparation", dataset_id, "running")
+
+
+def prepared(dataset):
+    """A publication completes the preparation's row, or records one when none was open."""
+    event = record(
+        key=_preparation_key(dataset.project_id, dataset.pk),
+        project_id=dataset.project_id,
+        kind="preparation_published",
+        action="Published dataset preparation",
+        task_kind="dataset_preparation",
+        task_id=dataset.pk,
+        assets=[asset("dataset", dataset.pk, dataset.name)],
+    )
+    if (
+        Activity.objects.filter(pk=event.pk)
+        .exclude(kind="preparation_published", status="completed")
+        .update(
+            kind="preparation_published",
+            action="Published dataset preparation",
+            status="completed",
+            updated_at=timezone.now(),
+        )
+    ):
+        changed(dataset.project_id)
+
+
 def source_ready(dataset, cell_id, user=None):
     record(
         key=f"source-ready:{cell_id}",
@@ -525,25 +577,11 @@ def feed(query, *, offset=0, limit=25):
     query = feed_events(query, observed_at)
     count = query.count()
     events = list(query[offset : offset + limit])
-    runs = dict(
-        DatasetPipelineRun.objects.filter(
-            pk__in=[event.task_id for event in events if event.task_kind == "dataset_pipeline"],
-        ).values_list("pk", "dataset_id")
-    )
     sequences = {}
     for event in events:
-        dataset_id = (
-            runs.get(UUID(event.task_id)) if event.task_kind == "dataset_pipeline" else None
-        )
-        if (
-            event.kind in {"source_uploaded", "source_ready"}
-            or event.action
-            in {
-                "Saved a transformation for",
-                "Saved dataset pipeline",
-                "Published dataset preparation",
-            }
-            or event.key.startswith("dataset-created:")
+        dataset_id = event.task_id if event.task_kind == "dataset_preparation" else None
+        if event.kind in {"source_uploaded", "source_ready"} or event.key.startswith(
+            "dataset-created:"
         ):
             dataset_ids = [item["id"] for item in event.assets if item["kind"] == "dataset"]
             if len(dataset_ids) == 1:

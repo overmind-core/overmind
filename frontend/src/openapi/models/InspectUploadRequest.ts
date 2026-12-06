@@ -29,6 +29,12 @@ import {
 export interface InspectUploadRequest {
     /**
      *
+     * @type {number}
+     * @memberof InspectUploadRequest
+     */
+    size: number;
+    /**
+     * Also return the first rows, their columns and the sheets.
      * @type {boolean}
      * @memberof InspectUploadRequest
      */
@@ -38,13 +44,7 @@ export interface InspectUploadRequest {
      * @type {UploadReadOptionsRequest}
      * @memberof InspectUploadRequest
      */
-    readOptions?: UploadReadOptionsRequest;
-    /**
-     *
-     * @type {number}
-     * @memberof InspectUploadRequest
-     */
-    size: number;
+    options?: UploadReadOptionsRequest;
 }
 
 /**
@@ -65,9 +65,9 @@ export function InspectUploadRequestFromJSONTyped(json: any, ignoreDiscriminator
     }
     return {
 
-        'preview': json['preview'] == null ? undefined : json['preview'],
-        'readOptions': json['read_options'] == null ? undefined : UploadReadOptionsRequestFromJSON(json['read_options']),
         'size': json['size'],
+        'preview': json['preview'] == null ? undefined : json['preview'],
+        'options': json['options'] == null ? undefined : UploadReadOptionsRequestFromJSON(json['options']),
     };
 }
 
@@ -82,8 +82,8 @@ export function InspectUploadRequestToJSONTyped(value?: InspectUploadRequest | n
 
     return {
 
-        'preview': value['preview'],
-        'read_options': UploadReadOptionsRequestToJSON(value['readOptions']),
         'size': value['size'],
+        'preview': value['preview'],
+        'options': UploadReadOptionsRequestToJSON(value['options']),
     };
 }

@@ -32,7 +32,6 @@ from overbae.services import (
     experiment_reuse,
     experiment_scopes,
     experiment_serving,
-    experiment_training,
     research,
     research_evidence,
     research_science,
@@ -498,22 +497,6 @@ def inspect_scope(scope):
             experiment_execution.reconcile(receipt.action)
             experiment_execution.poll(receipt.action)
             observed = experiment_execution.observe(receipt.action)
-            if (
-                node["kind"] == "train"
-                and receipt.action.tool == "training"
-                and receipt.action.arguments.get("operation") == "create"
-                and receipt.action.state == "completed"
-            ):
-                try:
-                    observed = experiment_training.advance(receipt.action, node)
-                except (
-                    InputValidationError,
-                    ValidationError,
-                    ServiceValidationError,
-                    ValueError,
-                ) as exc:
-                    retain(receipt, state="failed", error=str(exc))
-                    continue
             if observed["state"] == "awaiting_output" and receipt.action.tool == "workspace":
                 try:
                     observed = experiment_artifacts.collect(receipt.action, node)
@@ -666,7 +649,8 @@ def builtin(execution, node, inputs):
         cell = (
             experiment_partitions.source(execution, node)
             if config.get("_metadata_only")
-            else source_cell(execution.assignment, config["cell"])
+            # The flow binds the version; the stage that reads its rows is checked.
+            else source_cell(execution.assignment, config["cell"], platform_reads=True)
         )
         if cell.fingerprint != config["fingerprint"]:
             raise InputValidationError("The admitted dataset version changed")
@@ -682,14 +666,6 @@ def builtin(execution, node, inputs):
         binding = {key: config[key] for key in ("model", "name", "instructions") if key in config}
         return {
             "model": {"kind": "model", **binding, "fingerprint": context_graph.fingerprint(binding)}
-        }
-    if kind == "program":
-        return {
-            "program": {
-                "kind": "program",
-                **config,
-                "fingerprint": context_graph.fingerprint(config),
-            }
         }
     if kind == "join":
         reports = inputs["scores"]

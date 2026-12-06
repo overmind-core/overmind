@@ -15,13 +15,16 @@ from overbae.models import (
     Capability,
     ConnectorCredential,
     ConnectorSyncConfig,
+    Dataset,
     EvalMatrix,
     EvalSet,
     Project,
     ProjectMembership,
     Span,
+    TrainingCampaign,
     User,
 )
+from overbae.services.datasets import land
 
 
 def make_user(email: str | None = None, **fields: Any) -> User:
@@ -112,9 +115,7 @@ def sync_until_live(credential: ConnectorCredential, *, chunks: int = 50) -> Con
 
 
 def prepare_training(job, fake_modal):
-    from modal_shared.training_control import default_limits
-    from overbae.services import training_agent, training_preparation, training_release
-    from overbae.services.context_graph import fingerprint
+    from overbae.services import training_preparation, training_release
 
     if not job.requested_configuration.get("runtime"):
         job.requested_configuration = {
@@ -128,31 +129,6 @@ def prepare_training(job, fake_modal):
     training_preparation.advance(preparation.id)
     preparation.refresh_from_db()
     assert preparation.state == "ready", preparation.error
-    job.refresh_from_db()
-    job.hyperparameters = {"execution_limits": default_limits(), **job.hyperparameters}
-    job.save(update_fields=["hyperparameters"])
-    key = "setup:" + fingerprint(
-        {"configuration": job.requested_configuration, "preparation": str(job.preparation_id)}
-    )
-    episode = training_agent.claim(training_agent.enqueue(job, reason="setup", request_key=key))
-    if episode:
-        training_agent.accept(
-            episode,
-            training_agent.ProgramProposal(
-                rationale="Use the retained training engine with exact prepared inputs",
-                evidence=[f"training_run:{job.pk}"],
-                files=[
-                    training_agent.SourceFile(
-                        path="train.py",
-                        source="from training_runtime.engine import train\ntrain()\n",
-                    )
-                ],
-                entrypoint="train.py",
-                controls=["stop", "checkpoint", "evaluate", "set_learning_rate", "set_clip_norm"],
-                checks=["Frozen input labels and split membership"],
-            ),
-            {},
-        )
     return preparation
 
 
@@ -290,3 +266,68 @@ def make_matrix_row(
     return EvalMatrix.objects.create(
         project=project, capability=capability, name=name, type=type, source=source, **fields
     )
+
+
+def make_research_campaign(assignment, key: str = "campaign", **fields: Any) -> TrainingCampaign:
+    """A running training campaign that a research run started, found by its request key."""
+    return TrainingCampaign.objects.create(
+        project=assignment.project,
+        created_by=assignment.created_by,
+        request_key=f"research:{assignment.pk}:{key}",
+        fingerprint=uuid.uuid5(assignment.pk, key).hex * 2,
+        arguments=fields.pop("arguments", {}),
+        max_trials=fields.pop("max_trials", 1),
+        **fields,
+    )
+
+
+def decision_row(role: str, index: int) -> dict[str, Any]:
+    """A row a decision trainer and a decision evaluator can both read."""
+    request = {
+        "state": f"{role} {index}",
+        "question": "Choose",
+        "kind": "choice",
+        "options": ["yes", "no"],
+    }
+    return {
+        "input": {"decision": request},
+        "expected_output": {"probabilities": [1, 0]},
+        "decision": {
+            **request,
+            "target_probabilities": [1, 0],
+            "target_semantics": "categorical_gold",
+            "target_provenance": {"source": "fixture"},
+        },
+    }
+
+
+def decision_campaign(settings, tmp_path, *, with_final: bool = False):
+    """A project with decision train and development versions, and a training campaign a
+    person started over them. Returns the campaign and the cells by role."""
+    settings.MEDIA_ROOT = tmp_path
+    user = make_user()
+    project = make_project("Campaign", member=user)
+    cells = {}
+    for role in ("train", "development", "final") if with_final else ("train", "development"):
+        dataset = Dataset.objects.create(
+            project=project, name=role, intent="eval" if role == "final" else "train"
+        )
+        land.land_rows(dataset, [decision_row(role, i) for i in range(4)], user=user)
+        dataset.refresh_from_db()
+        cells[role] = dataset.active_cell
+    campaign = TrainingCampaign.objects.create(
+        project=project,
+        created_by=user,
+        request_key="person",
+        fingerprint="c" * 64,
+        arguments={
+            "name": "Classify decisions",
+            "dataset": str(cells["train"].dataset_id),
+            "cell": str(cells["train"].pk),
+            "validation_cell": str(cells["development"].pk),
+            "base_model": "Cloudflare/clef-flash",
+        },
+        max_trials=3,
+    )
+    values = {f"{role}_cell": str(cell.pk) for role, cell in cells.items()}
+    return campaign, values

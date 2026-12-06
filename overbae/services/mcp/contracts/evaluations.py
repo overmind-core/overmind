@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import AliasChoices, AwareDatetime, Field, field_validator
+from pydantic import AliasChoices, AwareDatetime, Field, field_validator, model_validator
 
 from overbae.services.mcp.contracts.common import (
     DatasetCellContract,
@@ -18,7 +18,7 @@ from overbae.services.mcp.contracts.common import (
 MatrixType = Literal["deterministic", "llm"]
 TargetMode = Literal["recorded", "generate"]
 RunStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
-ComparisonStatus = Literal["improved", "regressed", "unchanged", "added", "removed"]
+ComparisonStatus = Literal["improved", "regressed", "unchanged", "added", "removed", "unmeasured"]
 MAX_TARGETS = 6
 
 _SENSITIVE_KEY_PARTS = {
@@ -119,23 +119,56 @@ class DeleteEvalMatrixRowOutput(MCPModel):
     row: EvalMatrixRowContract
 
 
+class JudgeOptionContract(MCPModel):
+    label: str = Field(min_length=1, max_length=100)
+    score: float = Field(ge=0, le=1)
+
+
+class EvalCriterionContract(MCPModel):
+    name: str = Field(min_length=1, max_length=255)
+    type: Literal["llm", "deterministic"]
+    source: str = Field(
+        min_length=1,
+        max_length=20_000,
+        description="The judge question, or Python defining evaluate(span).",
+    )
+    output: Literal["yes_no", "multiple_choice"] | None = Field(
+        default=None, description="Judge criteria only."
+    )
+    options: list[JudgeOptionContract] | None = Field(
+        default=None,
+        max_length=20,
+        description="Judge answers and their scores; yes_no takes exactly Yes and No.",
+    )
+
+
 class EvalSetContract(MCPModel):
     id: str
     name: str
     capability: str | None
     active: bool
     row_count: int = Field(ge=0)
-    criteria: list[dict] | None = None
+    criteria: list[EvalCriterionContract] | None = None
 
 
 class CreateEvalSetInput(MCPModel):
-    criteria: list[dict] | None = Field(default=None, max_length=200)
     name: str = Field(min_length=1, max_length=255)
     capability: str | None = Field(default=None, min_length=1, max_length=255)
     rows: list[str] = Field(
         default_factory=list, max_length=200, description="Eval matrix row ids or names."
     )
+    criteria: list[EvalCriterionContract] | None = Field(
+        default=None,
+        max_length=200,
+        description="The benchmark's own criteria, instead of rows. Not scored online.",
+    )
     activate: bool = Field(default=False, description="Make it the capability's active set.")
+
+    @model_validator(mode="after")
+    def rows_or_criteria(self):
+        if bool(self.rows) == bool(self.criteria):
+            raise ValueError("Give either rows or criteria.")
+        return self
 
 
 class CreateEvalSetOutput(MCPModel):

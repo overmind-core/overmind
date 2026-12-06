@@ -17,16 +17,15 @@ from overbae.models import (
     ResearchAction,
     ResearchAssignment,
     ResearchExperiment,
-    TrainingCampaign,
     WorkshopTask,
 )
 from overbae.services import (
     context_graph,
     execution_mandates,
+    experiment_training,
     research_effects,
     research_evidence,
     research_workshop,
-    training_campaigns,
 )
 from overbae.services.research_contract import WORKSPACE_RUNS
 from overbae.services.research_errors import ToolStateError
@@ -169,9 +168,8 @@ def pending(assignment, receipt=None, *, action=None):
     ]
     qualifier_ids = {node.pk for node in qualifiers}
     controller_actions.update(node.action_id for node in qualifiers if node.action_id)
-    for campaign in TrainingCampaign.objects.filter(research_assignment_id__in=owners):
-        if campaign.state == "running" or training_campaigns.unsettled(campaign):
-            return True
+    if experiment_training.pending(owners):
+        return True
     for node_receipt in (
         ExperimentNodeExecution.objects.filter(
             execution_id__in=owners, state__in=["pending", "running", "waiting"]
@@ -263,58 +261,6 @@ def pending(assignment, receipt=None, *, action=None):
     )
 
 
-def campaign_manifest(assignment):
-    candidates, sealed, protocols = [], {}, []
-    experiment = experiment_for(assignment)
-    existing = (
-        experiment.scientific_lock if experiment else assignment.result.get("scientific_lock", {})
-    )
-    pinned = {
-        item["campaign"]: item["protocol"]
-        for item in existing.get("qualifications", {}).get("campaigns", {}).get("protocol", [])
-    }
-    for campaign in (
-        TrainingCampaign.objects.filter(
-            research_assignment_id__in=research_evidence.investigation(assignment),
-            selected_trial__isnull=False,
-            final_cell__isnull=False,
-        )
-        .select_related("selected_trial__job__cell__dataset", "final_cell")
-        .order_by("pk")
-    ):
-        evidence = training_campaigns.selection_evidence(
-            campaign.selected_trial, campaign.specification["metric"]
-        )
-        if not evidence["eligible"]:
-            raise InputValidationError(
-                "Every final candidate requires retained eligible development evidence"
-            )
-        candidates.append(
-            {
-                "campaign": str(campaign.pk),
-                "trial": str(campaign.selected_trial_id),
-                "checkpoint": evidence["checkpoint"]["identity"],
-            }
-        )
-        sealed[str(campaign.final_cell_id)] = {
-            "cell": str(campaign.final_cell_id),
-            "fingerprint": campaign.final_cell.fingerprint,
-        }
-        protocols.append(
-            {
-                "campaign": str(campaign.pk),
-                "protocol": training_campaigns.qualification_protocol(
-                    campaign, pinned.get(str(campaign.pk))
-                ),
-            }
-        )
-    return {
-        "candidates": candidates,
-        "sealed": [sealed[key] for key in sorted(sealed)],
-        "protocol": protocols,
-    }
-
-
 def qualification_key(action):
     receipt = ExperimentNodeExecution.objects.filter(action=action).first() if action else None
     return f"node:{receipt.pk}" if receipt else f"action:{action.pk}" if action else "selection"
@@ -381,17 +327,10 @@ def freeze(
         qualifications[key] = requested
         qualifications = dict(sorted(qualifications.items()))
         manifest = []
-        for campaign in TrainingCampaign.objects.filter(
-            research_assignment_id__in=research_evidence.investigation(assignment)
-        ).prefetch_related("trials__job"):
-            for trial in campaign.trials.all():
-                evidence = training_campaigns.selection_evidence(
-                    trial, campaign.specification["metric"]
-                )
-                if evidence["eligible"]:
-                    manifest.append(
-                        {"trial": str(trial.pk), "campaign": str(campaign.pk), **evidence}
-                    )
+        for campaign in experiment_training.campaigns(research_evidence.investigation(assignment)):
+            evidence = experiment_training.selection(campaign)
+            if evidence["eligible"]:
+                manifest.append({"campaign": str(campaign.pk), **evidence})
         existing = json.loads(
             context_graph.canonical(
                 {
@@ -431,10 +370,7 @@ def qualification_manifest(assignment):
     from overbae.services.research_contract import Benchmark
 
     qualifications = {}
-    training_cells, benchmark_cells = set(), []
-    campaigns = campaign_manifest(assignment)
-    if campaigns["candidates"]:
-        qualifications["campaigns"] = {**campaigns, "development": []}
+    benchmark_cells = []
     owners = research_evidence.investigation(assignment)
     seen = set()
     for node_receipt in (
@@ -453,36 +389,17 @@ def qualification_manifest(assignment):
         )
         operation = node.get("operation") or {}
         arguments = operation.get("arguments", {})
-        is_training = (
-            operation.get("tool") == "training" and arguments.get("operation") == "qualify"
-        )
-        if not is_training and (
-            operation.get("tool") != "benchmark" or arguments.get("phase") != "final"
-        ):
+        if operation.get("tool") != "benchmark" or arguments.get("phase") != "final":
             continue
         inputs = experiment_engine.inputs_for(
             node_receipt.scope, node, experiment_engine.latest_nodes(node_receipt.scope)
         )
-        if is_training:
-            campaign_id = inputs.get("model", {}).get("campaign")
-            campaign = (
-                TrainingCampaign.objects.filter(
-                    pk=campaign_id, research_assignment_id__in=owners
-                ).first()
-                if campaign_id
-                else None
-            )
-            if campaign and campaign.final_cell_id:
-                training_cells.add(str(campaign.final_cell_id))
-            continue
         request = Benchmark.model_validate(experiment_execution.arguments(node, inputs))
         benchmark_cells.append(str(request.cell))
         qualifications[f"node:{node_receipt.pk}"] = research_benchmarks.qualification_descriptor(
             node_receipt.scope.execution.assignment, request
         )
-    if training_cells.intersection(benchmark_cells) or len(set(benchmark_cells)) != len(
-        benchmark_cells
-    ):
+    if len(set(benchmark_cells)) != len(benchmark_cells):
         raise InputValidationError(
             "A sealed input cannot admit both a shared benchmark and another qualification"
         )

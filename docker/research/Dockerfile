@@ -1,6 +1,7 @@
 FROM python:3.13.12-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENHANDS_SUPPRESS_BANNER=1 TZ=UTC PYTHONSAFEPATH=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENHANDS_SUPPRESS_BANNER=1 TZ=UTC PYTHONSAFEPATH=1 \
+    LITELLM_LOCAL_MODEL_COST_MAP=True
 COPY docker/research/requirements.lock /opt/runtime/requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r /opt/runtime/requirements.lock \
     && useradd --uid 10001 --create-home runner \

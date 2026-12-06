@@ -50,7 +50,6 @@ import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useGuestGate } from "@/hooks/use-guest-gate";
-import { useUnseenSignalCountQuery } from "@/hooks/use-signals";
 import { featureFlags } from "@/lib/feature-flags";
 import { isGuestAllowedPath } from "@/lib/guest";
 import { isMac } from "@/lib/platform";
@@ -148,8 +147,6 @@ function useNavJobBadges(): Record<string, NavJobBadge> {
   const ftQuery = useFinetuningJobsQuery(projectId);
   const evalQuery = useAllEvalRunsQuery(projectId);
   const unseen = useUnseenCompletions();
-  const unseenSignals =
-    useUnseenSignalCountQuery(featureFlags.signals ? projectId : undefined).data ?? 0;
 
   const running = buildRunningJobs({
     evalRuns: evalQuery.data?.results,
@@ -178,7 +175,6 @@ function useNavJobBadges(): Record<string, NavJobBadge> {
     const runningCount = runningByRoute[route] ?? 0;
     if (runningCount > 0) badges[route] = { count: runningCount, tone: "running" };
   }
-  if (unseenSignals > 0) badges["/observability"] = { count: unseenSignals, tone: "success" };
   return badges;
 }
 

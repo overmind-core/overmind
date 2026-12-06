@@ -6,12 +6,10 @@ import datetime as dt
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.db.models import Q
 from django.http import QueryDict
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
-from overbae.api.filters import SpanFilter
-from overbae.api.serializers import trace_status_map
 from overbae.innermind import health
 from overbae.models import (
     Capability,
@@ -24,13 +22,15 @@ from overbae.models import (
     FinetuningJob,
     InferenceRequest,
     ModelActivation,
-    Span,
+    TrainingCampaign,
     TrainingPreparation,
 )
 from overbae.services import (
     inference_requests,
     model_workflows,
     operational_progress,
+    otel_collector,
+    training_campaigns,
     training_monitoring,
 )
 from overbae.services.connectors.progress import sync_progress
@@ -68,12 +68,6 @@ from overbae.services.mcp.resources import (
     safe_json,
 )
 from overbae.services.model_activation import activation_progress
-from overbae.services.trace_usage import (
-    span_model,
-    span_total_cost,
-    span_total_tokens,
-    trace_usage_totals,
-)
 
 _HEALTH_METRIC_CAP = 50
 _NS_PER_SECOND = 1_000_000_000
@@ -119,27 +113,18 @@ def _inspect_capability_health_sync(
     previous_start = now - dt.timedelta(days=2 * payload.days)
     current = health.summarize(context.project, capability, current_start, now)
     previous = health.summarize(context.project, capability, previous_start, current_start)
-
-    cutoff_ns = int(current_start.timestamp() * _NS_PER_SECOND)
-    roots = Span.objects.filter(
-        project=context.project, parent_span_id=None, start_time_ns__gte=cutoff_ns
+    stats = otel_collector.capability_health(
+        context.project.id,
+        str(capability.id) if capability is not None else "",
+        payload.days,
     )
-    if capability is not None:
-        roots = roots.filter(capability=capability)
-    root_rows = list(roots.values_list("duration_ns", "status_code")[:20_000])
-    durations = sorted(duration or 0 for duration, _status in root_rows)
-    errors = sum(1 for _duration, status in root_rows if status == 2)
     trace_values: dict[str, Any] = {
-        "n": len(root_rows),
-        "errors": errors,
-        "error_rate": _rate(errors, len(root_rows)),
-        "avg_duration_ms": None,
-        "p95_duration_ms": None,
+        "n": int(stats.get("traces") or 0),
+        "errors": int(stats.get("errors") or 0),
+        "error_rate": stats.get("errorRate"),
+        "avg_duration_ms": stats.get("avgDurationMs"),
+        "p95_duration_ms": stats.get("p95DurationMs"),
     }
-    if durations:
-        trace_values["avg_duration_ms"] = round(sum(durations) / len(durations) / 1_000_000, 1)
-        p95_index = min(len(durations) - 1, -(-95 * len(durations) // 100) - 1)
-        trace_values["p95_duration_ms"] = round(durations[p95_index] / 1_000_000, 1)
 
     scoring = LiveScoring.model_validate(
         {**current, "metrics": _health_metrics(current["metrics"], previous["metrics"])}
@@ -269,62 +254,52 @@ def _page(limit: int, offset: int, total: int, row_count: int) -> PageContract:
 
 
 def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryTracesOutput:
-    query = Span.objects.filter(project=context.project).select_related("capability")
-    trace_filter = SpanFilter(
-        data=_query_dict(_trace_filter_data(payload, context)), queryset=query
-    )
-    if not trace_filter.is_valid():
-        raise MCPError("invalid_filter", "The trace filters are invalid.")
-    query = trace_filter.qs
+    filters = _trace_filter_data(payload, context)
     if payload.search:
-        query = query.filter(
-            Q(name__icontains=payload.search)
-            | Q(service_name__icontains=payload.search)
-            | Q(trace_id__icontains=payload.search)
-            | Q(span_id__icontains=payload.search)
-        )
-    query = query.order_by(payload.ordering)
+        filters["name"] = payload.search
     offset = _page_offset(payload.cursor, payload.offset)
-    total = query.count()
-    spans = list(query[offset : offset + payload.limit])
-    trace_ids = [span.trace_id for span in spans]
-    # As in the REST list: a span row carries its own usage, a trace row the trace's total.
-    if payload.all_spans:
-        usage = {
-            span.span_id: {
-                "total_tokens": span_total_tokens(span.attributes),
-                "total_cost": span_total_cost(span.attributes),
-                "model": span_model(span.attributes),
-            }
-            for span in spans
-        }
-    else:
-        totals = trace_usage_totals([context.project.id], trace_ids)
-        usage = {span.span_id: totals.get(span.trace_id) or {} for span in spans}
-    statuses = trace_status_map([context.project.id], list(dict.fromkeys(trace_ids)))
-    rows = [
-        TraceRow(
-            trace_id=span.trace_id,
-            span_id=span.span_id,
-            name=span.name,
-            capability=span.capability.slug if span.capability_id else None,
-            span_type=span.span_type,
-            operation=span.operation,
-            service_name=span.service_name,
-            status_code=span.status_code,
-            duration_ms=round(span.duration_ns / 1_000_000, 1),
-            start_time_ns=span.start_time_ns,
-            received_at=span.received_at,
-            total_tokens=usage[span.span_id].get("total_tokens"),
-            total_cost=usage[span.span_id].get("total_cost"),
-            model=usage[span.span_id].get("model"),
-            trace_status=statuses.get(span.trace_id, "live"),
-            eval_score=(span.eval_attributes or {}).get("score"),
-            trajectory_score=((span.eval_attributes or {}).get("trajectory") or {}).get("score"),
-            resource=_link("traces", span.trace_id, f"Trace {span.trace_id}"),
+    try:
+        page = otel_collector.list_trace_page(
+            context.project.id,
+            filters=filters,
+            ordering=payload.ordering,
+            page_size=payload.limit,
+            page_token=str(offset),
+            all_spans=payload.all_spans,
         )
-        for span in spans
-    ]
+    except otel_collector.CollectorError as exc:
+        raise MCPError("collector_unavailable", str(exc)) from None
+    total = int(page.get("totalCount") or 0)
+    rows = []
+    for item in page.get("rows") or []:
+        span = item.get("span") or {}
+        usage = item.get("usage") or {}
+        attrs = span.get("attributes") or {}
+        trace_id = str(span.get("traceId") or "")
+        received = span.get("receivedAt")
+        received_at = parse_datetime(received) if isinstance(received, str) else timezone.now()
+        rows.append(
+            TraceRow(
+                trace_id=trace_id,
+                span_id=str(span.get("spanId") or ""),
+                name=str(span.get("name") or ""),
+                capability=attrs.get("overmind.capability.id"),
+                span_type=str(attrs.get("overmind.span.type") or ""),
+                operation=str(attrs.get("gen_ai.operation.name") or ""),
+                service_name=str(span.get("serviceName") or ""),
+                status_code=int(span.get("statusCode") or 0),
+                duration_ms=round(int(span.get("durationNs") or 0) / 1_000_000, 1),
+                start_time_ns=int(span.get("startTimeNs") or 0),
+                received_at=received_at or timezone.now(),
+                total_tokens=usage.get("totalTokens"),
+                total_cost=usage.get("totalCost"),
+                model=usage.get("model"),
+                trace_status="error" if int(span.get("statusCode") or 0) == 2 else "ok",
+                eval_score=None,
+                trajectory_score=None,
+                resource=_link("traces", trace_id, f"Trace {trace_id}"),
+            )
+        )
     return QueryTracesOutput(
         traces=rows,
         n=len(rows),
@@ -410,10 +385,8 @@ def get_job_sync(payload: GetJobInput, context: MCPContext) -> GetJobOutput:
         label, status, job_error = "Training preparation", job.state, job.error or None
         progress = safe_json(job.report)
         details = safe_json(job.config)
-        training_job_id = (
-            job.training_jobs.order_by("created_at").values_list("id", flat=True).first()
-        )
-        details["training_job"] = str(training_job_id) if training_job_id else None
+        training_job = job.current_training_job()
+        details["training_job"] = str(training_job.pk) if training_job else None
         primary = _link("jobs", f"training_preparation/{job.id}", label)
     elif kind == "eval_run":
         job, error = resolve_eval_run(context.project, ref)
@@ -455,6 +428,24 @@ def get_job_sync(payload: GetJobInput, context: MCPContext) -> GetJobOutput:
             details["decision_job"] = str(identity.id)
             underlying.append(_link("jobs", f"decision_job/{identity.id}", "Decision job"))
         primary = _link("finetunes", str(job.id), label)
+    elif kind == "training_campaign":
+        job = (
+            TrainingCampaign.objects.filter(project=context.project, pk=normalized_id).first()
+            if normalized_id
+            else None
+        )
+        if job is None:
+            raise MCPError("resource_not_found", "The training campaign was not found.")
+        created_at, updated_at, completed_at = job.created_at, job.created_at, job.completed_at
+        label = job.arguments.get("name") or "Training campaign"
+        # A finished campaign reads as a finished job; its model is the selected run's.
+        status = {"completed": "succeeded"}.get(job.state, job.state)
+        job_error = job.summary if job.state == "failed" else None
+        details = safe_json(training_campaigns.describe(job))
+        primary = _link("jobs", f"training_campaign/{job.id}", label)
+        underlying.extend(
+            _link("finetunes", trial["job"], f"Run {trial['index']}") for trial in details["trials"]
+        )
     elif kind == "decision_job":
         job = (
             DecisionJob.objects.select_related("finetuning_job")

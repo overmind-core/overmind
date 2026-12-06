@@ -7,11 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import frozen_dataset
+from django.db import IntegrityError
 from django.utils import timezone
 from factories import make_matrix_row, make_project
 
-from overbae.innermind import generation, runs, scoring
-from overbae.models import EvalMatrix, EvalRun
+from overbae.innermind import dataset, generation, runs
+from overbae.models import EvalMatrix, EvalRun, EvalScore
 from overbae.tasks import innermind as tasks
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("recovery")]
@@ -53,16 +54,20 @@ def test_a_lost_scorer_is_replaced_and_keeps_the_scores_it_saved():
     run = scored_run()
     lost = handed(run)
     assert generation.begin_scoring(run.pk, lost)
-    first, second = run.rows.order_by("row_index")[:2]
-    assert scoring.settle(run.pk, lost, first.pk, score=1.0)
+    first = run.rows.order_by("row_index").first()
+    dataset._save(
+        EvalScore(project=run.project, run=run, source_id=f"{run.cell_id}:{first.row_index}"),
+        first,
+        lost,
+    )
     silence(run)
 
     runs.reap_stalled()
 
-    with pytest.raises(scoring.ScoringStoppedError):
-        scoring.settle(run.pk, lost, second.pk, score=1.0)
-    with pytest.raises(scoring.ScoringStoppedError):
-        scoring.settle(run.pk, lost, second.pk, error="late judge error")
+    with pytest.raises(dataset.ScoringLostError):
+        dataset._save(EvalScore(project=run.project, run=run, source_id="late"), first, lost)
+    with pytest.raises(dataset.ScoringLostError):
+        dataset._row_failed(first, lost, "late judge error")
     replacement = handed(run)
     assert replacement != lost
     assert runs.score(run.pk, replacement)
@@ -72,6 +77,28 @@ def test_a_lost_scorer_is_replaced_and_keeps_the_scores_it_saved():
     assert sorted(run.scores.values_list("source_id", flat=True)) == sorted(
         f"{run.cell_id}:{index}" for index in range(len(ROWS))
     )
+
+
+def test_a_row_that_failed_scoring_is_scored_by_the_next_scorer():
+    run = scored_run()
+    lost = handed(run)
+    assert generation.begin_scoring(run.pk, lost)
+    first = run.rows.order_by("row_index").first()
+    dataset._row_failed(first, lost, "scoring failed: Jev provider_timeout")
+    silence(run)
+    runs.reap_stalled()
+
+    assert runs.score(run.pk, handed(run))
+
+    run.refresh_from_db()
+    first.refresh_from_db()
+    assert (first.error, first.score_error) == ("", "")
+    assert run.summary["errored"] == 0
+    assert run.scores.count() == len(ROWS)
+    with pytest.raises(IntegrityError):
+        EvalScore.objects.create(
+            project=run.project, run=run, source_id=f"{run.cell_id}:{first.row_index}"
+        )
 
 
 def test_a_hand_off_that_waited_in_the_queue_starts_with_a_fresh_heartbeat():

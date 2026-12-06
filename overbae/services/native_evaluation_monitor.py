@@ -9,7 +9,6 @@ from contextlib import closing
 import modal
 from django.core.cache import cache
 from django.utils import timezone
-from rouge_score.rouge_scorer import RougeScorer
 
 from modal_shared.decision_metrics import score_decision
 from modal_shared.serving.artifacts import atomic_json, digest_file
@@ -17,7 +16,6 @@ from overbae.core.errors import InputValidationError
 from overbae.services.decision_benchmark_scoring import METRICS, records
 from overbae.services.evaluation_inputs import artifact_lock
 from overbae.services.native_evaluation import calibrated, directory, participants, provider_stage
-from overbae.services.tool_evaluation import prediction_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +54,7 @@ def initialise(db, source):
     for row in records(source / "inputs.jsonl"):
         db.execute(
             "INSERT INTO samples(key,ordinal,hash,input) VALUES(?,?,?,?)",
-            (
-                row["key"],
-                int(row["key"]),
-                row["input_sha256"],
-                json.dumps(row.get("decision", row.get("input"))),
-            ),
+            (row["key"], int(row["key"]), row["input_sha256"], json.dumps(row["decision"])),
         )
     for row in records(source / "references.jsonl"):
         changed = db.execute(
@@ -93,26 +86,14 @@ def ingest(db, plan, arm, prediction):
     floor = plan.config.get("logarithm_floor")
     metrics, error = {}, ""
     try:
-        if floor is not None and not plan.config.get("generation"):
+        if floor is not None:
             prediction["log_probabilities"] = [
                 math.log(max(p, floor)) for p in prediction["probabilities"]
             ]
         request, reference = json.loads(row["input"]), json.loads(row["reference"])
-        if (plan.config.get("generation") or {}).get("kind") == "rouge":
-            if not isinstance(prediction.get("output"), str) or not isinstance(reference, str):
-                raise ValueError("Text prediction and reference must be strings")
-            metrics = {
-                name: score.fmeasure
-                for name, score in RougeScorer(["rouge1", "rouge2", "rougeL"], use_stemmer=True)
-                .score(reference, prediction["output"])
-                .items()
-            }
-        elif plan.config.get("generation"):
-            metrics = prediction_metrics(prediction, reference)
-        else:
-            if prediction.get("kind") != request["kind"]:
-                raise ValueError("Prediction kind differs from the frozen input")
-            metrics = score_decision(request, reference, prediction)
+        if prediction.get("kind") != request["kind"]:
+            raise ValueError("Prediction kind differs from the frozen input")
+        metrics = score_decision(request, reference, prediction)
     except (ValueError, TypeError, KeyError) as exc:
         error = str(exc)
     raw = json.dumps(prediction, sort_keys=True, allow_nan=False)
@@ -154,11 +135,7 @@ def collect_progress(plan, stage, call):
     volume = modal.Volume.from_name(
         "overmind-sft", environment_name=plan.config["runtime"]["environment"]
     )
-    try:
-        manifest = json.loads(b"".join(volume.read_file(remote + "/manifest.json")))
-    except FileNotFoundError:
-        return
-
+    manifest = json.loads(b"".join(volume.read_file(remote + "/manifest.json")))
     prepared = plan.calls[f"{role}_{group}"]["receipt"]
     if (
         manifest["call_id"] != call["id"]
@@ -324,18 +301,10 @@ def write_summary(db, plan, role, source):
         "SELECT benchmark,COUNT(*) expected,SUM(error!='') incompatible FROM samples GROUP BY benchmark"
     ).fetchall()
     fields = {"raw": "metrics", "calibrated": "adjusted_metrics"}
-    kind = (plan.config.get("generation") or {}).get("kind")
-    metrics = (
-        ("rouge1", "rouge2", "rougeL")
-        if kind == "rouge"
-        else ("accuracy", "schema_valid", "names_correct")
-        if kind == "tool_calls"
-        else sorted(METRICS)
-    )
     columns = ",".join(
         f"{aggregate}(json_extract(p.{field},'$.{name}')) FILTER (WHERE p.error='') {mode}_{name}_{stat}"
         for mode, field in fields.items()
-        for name in metrics
+        for name in sorted(METRICS)
         for aggregate, stat in (("AVG", "mean"), ("COUNT", "count"))
     )
     for participant in participants(plan):
@@ -364,7 +333,7 @@ def write_summary(db, plan, role, source):
                                 "mean": counts[f"{mode}_{name}_mean"],
                                 "decisions": counts[f"{mode}_{name}_count"],
                             }
-                            for name in metrics
+                            for name in sorted(METRICS)
                             if counts.get(f"{mode}_{name}_count")
                         }
                         for mode in fields

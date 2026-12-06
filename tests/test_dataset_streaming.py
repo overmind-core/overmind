@@ -75,7 +75,7 @@ def test_landing_measures_every_row_without_full_frame_reads(tmp_path, settings,
     monkeypatch.setattr(store, "read_frame", forbid)
     project = Project.objects.create(name="Streaming", slug="streaming")
     dataset = Dataset.objects.create(project=project, name="Native", intent="train")
-    landing = land.read_file(path, filename=path.name)
+    landing = land.single(land.read_file(path, filename=path.name))
     land.commit(dataset, landing, infer_capability=False)
     source = dataset.source
     assert source.rows == 20_003

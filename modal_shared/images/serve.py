@@ -10,6 +10,7 @@ from modal_shared.stacks import (
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_LFM3,
+    SERVE_SGLANG_QWEN4,
     SERVE_VLLM,
 )
 
@@ -91,6 +92,13 @@ dedicated_sglang_inkling_image = attach_modelfam(
     .entrypoint([])
     .pip_install("runai-model-streamer>=0.15.7")
 )
+# Digest of lmsysorg/sglang:qwen4. v0.5.22 has no qwen4_moe.
+dedicated_sglang_qwen4_image = attach_modelfam(
+    modal.Image.from_registry(
+        "lmsysorg/sglang@sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",
+        setup_dockerfile_commands=["RUN ln -sf $(command -v python3) /usr/local/bin/python"],
+    ).entrypoint([])
+)
 dedicated_sglang_lfm3_image = attach_modelfam(
     modal.Image.from_registry(
         "lmsysorg/sglang:dev-lfm3",
@@ -106,6 +114,7 @@ SERVE_IMAGES: dict[str, modal.Image] = {
     SERVE_SGLANG_LFM3: dedicated_sglang_lfm3_image,
     SERVE_SGLANG_KEV: dedicated_sglang_kev_image,
     SERVE_SGLANG_INKLING: dedicated_sglang_inkling_image,
+    SERVE_SGLANG_QWEN4: dedicated_sglang_qwen4_image,
 }
 
 # The snapshot reader uses a version-specific pinned-buffer allocation site.

@@ -1,7 +1,9 @@
 import pytest
 
+from overbae.models import EvalRun
+
 from .datasets import JUDGE, tickets, upload
-from .stack import drain
+from .stack import drain, settle
 
 pytestmark = pytest.mark.covers("evaluate")
 
@@ -30,9 +32,14 @@ def test_evaluate(workshop, cli, sample_agent, worker, tmp_path, fake_llm, conso
             ],
         },
     )
-    drain(worker)
 
-    runs = {run["label"]: workshop.read(run["resource"]["uri"]) for run in group["runs"]}
+    # A target's judging is queued once its generation commits, after the drain
+    # may already have found the queue empty.
+    def ended():
+        read = {run["label"]: workshop.read(run["resource"]["uri"]) for run in group["runs"]}
+        return read if all(run["status"] in EvalRun.TERMINAL for run in read.values()) else None
+
+    runs = settle(worker, ended)
     assert {label: run["status"] for label, run in runs.items()} == dict.fromkeys(
         ("recorded", "candidate", "weak"), "completed"
     )
@@ -57,19 +64,3 @@ def test_evaluate(workshop, cli, sample_agent, worker, tmp_path, fake_llm, conso
     console.click("compare · weak")
     console.sees("Re-run")
     console.save_evidence("evaluate-weak-run")
-
-    console.goto(f"/evaluations?projectId={project}&view=sets")
-    console.press("Create benchmark")
-    console.fill('[aria-label="Benchmark name"]', "Offline contract")
-    console.choose('[aria-label="Add criterion"]', "Deterministic")
-    console.fill('[aria-label="Criterion 1 name"]', "Exact output")
-    console.fill(
-        '[aria-label="Python code"]', "def evaluate(span):\n    return span.output == span.expected"
-    )
-    console.sees("Python validated")
-    console.press("Save benchmark")
-    console.sees("Create benchmark")
-    console.sees("Offline contract")
-    console.goto(f"/evaluations?projectId={project}&view=online")
-    console.sees("Online · Read only")
-    console.save_evidence("online-evaluations")

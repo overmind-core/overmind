@@ -44,14 +44,19 @@ export function collectorListRequest(request: TracesListRequest): ListTracesRequ
     $typeName: "api.v1.ListTracesRequest",
     allSpans: request.allSpans ?? false,
     ascending,
+    capabilityId: "",
+    conversationId: "",
     model: request.model ?? "",
     nameContains: request.name || request.search || request.operation || "",
     orderBy: ORDER_FIELDS[field] ?? OrderField.START_TIME,
     pageSize,
     pageToken: offset > 0 ? String(offset) : "",
     serviceNames: request.serviceName ? [request.serviceName] : [],
+    signalType: "",
     spanId: request.spanId ?? "",
+    spanType: "",
     traceId: request.traceId ?? "",
+    unboundOnly: false,
   };
   if (request.hasError != null) list.hasError = request.hasError;
   if (request.hasModel != null) list.hasModel = request.hasModel;

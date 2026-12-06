@@ -136,8 +136,9 @@ COVERAGE_MAP: dict[str, Entry] = {
     "experiment": Entry(
         S2,
         PROMISE,
-        "A request on Home becomes a flow: the lead defines it in one call, the platform "
-        "prepares and partitions the data, and the chat reports the result.",
+        "A request on Home becomes a flow: the lead defines it in one call, the person runs "
+        "it from the canvas, the platform prepares and partitions the data, and the chat "
+        "reports the cells it published.",
     ),
     "boot": Entry(
         S2,
@@ -307,10 +308,42 @@ COVERAGE_MAP: dict[str, Entry] = {
         "The CLI reads agent code into the call graphs, anchors and trajectories that exist, "
         "never overwrites config from an incomplete scan, and rewrites entrypoints that still run.",
     ),
+    "training-changes": Entry(
+        S3,
+        INVARIANT,
+        "A change to a running training job stays inside the person's limits, is recorded "
+        "once per request key, reaches the trainer and reports the step it took effect; the "
+        "training agent changes a run only through those same controls.",
+    ),
+    "training-campaigns": Entry(
+        S3,
+        INVARIANT,
+        "A training campaign starts each run through start_finetune, plans the next run only "
+        "after the newest one ends, stays inside its trial count and keeps the run with the "
+        "lowest development loss.",
+    ),
     "plans": Entry(
         S3,
         LOGIC,
         "Hyperparameters, context budgets, batching, eval schedules and monitoring plans.",
+    ),
+    "home-setup": Entry(
+        S4,
+        LOGIC,
+        "Home shows one setup stage the server decides: the install prompt until the "
+        "repository is scanned, the checklist while a first step is left, then prompts. A "
+        "stopped deployment still counts as deployed, and no stage shows before its data loads.",
+    ),
+    "experiments": Entry(
+        S2,
+        INVARIANT,
+        "An experiment saves its flow as revisions and refuses a save over a newer one, a "
+        "binding between different types, a loop, and a read of the final holdout by any "
+        "stage but its last qualification. A run executes the reviewed plan stage by stage, "
+        "reuses unchanged stages, skips a branch not taken, retries failed stages, stops with "
+        "the work it started and names what it could not stop, and tells the experiment's "
+        "agent how it ended; the agent starts at most three runs unattended, and a trigger "
+        "sends its instruction until its sends run out.",
     ),
     "state-machines": Entry(
         S3,

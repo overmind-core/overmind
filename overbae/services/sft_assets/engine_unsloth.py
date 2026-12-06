@@ -50,11 +50,8 @@ for _k, _v in _hooks_early.env_overrides(use_lora=_training_type != "full").item
 # heavyweight import here — see the module docstring. It is what lets Unsloth's
 # eos_token patch reach `trl.SFTConfig`/`SFTTrainer` before trl's lazy module
 # realizes them with the unpatched "<EOS_TOKEN>" default.
-from unsloth import FastLanguageModel  # noqa: E402
-
-# isort: split
-
 import torch  # noqa: E402
+from unsloth import FastLanguageModel  # noqa: E402
 
 try:
     from unsloth import FastModel as _FastModel  # noqa: E402
@@ -84,6 +81,7 @@ from common import (  # noqa: E402
     LOGGING_EVERY,
     LORA_DROPOUT,
     LORA_R,
+    MAX_GRAD_NORM,
     MAX_LENGTH,
     MAX_STEPS,
     MODEL_ID,
@@ -109,9 +107,7 @@ from transformers import AutoTokenizer  # noqa: E402
 from trl import SFTConfig, SFTTrainer  # noqa: E402
 from truncation import refuse_truncation  # noqa: E402
 
-from modal_shared.serving.artifacts import read_base_manifest  # noqa: E402
 from modal_shared.training_data import row_key  # noqa: E402
-from training_runtime.trainer import TrainingCallback  # noqa: E402
 
 apply_shared_patches()
 
@@ -325,11 +321,7 @@ def _build_dataset(
     return Dataset.from_list(out)
 
 
-def fit(trainer, monitoring):
-    trainer.train(resume_from_checkpoint=os.environ.get("TRAINING_RESUME_FROM"))
-
-
-def main(*, train_function=None) -> None:
+def main() -> None:
     eff = PER_DEVICE_BATCH * GRAD_ACCUM
     method = f"LoRA r={LORA_R} alpha={LORA_ALPHA}" if USE_LORA else "Full FT"
     print(
@@ -453,22 +445,27 @@ def main(*, train_function=None) -> None:
                 f"{_spec.key}: forcing lora_dropout={_lora_dropout} (was {LORA_DROPOUT})",
                 flush=True,
             )
-        model = _fast_cls.get_peft_model(
-            model,
-            r=LORA_R,
-            lora_alpha=LORA_ALPHA,
-            lora_dropout=_lora_dropout,
-            target_modules=LORA_TARGET_MODULES,
-            bias="none",
-            use_gradient_checkpointing=_gc,
-            random_state=SEED,
-        )
+        _peft_kwargs = {
+            "r": LORA_R,
+            "lora_alpha": LORA_ALPHA,
+            "lora_dropout": _lora_dropout,
+            "target_modules": LORA_TARGET_MODULES,
+            "bias": "none",
+            "use_gradient_checkpointing": _gc,
+            "random_state": SEED,
+        }
+        _peft_kwargs.update(_hooks.peft_kwargs())
+        model = _fast_cls.get_peft_model(model, **_peft_kwargs)
     _hooks.post_load(model, tokenizer, use_lora=USE_LORA)
     _install_qwen3_causal_mask(model)
     if Path("preparation.json").exists():
         emit_stage("verifying_training_tokenizer")
         prepared = json.loads(Path("preparation.json").read_text())
-        prepared_tokenizer = AutoTokenizer.from_pretrained("tokenizer", local_files_only=True)
+        prepared_tokenizer = AutoTokenizer.from_pretrained(
+            "tokenizer",
+            local_files_only=True,
+            trust_remote_code=_spec.trust_remote_code,
+        )
         vocab = prepared_tokenizer.get_vocab()
         loaded_vocab = _inner_tok.get_vocab()
         fingerprint = hashlib.sha256(json.dumps(vocab, sort_keys=True).encode()).hexdigest()
@@ -547,9 +544,7 @@ def main(*, train_function=None) -> None:
     _sft_overrides = _hooks.sft_config_overrides(use_lora=USE_LORA)
 
     training_args = SFTConfig(
-        output_dir=str(Path(RUN_DIR) / "recovery")
-        if os.environ.get("TRAINING_EXECUTION_DIR")
-        else CHECKPOINT_DIR,
+        output_dir=CHECKPOINT_DIR,
         num_train_epochs=N_EPOCHS,
         per_device_train_batch_size=PER_DEVICE_BATCH,
         per_device_eval_batch_size=PER_DEVICE_BATCH,
@@ -558,7 +553,7 @@ def main(*, train_function=None) -> None:
         # transformers≥5.15 dropped warmup_ratio; float warmup_steps in [0,1) is a ratio.
         warmup_steps=WARMUP_RATIO,
         weight_decay=WEIGHT_DECAY,
-        max_grad_norm=1.0,
+        max_grad_norm=MAX_GRAD_NORM,
         lr_scheduler_type="cosine",
         logging_steps=LOGGING_EVERY,
         max_length=MAX_LENGTH,
@@ -598,21 +593,10 @@ def main(*, train_function=None) -> None:
         callbacks=[callback, monitoring],
     )
     monitoring.trainer = trainer
-    if os.environ.get("TRAINING_EXECUTION_DIR"):
-        trainer.add_callback(
-            TrainingCallback(trainer, lambda: monitoring.run_check(trainer.state.global_step))
-        )
 
     print(f"Training — {len(train_ds)} train / {len(val_ds) if has_val else 0} val …", flush=True)
     emit_stage("starting_optimizer")
-    if os.environ.get("TRAINING_INITIAL_WEIGHTS"):
-        monitoring.reload_checkpoint(Path(os.environ["TRAINING_INITIAL_WEIGHTS"]))
-    required_callbacks = tuple(trainer.callback_handler.callbacks)
-    (train_function or fit)(trainer, monitoring)
-    if any(callback not in trainer.callback_handler.callbacks for callback in required_callbacks):
-        raise ValueError("Authored training removed a required runtime callback")
-    if trainer.state.global_step < 1:
-        raise ValueError("Authored training completed without an optimizer step")
+    trainer.train()
     monitoring.finish(trainer.state)
     restore_serve_chat_template(_inner_tok, _serve_chat_template)
     if _inner_tok is not tokenizer and hasattr(tokenizer, "chat_template"):
@@ -622,21 +606,10 @@ def main(*, train_function=None) -> None:
         # Prefer ADAPTER_BASE_MODEL (BF16 catalog id) so register merges into a
         # serveable base, not the bnb-4bit / MXFP4 train id.
         rewrite_adapter_base_model(CHECKPOINT_DIR, adapter_base_model)
-    tokenizer.save_pretrained(CHECKPOINT_DIR)
-    (Path(CHECKPOINT_DIR) / "training.json").write_text(
-        json.dumps(
-            {
-                "model": model_id,
-                "base_path": base_weights_for(model_id),
-                "base_identity": read_base_manifest(Path(base_weights_for(model_id)))["identity"],
-                "context_length": MAX_LENGTH,
-                "stack": os.environ["UNSLOTH_IMAGE"],
-                "initialization": json.loads(os.environ.get("TRAINING_INITIALIZATION", "null")),
-            }
-        )
-    )
-    if os.environ.get("TRAINING_EXECUTION_DIR"):
-        monitoring.reload_checkpoint(Path(CHECKPOINT_DIR))
+    if not USE_LORA:
+        # Full checkpoints carry no adapter_config.json; the tokenizer must ride
+        # along so register_model can serve the artifact standalone.
+        tokenizer.save_pretrained(CHECKPOINT_DIR)
     print(f"{'Adapter' if USE_LORA else 'Full checkpoint'} saved → {CHECKPOINT_DIR}", flush=True)
 
     callback.emit_final_checkpoint(trainer.state, path="checkpoint-final")
