@@ -132,6 +132,8 @@ Retire a row when a newer model in a similar parameter range already scores high
 
 Current successor removals: every Qwen 2.5 row, Qwen 3 except `Qwen3-0.6B`, `Qwen3-Coder-30B-A3B-Instruct`, and `Qwen3.5-27B` (successor `Qwen3.6-27B`). Each had a newer model in a similar size range with stronger benchmarks.
 
+A missing catalog row is not unused family code. `qwen3_coder` still resolves serving (tool parser, DFlash draft, dedicated engine) for that retired id. `phi4` and `olmo` stay as training-family hooks and templates; they are not offered until a model completes this onboarding, including the context probe and the serving bake-off. Do not add a catalog row to make the family "used".
+
 ## Checklist for onboarding a new model
 
 - [ ] Family resolves correctly (`modal_shared/modelfam/registry.py` pattern order) — add a `FamilySpec` only if genuinely new, otherwise reuse
