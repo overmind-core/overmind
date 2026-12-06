@@ -202,6 +202,11 @@ def call_deployment(
         return _error(502, "Decision inference failed.", "server_error")
     elapsed_ms = (time.monotonic() - started) * 1000
     if not isinstance(result, dict) or result.get("error_code"):
+        logger.error(
+            "Decision inference failed for %s: %s",
+            deployment.model_id,
+            (result or {}).get("detail") or (result or {}).get("error_code"),
+        )
         record_inference_call(
             deployment,
             None,
