@@ -283,10 +283,7 @@ async fn resolve_project_id(
 }
 
 fn project_id_from_otlp_json(body: &[u8]) -> Option<String> {
-    if body.len() > otel::codec::MAX_DECOMPRESSED_BYTES {
-        return None;
-    }
-    let value: Value = serde_json::from_slice(body).ok()?;
+    let value: Value = otel::codec::decode_json(body).ok()?;
     for key in ["resourceSpans", "resourceMetrics", "resourceLogs"] {
         let Some(resources) = value.get(key).and_then(Value::as_array) else {
             continue;
