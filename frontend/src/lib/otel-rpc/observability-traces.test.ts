@@ -7,6 +7,7 @@ import { collectorListRequest, traceRowFromCollector } from "@/lib/otel-rpc/obse
 describe("collectorListRequest", () => {
   it("turns the observability page into a collector page token and order", () => {
     const request = collectorListRequest({
+      capability: "answer",
       hasError: true,
       maxDurationMs: 9000,
       minDurationMs: 5000,
@@ -14,6 +15,7 @@ describe("collectorListRequest", () => {
       ordering: "-duration_ns",
       page: 3,
       pageSize: 25,
+      receivedAtGte: new Date("2026-12-01T00:00:00Z"),
       search: "sample",
       serviceName: "sample-trace",
       statusCode: 0,
@@ -21,6 +23,7 @@ describe("collectorListRequest", () => {
 
     expect(request).toMatchObject({
       ascending: false,
+      capabilityId: "answer",
       durationNsGte: 5_000_000_000n,
       durationNsLte: 9_000_000_000n,
       hasError: true,
@@ -29,9 +32,11 @@ describe("collectorListRequest", () => {
       orderBy: OrderField.DURATION,
       pageSize: 25,
       pageToken: "50",
+      receivedAtMsGte: BigInt(Date.parse("2026-12-01T00:00:00Z")),
       serviceNames: ["sample-trace"],
       statusCode: 0,
     });
+    expect(request.startTimeNsGte).toBeUndefined();
   });
 });
 

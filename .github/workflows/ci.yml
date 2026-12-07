@@ -208,6 +208,9 @@ jobs:
       - name: Install document OCR runtime
         run: bash .github/scripts/ci_apt_install.sh ~/apt-tesseract tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-fra tesseract-ocr-spa
 
+      - name: Build trace collector for integration tests
+        run: docker build -f collector/Dockerfile -t overmind-collector-test .
+
       - name: Run tests
         # Match local `make test`: xdist is already in the test dep group.
         run: uv run pytest tests/ -m 'not load' -n auto --dist worksteal -q
@@ -298,6 +301,9 @@ jobs:
           cd ..
           bash .github/scripts/ci_apt_install.sh ~/apt-tesseract tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-fra tesseract-ocr-spa
           uv run playwright install chromium-headless-shell
+
+      - name: Build trace collector for integration tests
+        run: docker build -f collector/Dockerfile -t overmind-collector-test .
 
       - name: Run journeys
         run: make test-journeys test_args="--junitxml=journeys.xml -o junit_duration_report=call"

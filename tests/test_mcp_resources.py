@@ -9,6 +9,7 @@ from mcp import types
 from mcp_fixtures import asgi_db, call_tool
 from starlette.testclient import TestClient
 
+from collector import seed_trace_rows
 from overbae.models import (
     APIToken,
     Capability,
@@ -282,12 +283,13 @@ def test_static_resource_manifest_includes_checkpoint_download_guidance():
     assert "overmind://activity" in uris
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_resource_reads_are_json_and_project_scoped():
     project, _ = _project()
     capability = Capability.objects.create(project=project, name="Support", slug="support")
     session = Conversation.objects.create(project=project, external_id="session-1", name="Session")
     Span.objects.create(
-        span_id="resource-root",
+        span_id="0123456789abcdef",
         trace_id="a" * 32,
         project=project,
         capability=capability,
@@ -329,10 +331,12 @@ def test_resource_reads_are_json_and_project_scoped():
                 assert contents[0].mime_type == "application/json"
                 assert '"uri":' in contents[0].content
 
+    seed_trace_rows(project)
     async_to_sync(read_all)()
 
 
 @pytest.mark.parametrize(("span_count", "truncated"), [(100, False), (101, True)])
+@pytest.mark.usefixtures("trace_collector")
 def test_trace_resource_uses_the_verifier_span_limit(span_count, truncated):
     project, _ = _project()
     trace_id = f"{span_count:032d}"
@@ -353,6 +357,7 @@ def test_trace_resource_uses_the_verifier_span_limit(span_count, truncated):
         ]
     )
 
+    seed_trace_rows(project)
     resource = _read(project, f"overmind://traces/{trace_id}")
 
     assert resource["span_count"] == span_count
@@ -360,6 +365,7 @@ def test_trace_resource_uses_the_verifier_span_limit(span_count, truncated):
     assert len(resource["spans"]) == min(span_count, 100)
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_trace_resource_preserves_resource_attrs_for_verification():
     project, _ = _project()
     trace_id = "3" * 32
@@ -375,9 +381,10 @@ def test_trace_resource_preserves_resource_attrs_for_verification():
         resource_attrs=resource_attrs,
     )
 
+    seed_trace_rows(project)
     resource = _read(project, f"overmind://traces/{trace_id}")
 
-    assert resource["spans"][0]["resource_attrs"] == resource_attrs
+    assert resource["spans"][0]["resource_attrs"].items() >= resource_attrs.items()
 
 
 def test_safe_json_redacts_nested_secret_key_styles():
@@ -483,6 +490,7 @@ def test_finetune_resource_redacts_all_checkpoint_url_styles():
 
 
 @asgi_db
+@pytest.mark.usefixtures("trace_collector")
 def test_resource_read_through_transport_returns_safe_not_found_error():
     project, raw_key = _project()
     del project

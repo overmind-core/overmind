@@ -370,6 +370,7 @@ impl Drop for Reader<'_> {
 
 #[derive(Debug, Clone)]
 pub struct TraceScoreRow {
+    pub span_count: Option<i32>,
     pub source_type: String,
     pub source_id: String,
     pub trace_id: String,
@@ -404,6 +405,7 @@ pub struct FailureRowData {
     pub trace_id: String,
     pub summary: String,
     pub tools_json: String,
+    pub failed_scores_json: String,
 }
 
 #[derive(Debug, Clone)]
@@ -990,25 +992,31 @@ impl Store {
         }
         let conn = self.reader()?;
         let mut stmt = conn.prepare(
-            "SELECT source_type, source_id, trace_id, score, metrics::VARCHAR, created_at_ms
+            "SELECT source_type, source_id, trace_id, score, metrics::VARCHAR, created_at_ms,
+                (SELECT e.span_count FROM trajectory_evals e
+                 WHERE source_type = 'trajectory' AND e.trace_id = eval_scores.trace_id
+                   AND e.updated_at_ms = eval_scores.created_at_ms)
              FROM eval_scores
              WHERE (? = '' OR trace_id = ?) AND (? = '' OR source_id = ?)
+               AND ((source_type = 'span' AND EXISTS (
+                    SELECT 1 FROM span_evals e WHERE e.span_id = source_id AND e.has_score
+               )) OR (source_type = 'trajectory' AND EXISTS (
+                    SELECT 1 FROM trajectory_evals e WHERE e.trace_id = eval_scores.trace_id AND e.has_trajectory
+               )))
              ORDER BY created_at_ms ASC",
         )?;
         let rows = stmt
-            .query_map(
-                params![trace_id, trace_id, span_id, span_id],
-                |row| {
-                    Ok(TraceScoreRow {
-                        source_type: row.get(0)?,
-                        source_id: row.get(1)?,
-                        trace_id: row.get(2)?,
-                        score: row.get(3)?,
-                        metrics_json: row.get(4)?,
-                        created_at_ms: row.get(5)?,
-                    })
-                },
-            )?
+            .query_map(params![trace_id, trace_id, span_id, span_id], |row| {
+                Ok(TraceScoreRow {
+                    span_count: row.get(6)?,
+                    source_type: row.get(0)?,
+                    source_id: row.get(1)?,
+                    trace_id: row.get(2)?,
+                    score: row.get(3)?,
+                    metrics_json: row.get(4)?,
+                    created_at_ms: row.get(5)?,
+                })
+            })?
             .collect::<duckdb::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -1026,8 +1034,8 @@ impl Store {
         };
         let sql = format!(
             "SELECT
-                COUNT(*) FILTER (WHERE parent_span_id IS NULL),
-                COUNT(*) FILTER (WHERE parent_span_id IS NULL AND status_code = 2),
+                COUNT(DISTINCT trace_id),
+                COUNT(DISTINCT trace_id) FILTER (WHERE status_code = 2),
                 AVG(duration_ns) FILTER (WHERE parent_span_id IS NULL),
                 COUNT(*),
                 COUNT(*) FILTER (WHERE status_code = 2)
@@ -1059,11 +1067,14 @@ impl Store {
             let score_sql = format!(
                 "SELECT score, metrics::VARCHAR
                  FROM eval_scores
-                 WHERE created_at_ms >= ?
+                 WHERE source_type = 'span' AND created_at_ms >= ?
                    AND (? = '' OR source_id IN (
                        SELECT span_id FROM spans
                        WHERE json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?
-                   ))"
+                   ))
+                 QUALIFY row_number() OVER (
+                     PARTITION BY source_type, source_id ORDER BY created_at_ms DESC
+                 ) = 1"
             );
             let since_ms = since_ns / 1_000_000;
             let mut scores = conn.prepare(&score_sql)?;
@@ -1118,25 +1129,55 @@ impl Store {
         since_ns: i64,
         limit: i64,
     ) -> Result<Vec<FailureRowData>> {
+        let has_evals = self.table_exists("span_evals")?;
         let conn = self.reader()?;
         let cap = if capability_id.is_empty() {
-            "TRUE".to_string()
+            "TRUE"
         } else {
-            "json_extract_string(attributes, '$.\"overmind.capability.id\"') = ?".to_string()
+            "json_extract_string(s.attributes, '$.\"overmind.capability.id\"') = ?"
+        };
+        let (join, metrics, failed) = if has_evals {
+            (
+                "LEFT JOIN span_evals e ON e.span_id = s.span_id",
+                "COALESCE(e.metrics::VARCHAR, '{}')",
+                "s.status_code = 2 OR e.score < 0.5 OR EXISTS (
+                    SELECT 1 FROM json_each(e.metrics) m
+                    WHERE try_cast(json_extract(m.value, '$.score') AS DOUBLE) < 0.5
+                )",
+            )
+        } else {
+            ("", "'{}'", "s.status_code = 2")
         };
         let sql = format!(
-            "SELECT trace_id, status_message, name
-             FROM spans
-             WHERE parent_span_id IS NULL AND status_code = 2 AND start_time_ns >= ? AND {cap}
-             ORDER BY start_time_ns DESC
-             LIMIT ?"
+            "SELECT s.trace_id, s.status_message, s.name, {metrics}
+             FROM spans s {join}
+             WHERE s.start_time_ns >= ? AND {cap} AND ({failed})
+             ORDER BY s.start_time_ns DESC LIMIT ?"
         );
         let mut stmt = conn.prepare(&sql)?;
         let map = |row: &Row<'_>| {
+            let metrics: String = row.get(3)?;
+            let parsed: Value = serde_json::from_str(&metrics).unwrap_or_default();
+            let failed: Vec<Value> = parsed
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, metric)| {
+                    let score = metric.get("score")?.as_f64()?;
+                    (score < 0.5).then(|| {
+                        serde_json::json!({
+                            "metric": name, "score": score,
+                            "reason": metric.get("reason").and_then(Value::as_str).unwrap_or("")
+                        })
+                    })
+                })
+                .collect();
+            let name: String = row.get(2)?;
             Ok(FailureRowData {
                 trace_id: row.get(0)?,
                 summary: row.get(1)?,
-                tools_json: row.get(2)?,
+                tools_json: serde_json::json!([name]).to_string(),
+                failed_scores_json: serde_json::json!(failed).to_string(),
             })
         };
         let rows = if capability_id.is_empty() {
@@ -1202,7 +1243,11 @@ impl Store {
         Ok(changed as i64)
     }
 
-    pub fn relabel_capability_spans(&self, credential_id: &str, capability_id: &str) -> Result<i64> {
+    pub fn relabel_capability_spans(
+        &self,
+        credential_id: &str,
+        capability_id: &str,
+    ) -> Result<i64> {
         let conn = self.writer.lock().unwrap_or_else(|err| err.into_inner());
         let patch = serde_json::json!({"overmind.capability.id": capability_id}).to_string();
         let changed = conn.execute(
@@ -1482,6 +1527,13 @@ impl Store {
                 .collect();
             return Ok(SpanPage { rows, total_count });
         }
+
+        // Filters may reference attributes or arrival time omitted from the narrow head projection.
+        let row_where = if filters.span.len() > 1 {
+            format!("span_id IN (SELECT span_id FROM spans WHERE {row_where})")
+        } else {
+            row_where
+        };
 
         // Narrow-column head-only path when orphan/multi-root traces exist, still avoiding
         // full-table JSON materialization and full-table usage aggregation.
@@ -2697,6 +2749,29 @@ fn insert_batch_replace(
 ) -> Result<(usize, usize, usize, usize)> {
     let tx = conn.transaction()?;
     if !latest.is_empty() {
+        let has_evals: bool = tx.query_row(
+            "SELECT count(*) > 0 FROM information_schema.tables WHERE table_name = 'span_evals'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_evals {
+            for span in latest.values().filter(|span| {
+                span.attributes
+                    .get("connector.incomplete_ancestry")
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            }) {
+                tx.execute(
+                    "UPDATE span_evals SET has_score = FALSE, score = NULL, metrics = '{}'::JSON,
+                        partial = '{}'::JSON, claimed_at_ms = NULL
+                     WHERE span_id = ? AND EXISTS (
+                        SELECT 1 FROM spans s WHERE s.span_id = ?
+                          AND json_extract(s.attributes, '$.\"connector.incomplete_ancestry\"') = 'true'::JSON
+                     )",
+                    params![span.span_id, span.span_id],
+                )?;
+            }
+        }
         for chunk in delete_ids.chunks(DELETE_CHUNK_SIZE) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let args: Vec<SqlValue> = chunk
@@ -2942,6 +3017,11 @@ impl ListFilters {
         if !req.trace_id.is_empty() {
             f.span("trace_id = ?", Some(text(&req.trace_id)));
         }
+        if !req.trace_ids.is_empty() {
+            let placeholders = vec!["?"; req.trace_ids.len()].join(", ");
+            f.span.push(format!("trace_id IN ({placeholders})"));
+            f.span_args.extend(req.trace_ids.iter().map(|id| text(id)));
+        }
         if !req.span_id.is_empty() {
             f.span("span_id = ?", Some(text(&req.span_id)));
         }
@@ -2965,6 +3045,12 @@ impl ListFilters {
         if let Some(lte) = req.start_time_ns_lte {
             f.span("start_time_ns <= ?", Some(SqlValue::BigInt(lte)));
         }
+        if let Some(gte) = req.received_at_ms_gte {
+            f.span("received_at_ms >= ?", Some(SqlValue::BigInt(gte)));
+        }
+        if let Some(lte) = req.received_at_ms_lte {
+            f.span("received_at_ms <= ?", Some(SqlValue::BigInt(lte)));
+        }
         if let Some(gte) = req.duration_ns_gte {
             f.span("duration_ns >= ?", Some(SqlValue::BigInt(gte)));
         }
@@ -2979,7 +3065,14 @@ impl ListFilters {
         }
         let cap = "json_extract_string(attributes, '$.\"overmind.capability.id\"')";
         if !req.capability_id.is_empty() {
-            f.span(&format!("{cap} = ?"), Some(text(&req.capability_id)));
+            if req.all_spans {
+                f.span(&format!("{cap} = ?"), Some(text(&req.capability_id)));
+            } else {
+                f.trace.push(format!(
+                    "trace_id IN (SELECT trace_id FROM {{source}} WHERE {cap} = ?)"
+                ));
+                f.trace_args.push(text(&req.capability_id));
+            }
         }
         if req.unbound_only {
             f.span(&format!("COALESCE({cap}, '') = ''"), None);
@@ -3012,9 +3105,9 @@ impl ListFilters {
             f.trace_args.push(text(&req.signal_type));
         }
         match req.has_failure {
-            Some(true) => f.trace.push(
-                "trace_id IN (SELECT trace_id FROM {source} WHERE status_code = 2)".into(),
-            ),
+            Some(true) => f
+                .trace
+                .push("trace_id IN (SELECT trace_id FROM {source} WHERE status_code = 2)".into()),
             Some(false) => f.trace.push(
                 "trace_id NOT IN (SELECT trace_id FROM {source} WHERE status_code = 2)".into(),
             ),

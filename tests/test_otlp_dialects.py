@@ -13,6 +13,7 @@ from factories import (
     make_user,
 )
 
+from collector import seed_trace_rows
 from overbae.models import Span
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("otlp-ingest")]
@@ -34,6 +35,8 @@ def _ingested(name: str, attributes: dict) -> Span:
         ("assistant", {"gen_ai.operation.name": "execute_tool"}, Span.SpanType.TOOL_CALL),
         ("assistant", {"overmind.span.type": "tool_call"}, Span.SpanType.TOOL_CALL),
         ("assistant", {"overmind.span.type": "llm_call"}, Span.SpanType.LLM_CALL),
+        ("assistant", {"overmind.span.type": "llm"}, Span.SpanType.LLM_CALL),
+        ("assistant", {"overmind.span.type": "tool"}, Span.SpanType.TOOL_CALL),
         ("assistant", {"overmind.span_type": "tool_call"}, Span.SpanType.TOOL_CALL),
         ("assistant", {"type": "tool_call"}, Span.SpanType.TOOL_CALL),
         ("SearchAPIRetriever", {"openinference.span.kind": "RETRIEVER"}, "retrieval"),
@@ -179,8 +182,8 @@ def test_an_otlp_json_export_lands_like_protobuf():
         ),
         (
             {"gen_ai.prompt": '{"messages": []}', "gen_ai.completion": '{"completion": "A"}'},
-            "gen_ai.prompt",
-            "gen_ai.completion",
+            "gen_ai.input.messages",
+            "gen_ai.output.messages",
         ),
         ({"user_prompt": "Who won?"}, "user_prompt", None),
         (
@@ -205,7 +208,7 @@ def test_an_otlp_json_export_lands_like_protobuf():
     ],
 )
 def test_a_span_names_the_attributes_holding_its_input_and_output(
-    attributes, input_attribute, output_attribute
+    attributes, input_attribute, output_attribute, trace_collector
 ):
     project = make_project()
     viewer = make_user()
@@ -213,6 +216,7 @@ def test_a_span_names_the_attributes_holding_its_input_and_output(
     trace_id = uuid.uuid4().hex
     ingest_spans(project, [{"name": "span", "trace_id": trace_id, "attributes": attributes}])
 
+    seed_trace_rows(project)
     (span,) = api_key_client(viewer, project).get(f"/api/traces/{trace_id}/").json()["spans"]
 
     assert (span["input_attribute"], span["output_attribute"]) == (
@@ -343,3 +347,16 @@ def test_measurements_no_clock_can_hold_are_stored_without_them():
     capability.refresh_from_db()
     assert capability.last_activity_at is not None
     assert capability.last_activity_at < timezone.now()
+
+
+def test_invalid_gzip_does_not_expose_decoder_diagnostics():
+    owner = make_user()
+    project = make_project(member=owner)
+    response = api_key_client(owner, project).post(
+        "/api/v1/traces",
+        data=b"private-invalid-body",
+        content_type="application/x-protobuf",
+        HTTP_CONTENT_ENCODING="gzip",
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": "Invalid gzip body."}

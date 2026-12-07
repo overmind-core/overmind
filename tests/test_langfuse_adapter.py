@@ -3,12 +3,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import time_machine
-from factories import make_connector
 
+from collector import make_connector
 from overbae.services.connectors.langfuse.adapter import LangfuseAdapter
 from overbae.services.connectors.langfuse.client import LangFuseError
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("vendor-connectors")]
 
 _START = datetime(2026, 8, 19, 12, 0, tzinfo=UTC)
 
@@ -22,7 +22,7 @@ def api(scripted, slept):
 
 @pytest.fixture
 def clock():
-    with time_machine.travel(_START, tick=False) as traveller:
+    with time_machine.travel(datetime.now(UTC).replace(microsecond=0), tick=False) as traveller:
         yield traveller
 
 
@@ -91,13 +91,15 @@ def test_count_and_discovery_prefer_explicit_bounds(api):
 
 
 def test_live_pagination_pins_its_window_and_resumes(api, clock):
+    start = datetime.now(UTC)
+
     def observation(oid, trace):
         return {
             "id": oid,
             "traceId": trace,
             "type": "SPAN",
             "name": oid,
-            "startTime": _START.isoformat(),
+            "startTime": start.isoformat(),
             "isRootObservation": True,
         }
 
@@ -109,7 +111,7 @@ def test_live_pagination_pins_its_window_and_resumes(api, clock):
     adapter = _adapter(capability_mapping={"source": "metadata", "key": "capability"})
 
     clock.shift(timedelta(minutes=1))
-    first = adapter.fetch_page({"mode": "live", "watermark": _START.isoformat()})
+    first = adapter.fetch_page({"mode": "live", "watermark": start.isoformat()})
     clock.shift(timedelta(minutes=1))
     second = adapter.fetch_page(first.next_state)
 
@@ -119,7 +121,10 @@ def test_live_pagination_pins_its_window_and_resumes(api, clock):
     assert second.next_state == {"mode": "live", "watermark": first.window_to.isoformat()}
     pages = [c.params for c in api.calls if "traceId" not in c.params]
     assert {(p["fromStartTime"], p["toStartTime"]) for p in pages} == {
-        ("2026-08-19T11:30:00Z", "2026-08-19T12:01:00Z")
+        (
+            (start - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            (start + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
     }
     assert pages[1]["cursor"] == "cursor-1"
     assert all(c.params["expandMetadata"] == "capability" for c in api.calls)
@@ -143,12 +148,13 @@ def test_sampling_stops_before_reading_the_full_window(api):
 
 
 def test_backfill_checkpoints_inside_a_dense_window(api, clock):
+    start = datetime.now(UTC)
     root = {
         "id": "root",
         "traceId": "t1",
         "type": "SPAN",
         "isRootObservation": True,
-        "startTime": _START.isoformat(),
+        "startTime": start.isoformat(),
     }
     api.steps.clear()
     api.reply(json_body={"data": [{"isRootObservation": True, "count_count": 1}]})
@@ -177,7 +183,8 @@ def test_rate_limited_sampling_returns_without_background_retry_waits(api):
 
 
 def test_backfill_watermark_stops_at_its_bound(api, clock):
-    late = (_START + timedelta(hours=2)).isoformat()
+    start = datetime.now(UTC)
+    late = (start + timedelta(hours=2)).isoformat()
     api.reply(
         json_body={
             "data": [{"id": "o1", "traceId": "t1", "startTime": late, "name": "n", "type": "SPAN"}],
@@ -188,12 +195,13 @@ def test_backfill_watermark_stops_at_its_bound(api, clock):
     page = adapter.fetch_page({})
     while not page.done:
         page = adapter.fetch_page(page.next_state)
-    assert page.next_state["watermark"] == _START.isoformat()
+    assert page.next_state["watermark"] == start.isoformat()
 
 
 def test_backfill_watermark_compares_instants_across_formats(api, clock):
-    later = "2026-08-19T11:00:00.900500+00:00"
-    earlier = "2026-08-19T11:00:00.900Z"
+    observed = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=900500)
+    later = observed.isoformat()
+    earlier = observed.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     observation = {"id": "o1", "traceId": "t1", "startTime": earlier, "name": "n", "type": "SPAN"}
     api.reply(json_body={"data": [observation], "meta": {}})
     page = _adapter().fetch_page({"mode": "backfill", "watermark": later})

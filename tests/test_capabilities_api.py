@@ -136,7 +136,7 @@ def test_create_slugifies_the_name_and_binds_its_identity():
     assert identity.lookup(project.id, "refund-bot") == capability
 
 
-def test_agent_graph_endpoint_returns_current_rows_without_a_scan_report():
+def test_agent_graph_endpoint_returns_current_rows_without_a_scan_report(trace_collector):
     project = _project()
     current = _capability(project, "Brain")
     _capability(project, "Old Judge", status=Capability.Status.LEFTOVER)

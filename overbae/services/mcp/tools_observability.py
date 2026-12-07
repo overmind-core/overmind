@@ -10,6 +10,7 @@ from django.http import QueryDict
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from overbae.api.otlp import classify_span_type
 from overbae.innermind import health
 from overbae.models import (
     Capability,
@@ -271,11 +272,30 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
         raise MCPError("collector_unavailable", str(exc)) from None
     total = int(page.get("totalCount") or 0)
     rows = []
+    scores_by_trace = {}
+    capabilities = {
+        str(capability.id): capability.slug
+        for capability in Capability.objects.filter(project=context.project)
+    }
     for item in page.get("rows") or []:
         span = item.get("span") or {}
         usage = item.get("usage") or {}
         attrs = span.get("attributes") or {}
         trace_id = str(span.get("traceId") or "")
+        if trace_id not in scores_by_trace:
+            try:
+                scores_by_trace[trace_id] = otel_collector.list_trace_scores(
+                    context.project.id, trace_id
+                )
+            except otel_collector.CollectorError as exc:
+                raise MCPError("collector_unavailable", str(exc)) from None
+        scores = scores_by_trace[trace_id]
+        span_scores = [
+            s.get("score")
+            for s in scores
+            if s.get("sourceType") == "span" and s.get("sourceId") == span.get("spanId")
+        ]
+        trajectory_scores = [s.get("score") for s in scores if s.get("sourceType") == "trajectory"]
         received = span.get("receivedAt")
         received_at = parse_datetime(received) if isinstance(received, str) else timezone.now()
         rows.append(
@@ -283,8 +303,8 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
                 trace_id=trace_id,
                 span_id=str(span.get("spanId") or ""),
                 name=str(span.get("name") or ""),
-                capability=attrs.get("overmind.capability.id"),
-                span_type=str(attrs.get("overmind.span.type") or ""),
+                capability=capabilities.get(attrs.get("overmind.capability.id")),
+                span_type=classify_span_type(str(span.get("name") or ""), attrs),
                 operation=str(attrs.get("gen_ai.operation.name") or ""),
                 service_name=str(span.get("serviceName") or ""),
                 status_code=int(span.get("statusCode") or 0),
@@ -295,8 +315,8 @@ def _query_traces_sync(payload: QueryTracesInput, context: MCPContext) -> QueryT
                 total_cost=usage.get("totalCost"),
                 model=usage.get("model"),
                 trace_status="error" if int(span.get("statusCode") or 0) == 2 else "ok",
-                eval_score=None,
-                trajectory_score=None,
+                eval_score=span_scores[-1] if span_scores else None,
+                trajectory_score=trajectory_scores[-1] if trajectory_scores else None,
                 resource=_link("traces", trace_id, f"Trace {trace_id}"),
             )
         )

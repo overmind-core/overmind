@@ -11,10 +11,11 @@ import pytest
 from conftest import read_table
 from factories import make_project
 
+from collector import seed_trace_rows
 from overbae.models import Capability, Conversation, Dataset, Span
 from overbae.services.datasets import land, paths, selection
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("data-logic")]
 
 NS = 1_700_000_000_000_000_000
 COLUMNS = [spec["name"] for spec in land.TRACE_MANIFEST]
@@ -75,6 +76,7 @@ def _chat_trace(project, *, text="a", capability=None, conversation=None, error=
 
 def _land(project, spec):
     dataset = Dataset.objects.create(project=project, name="t")
+    seed_trace_rows(project)
     land.land_traces(dataset, spec)
     dataset.refresh_from_db()
     return dataset, read_table(paths.cell_path(dataset.id, dataset.source.id))
@@ -204,6 +206,7 @@ def test_an_interrupted_trace_lands_from_the_span_whose_parent_is_missing():
         attrs={"gen_ai.input.messages": inn, "gen_ai.output.messages": out},
     )
     spec = {"filters": {"project": str(project.id)}, "ordering": "-start_time_ns"}
+    seed_trace_rows(project)
     assert list(selection.TraceSource.parse(spec).iter_trace_ids(project.id)) == [trace]
     _, df = _land(project, spec)
     assert df["trace_id"].tolist() == [trace]
@@ -233,8 +236,8 @@ def _agent_trace(project, router, answer, *, answers=1):
             start=NS + 10 + n * 100,
             span_type="entry_point",
             attrs={
-                "overmind.input.data": json.dumps({"question": n}),
-                "overmind.output.data": json.dumps({"answer": n}),
+                "overmind.input": json.dumps({"question": n}),
+                "overmind.output": json.dumps({"answer": n}),
             },
             capability=answer,
         )
@@ -279,6 +282,7 @@ def test_a_selected_capability_absent_from_a_trace_lands_the_whole_trace():
     selected = Capability.objects.create(project=project, name="Selected", slug="selected")
     trace, _ = _chat_trace(project, text="kept", capability=matched)
     dataset = Dataset.objects.create(project=project, name="t", capability=selected)
+    seed_trace_rows(project)
     land.land_traces(dataset, {"trace_ids": [trace]})
     df = read_table(paths.cell_path(dataset.id, dataset.source.id))
     assert df["trace_id"].tolist() == [trace]
@@ -291,14 +295,16 @@ def test_repeated_invocations_of_the_selected_capability_fail_the_landing():
     answer = Capability.objects.create(project=project, name="Answer", slug="answer")
     trace, _, _ = _agent_trace(project, router, answer, answers=2)
     dataset = Dataset.objects.create(project=project, name="t", capability=answer)
+    seed_trace_rows(project)
     with pytest.raises(land.LandError, match="2 separate invocations"):
         land.land_traces(dataset, {"trace_ids": [trace]})
 
 
-def test_a_chunk_of_traces_costs_one_query(django_assert_num_queries):
+def test_a_chunk_fetches_capabilities_once(django_assert_num_queries):
     project = make_project()
     ids = [_chat_trace(project)[0] for _ in range(5)]
-    with django_assert_num_queries(1):
+    seed_trace_rows(project)
+    with django_assert_num_queries(2):
         rows = list(land.iter_trace_rows(project.id, ids))
     assert len(rows) == 5
 

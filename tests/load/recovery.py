@@ -33,7 +33,7 @@ def test_prefork_loss_fences_script_and_other_project_recovers(settings, tmp_pat
     quiet = make_project(name="recovery-probe", member=user)
 
     def prepare(project, slow):
-        dataset = Dataset.objects.create(project=project, name="source", intent="explore")
+        dataset = Dataset.objects.create(project=project, name="source", intent="pending")
         land.land_rows(dataset, [{"value": 1}], user=user)
         dataset.refresh_from_db()
         step = (
@@ -72,6 +72,8 @@ def test_prefork_loss_fences_script_and_other_project_recovers(settings, tmp_pat
         task = next(
             item for item in active[worker.hostname] if slow.pk.hex in str(item).replace("-", "")
         )
+        slow.refresh_from_db()
+        lost_attempt = slow.attempt
         worker.kill_task(task["worker_pid"])
         started = time.monotonic()
         probe = submit(quiet_dataset, quiet_recipe, "quiet-after-loss")
@@ -86,19 +88,22 @@ def test_prefork_loss_fences_script_and_other_project_recovers(settings, tmp_pat
         )
         workbench.expire_runs()
         slow.refresh_from_db()
-        assert slow.state == "failed"
-        assert "No output was published" in slow.error
+        assert slow.attempt != lost_attempt and slow.handoffs == 1
         assert slow_dataset.cells.count() == 1
         repeated = submit(slow_dataset, slow_recipe, "lost-attempt")
-        assert repeated.pk == slow.pk and repeated.state == "failed"
-        assert slow_dataset.cells.count() == 1
+        assert repeated.pk == slow.pk and repeated.attempt == slow.attempt
+        wait_until(
+            lambda: DatasetPipelineRun.objects.filter(pk=slow.pk, state="completed").exists()
+        )
+        slow.refresh_from_db()
+        assert slow_dataset.cells.count() == 2
         Path("/tmp/overmind-worker-recovery.json").write_text(
             json.dumps(
                 {
                     "quiet_after_worker_loss_seconds": elapsed,
                     "lost_attempt": str(slow.pk),
-                    "lost_attempt_state": slow.state,
-                    "same_key_replayed": False,
+                    "recovered_state": slow.state,
+                    "same_run_retained": repeated.pk == slow.pk,
                     "source_cells": slow_dataset.cells.count(),
                 },
                 indent=2,

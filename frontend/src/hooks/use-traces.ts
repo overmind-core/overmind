@@ -3,7 +3,6 @@ import type { ListValue } from "@bufbuild/protobuf/wkt";
 import { useQuery } from "@tanstack/react-query";
 
 import apiClient from "@/client";
-import { traceClient } from "@/lib/otel-rpc/connect";
 import { listJson, structJson } from "@/lib/otel-rpc/format";
 import { INPUT_KEYS, OUTPUT_KEYS } from "@/lib/otel-rpc/genai";
 import { backoffPolling } from "@/lib/poll";
@@ -141,7 +140,9 @@ export function pickModel(attrs: Record<string, unknown>): string | null {
 function pickSpanType(attrs: Record<string, unknown>, scopeName: string): SpanRow["spanType"] {
   const explicit = attrs["overmind.span.type"];
   if (explicit === "llm_call" || explicit === "tool_call") return explicit;
-  // Heuristic fallbacks aligned with backend _classify_span_type.
+  if (explicit === "llm") return "llm_call";
+  if (explicit === "tool") return "tool_call";
+  // Heuristic fallbacks aligned with backend classify_span_type.
   if (attrs["genai.model"] || attrs["llm.model"] || attrs["gen_ai.system"]) return "llm_call";
   if (attrs["tool.name"] || scopeName === "mcp" || scopeName === "shell") return "tool_call";
   return null;
@@ -490,15 +491,12 @@ export function useTracesList(params: TracesListParams) {
 
 export type TraceDetailView = TraceDetail & { transformedSpans: SpanRow[] };
 
-async function fetchTraceDetail(traceId: string): Promise<TraceDetailView> {
-  const data = await traceClient.getTrace({ traceId });
-  const transformedSpans = data.spans.map((span) => spanRowFromCollector(span));
-  return {
-    spans: transformedSpans,
-    traceId: data.traceId,
-    traceStatus: "completed",
-    transformedSpans,
-  } as TraceDetailView;
+async function fetchTraceDetail(traceId: string, projectId: string): Promise<TraceDetailView> {
+  const data = await apiClient.traces.tracesRetrieve(
+    { traceId },
+    { headers: { "X-Project-Id": projectId } }
+  );
+  return { ...data, transformedSpans: (data.spans ?? []).map(transformSpan) };
 }
 
 // A live trace refetches until the root span arrives or the settle window passes.
@@ -513,7 +511,7 @@ export function useTraceDetail(
     enabled: !!traceId && !!projectId,
     placeholderData: (previous, query) =>
       retainPreviousData && query?.queryKey[2] === projectId ? previous : undefined,
-    queryFn: () => fetchTraceDetail(traceId!),
+    queryFn: () => fetchTraceDetail(traceId!, projectId!),
     queryKey: ["trace", traceId, projectId],
     refetchInterval: (query) =>
       query.state.data?.traceStatus === "live" ? LIVE_TRACE_POLL_MS : false,

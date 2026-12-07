@@ -13,8 +13,8 @@ def captured_errors(span: Span) -> dict | None:
     def first(*keys):
         for key in keys:
             value = attrs.get(key)
-            if isinstance(value, int) and not isinstance(value, bool):
-                return str(value)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return format(value, "g")
             if text(value):
                 return text(value)
         return ""

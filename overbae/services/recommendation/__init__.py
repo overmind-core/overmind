@@ -126,14 +126,14 @@ def estimate_for_hyperparams(
     native = selected is not None and dataset_objective(selected) in DECISION_OBJECTIVES
     entry = find_catalog_model(base_model, decision=native)
     if entry is None:
-        raise ValueError(f"Unknown base model: {base_model}")
+        raise InputValidationError(f"Unknown base model: {base_model}")
     params_b = entry.get("total_params_b")
     if params_b is None:
-        raise ValueError(f"Model {base_model!r} is missing total_params_b")
+        raise InputValidationError(f"Model {base_model!r} is missing total_params_b")
     kind = "lora" if use_lora else "full"
     kind_label = "LoRA" if use_lora else "full"
     if not training_enabled(entry, kind):
-        raise ValueError(f"Model {base_model} does not support {kind_label} fine-tuning")
+        raise InputValidationError(f"Model {base_model} does not support {kind_label} fine-tuning")
     requested_context = (hyperparameters or {}).get("context_length")
     if active_backend() == "modal" and requested_context is not None:
         from overbae.services.finetuning_policy import validate_requested_context_length
@@ -146,7 +146,7 @@ def estimate_for_hyperparams(
         model_max = training_context_length(entry, kind)
         headroom = context_headroom(active_backend())
         if model_max is not None and model_max < max_tokens + headroom:
-            raise ValueError(
+            raise InputValidationError(
                 f"Longest dataset row is ≈{max_tokens:,} tokens but {base_model}'s "
                 f"{kind_label} fine-tuning context is {model_max:,} tokens"
                 + (f" (need {max_tokens + headroom:,} with headroom)" if headroom else "")
@@ -164,7 +164,7 @@ def estimate_for_hyperparams(
         split_method=split_method,
     )
     if not checked.valid:
-        raise ValueError("The selected training split is not technically compatible.")
+        raise InputValidationError("The selected training split is not technically compatible.")
     count = checked.stats.get("train_examples", selected.rows)
     selected_tokens = round(dataset_total_tokens(stats) * count / max(1, selected.rows))
 
@@ -218,7 +218,7 @@ def recommend_hyperparams_for_model(
     native = selected is not None and dataset_objective(selected) in DECISION_OBJECTIVES
     entry = find_catalog_model(base_model, decision=native)
     if entry is None:
-        raise ValueError(f"Unknown base model: {base_model}")
+        raise InputValidationError(f"Unknown base model: {base_model}")
     max_tokens = int(stats.get("max_token_length") or 0)
     if max_tokens:
         from overbae.modal.model_registry import context_headroom
@@ -227,7 +227,7 @@ def recommend_hyperparams_for_model(
         headroom = context_headroom(active_backend())
         if not usable_training_kinds(entry, max_tokens=max_tokens, headroom=headroom):
             model_max = max(training_context_length(entry, kind) or 0 for kind in ("lora", "full"))
-            raise ValueError(
+            raise InputValidationError(
                 f"Longest dataset row is ≈{max_tokens:,} tokens but {base_model} "
                 f"only supports {model_max:,} tokens for fine-tuning"
                 + (f" (need {max_tokens + headroom:,} with headroom)" if headroom else "")

@@ -8,10 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useTraceDetail } from "@/hooks/use-traces";
+import { type TraceDetailView, useTraceDetail } from "@/hooks/use-traces";
 import { traceClient } from "@/lib/otel-rpc/connect";
 import { cn } from "@/lib/utils";
-import type { EvalScore, TraceDetail } from "@/openapi";
 import { TrajectoryRunPicker } from "./TrajectoryRunPicker";
 import { summarizeTrajectoryScores, type TrajectoryScoreSummary } from "./trajectoryScoreSummary";
 
@@ -21,7 +20,7 @@ const ScoreContext = createContext<{
 }>({ scores: new Map(), status: "idle" });
 
 const RunContext = createContext<{
-  trace: TraceDetail | undefined;
+  trace: TraceDetailView | undefined;
   traceId: string | undefined;
   loading: boolean;
   error: boolean;
@@ -33,15 +32,12 @@ export const useTrajectoryRun = () => useContext(RunContext);
 export async function fetchTrajectoryScores(project: string, traceId: string) {
   void project;
   const data = await traceClient.listTraceScores({ traceId });
-  return data.scores.map(
-    (score) =>
-      ({
-        id: score.createdAtMs.toString().padStart(20, "0"),
-        metrics: score.metricsJson ? JSON.parse(score.metricsJson) : {},
-        sourceId: score.sourceId,
-        sourceType: score.sourceType,
-      }) as EvalScore
-  );
+  return data.scores.map((score) => ({
+    id: score.createdAtMs.toString().padStart(20, "0"),
+    metrics: score.metricsJson ? JSON.parse(score.metricsJson) : {},
+    sourceId: score.sourceId,
+    sourceType: score.sourceType,
+  }));
 }
 
 export function TrajectoryScoresProvider({

@@ -6,14 +6,15 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
-from factories import make_project, sync_until_live
+from factories import sync_until_live
 from fakes.vendors import LangfuseAPI, support_desk_trace
 
+from collector import make_project, stored_spans
 from overbae.api.serializers import ConnectorCredentialSerializer
 from overbae.api.views import ConnectorCredentialViewSet
-from overbae.models import ConnectorCredential, ConnectorSyncConfig, Project, Span
+from overbae.models import ConnectorCredential, ConnectorSyncConfig, Project
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("vendor-connectors")]
 
 
 def _cred(project: Project, *, key: str = "pk-same", name: str = "LF") -> ConnectorCredential:
@@ -65,7 +66,7 @@ def test_reconnect_same_key_reactivates_and_imports_no_duplicate_spans(fake_llm,
     cred = _cred(project)
     _finish_setup(cred)
     sync_until_live(cred)
-    imported = Span.objects.filter(project=project).count()
+    imported = len(stored_spans(project))
     assert imported
 
     ConnectorCredentialViewSet().perform_destroy(cred)
@@ -89,7 +90,7 @@ def test_reconnect_same_key_reactivates_and_imports_no_duplicate_spans(fake_llm,
 
     ConnectorCredential.objects.filter(pk=cred.pk).update(sync_cursor={})
     sync_until_live(reactivated)
-    assert Span.objects.filter(project=project).count() == imported
+    assert len(stored_spans(project)) == imported
 
 
 def test_reconnect_via_serializer_is_valid_despite_inactive_name_collision():

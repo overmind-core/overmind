@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
+from django.utils import timezone
+
 from overbae.services.otel_collector import capability_health, list_failures
 
 
@@ -44,8 +48,7 @@ def summarize(project, capability, start, end) -> dict:
 
 
 def failures(project, capability, start, limit: int) -> list[dict]:
-    del start
-    since_days = 7
+    since_days = max(1, int((timezone.now() - start).total_seconds() / 86400 + 0.999))
     rows = list_failures(
         project.id,
         str(capability.id) if capability is not None else "",
@@ -61,8 +64,8 @@ def failures(project, capability, start, limit: int) -> list[dict]:
             {
                 "trace_id": trace_id,
                 "summary": str(row.get("summary") or ""),
-                "failed": [],
-                "tools": [row.get("toolsJson")] if row.get("toolsJson") else [],
+                "failed": json.loads(row.get("failedScoresJson") or "[]"),
+                "tools": json.loads(row.get("toolsJson") or "[]"),
             }
         )
     return found

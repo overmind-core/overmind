@@ -15,10 +15,10 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from factories import make_connector
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from collector import make_connector, stored_spans
 from overbae.api.otlp import process_span
 from overbae.models import (
     Capability,
@@ -270,6 +270,7 @@ def test_traces_list_filters_by_session():
     assert all(r["conversation"] == str(conversation.id) for r in rows)
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_an_imported_langfuse_session_groups_its_traces(scripted, slept):
     api = scripted("https://cloud.langfuse.com")
     credential = make_connector("langfuse", api_secret="sk")
@@ -293,8 +294,11 @@ def test_an_imported_langfuse_session_groups_its_traces(scripted, slept):
 
     connector_sync.sync_connector_chunk(str(credential.pk))
 
-    conversation = Conversation.objects.get(project=credential.project, external_id="lf-sess")
-    spans = list(conversation.spans.all())
+    from overbae.services.otel_collector import get_session
+
+    conversation = get_session(credential.project_id, "lf-sess")
+    assert int(conversation["traceCount"]) == 2
+    spans = stored_spans(credential.project)
     assert len(spans) == 2
-    assert all(span.attributes["conversation.id"] == "lf-sess" for span in spans)
+    assert all(span.attributes["gen_ai.conversation.id"] == "lf-sess" for span in spans)
     assert all(span.service_name.startswith("langfuse/") for span in spans)

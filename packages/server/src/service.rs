@@ -73,6 +73,7 @@ impl SignalService for SignalServer {
             })?)
         };
         let filter = ListEventsFilter {
+            event_id: non_empty(req.event_id),
             service_name: non_empty(req.service_name),
             signal_type: non_empty(req.signal_type),
             severity,

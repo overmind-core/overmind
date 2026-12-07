@@ -6,28 +6,37 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from factories import make_project
+from factories import make_member, make_project, make_user
 
-from overbae.models import Span
 from overbae.services.datasets.selection import TraceSource, TraceSourceError, allowed_filters
+from overbae.services.otel_collector import ingest_spans
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("data-logic")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("data-logic")]
 
 NS = 1_700_000_000_000_000_000
 
 
 def _root(project, *, start=NS, error=False) -> str:
     trace = uuid.uuid4().hex
-    Span.objects.create(
-        span_id=uuid.uuid4().hex[:16],
-        trace_id=trace,
-        project=project,
-        span_type="entry_point",
-        name="run",
-        start_time_ns=start,
-        end_time_ns=start + 10**9,
-        duration_ns=10**9,
-        status_code=2 if error else 1,
+    if project.owner_id is None:
+        project.owner = make_user()
+        project.save(update_fields=["owner"])
+    if not project.memberships.filter(user=project.owner).exists():
+        make_member(project.owner, project)
+    ingest_spans(
+        project.id,
+        [
+            dict(
+                span_id=uuid.uuid4().hex[:16],
+                trace_id=trace,
+                span_type="entry_point",
+                name="run",
+                start_time_ns=start,
+                end_time_ns=start + 10**9,
+                duration_ns=10**9,
+                status_code=2 if error else 1,
+            )
+        ],
     )
     return trace
 
@@ -108,7 +117,8 @@ def test_count_selection_applies_filters_exclusions_and_limit():
 
 
 def test_count_is_scoped_to_the_project():
-    mine, theirs = make_project(), make_project()
+    mine, theirs = make_project(owner=make_user()), make_project(owner=make_user())
+    make_member(mine.owner, mine)
     _root(theirs)
     source = TraceSource.parse({"filters": {"project": str(mine.id)}})
     assert source.count(mine.id) == 0
