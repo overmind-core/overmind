@@ -30,7 +30,7 @@ export interface TrainingLimits {
      * @type {number}
      * @memberof TrainingLimits
      */
-    maxCostUsd: number;
+    maxCostUsd: number | null;
     /**
      *
      * @type {number}

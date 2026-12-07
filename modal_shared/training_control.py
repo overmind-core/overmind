@@ -53,7 +53,8 @@ def limits(value):
     for name, high in (("max_seconds", 86400), ("max_reviews", 100), ("max_interventions", 100)):
         if type(merged[name]) is not int or not 1 <= merged[name] <= high:
             raise ValueError(f"{name} must be a whole number between 1 and {high}")
-    _number(merged["max_cost_usd"], "max_cost_usd", 0.01, 1_000_000)
+    if merged["max_cost_usd"] is not None:
+        _number(merged["max_cost_usd"], "max_cost_usd", 0.01, 1_000_000)
     merged["learning_rate"] = _range(merged["learning_rate"], "learning_rate", 1)
     merged["clip_norm"] = _range(merged["clip_norm"], "clip_norm", 100)
     return merged

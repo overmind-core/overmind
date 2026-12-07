@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
 import { ConnectionBackground } from "@/components/connection-scene";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 export function WorkshopLanding({
   title,
+  heading,
   label,
   collection,
   focused,
@@ -19,38 +20,33 @@ export function WorkshopLanding({
   children,
 }: {
   title: string;
+  heading?: ReactNode;
   label: string;
   collection: string;
   focused: boolean;
   onFocusChange: (focused: boolean) => void;
   composer: ReactNode;
   trailing?: ReactNode;
-  toolbar: ReactNode;
+  toolbar?: ReactNode;
   children: ReactNode;
 }) {
+  const collectionId = useId();
   return (
     <PageShell className="workshop-stage relative isolate gap-0" header={null} variant="full">
       <section
         aria-hidden={focused}
         aria-label={label}
         className="workshop-hero absolute inset-0 overflow-hidden"
-        id="workshop-composer"
         inert={focused}
       >
         <ConnectionBackground />
         <div className="workshop-hero-content relative flex min-h-0 flex-col items-center justify-center gap-5 px-6 pb-6 pt-4 sm:gap-7 sm:px-8 sm:pb-10">
-          <PageHeader
-            className="justify-center [&_h1]:text-4xl [&_h1]:leading-none sm:[&_h1]:text-5xl"
-            title={
-              <span className="inline-flex items-center gap-2">
-                {title}
-                <span
-                  aria-hidden="true"
-                  className="workshop-cursor h-[0.8em] w-[0.24em] bg-foreground"
-                />
-              </span>
-            }
-          />
+          {heading ?? (
+            <PageHeader
+              className="workspace-home-heading justify-center text-center"
+              title={title}
+            />
+          )}
           <div className="w-full max-w-3xl">{composer}</div>
         </div>
       </section>
@@ -58,12 +54,12 @@ export function WorkshopLanding({
         aria-label={`Available ${collection.toLowerCase()}`}
         className="workshop-datasets absolute inset-x-0 bottom-0 z-10 flex min-h-0 flex-col border-t border-border bg-card"
         data-expanded={focused}
-        id="workshop-datasets"
+        id={collectionId}
       >
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              aria-controls="workshop-datasets"
+              aria-controls={collectionId}
               aria-expanded={focused}
               aria-label={focused ? "Show composer" : `Focus ${collection.toLowerCase()}`}
               className="workshop-dataset-handle absolute left-1/2 z-10 w-12 border border-border bg-card hover:bg-control"

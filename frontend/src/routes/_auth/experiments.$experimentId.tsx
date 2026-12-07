@@ -5,7 +5,6 @@ import { createFileRoute, useBlocker, useNavigate } from "@tanstack/react-router
 import z from "zod";
 
 import apiClient from "@/client";
-import { EventTriggerPanel } from "@/components/ai-components/event-trigger";
 import { ExperimentAgent } from "@/components/research/agent";
 import type { CanvasHandle, CanvasViewport } from "@/components/research/canvas";
 import { openDatasetActivityTabs } from "@/components/research/dataset-activity-tabs";
@@ -17,7 +16,6 @@ import {
 } from "@/components/research/document";
 import { ExperimentMonitor } from "@/components/research/experiment-monitor";
 import { ExperimentSidePanel } from "@/components/research/experiment-side-panel";
-import { IntegrationTriggers } from "@/components/research/integration-trigger";
 import { RunFlow } from "@/components/research/run-flow";
 import { RunNotification } from "@/components/research/run-notification";
 import { VersionHistory } from "@/components/research/version-history";
@@ -421,20 +419,6 @@ function ExperimentEditor({
                   {stop.isPending || flowRun.state === "stopping" ? "Stopping…" : "Stop run"}
                 </Button>
               )}
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button size="sm" variant="outline">
-                    <Icon.zap />
-                    Triggers
-                  </Button>
-                </PopoverTrigger>
-                <EventTriggerPanel>
-                  <IntegrationTriggers
-                    disabled={dirty || invalidDraft || viewingSnapshot}
-                    record={record}
-                  />
-                </EventTriggerPanel>
-              </Popover>
               <Popover onOpenChange={setHistoryOpen} open={historyOpen}>
                 <PopoverTrigger asChild>
                   <Button

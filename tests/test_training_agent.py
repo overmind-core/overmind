@@ -7,6 +7,7 @@ from factories import make_user
 
 from modal_shared import training_control
 from modal_shared.container_meter import STORE as METER_STORE
+from overbae.api.training_agent import TrainingAgentSerializer
 from overbae.core.errors import InputValidationError
 from overbae.models import (
     Dataset,
@@ -72,6 +73,19 @@ def check(step, loss, state="completed"):
         "metrics": {"eval_loss": loss},
         "coverage": {"expected": 64, "scored": 64},
     }
+
+
+@pytest.mark.django_db
+def test_uncapped_saved_run_loads_agent_detail_without_a_spend_allowance(job):
+    job.hyperparameters["execution_limits"]["max_cost_usd"] = None
+    job.cost_usd = 12
+    job.save(update_fields=["hyperparameters", "cost_usd"])
+
+    detail = training_agent.detail(job)
+
+    assert detail["limits"]["max_cost_usd"] is None
+    assert TrainingAgentSerializer(detail).data["limits"]["max_cost_usd"] is None
+    assert training_agent.enforce_allowance(job.pk) is None
 
 
 @pytest.mark.django_db

@@ -208,10 +208,15 @@ function useBreadcrumbs(): BreadcrumbInfo {
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     builtPath += `/${seg}`;
-    if (HIDDEN_BREADCRUMB_PATHS.has(builtPath)) continue;
+    if (HIDDEN_BREADCRUMB_PATHS.has(builtPath) || builtPath === "/telemetry") continue;
 
     const isDynamicSlug = dynamic && i === dynamic.slugIdx;
-    const label = isDynamicSlug && cachedName ? cachedName : prettifySegment(seg);
+    const label =
+      seg === "observability"
+        ? "Tracing"
+        : isDynamicSlug && cachedName
+          ? cachedName
+          : prettifySegment(seg);
 
     crumbs.push(
       seg === "capabilities" ? { label: "Agent", path: "/agent" } : { label, path: builtPath }

@@ -38,7 +38,6 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { TraceSelectionSpec } from "@/hooks/use-datasets";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { type SessionRow, useSessionDetail, useSessionsList } from "@/hooks/use-sessions";
@@ -390,14 +389,14 @@ function TracesPage() {
 
   const header = (
     <PageHeader
-      description="Explore runs and inspect their traces."
+      description="Explore and inspect traces."
       icon={
         <Icon.observabilityTitle
           aria-hidden
           className="size-6 shrink-0 [image-rendering:pixelated] invert"
         />
       }
-      title="Observability"
+      title="Tracing"
       variant="workspace"
     />
   );
@@ -426,26 +425,6 @@ function TracesPage() {
     timeRange: timeRange as TimeRangePreset,
     view: tracesView,
   };
-
-  const viewTabs = (
-    <Tabs
-      className="w-fit shrink-0"
-      onValueChange={(next) => {
-        navigate({
-          search: { page: 1, projectId, timeRange: "all", view: next as typeof view },
-          to: "/observability",
-        });
-        setSearchInput("");
-        handleClearSelection();
-      }}
-      value={view === "signals" ? "roots" : view}
-    >
-      <TabsList aria-label="Observability views">
-        <TabsTrigger value="sessions">Runs</TabsTrigger>
-        <TabsTrigger value="roots">Traces</TabsTrigger>
-      </TabsList>
-    </Tabs>
-  );
 
   return (
     <PageShell header={header} variant="full">
@@ -490,7 +469,7 @@ function TracesPage() {
           page={page}
           pageSize={pageSize}
           storageKey="traces:sessions-cols"
-          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} viewTabs={viewTabs} />}
+          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} />}
         />
       ) : (
         <DataTable<TraceRow>
@@ -546,7 +525,7 @@ function TracesPage() {
           pageSize={pageSize}
           rowSelection={rowSelection}
           storageKey="traces:table-cols"
-          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} viewTabs={viewTabs} />}
+          toolbar={(t) => <TracesTableToolbar {...toolbarProps} table={t} />}
         />
       )}
 

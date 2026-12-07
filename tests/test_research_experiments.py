@@ -2608,6 +2608,12 @@ def test_model_references_are_saved_inline_without_rewriting_old_revision():
     assert not any(node["kind"] == "model" for node in saved.document["nodes"])
     assert saved.document["nodes"][-1]["config"]["model"] == {"model": "Qwen/Qwen3-0.6B"}
     assert saved.document["edges"] == []
+    client = APIClient()
+    client.force_authenticate(user)
+    row = client.get("/api/research-experiments/", {"project": str(experiment.project_id)}).data[
+        "results"
+    ][0]
+    assert row["models"] == ["Qwen/Qwen3-0.6B"]
     assert experiment.revisions.get(number=1).document == original
     contradictory = deepcopy(saved.document)
     contradictory["nodes"].append(document["nodes"][-2])
@@ -2745,7 +2751,7 @@ def test_chat_can_read_duplicate_sources_and_partitions_despite_unknown_provenan
 
 
 def test_experiment_history_renames_and_hides_deleted_experiments():
-    experiment, user, _ = setup_experiment()
+    experiment, user, dataset = setup_experiment()
     client = APIClient()
     client.force_authenticate(user)
     path = f"/api/research-experiments/{experiment.pk}/"
@@ -2754,6 +2760,8 @@ def test_experiment_history_renames_and_hides_deleted_experiments():
 
     row = client.get(listing, project).data["results"][0]
     assert row["last_run_at"] is None
+    assert row["datasets"] == [str(dataset.pk)]
+    assert row["models"] == []
     run = start(experiment, user)
     renamed = client.patch(path, {"name": "Renamed experiment"}, format="json")
     assert renamed.status_code == 200

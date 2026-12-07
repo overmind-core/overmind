@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import type { Table } from "@tanstack/react-table";
@@ -69,7 +69,6 @@ const ALL_CAPABILITIES = "__all__";
 
 interface TracesTableToolbarProps<TData> {
   table: Table<TData>;
-  viewTabs?: ReactNode;
   searchValue: string;
   onSearchChange: (value: string) => void;
 
@@ -94,7 +93,6 @@ interface TracesTableToolbarProps<TData> {
 
 export function TracesTableToolbar<TData>({
   table,
-  viewTabs,
   searchValue,
   onSearchChange,
   timeRange,
@@ -214,16 +212,13 @@ export function TracesTableToolbar<TData>({
         hasActiveFilters={hasAnyState}
         onClearFilters={onResetAll}
         primary={
-          <>
-            {viewTabs}
-            {!isSessionsView && (
-              <TimeRangeButton
-                customTimeRange={customTimeRange}
-                onChange={onTimeRangeChange}
-                value={timeRange}
-              />
-            )}
-          </>
+          !isSessionsView && (
+            <TimeRangeButton
+              customTimeRange={customTimeRange}
+              onChange={onTimeRangeChange}
+              value={timeRange}
+            />
+          )
         }
         search={
           <SearchInput

@@ -591,9 +591,7 @@ bare `rounded`, larger utility names and arbitrary radius classes.
   already-filled surface.
 - **Ghost:** Icon-only affordances only: a close ×, a disclosure chevron, a
   row action. A ghost button carrying a label reads as body text, so a labelled
-  button takes a filled variant. The supplied trigger editor retains its original
-  unfilled Add trigger, Add a condition and Triggers back actions; `check:controls`
-  checks these named exceptions.
+  button takes a filled variant.
 - **Focus:** 2px ring at 60% of `--ring`. No shadow, ever.
 - **Icon spacing is the primitive's job.** Every size sets its own `gap`; a call
   site must not add `mr-*` to the icon, which stacks on the gap and makes the

@@ -32,6 +32,7 @@ function workspaceIcon(href: string) {
     integrations: Icon.integrations,
     projects: Icon.project,
     settings: Icon.settings,
+    telemetry: Icon.chartBar,
   };
   const Mark = marks[section];
   const Glyph = glyphs[section] ?? Icon.home;

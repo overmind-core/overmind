@@ -17,6 +17,14 @@ import {
 } from "@/components/ui/select";
 import type { GraphSeries } from "@/components/ui/series-chart";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { errorMessage } from "@/lib/otel-rpc/error";
 import type { MetricsSearch } from "@/lib/otel-rpc/page-search";
 import { modelsQuery, servicesQuery, telemetryMetricsQuery } from "@/lib/otel-rpc/queries";
@@ -365,86 +373,80 @@ export function OverviewTab({
                   <h3 className="text-sm font-semibold text-foreground">By Service</h3>
                 </div>
                 <span className="text-xs text-muted-foreground">
-                  {data.byService.length} services
+                  {data.byService.length} {data.byService.length === 1 ? "service" : "services"}
                 </span>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-border/70 bg-wash-subtle text-xs font-medium  text-muted-foreground ">
-                      <th className="px-3 py-2">Service</th>
-                      <th className="px-2.5 py-2 text-right">Traces</th>
-                      <th className="px-2.5 py-2 text-right">Spans</th>
-                      <th className="px-2.5 py-2 text-right">Err %</th>
-                      <th className="px-2.5 py-2 text-right">P50</th>
-                      <th className="px-2.5 py-2 text-right">P95</th>
-                      <th className="px-2.5 py-2 text-right">Tokens</th>
-                      <th className="px-3 py-2 text-right">Cost</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/60">
-                    {data.byService.map((row) => {
-                      const active = service === row.serviceName && row.serviceName !== "";
-                      return (
-                        <tr
-                          className={active ? "bg-wash-raised" : ""}
-                          key={row.serviceName || "__unknown__"}
+              <Table className="text-sm">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="px-2 py-1.5">Service</TableHead>
+                    <TableHead className="px-2 py-1.5 text-right">Traces</TableHead>
+                    <TableHead className="px-2 py-1.5 text-right">Spans</TableHead>
+                    <TableHead className="px-2 py-1.5 text-right">Err %</TableHead>
+                    <TableHead className="px-2 py-1.5 text-right">P50</TableHead>
+                    <TableHead className="px-2 py-1.5 text-right">P95</TableHead>
+                    <TableHead className="px-2 py-1.5 text-right">Tokens</TableHead>
+                    <TableHead className="px-2 py-1.5 text-right">Cost</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody className="divide-y divide-border/60">
+                  {data.byService.map((row) => {
+                    const active = service === row.serviceName && row.serviceName !== "";
+                    return (
+                      <TableRow
+                        aria-current={active ? "true" : undefined}
+                        className={`focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 ${row.serviceName ? "cursor-pointer" : ""} ${active ? "bg-primary/20 hover:bg-primary/20" : ""}`}
+                        key={row.serviceName || "__unknown__"}
+                        onClick={
+                          row.serviceName
+                            ? () => update({ service: active ? undefined : row.serviceName })
+                            : undefined
+                        }
+                        onKeyDown={(event) => {
+                          if (row.serviceName && (event.key === "Enter" || event.key === " ")) {
+                            event.preventDefault();
+                            update({ service: active ? undefined : row.serviceName });
+                          }
+                        }}
+                        tabIndex={row.serviceName ? 0 : undefined}
+                      >
+                        <TableCell className="max-w-44 truncate px-2 py-1.5 text-foreground">
+                          {row.serviceName || "unknown"}
+                        </TableCell>
+                        <TableCell className="px-2 py-1.5 text-right text-foreground">
+                          {formatCompact(row.traceCount)}
+                        </TableCell>
+                        <TableCell className="px-2 py-1.5 text-right text-muted-foreground">
+                          {formatCompact(row.spanCount)}
+                        </TableCell>
+                        <TableCell
+                          className={`px-2 py-1.5 text-right font-medium ${
+                            row.errorRate >= 0.05
+                              ? "text-destructive"
+                              : row.errorRate > 0
+                                ? "text-warning"
+                                : "text-success"
+                          }`}
                         >
-                          <td className="max-w-44 truncate px-3 py-2 font-mono font-medium text-foreground">
-                            {row.serviceName ? (
-                              <button
-                                aria-label={`Filter by service ${row.serviceName}`}
-                                aria-pressed={active}
-                                className="grid gap-1 text-left"
-                                onClick={() =>
-                                  update({ service: active ? undefined : row.serviceName })
-                                }
-                                type="button"
-                              >
-                                <span>{row.serviceName}</span>
-                                <span className="text-xs text-muted-foreground underline underline-offset-2">
-                                  {active ? "Clear service" : "Filter by service"}
-                                </span>
-                              </button>
-                            ) : (
-                              "unknown"
-                            )}
-                          </td>
-                          <td className="px-2.5 py-2 text-right text-foreground">
-                            {formatCompact(row.traceCount)}
-                          </td>
-                          <td className="px-2.5 py-2 text-right text-muted-foreground">
-                            {formatCompact(row.spanCount)}
-                          </td>
-                          <td
-                            className={`px-2.5 py-2 text-right font-medium ${
-                              row.errorRate >= 0.05
-                                ? "text-destructive"
-                                : row.errorRate > 0
-                                  ? "text-warning"
-                                  : "text-success"
-                            }`}
-                          >
-                            {formatRatePercent(row.errorRate)}
-                          </td>
-                          <td className="px-2.5 py-2 text-right text-muted-foreground">
-                            {formatDurationMs(row.p50DurationMs)}
-                          </td>
-                          <td className="px-2.5 py-2 text-right text-foreground">
-                            {formatDurationMs(row.p95DurationMs)}
-                          </td>
-                          <td className="px-2.5 py-2 text-right text-muted-foreground">
-                            {row.totalTokens > 0n ? formatCompact(row.totalTokens) : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right text-foreground">
-                            {formatUsd(row.costUsd)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          {formatRatePercent(row.errorRate)}
+                        </TableCell>
+                        <TableCell className="px-2 py-1.5 text-right text-muted-foreground">
+                          {formatDurationMs(row.p50DurationMs)}
+                        </TableCell>
+                        <TableCell className="px-2 py-1.5 text-right text-foreground">
+                          {formatDurationMs(row.p95DurationMs)}
+                        </TableCell>
+                        <TableCell className="px-2 py-1.5 text-right text-muted-foreground">
+                          {row.totalTokens > 0n ? formatCompact(row.totalTokens) : "—"}
+                        </TableCell>
+                        <TableCell className="px-2 py-1.5 text-right text-foreground">
+                          {formatUsd(row.costUsd)}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
             </Card>
 
             {/* By Model */}
@@ -453,82 +455,83 @@ export function OverviewTab({
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">By Model</h3>
                 </div>
-                <span className="text-xs text-muted-foreground">{data.byModel.length} models</span>
+                <span className="text-xs text-muted-foreground">
+                  {data.byModel.length} {data.byModel.length === 1 ? "model" : "models"}
+                </span>
               </div>
               {data.byModel.length === 0 ? (
                 <p className="p-6 text-center text-xs text-muted-foreground">
                   No LLM model spans in selected range.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-border/70 bg-wash-subtle text-xs font-medium  text-muted-foreground ">
-                        <th className="px-3 py-2">Model</th>
-                        <th className="px-2.5 py-2 text-right">Calls</th>
-                        <th className="px-2.5 py-2 text-right">Err %</th>
-                        <th className="px-2.5 py-2 text-right">P50</th>
-                        <th className="px-2.5 py-2 text-right">P95</th>
-                        <th className="px-2.5 py-2 text-right">In / Out</th>
-                        <th className="px-3 py-2 text-right">Cost</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border/60">
-                      {data.byModel.map((row) => {
-                        const active = model === row.model;
-                        const errRate =
-                          row.callCount > 0n ? Number(row.errorCount) / Number(row.callCount) : 0;
-                        return (
-                          <tr className={active ? "bg-wash-raised" : ""} key={row.model}>
-                            <td
-                              className="max-w-52 truncate px-3 py-2 font-mono font-medium text-foreground"
-                              title={row.model}
-                            >
-                              <button
-                                aria-label={`Filter metrics by ${row.model}`}
-                                aria-pressed={active}
-                                className="grid gap-1 text-left"
-                                onClick={() => update({ model: active ? undefined : row.model })}
-                                type="button"
-                              >
-                                <ModelProviderChip compact model={row.model} />
-                                <span className="text-xs text-muted-foreground underline underline-offset-2">
-                                  {active ? "Clear model" : "Filter metrics"}
-                                </span>
-                              </button>
-                            </td>
-                            <td className="px-2.5 py-2 text-right text-foreground">
-                              {formatCompact(row.callCount)}
-                            </td>
-                            <td
-                              className={`px-2.5 py-2 text-right font-medium ${
-                                errRate >= 0.05
-                                  ? "text-destructive"
-                                  : errRate > 0
-                                    ? "text-warning"
-                                    : "text-success"
-                              }`}
-                            >
-                              {formatRatePercent(errRate)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right text-muted-foreground">
-                              {formatDurationMs(row.p50DurationMs)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right text-foreground">
-                              {formatDurationMs(row.p95DurationMs)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right whitespace-nowrap text-muted-foreground">
-                              {formatCompact(row.inputTokens)} / {formatCompact(row.outputTokens)}
-                            </td>
-                            <td className="px-3 py-2 text-right text-foreground">
-                              {formatUsd(row.costUsd)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <Table className="text-sm">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="px-2 py-1.5">Model</TableHead>
+                      <TableHead className="px-2 py-1.5 text-right">Calls</TableHead>
+                      <TableHead className="px-2 py-1.5 text-right">Err %</TableHead>
+                      <TableHead className="px-2 py-1.5 text-right">P50</TableHead>
+                      <TableHead className="px-2 py-1.5 text-right">P95</TableHead>
+                      <TableHead className="px-2 py-1.5 text-right">In / Out</TableHead>
+                      <TableHead className="px-2 py-1.5 text-right">Cost</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody className="divide-y divide-border/60">
+                    {data.byModel.map((row) => {
+                      const active = model === row.model;
+                      const errRate =
+                        row.callCount > 0n ? Number(row.errorCount) / Number(row.callCount) : 0;
+                      return (
+                        <TableRow
+                          aria-current={active ? "true" : undefined}
+                          className={`cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 ${active ? "bg-primary/20 hover:bg-primary/20" : ""}`}
+                          key={row.model}
+                          onClick={() => update({ model: active ? undefined : row.model })}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              update({ model: active ? undefined : row.model });
+                            }
+                          }}
+                          tabIndex={0}
+                        >
+                          <TableCell
+                            className="max-w-52 truncate px-2 py-1.5 text-foreground"
+                            title={row.model}
+                          >
+                            <ModelProviderChip compact model={row.model} showProviderName={false} />
+                          </TableCell>
+                          <TableCell className="px-2 py-1.5 text-right text-foreground">
+                            {formatCompact(row.callCount)}
+                          </TableCell>
+                          <TableCell
+                            className={`px-2 py-1.5 text-right font-medium ${
+                              errRate >= 0.05
+                                ? "text-destructive"
+                                : errRate > 0
+                                  ? "text-warning"
+                                  : "text-success"
+                            }`}
+                          >
+                            {formatRatePercent(errRate)}
+                          </TableCell>
+                          <TableCell className="px-2 py-1.5 text-right text-muted-foreground">
+                            {formatDurationMs(row.p50DurationMs)}
+                          </TableCell>
+                          <TableCell className="px-2 py-1.5 text-right text-foreground">
+                            {formatDurationMs(row.p95DurationMs)}
+                          </TableCell>
+                          <TableCell className="px-2 py-1.5 text-right whitespace-nowrap text-muted-foreground">
+                            {formatCompact(row.inputTokens)} / {formatCompact(row.outputTokens)}
+                          </TableCell>
+                          <TableCell className="px-2 py-1.5 text-right text-foreground">
+                            {formatUsd(row.costUsd)}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
               )}
             </Card>
           </section>

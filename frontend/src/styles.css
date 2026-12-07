@@ -353,10 +353,6 @@ code {
   transform: translate(-50%, 0);
 }
 
-.workshop-cursor {
-  animation: blink 1.1s step-end infinite;
-}
-
 .workshop-chat-surface {
   border-radius: var(--radius-md);
   view-transition-name: workshop-chat;
@@ -563,7 +559,6 @@ code {
   ::view-transition-new(workshop-chat) {
     animation-duration: 1ms;
   }
-  .workshop-cursor,
   .workshop-attachment {
     animation: none;
   }

@@ -5,6 +5,7 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
@@ -114,6 +115,7 @@ if DEBUG and not TESTING:
     }
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
+CORS_ALLOW_HEADERS = (*default_headers, "x-project-id")
 
 CORS_ALLOWED_ORIGINS = [
     o.strip()

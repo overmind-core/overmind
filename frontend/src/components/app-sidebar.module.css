@@ -92,9 +92,8 @@
   transition: background-color 150ms ease-out;
 }
 
-.selectedConnector::before {
-  width: 2px;
-  mask-image: none;
+.selectedConnector .session[aria-current="page"]::before {
+  content: none;
 }
 
 .session:hover {
@@ -112,10 +111,6 @@
   content: "";
   background-color: var(--auth-accent);
   border-radius: var(--radius-xs);
-}
-
-.sessions .session[aria-current="page"]::before {
-  content: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

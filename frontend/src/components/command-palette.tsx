@@ -120,6 +120,7 @@ const NAV_KEYWORDS: Record<string, string[]> = {
     "invoice",
     "usage",
   ],
+  "/telemetry/reporting": ["observability", "reporting", "signals", "metrics"],
   "/training": [
     "training",
     "finetuning",

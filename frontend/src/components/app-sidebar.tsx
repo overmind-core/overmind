@@ -7,8 +7,7 @@ import {
   useState,
 } from "react";
 
-import { Link, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { Link, useRouterState, useSearch } from "@tanstack/react-router";
 
 import { identifyUser, trackEvent } from "@/analytics";
 import overmindEyeIcon from "@/assets/overmind-eye-copper.svg";
@@ -45,7 +44,6 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ExperimentSessions } from "@/components/workspace/experiment-sessions";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
@@ -82,6 +80,8 @@ type NavEntry = NavLeaf | NavGroup;
 
 const isGroup = (entry: NavEntry): entry is NavGroup => "items" in entry;
 const flagOn = (flag: Flag | null): boolean => flag === null || featureFlags[flag];
+
+const homeNav: NavLeaf = { flag: null, icon: Icon.home, label: "Home", to: "/" };
 
 const platformNavTree: NavEntry[] = [
   { flag: null, icon: Icon.agent, label: "Agent", to: "/agent" },
@@ -124,6 +124,7 @@ const platformNav: NavEntry[] = filterNav(platformNavTree);
 const configNav: NavLeaf[] = configNavTree.filter((leaf) => flagOn(leaf.flag));
 
 export const navLinks: NavLeaf[] = [
+  homeNav,
   ...platformNav.flatMap((entry) => (isGroup(entry) ? entry.items : [entry])),
   ...configNav,
 ];
@@ -204,7 +205,7 @@ function NavDestination({ leaf, onClick, ...props }: ComponentProps<"a"> & { lea
       search={(prev) => ({
         projectId: prev.projectId,
         workspaceTab: undefined,
-        ...(to === "/observability" ? { view: "sessions" } : {}),
+        ...(to === "/observability" ? { view: "roots" } : {}),
       })}
       to={to}
     />
@@ -398,21 +399,13 @@ interface AppSidebarProps {
 export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarProps) {
   const { projectId } = useSearch({ from: "/_auth" });
   const { location } = useRouterState();
-  const navigate = useNavigate();
-  const { state, isMobile, toggleSidebar, openMobile, setOpenMobile, setOpen } = useSidebar();
+  const { state, isMobile, toggleSidebar, openMobile, setOpenMobile } = useSidebar();
   const iconOnly = state === "collapsed" && !isMobile && collapsible === "icon";
   const sidebarOpen = isMobile ? openMobile : state === "expanded";
   const toggleLabel = sidebarOpen ? "Collapse sidebar" : "Expand sidebar";
   const { isSignedIn, isGuest, requestUpgrade, user } = useAuthContext();
   const navJobBadges = useNavJobBadges();
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [showSessions, setShowSessions] = useState(false);
-  const sessionsView = showSessions && !iconOnly && !!projectId && !isGuest;
-  const reducedMotion = useReducedMotion();
-  const newExperiment = () => {
-    if (isMobile) setOpenMobile(false);
-    void navigate({ search: { projectId, workspace: crypto.randomUUID() }, to: "/" });
-  };
   const clerkUserId = user?.id ?? "";
   const userEmail = user?.email ?? "";
   const userName = user?.name ?? "";
@@ -483,103 +476,31 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
 
         {projectId && !isGuest && (
           <SidebarMenu
-            aria-label="Experiments"
-            className={cn("shrink-0 pt-1", iconOnly ? "px-2" : "px-2.5 pb-1.5")}
+            aria-label="Home"
+            className={cn("shrink-0 pt-1", iconOnly ? "px-2" : "px-2.5")}
           >
-            <SidebarMenuItem className="flex items-center gap-1">
-              <SidebarMenuButton
-                aria-label={sessionsView ? "Back to navigation" : "Experiments"}
-                className={iconOnly ? "flex-none" : "min-w-0 flex-1"}
-                onClick={() => {
-                  if (iconOnly) setOpen(true);
-                  setShowSessions(!sessionsView);
-                }}
-                tooltip="Experiments"
-              >
-                <AnimatePresence initial={false} mode="popLayout">
-                  <motion.span
-                    animate={{ filter: "blur(0px)", opacity: 1, y: 0 }}
-                    className={cn("flex min-w-0 items-center gap-2", iconOnly && "shrink-0")}
-                    exit={{ filter: reducedMotion ? "none" : "blur(4px)", opacity: 0, y: -3 }}
-                    initial={{ filter: reducedMotion ? "none" : "blur(4px)", opacity: 0, y: 3 }}
-                    key={sessionsView ? "back" : "experiments"}
-                    transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
-                  >
-                    {sessionsView ? (
-                      <Icon.back className="size-[17px] shrink-0" />
-                    ) : (
-                      <Icon.history className="size-[17px] shrink-0" />
-                    )}
-                    {!iconOnly && (
-                      <span className={cn("sidebar-label truncate", styles.label)}>
-                        {sessionsView ? "Back" : "Experiments"}
-                      </span>
-                    )}
-                  </motion.span>
-                </AnimatePresence>
-              </SidebarMenuButton>
-              {!iconOnly && !sessionsView && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      aria-label="New experiment"
-                      onClick={newExperiment}
-                      size="icon"
-                      variant="ghost"
-                    >
-                      <Icon.add />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="right">New experiment</TooltipContent>
-                </Tooltip>
-              )}
-            </SidebarMenuItem>
+            <NavLink leaf={homeNav} pathname={location.pathname} />
           </SidebarMenu>
         )}
 
         <SidebarContent className="overflow-hidden px-2 pt-1 pb-2">
-          <AnimatePresence initial={false} mode="wait">
-            <motion.div
-              animate={{ filter: "blur(0px)", opacity: 1, x: 0 }}
-              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain group-data-[collapsible=icon]:[scrollbar-width:none]"
-              exit={{
-                filter: reducedMotion ? "none" : "blur(4px)",
-                opacity: 0,
-                x: reducedMotion ? 0 : -6,
-              }}
-              initial={{
-                filter: reducedMotion ? "none" : "blur(4px)",
-                opacity: 0,
-                x: reducedMotion ? 0 : 6,
-              }}
-              key={sessionsView ? "sessions" : "navigation"}
-              transition={{ duration: reducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain group-data-[collapsible=icon]:[scrollbar-width:none]">
+            <SidebarGroup
+              aria-label="Platform"
+              className="px-0.5 py-0 group-data-[collapsible=icon]:px-0"
             >
-              {sessionsView && projectId ? (
-                <ExperimentSessions
-                  key={`${user?.id}:${projectId}`}
-                  onNew={newExperiment}
-                  projectId={projectId}
-                />
-              ) : (
-                <SidebarGroup
-                  aria-label="Platform"
-                  className="px-0.5 py-0 group-data-[collapsible=icon]:px-0"
-                >
-                  <SidebarGroupContent>
-                    <SidebarMenu className="gap-1">
-                      <NavSection
-                        badges={navJobBadges}
-                        entries={platformNav}
-                        iconOnly={iconOnly}
-                        pathname={location.pathname}
-                      />
-                    </SidebarMenu>
-                  </SidebarGroupContent>
-                </SidebarGroup>
-              )}
-            </motion.div>
-          </AnimatePresence>
+              <SidebarGroupContent>
+                <SidebarMenu className="gap-1">
+                  <NavSection
+                    badges={navJobBadges}
+                    entries={platformNav}
+                    iconOnly={iconOnly}
+                    pathname={location.pathname}
+                  />
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </div>
         </SidebarContent>
 
         <SidebarFooter className="mx-2 mb-2 shrink-0 gap-1 px-0.5 pt-2 pb-0 group-data-[collapsible=icon]:px-0">
