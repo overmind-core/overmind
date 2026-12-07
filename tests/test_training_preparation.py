@@ -453,7 +453,9 @@ def test_preparation_api_is_project_scoped_and_does_not_start_training(cell, mon
     assert client.post("/api/training-preparations/", body, format="json").status_code == 404
 
 
-def test_preparation_job_waits_for_launch_and_promotes_once(cell, monkeypatch, settings):
+def test_preparation_job_waits_for_launch_and_promotes_once(
+    cell, monkeypatch, settings, django_capture_on_commit_callbacks
+):
     settings.STRIPE_SECRET_KEY = ""
     user = User.objects.create_user(email="setup-launch@example.test", password="test")
     ProjectMembership.objects.create(project=cell.dataset.project, user=user)
@@ -482,7 +484,8 @@ def test_preparation_job_waits_for_launch_and_promotes_once(cell, monkeypatch, s
         "eval_model_after": False,
         "request_key": "setup-launch",
     }
-    response = client.post("/api/finetuning-jobs/", launch, format="json")
+    with django_capture_on_commit_callbacks(execute=True):
+        response = client.post("/api/finetuning-jobs/", launch, format="json")
     assert response.status_code == 201, response.data
     assert response.data["id"] == str(job.pk)
     assert response.data["status"] == "queued"

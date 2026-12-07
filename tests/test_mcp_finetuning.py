@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from asgiref.sync import async_to_sync
 from conftest import TRAIN_ROWS, frozen_dataset
+from django.db import transaction
 from mcp_fixtures import call_tool, training_setup
 
 from modal_shared.preparation import preparation_failure
@@ -22,6 +23,7 @@ from overbae.models import (
     TrainingPreparation,
     User,
 )
+from overbae.services.finetuning_mcp import launch_finetune
 from overbae.services.mcp import tools_finetuning
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext, bind_context
@@ -563,6 +565,43 @@ def test_repeated_launch_key_returns_one_job_and_rejects_changed_recipe(monkeypa
     changed = _call("start_finetune", {**arguments, "hyperparameters": {"seed": 18}}, context)
     assert changed.isError
     assert dispatch.call_count == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("work-once")
+def test_mcp_training_launch_dispatches_after_commit(monkeypatch):
+    context = _context(permission=["read", "write"])
+    _, train, _, _ = training_setup(context)
+    dispatch = Mock(return_value=SimpleNamespace(id="committed-mcp-task"))
+    monkeypatch.setattr("overbae.tasks.finetuning.run_finetuning.apply_async", dispatch)
+
+    with transaction.atomic():
+        job = launch_finetune(
+            user=context.user,
+            admit_new_training=lambda: None,
+            project=context.project,
+            dataset=train,
+            capability=None,
+            eval_dataset=None,
+            eval_set=None,
+            base_model="Qwen/Qwen3.5-9B",
+            hyperparameters={"training_type": {"type": "Lora"}},
+            name="Committed MCP launch",
+            use_case="",
+            validation_enabled=False,
+            validation_split_ratio=0.2,
+            validation_dataset=None,
+            split_method="random",
+            group_id=str(uuid.uuid4()),
+            request_key="committed-mcp-launch",
+            eval_model_before=False,
+            eval_model_after=False,
+        )
+        dispatch.assert_not_called()
+
+    job.refresh_from_db()
+    dispatch.assert_called_once_with(kwargs={"job_id": str(job.pk)})
+    assert job.celery_task_id == "committed-mcp-task"
 
 
 def test_unsupported_gradient_accumulation_is_rejected_before_dispatch(settings, monkeypatch):

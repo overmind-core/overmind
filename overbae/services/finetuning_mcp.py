@@ -6,6 +6,8 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
+from django.db import transaction
+
 from overbae.api.serializers import FinetuningJobSerializer
 from overbae.models import Capability, Dataset, EvalSet, FinetuningJob
 
@@ -95,14 +97,17 @@ def launch_finetune(
 
     from overbae.tasks.finetuning import run_finetuning
 
-    try:
-        result = run_finetuning.apply_async(kwargs={"job_id": str(job.id)})
-    except Exception as exc:  # noqa: BLE001 — preserve the REST failure state safely
-        FinetuningJob.objects.filter(pk=job.pk).update(
-            status=FinetuningJob.Status.FAILED,
-            error_message="Could not queue the job.",
-        )
-        raise FineTuneDispatchError from exc
-    FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
+    def dispatch():
+        try:
+            result = run_finetuning.apply_async(kwargs={"job_id": str(job.id)})
+        except Exception as exc:  # noqa: BLE001 — preserve the REST failure state safely
+            FinetuningJob.objects.filter(pk=job.pk).update(
+                status=FinetuningJob.Status.FAILED,
+                error_message="Could not queue the job.",
+            )
+            raise FineTuneDispatchError from exc
+        FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
+
+    transaction.on_commit(dispatch)
     job.refresh_from_db()
     return job
