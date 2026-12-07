@@ -84,3 +84,12 @@ def live_api():
 def process_api(transactional_db, settings, tmp_path):
     with ProcessAPI(settings, tmp_path) as api:
         yield api
+
+
+@pytest.fixture
+def scoring_collector(transactional_db, settings, fake_llm):
+    from collector import collector_server
+
+    with fake_llm.serve() as llm_url, collector_server(llm_url=llm_url) as url:
+        settings.OTEL_URL = url
+        yield url

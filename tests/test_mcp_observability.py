@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 import uuid
 
 import pytest
 from asgiref.sync import async_to_sync
 from mcp_fixtures import call_tool
 
+from collector import seed_trace_rows
 from overbae.models import (
     APIToken,
     Capability,
@@ -21,7 +23,7 @@ from overbae.models import (
 from overbae.services.mcp.catalog import CATALOG
 from overbae.services.mcp.context import MCPContext
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("mcp-surface")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("mcp-surface")]
 
 
 def _context() -> tuple[MCPContext, Capability, Dataset]:
@@ -41,7 +43,7 @@ def _context() -> tuple[MCPContext, Capability, Dataset]:
 def test_all_tools_return_structured_content_and_project_scoped_rows():
     context, capability, dataset = _context()
     Span.objects.create(
-        span_id="tool-root",
+        span_id="6588f4b26e9ae139",
         trace_id="b" * 32,
         project=context.project,
         capability=capability,
@@ -69,6 +71,8 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
         ("get_job", {"kind": "dataset_run", "id": str(dataset.id)}),
     ]
 
+    seed_trace_rows(context.project)
+
     async def invoke():
         results = []
         for name, args in calls:
@@ -88,6 +92,7 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
     assert body["query_traces"]["traces"][0]["trace_id"] == "b" * 32
     assert body["query_traces"]["traces"][0]["eval_score"] == 0.5
     assert body["query_traces"]["traces"][0]["trajectory_score"] == 0.8
+    assert body["inspect_capability_health"]["scoring"]["scored"] == 1
     assert eval_job["resource"]["uri"] == f"overmind://eval-runs/{eval_run.id}"
     assert finetune_job["resource"]["uri"] == f"overmind://finetunes/{finetune.id}"
     assert dataset_job["resource"]["uri"] == f"overmind://jobs/dataset_run/{dataset.id}"
@@ -98,12 +103,12 @@ def test_all_tools_return_structured_content_and_project_scoped_rows():
 def test_query_failures_includes_failed_check_when_span_average_passes():
     context, capability, _ = _context()
     Span.objects.create(
-        span_id="failed-check",
+        span_id="6c8ac7ab438620e2",
         trace_id="c" * 32,
         project=context.project,
         capability=capability,
         name="answer",
-        start_time_ns=1,
+        start_time_ns=time.time_ns(),
         eval_attributes={
             "score": 0.8,
             "metrics": {
@@ -113,6 +118,7 @@ def test_query_failures_includes_failed_check_when_span_average_passes():
         },
     )
 
+    seed_trace_rows(context.project)
     result = call_tool("query_failures", {"capability": "support"}, context)
 
     assert result.isError is False
@@ -134,7 +140,7 @@ def test_query_traces_exact_session_counts_root_traces():
     Span.objects.bulk_create(
         [
             Span(
-                span_id="session-root-one",
+                span_id="c10fd306904c2b50",
                 trace_id=first_trace,
                 project=context.project,
                 capability=capability,
@@ -143,9 +149,9 @@ def test_query_traces_exact_session_counts_root_traces():
                 start_time_ns=1,
             ),
             Span(
-                span_id="session-child-1",
+                span_id="14c8011b79fbd5c5",
                 trace_id=first_trace,
-                parent_span_id="session-root-one",
+                parent_span_id="c10fd306904c2b50",
                 project=context.project,
                 capability=capability,
                 conversation=session,
@@ -153,7 +159,7 @@ def test_query_traces_exact_session_counts_root_traces():
                 start_time_ns=2,
             ),
             Span(
-                span_id="session-root-two",
+                span_id="a44d6964b19bd68b",
                 trace_id=second_trace,
                 project=context.project,
                 capability=capability,
@@ -163,6 +169,8 @@ def test_query_traces_exact_session_counts_root_traces():
             ),
         ]
     )
+
+    seed_trace_rows(context.project)
 
     async def invoke():
         return await CATALOG.call(
@@ -184,7 +192,7 @@ def test_query_traces_exact_session_counts_root_traces():
 def test_query_traces_span_rows_carry_their_own_usage():
     context, capability, _ = _context()
     trace = "3" * 32
-    calls = [("call-one", 10, 0.5), ("call-two", 30, 1.5)]
+    calls = [("2d5982f8aaf363cd", 10, 0.5), ("6d186313850c4830", 30, 1.5)]
     Span.objects.bulk_create(
         [
             Span(
@@ -201,6 +209,8 @@ def test_query_traces_span_rows_carry_their_own_usage():
         ]
     )
 
+    seed_trace_rows(context.project)
+
     async def invoke(all_spans):
         return await CATALOG.call("query_traces", {"all_spans": all_spans, "limit": 10}, context)
 
@@ -215,11 +225,12 @@ def test_error_status_aliases_return_error_traces(status):
     context, capability, _ = _context()
     for code in (0, 1, 2):
         Span.objects.create(
-            span_id=f"status-{code}",
+            span_id=f"{code + 1:016x}",
             trace_id=str(code) * 32,
             project=context.project,
             capability=capability,
             status_code=code,
         )
+    seed_trace_rows(context.project)
     result = call_tool("query_traces", {"status": status}, context)
     assert [trace["trace_id"] for trace in result.structuredContent["traces"]] == ["2" * 32]

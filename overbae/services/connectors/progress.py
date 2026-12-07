@@ -30,16 +30,18 @@ class SyncProgress(BaseModel):
 
 
 def _scoped_imported(credential, snapshot):
-    spans = connector_imported_spans(credential)
-    if snapshot.get("window_from"):
-        start = datetime.fromisoformat(snapshot["window_from"])
-        spans = spans.filter(start_time_ns__gte=int(start.timestamp() * 1_000_000_000))
-    end = datetime.fromisoformat(snapshot["window_to"])
-    return (
-        spans.filter(start_time_ns__lt=int(end.timestamp() * 1_000_000_000))
-        .values("attributes__langfuse.trace_id")
-        .distinct()
-        .count()
+    start = (
+        int(datetime.fromisoformat(snapshot["window_from"]).timestamp() * 1_000_000_000)
+        if snapshot.get("window_from")
+        else None
+    )
+    end = int(datetime.fromisoformat(snapshot["window_to"]).timestamp() * 1_000_000_000)
+    return len(
+        {
+            span.attributes.get("langfuse.trace_id")
+            for span in connector_imported_spans(credential)
+            if (start is None or span.start_time_ns >= start) and span.start_time_ns < end
+        }
     )
 
 

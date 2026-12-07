@@ -15,6 +15,7 @@ from django.utils import timezone
 from overbae.services.connectors.progress import checkpoint_progress
 from overbae.services.connectors.sync import connector_imported_spans
 from overbae.services.datasets import heartbeat
+from overbae.services.otel_collector import fetch_traces, ingest_spans
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +38,28 @@ def upsert_spans(project, span_dicts: list[dict[str, Any]], credential=None, job
     """
     if not span_dicts:
         return 0
-    from overbae.services.otel_collector import CollectorError, ingest_spans
-
-    try:
-        ingest_spans(project.id, span_dicts)
-    except CollectorError:
-        logger.exception("Connector spans were not stored for project %s", project.id)
-        return 0
-    return len(span_dicts)
+    existing = {
+        span.span_id: span
+        for spans in fetch_traces(project.id, {span["trace_id"] for span in span_dicts}).values()
+        for span in spans
+    }
+    accepted = []
+    for incoming in span_dicts:
+        previous = existing.get(incoming["span_id"])
+        if previous is None:
+            accepted.append(incoming)
+            continue
+        attrs = incoming.get("attributes") or {}
+        old = previous.attributes or {}
+        repaired = old.get("connector.incomplete_ancestry") and not attrs.get(
+            "connector.incomplete_ancestry"
+        )
+        version = attrs.get("connector.version")
+        newer = version is not None and int(version) > int(old.get("connector.version") or 0)
+        if repaired or newer:
+            accepted.append(incoming)
+    ingest_spans(project.id, accepted)
+    return len({span["span_id"] for span in accepted} - existing.keys())
 
 
 def _save_sync_state(credential, **fields) -> None:
@@ -210,10 +225,10 @@ def _run_adapter_chunk(credential, cursor: dict) -> dict:
         # A chunk killed by the hard time limit leaves its spans uncounted; settle once.
         persisted = connector_imported_spans(credential)
         type(credential).objects.filter(pk=credential.pk).update(
-            total_spans_imported=persisted.count(),
-            total_traces_imported=persisted.values(f"attributes__{adapter.source}.trace_id")
-            .distinct()
-            .count(),
+            total_spans_imported=len(persisted),
+            total_traces_imported=len(
+                {span.attributes.get(f"{adapter.source}.trace_id") for span in persisted}
+            ),
         )
     credential.refresh_from_db()
     new_traces = credential.total_traces_imported

@@ -10,6 +10,7 @@ from mcp_fixtures import call_tool
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from collector import seed_trace_rows
 from overbae.core.errors import DatasetError
 from overbae.models import Dataset, Project, ProjectMembership, Span, User
 from overbae.services.datasets import dispatch, land, paths, store
@@ -184,6 +185,7 @@ def test_split_endpoint_returns_the_pair_and_validates_the_cut():
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("trace_collector")
 def test_mcp_create_from_traces_with_split_returns_both_datasets():
 
     from overbae.models import APIToken
@@ -214,6 +216,8 @@ def test_mcp_create_from_traces_with_split_returns_both_datasets():
             duration_ns=1,
             attributes={"overmind.input.data": trace_id, "overmind.output.data": "answer"},
         )
+
+    seed_trace_rows(project)
 
     def call(arguments):
         return call_tool("create_dataset_from_traces", arguments, context)

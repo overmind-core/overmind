@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from mcp_fixtures import call_tool
 
+from collector import seed_trace_rows
 from overbae.models import (
     APIToken,
     Capability,
@@ -178,6 +179,7 @@ def test_query_is_project_and_cell_scoped_read_only_and_capped(monkeypatch):
     assert write.structuredContent["error"]["code"] == "query_invalid"
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_trace_creation_refuses_unknown_filters_mixed_sources_and_empty_selections():
     context = _context()
     unknown = _call(
@@ -243,6 +245,7 @@ def _llm_span(project, capability, text="hello"):
     )
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_llm_call_creation_refuses_an_empty_selection():
     context = _context()
     capability = Capability.objects.create(project=context.project, name="Support", slug="support")
@@ -260,12 +263,14 @@ def test_llm_call_creation_refuses_an_empty_selection():
     assert Dataset.objects.filter(project=context.project).count() == 0
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_llm_call_creation_lands_one_row_per_call():
     from django.utils import timezone
 
     context = _context()
     capability = Capability.objects.create(project=context.project, name="Support", slug="support")
     _llm_span(context.project, capability, text="recorded")
+    seed_trace_rows(context.project)
     result = _call(
         "create_dataset_from_llm_calls",
         {

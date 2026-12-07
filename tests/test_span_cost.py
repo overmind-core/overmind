@@ -16,6 +16,7 @@ from opentelemetry.proto.trace.v1.trace_pb2 import Span as OtlpSpan
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from collector import seed_trace_rows
 from overbae.models import Capability, Project, ProjectMembership, User
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("metrics-math")]
@@ -25,7 +26,7 @@ _START_NS = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1e9)
 
 
 @pytest.fixture
-def ingest():
+def ingest(trace_collector):
     user = User.objects.create_user(
         email=f"u-{uuid.uuid4().hex[:6]}@example.com",
         password="test-pass-123",
@@ -66,6 +67,7 @@ def ingest():
             content_type="application/x-protobuf",
         )
         assert res.status_code == 200, res.content
+        seed_trace_rows(project)
         detail = client.get(f"/api/traces/{trace_id.hex()}/").json()
         listed = client.get("/api/traces/").json()["results"]
         capability.refresh_from_db()

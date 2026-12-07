@@ -28,7 +28,7 @@ def test_slow_project_cannot_occupy_all_interactive_workers(live_api, profile_wo
             json={
                 "project": str(project.pk),
                 "name": "source",
-                "intent": "explore",
+                "intent": "pending",
                 "source": {"rows": [{"value": 1}]},
             },
             timeout=10,
@@ -68,7 +68,7 @@ def test_slow_project_cannot_occupy_all_interactive_workers(live_api, profile_wo
                 json={
                     "project": str(identities[index][0].pk),
                     "name": "burst",
-                    "intent": "explore",
+                    "intent": "pending",
                     "source": {"rows": [{"value": 1}]},
                 },
                 timeout=10,

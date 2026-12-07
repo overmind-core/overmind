@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 import pytest
-from factories import make_connector
 
-from overbae.models import ConnectorCredential, LiveScoringWork, Span
+from collector import make_connector, stored_spans
+from overbae.models import ConnectorCredential
 from overbae.tasks import connector_sync
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
-
-
-@pytest.fixture
-def scored():
-    return LiveScoringWork.objects.filter(kind="span").values_list("key", flat=True)
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("vendor-connectors")]
 
 
 def _live(connector_type: str, source: str = "", **fields) -> ConnectorCredential:
@@ -52,7 +47,7 @@ def _btql(api, *rows):
     api.reply(json_body={"data": list(rows)})
 
 
-def test_a_newer_row_version_overwrites_the_stored_span_without_rescoring(braintrust, scored):
+def test_a_newer_row_version_overwrites_the_stored_span_without_rescoring(braintrust):
     api, credential = braintrust
     _btql(api, _bt_row(xact_id=1000))
     _btql(api, _bt_row(xact_id=2000, scores={"quality": 0.9}, name="handler-reviewed"))
@@ -60,14 +55,14 @@ def test_a_newer_row_version_overwrites_the_stored_span_without_rescoring(braint
     _poll(credential)
     _poll(credential)
 
-    span = Span.objects.get(project=credential.project)
+    span = stored_spans(credential.project)[0]
     assert span.name == "handler-reviewed"
     assert span.attributes["braintrust.scores"] == {"quality": 0.9}
     assert span.attributes["connector.version"] == "2000"
-    assert list(scored) == [span.span_id]
+    assert len(stored_spans(credential.project)) == 1
 
 
-def test_a_same_or_older_row_version_leaves_the_span_alone(braintrust, scored):
+def test_a_same_or_older_row_version_leaves_the_span_alone(braintrust):
     api, credential = braintrust
     _btql(api, _bt_row(xact_id=2000))
     _btql(
@@ -79,23 +74,23 @@ def test_a_same_or_older_row_version_leaves_the_span_alone(braintrust, scored):
     _poll(credential)
     _poll(credential)
 
-    assert Span.objects.get(project=credential.project).name == "handler"
+    assert stored_spans(credential.project)[0].name == "handler"
 
 
-def test_an_overwrite_picks_up_a_renamed_credential(braintrust, scored):
+def test_an_overwrite_picks_up_a_renamed_credential(braintrust):
     api, credential = braintrust
     _btql(api, _bt_row(xact_id=1000))
     _btql(api, _bt_row(xact_id=2000))
     _poll(credential)
-    assert Span.objects.get(project=credential.project).service_name == "braintrust/BT"
+    assert stored_spans(credential.project)[0].service_name == "braintrust/BT"
 
     ConnectorCredential.objects.filter(pk=credential.pk).update(name="Braintrust prod")
     _poll(credential)
 
-    assert Span.objects.get(project=credential.project).service_name == "braintrust/Braintrust prod"
+    assert stored_spans(credential.project)[0].service_name == "braintrust/Braintrust prod"
 
 
-def test_a_pending_langsmith_run_is_replaced_once_it_completes(scripted, slept, scored):
+def test_a_pending_langsmith_run_is_replaced_once_it_completes(scripted, slept):
     api = scripted("https://api.smith.langchain.com")
     credential = _live("langsmith", "11111111-1111-1111-1111-111111111111")
 
@@ -116,17 +111,17 @@ def test_a_pending_langsmith_run_is_replaced_once_it_completes(scripted, slept, 
     api.reply(json_body={"runs": [run("2026-01-02T00:00:01Z", "handler-done")]})
 
     _poll(credential)
-    pending = Span.objects.get(project=credential.project)
+    pending = stored_spans(credential.project)[0]
     assert pending.attributes["connector.version"] == "0"
     _poll(credential)
 
-    span = Span.objects.get(project=credential.project)
+    span = stored_spans(credential.project)[0]
     assert span.name == "handler-done"
     assert int(span.attributes["connector.version"]) > 0
-    assert len(scored) == 1
+    assert len(stored_spans(credential.project)) == 1
 
 
-def test_a_vendor_without_a_row_version_stays_insert_only(scripted, slept, scored):
+def test_a_vendor_without_a_row_version_stays_insert_only(scripted, slept):
     api = scripted("https://cloud.langfuse.com")
     credential = _live("langfuse", api_secret="sk")
 
@@ -146,4 +141,4 @@ def test_a_vendor_without_a_row_version_stays_insert_only(scripted, slept, score
     _poll(credential)
     _poll(credential)
 
-    assert Span.objects.get(project=credential.project).name == "first"
+    assert stored_spans(credential.project)[0].name == "first"

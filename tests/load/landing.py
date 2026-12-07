@@ -65,7 +65,7 @@ def test_noisy_import_burst_leaves_a_landing_worker_for_another_project(
                 json={
                     "project": str(project.pk),
                     "name": f"landing-{index}",
-                    "intent": "explore",
+                    "intent": "pending",
                     "source": {"upload_id": upload_id, "filename": filename},
                 },
                 timeout=10,
@@ -114,7 +114,7 @@ def test_noisy_import_burst_leaves_a_landing_worker_for_another_project(
                         json={
                             "project": str(project.pk),
                             "name": "warm-small-import",
-                            "intent": "explore",
+                            "intent": "pending",
                             "source": {"rows": [{"value": 1}]},
                         },
                         timeout=10,

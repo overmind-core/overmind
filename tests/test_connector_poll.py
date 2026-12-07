@@ -10,11 +10,12 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
-from factories import make_connector, make_project, member_client, sync_until_live
+from factories import member_client, sync_until_live
 from fakes.vendors import LangfuseAPI, Step
 
+from collector import make_connector, make_project, stored_spans
 from overbae.api.serializers import ConnectorCredentialSerializer
-from overbae.models import ConnectorCredential, Span
+from overbae.models import ConnectorCredential
 from overbae.services.connectors.feedforward import save_sync_config
 from overbae.services.connectors.progress import checkpoint_progress, sync_progress
 from overbae.services.connectors.sync import (
@@ -28,7 +29,9 @@ from overbae.services.datasets import heartbeat
 from overbae.services.mcp.resources import connector_resource_payload
 from overbae.tasks import connector_sync
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("vendor-connectors")]
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("vendor-connectors")]
+
+_DAY_ONE = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
 
 
 @pytest.fixture
@@ -56,13 +59,13 @@ def credential(langfuse, continuations) -> ConnectorCredential:
 
 def _traces(api: LangfuseAPI, count: int, *, day: int = 1, first: int = 0) -> None:
     for number in range(first, first + count):
-        start = datetime(2026, 1, day, 0, 0, number, tzinfo=UTC)
+        start = _DAY_ONE + timedelta(days=day - 1, seconds=number)
         step = Step(f"t{number}", "span", None, start=start, end=start + timedelta(seconds=1))
         api.record(uuid.uuid4().hex, [step])
 
 
 def _spans(credential) -> int:
-    return Span.objects.filter(project=credential.project).count()
+    return len(stored_spans(credential.project))
 
 
 def _chunk(credential) -> dict:
@@ -77,7 +80,9 @@ def test_backfill_imports_every_trace_once(credential, langfuse):
 
     assert _spans(credential) == 5
     assert cred.backfill_imported == 5
-    assert cred.sync_cursor.get("watermark") == "2026-01-01T00:00:04Z"
+    assert cred.sync_cursor.get("watermark") == (
+        _DAY_ONE + timedelta(seconds=4)
+    ).isoformat().replace("+00:00", "Z")
 
     _chunk(credential)
     assert _spans(credential) == 5
@@ -85,7 +90,7 @@ def test_backfill_imports_every_trace_once(credential, langfuse):
 
 def test_generations_carry_a_cost_reported_or_priced(credential, langfuse):
     for second, cost in ((0, None), (1, 0.42)):
-        start = datetime(2026, 1, 1, 0, 0, second, tzinfo=UTC)
+        start = _DAY_ONE + timedelta(seconds=second)
         end = start + timedelta(seconds=1)
         step = Step(
             "answer", "generation", None, tokens=(1000, 500), start=start, end=end, cost=cost
@@ -94,9 +99,7 @@ def test_generations_carry_a_cost_reported_or_priced(credential, langfuse):
 
     sync_until_live(credential)
 
-    costs = sorted(
-        span.usage["genai.cost"] for span in Span.objects.filter(project=credential.project)
-    )
+    costs = sorted(span.usage["genai.cost"] for span in stored_spans(credential.project))
     # gpt-4.1-mini: 1000 in x $0.40/M + 500 out x $1.60/M
     assert costs == [pytest.approx(0.0012), 0.42]
 
@@ -124,7 +127,7 @@ def test_a_trace_that_appears_after_its_poll_window_is_still_imported(credential
     late = Step("late", "span", None, start=start, end=start + timedelta(seconds=1))
     langfuse.record(uuid.uuid4().hex, [late])
     _chunk(credential)
-    assert Span.objects.filter(project=credential.project, name="late").count() == 1
+    assert len([span for span in stored_spans(credential.project) if span.name == "late"]) == 1
 
 
 def test_a_paged_live_poll_queues_the_next_chunk(credential, langfuse, continuations):
@@ -149,8 +152,8 @@ def test_an_interrupted_backfill_resumes_without_restarting_or_duplicating(langf
         base_url=langfuse.host,
         api_secret="sk",
         lookback_days=None,
-        backfill_from=datetime(2026, 1, 1, tzinfo=UTC),
-        backfill_to=datetime(2026, 1, 3, tzinfo=UTC),
+        backfill_from=_DAY_ONE,
+        backfill_to=_DAY_ONE + timedelta(days=2),
     )
     _traces(langfuse, 2, day=1)
     _traces(langfuse, 3, day=2)
@@ -229,16 +232,16 @@ def test_a_manual_sync_runs_with_auto_sync_off(credential, langfuse):
     assert _spans(credential) == 3
 
 
-def test_an_import_queues_scoring_for_every_span_it_lands(credential, langfuse):
-    from overbae.models import LiveScoringWork
+def test_imported_spans_are_visible_to_the_collector_without_fabricated_scores(
+    credential, langfuse
+):
+    from overbae.services.otel_collector import list_trace_scores
 
     _traces(langfuse, 3)
     sync_until_live(credential)
-    landed = Span.objects.filter(project=credential.project)
-    queued = LiveScoringWork.objects.filter(project=credential.project, kind="span")
-    assert sorted(queued.values_list("key", flat=True)) == sorted(
-        landed.values_list("span_id", flat=True)
-    )
+    landed = stored_spans(credential.project)
+    assert len(landed) == 3
+    assert all(not list_trace_scores(credential.project_id, span.trace_id) for span in landed)
 
 
 def test_a_sync_request_restarts_a_backfill_that_imported_nothing(credential):
@@ -331,7 +334,7 @@ def test_a_source_change_saved_during_a_recarve_still_recarves(credential, langf
 
 
 def test_split_trace_pages_and_retries_do_not_inflate_import_counts(credential, langfuse):
-    start = datetime(2026, 1, 1, tzinfo=UTC)
+    start = _DAY_ONE
     root = Step("root", "span", None, start=start, end=start + timedelta(seconds=2))
     child = Step(
         "child",
@@ -370,7 +373,7 @@ def test_source_count_and_eta_include_waits_and_survive_page_resume(
     credential, langfuse, time_machine
 ):
     clock = time_machine
-    clock.move_to("2026-01-03T00:00:00Z", tick=False)
+    clock.move_to(_DAY_ONE + timedelta(days=2), tick=False)
     _traces(langfuse, 6)
     langfuse.page_size = 2
     _chunk(credential)
@@ -417,7 +420,7 @@ def test_source_count_persists_when_a_data_page_is_throttled(credential, langfus
 
 
 def test_unavailable_count_does_not_block_import_and_is_retried(credential, langfuse, time_machine):
-    time_machine.move_to("2026-01-03T00:00:00Z", tick=False)
+    time_machine.move_to(_DAY_ONE + timedelta(days=2), tick=False)
     _traces(langfuse, 4)
     langfuse.page_size = 1
     langfuse.metrics_status = 429
@@ -452,7 +455,7 @@ def test_empty_backfill_reports_completion_instead_of_estimating(credential, lan
 def test_metrics_quota_wait_does_not_block_trace_pages_or_retry_early(
     credential, langfuse, time_machine
 ):
-    time_machine.move_to("2026-01-03T00:00:00Z", tick=False)
+    time_machine.move_to(_DAY_ONE + timedelta(days=2), tick=False)
     _traces(langfuse, 4)
     langfuse.page_size = 1
     langfuse.metrics_status = 429
@@ -469,7 +472,7 @@ def test_totals_and_progress_count_the_target_project(credential, langfuse):
     save_sync_config(credential, target_project=target)
     _traces(langfuse, 3)
     credential = sync_until_live(credential)
-    assert Span.objects.filter(project=target).count() == 3
+    assert len(stored_spans(target)) == 3
     assert (credential.total_spans_imported, credential.total_traces_imported) == (3, 3)
     assert sync_progress(credential).imported == 3
 
@@ -505,10 +508,10 @@ def test_a_reset_reaches_spans_in_a_former_target_project(credential, langfuse):
     save_sync_config(credential, target_project=first)
     _traces(langfuse, 2)
     sync_until_live(credential)
-    assert Span.objects.filter(project=first).count() == 2
+    assert len(stored_spans(first)) == 2
     save_sync_config(credential, target_project=second)
     assert reset_connector_import(credential) == 2
-    assert not Span.objects.filter(project=first).exists()
+    assert not stored_spans(first)
 
 
 def test_a_chunk_without_new_traces_keeps_the_import_active(credential, langfuse):

@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 import uuid
 
-from django.db.models import Q
-
 from overbae.core.errors import InputValidationError
+from overbae.services import otel_collector
 from overbae.services.connectors.schema import CONNECTOR_CREDENTIAL_ID_ATTR
 
 
@@ -40,22 +39,13 @@ def import_projects(credential) -> set:
 
 
 def connector_imported_spans(credential):
-    from django.db import connection
-
-    from overbae.models import Span
-
     cred_id = str(credential.id)
-    # Every target it has written to: a changed target must not orphan earlier imports.
-    targets = credential.configs.exclude(target_project=None).values("target_project")
-    qs = Span.objects.filter(Q(project=credential.project) | Q(project__in=targets))
-    if connection.features.supports_json_field_contains:
-        return qs.filter(resource_attrs__contains={CONNECTOR_CREDENTIAL_ID_ATTR: cred_id})
-    ids = [
-        span.span_id
-        for span in qs.only("span_id", "resource_attrs")
+    return [
+        span
+        for project_id in import_projects(credential)
+        for span in otel_collector.iter_spans(project_id)
         if (span.resource_attrs or {}).get(CONNECTOR_CREDENTIAL_ID_ATTR) == cred_id
     ]
-    return Span.objects.filter(span_id__in=ids)
 
 
 def reset_connector_import(credential) -> int:
@@ -63,9 +53,10 @@ def reset_connector_import(credential) -> int:
     chunk calls this, so ``next_poll_at``, its lease, stays as it is."""
     from overbae.models import ConnectorCredential
 
-    spans = connector_imported_spans(credential)
-    count = spans.count()
-    spans.delete()
+    count = sum(
+        otel_collector.delete_connector_spans(project_id, str(credential.pk))
+        for project_id in import_projects(credential)
+    )
     ConnectorCredential.objects.filter(pk=credential.pk).update(
         sync_cursor={},
         sync_status=ConnectorCredential.SyncStatus.IDLE,

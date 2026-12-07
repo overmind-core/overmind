@@ -33,7 +33,7 @@ def test_thousand_queued_imports_do_not_flood_the_broker_or_delay_another_projec
             json={
                 "project": str(project.pk),
                 "name": f"burst-{index}",
-                "intent": "explore",
+                "intent": "pending",
                 "source": {"rows": [{"value": index}]},
             },
             timeout=60,

@@ -208,6 +208,13 @@ def observations_to_span_dicts(
     if not observations:
         return []
 
+    latest: dict[str, ObservationRecord] = {}
+    for observation in observations:
+        previous = latest.get(observation.id)
+        if previous is None or int(observation.row_version or 0) > int(previous.row_version or 0):
+            latest[observation.id] = observation
+    observations = list(latest.values())
+
     cred_id = str(credential.id)
     capability_mapping = mapping if mapping is not None else (credential.capability_mapping or {})
     capability_type = conventions.capability_type

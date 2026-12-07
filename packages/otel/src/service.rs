@@ -10,17 +10,19 @@ use tokio::sync::Semaphore;
 use crate::cache::{ReadCache, max_concurrent_reads_from_env, read_cache_ttl_from_env};
 use crate::pb::{
     DeleteConnectorSpansRequest, DeleteConnectorSpansResponse, DemoScore, DemoSignalEvent,
-    FailureRow, GetCapabilityHealthRequest, GetCapabilityHealthResponse, GetProjectTraceStatsRequest,
-    GetProjectTraceStatsResponse, GetSessionRequest, GetSessionResponse, GetTelemetryMetricsRequest,
-    GetTelemetryMetricsResponse, GetTraceRequest, GetTraceResponse, HealthMetric,
-    HistogramBucketSummary, ImportDemoStateRequest, ImportDemoStateResponse, ListEventsRequest,
-    ListEventsResponse, ListFailuresRequest, ListFailuresResponse, ListLogsRequest, ListLogsResponse,
-    ListMetricsRequest, ListMetricsResponse, ListModelsRequest, ListModelsResponse,
-    ListServicesRequest, ListServicesResponse, ListTraceScoresRequest, ListTraceScoresResponse,
-    ListTracesRequest, ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint,
-    MetricSeries, MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, QueryMetricsRequest,
+    FailureRow, GetCapabilityHealthRequest, GetCapabilityHealthResponse,
+    GetProjectTraceStatsRequest, GetProjectTraceStatsResponse, GetSessionRequest,
+    GetSessionResponse, GetTelemetryMetricsRequest, GetTelemetryMetricsResponse, GetTraceRequest,
+    GetTraceResponse, HealthMetric, HistogramBucketSummary, ImportDemoStateRequest,
+    ImportDemoStateResponse, ListEventsRequest, ListEventsResponse, ListFailuresRequest,
+    ListFailuresResponse, ListLogsRequest, ListLogsResponse, ListMetricsRequest,
+    ListMetricsResponse, ListModelsRequest, ListModelsResponse, ListServicesRequest,
+    ListServicesResponse, ListTraceScoresRequest, ListTraceScoresResponse, ListTracesRequest,
+    ListTracesResponse, LogRecord, MetricCatalogEntry, MetricExemplar, MetricPoint, MetricSeries,
+    MetricSeriesPoint, MetricSummaryStats, ModelMetricSummary, QueryMetricsRequest,
     QueryMetricsResponse, RelabelCapabilitySpansRequest, RelabelCapabilitySpansResponse,
-    ServiceMetricSummary, Span, SpanEvent, SpanRow, TelemetryBucket, TraceScore, TraceService, Usage,
+    ServiceMetricSummary, Span, SpanEvent, SpanRow, TelemetryBucket, TraceScore, TraceService,
+    Usage,
 };
 use crate::store::{
     DemoSignalRow, LogEntry, MetricCatalogEntryData, MetricPoint as StoreMetricPoint,
@@ -406,6 +408,7 @@ impl TraceService for TraceServer {
             scores: scores
                 .into_iter()
                 .map(|row| TraceScore {
+                    span_count: row.span_count,
                     source_type: row.source_type,
                     source_id: row.source_id,
                     trace_id: row.trace_id,
@@ -485,6 +488,7 @@ impl TraceService for TraceServer {
                     trace_id: row.trace_id,
                     summary: row.summary,
                     tools_json: row.tools_json,
+                    failed_scores_json: row.failed_scores_json,
                     ..Default::default()
                 })
                 .collect(),
@@ -560,9 +564,10 @@ impl TraceService for TraceServer {
     ) -> ServiceResult<RelabelCapabilitySpansResponse> {
         let req = request.to_owned_message();
         let store = self.store.clone();
-        let updated =
-            blocking(move || store.relabel_capability_spans(&req.credential_id, &req.capability_id))
-                .await?;
+        let updated = blocking(move || {
+            store.relabel_capability_spans(&req.credential_id, &req.capability_id)
+        })
+        .await?;
         Response::ok(RelabelCapabilitySpansResponse {
             updated,
             ..Default::default()
@@ -579,6 +584,7 @@ impl TraceService for TraceServer {
             .scores
             .into_iter()
             .map(|score: DemoScore| TraceScoreRow {
+                span_count: None,
                 source_type: score.source_type,
                 source_id: score.source_id,
                 trace_id: score.trace_id,

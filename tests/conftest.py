@@ -438,7 +438,7 @@ def sandbox_server():
             "--tmpfs",
             "/tmp:size=4g",
             "-v",
-            f"{Path(__file__).resolve().parents[1] / 'sandbox'}:/code/sandbox:ro",
+            f"{Path(__file__).resolve().parents[1] / 'sandbox'}:/source/sandbox:ro",
             "-e",
             f"SANDBOX_TOKEN={token}",
             "-e",
@@ -456,7 +456,17 @@ def sandbox_server():
             "SYS_PTRACE",
         ):
             command += ["--cap-add", capability]
-        command += [image, "-m", "sandbox"]
+        # Docker Desktop bind mounts deny the sandbox's unprivileged child UIDs.
+        # Copy into the container filesystem while retaining the image's locked dependencies.
+        bootstrap = """import os,pathlib,shutil
+shutil.rmtree('/code/sandbox')
+shutil.copytree('/source/sandbox', '/code/sandbox')
+for path in pathlib.Path('/code/sandbox').rglob('*'):
+    path.chmod(0o755 if path.is_dir() else 0o644)
+os.chmod('/code/sandbox', 0o755)
+os.execvp('python', ['python', '-m', 'sandbox'])
+"""
+        command += [image, "-c", bootstrap]
         proc = subprocess.Popen(command, cwd=Path(__file__).resolve().parents[1], env=env)
     else:
         # The server inherits a socket this process already listens on. A port probed and then
@@ -541,3 +551,17 @@ socketserver.ThreadingTCPServer(('0.0.0.0',8080),Relay).serve_forever()
 @pytest.fixture(autouse=True)
 def _sandbox(settings, sandbox_server):
     settings.SANDBOX_URL, settings.SANDBOX_TOKEN = sandbox_server
+
+
+@pytest.fixture(scope="session")
+def _collector_server(django_db_setup, django_db_blocker):
+    from collector import collector_server
+
+    with django_db_blocker.unblock(), collector_server() as url:
+        yield url
+
+
+@pytest.fixture
+def trace_collector(transactional_db, settings, _collector_server):
+    settings.OTEL_URL = _collector_server
+    return _collector_server
