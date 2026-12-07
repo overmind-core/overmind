@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -22,6 +23,8 @@ from overbae.modal.model_registry import (
 from overbae.models import BillingService, DecisionProviderRequest, FinetuningJob
 from overbae.services import billing_ledger, evaluation_inputs, model_catalog, model_meter
 from overbae.services.evaluation_contract import MAX_EVALUATION_PARTICIPANTS, PromptParticipant
+
+logger = logging.getLogger(__name__)
 
 
 class SubmissionUnknownError(RuntimeError):
@@ -564,6 +567,12 @@ def external_step(plan, role, participant):
                 if record.state == "retryable":
                     errors.append(RetryableEvaluationError(exc.reason))
             except Exception as exc:
+                if record.response is None or not isinstance(exc, InputValidationError):
+                    logger.exception(
+                        "External decision request failed for plan %s participant %s",
+                        plan.pk,
+                        participant["key"],
+                    )
                 record.state = "failed" if record.response is not None else "submission_unknown"
                 record.error = str(exc)[:1000]
                 record.save()
