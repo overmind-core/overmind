@@ -308,19 +308,26 @@ def console(browser, console_url, account, settings, request, trace_collector) -
     settings.CORS_ALLOW_ALL_ORIGINS = True
     user, _key = account
     console = browser.page(console_url)
-    console.goto("/login?next=%2Fonboarding")
-    console.fill("#local-email", user.email)
-    console.fill("#local-password", PASSWORD)
-    console.press("Continue")
-    console._browser.call(
-        lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
-    )
-    yield console
+    ready = False
     try:
-        console.save_evidence(re.sub(r"[^\w.-]+", "_", request.node.nodeid))
+        console.goto("/login?next=%2Fonboarding")
+        console.fill("#local-email", user.email)
+        console.fill("#local-password", PASSWORD)
+        console.press("Continue")
+        console._browser.call(
+            lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
+        )
+        ready = True
+        yield console
         console.healthy()
     finally:
-        console.close()
+        try:
+            facts = console.save_evidence(re.sub(r"[^\w.-]+", "_", request.node.nodeid))
+            report = getattr(request.node, "journey_report", None)
+            if not ready or (report and report.failed):
+                print("Console failure state:", json.dumps(facts))
+        finally:
+            console.close()
 
 
 @pytest.fixture

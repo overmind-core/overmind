@@ -185,7 +185,7 @@ class Console:
     def wait_until(self, script: str) -> None:
         self._browser.call(self._page.wait_for_function, script)
 
-    def save_evidence(self, name: str) -> None:
+    def save_evidence(self, name: str) -> dict:
         RUNS.mkdir(parents=True, exist_ok=True)
         self._browser.call(
             lambda: self._page.screenshot(path=str(RUNS / f"{name}.png"), full_page=True)
@@ -197,6 +197,7 @@ class Console:
         )
         facts.update(page_errors=self.page_errors, server_errors=self.server_errors)
         (RUNS / f"{name}.browser.json").write_text(json.dumps(facts, indent=2))
+        return facts
 
     def healthy(self) -> None:
         assert not self.page_errors, self.page_errors
