@@ -28,6 +28,7 @@ _REQUEST_BUDGET = 62_000
 _MAX_QUESTIONS = 100
 _TIMEOUT = 20.0
 _CACHE_SECONDS = 86_400
+_ENDPOINTS = frozenset({"systemone", "chat/completions"})
 
 
 class DecisionError(RuntimeError):
@@ -181,7 +182,7 @@ def merge_stats(attempts: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def response_usage(payload: dict, elapsed: float) -> dict[str, Any]:
+def response_usage(payload: dict, elapsed: float, *, endpoint: str = "systemone") -> dict[str, Any]:
     usage = payload.get("usage") or {}
     if not isinstance(usage, dict):
         usage = {}
@@ -194,25 +195,31 @@ def response_usage(payload: dict, elapsed: float) -> dict[str, Any]:
     ):
         cost = None
 
-    def tokens(name):
-        value = usage.get(name)
-        return value if type(value) is int and value >= 0 else None
+    def tokens(*names):
+        for name in names:
+            value = usage.get(name)
+            if type(value) is int and value >= 0:
+                return value
+        return None
 
+    default_provider = "TypeSafe" if endpoint == "systemone" else ""
     return {
         "response_cost": cost,
         "response_ms": round(elapsed * 1000),
-        "prompt_tokens": tokens("input_tokens"),
-        "completion_tokens": tokens("output_tokens"),
+        "prompt_tokens": tokens("input_tokens", "prompt_tokens"),
+        "completion_tokens": tokens("output_tokens", "completion_tokens"),
         "served_model": str(payload.get("model") or ""),
-        "provider": str(payload.get("provider") or "TypeSafe"),
+        "provider": str(payload.get("provider") or default_provider),
         "request_id": str(payload.get("id") or ""),
     }
 
 
-def post_request(body, *, remaining):
+def post_request(body, *, remaining, endpoint: str = "systemone"):
+    if endpoint not in _ENDPOINTS:
+        raise ValueError(f"Unsupported OpenRouter endpoint: {endpoint}")
     provider = PROVIDERS["openrouter"]
     response = httpx.post(
-        f"{provider.base_url}/systemone",
+        f"{provider.base_url}/{endpoint}",
         headers={"Authorization": f"Bearer {provider.key()}", **provider.headers},
         json=body,
         timeout=httpx.Timeout(min(remaining, _TIMEOUT), connect=min(remaining, 5)),
@@ -222,7 +229,7 @@ def post_request(body, *, remaining):
         with suppress(ValueError):
             payload = response.json()
             if isinstance(payload, dict):
-                usage = response_usage(payload, 0)
+                usage = response_usage(payload, 0, endpoint=endpoint)
                 model_meter.settle(
                     usage["request_id"],
                     usage["response_cost"],
@@ -233,7 +240,9 @@ def post_request(body, *, remaining):
     return response
 
 
-def request_once(body):
+def request_once(body, *, endpoint: str = "systemone"):
+    if endpoint not in _ENDPOINTS:
+        raise ValueError(f"Unsupported OpenRouter endpoint: {endpoint}")
     provider = PROVIDERS["openrouter"]
     if not provider.configured():
         raise DecisionError("not_configured")
@@ -241,7 +250,11 @@ def request_once(body):
     account = hashlib.sha256(provider.key().encode()).hexdigest()[:24]
     reserve_capacity(account, len(_encoded(body)), started + _TIMEOUT)
     try:
-        response = post_request(body, remaining=max(0.1, _TIMEOUT - (time.monotonic() - started)))
+        response = post_request(
+            body,
+            remaining=max(0.1, _TIMEOUT - (time.monotonic() - started)),
+            endpoint=endpoint,
+        )
     except httpx.HTTPError as exc:
         raise DecisionError("submission_unknown", stats={"response_cost": None}) from exc
     if not response.is_success:
@@ -259,7 +272,7 @@ def request_once(body):
             raise ValueError("Invalid response")
     except ValueError as exc:
         raise DecisionError("invalid_response", stats={"response_cost": None}) from exc
-    return payload, response_usage(payload, time.monotonic() - started)
+    return payload, response_usage(payload, time.monotonic() - started, endpoint=endpoint)
 
 
 def _request(body: dict, *, deadline: float, account: str) -> dict:
