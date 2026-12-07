@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import EVAL_ROWS, frozen_dataset
+from django.db import transaction
 from django.urls import reverse
 from factories import auth_client, make_capability, make_matrix_row, make_project, make_user
 from rest_framework.test import APIClient
@@ -71,6 +72,52 @@ def _setup_project_with_dataset() -> tuple[User, Project, Capability, Dataset]:
 class _FakeAsyncResult:
     def __init__(self, task_id: str = "task-id-1"):
         self.id = task_id
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("work-once")
+def test_new_job_dispatch_waits_for_commit_and_skips_rollback():
+    user, project, _, dataset = _setup_project_with_dataset()
+    payload = _job_payload(project_id=str(project.pk), dataset_id=str(dataset.pk))
+
+    with patch(CELERY_PATH, return_value=_FakeAsyncResult("committed-task")) as dispatch:
+        with transaction.atomic():
+            created = auth_client(user).post(reverse("finetuningjob-list"), payload, format="json")
+            assert created.status_code == 201, created.data
+            dispatch.assert_not_called()
+
+        dispatch.assert_called_once_with(kwargs={"job_id": created.data["id"]})
+        assert FinetuningJob.objects.get(pk=created.data["id"]).celery_task_id == "committed-task"
+
+        with pytest.raises(RuntimeError), transaction.atomic():
+            rolled_back = auth_client(user).post(
+                reverse("finetuningjob-list"), {**payload, "name": "rolled back"}, format="json"
+            )
+            assert rolled_back.status_code == 201, rolled_back.data
+            dispatch.assert_called_once()
+            raise RuntimeError("roll back the launch")
+
+        dispatch.assert_called_once()
+        assert not FinetuningJob.objects.filter(pk=rolled_back.data["id"]).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.covers("work-once")
+def test_new_job_dispatch_failure_marks_the_committed_job_failed():
+    user, project, _, dataset = _setup_project_with_dataset()
+    payload = _job_payload(project_id=str(project.pk), dataset_id=str(dataset.pk))
+
+    with patch(CELERY_PATH, side_effect=RuntimeError("broker unavailable")) as dispatch:
+        with transaction.atomic():
+            created = auth_client(user).post(reverse("finetuningjob-list"), payload, format="json")
+            assert created.status_code == 201, created.data
+            dispatch.assert_not_called()
+
+        dispatch.assert_called_once_with(kwargs={"job_id": created.data["id"]})
+        job = FinetuningJob.objects.get(pk=created.data["id"])
+        assert job.status == FinetuningJob.Status.FAILED
+        assert job.error_message == "Could not queue the job. Retry it."
+        assert not job.celery_task_id
 
 
 @pytest.mark.covers("authentication")
