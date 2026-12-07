@@ -4,12 +4,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useReducedMotion } from "motion/react";
 
-import { AssistantComposer, type ComposerHandle } from "@/components/assistant/assistant-composer";
+import { AssistantComposer } from "@/components/assistant/assistant-composer";
 import { ConnectionBackground } from "@/components/connection-scene";
 import { CreateProjectDialog } from "@/components/create-project";
 import { WorkshopLanding } from "@/components/datasets/workshop-landing";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
-import { HomeQuickstart } from "@/components/quickstart/home-quickstart";
 import { PageHeader } from "@/components/ui/page-header";
 import { ExperimentsTable } from "@/components/workspace/experiments-table";
 import { useProjectDatasetsQuery } from "@/hooks/use-datasets";
@@ -24,7 +23,6 @@ interface HomeSearch {
 export function HomeWorkspace({ search, active }: { search: HomeSearch; active: boolean }) {
   const navigate = useNavigate();
   const client = useQueryClient();
-  const composer = useRef<ComposerHandle>(null);
   const isActive = useRef(active);
   isActive.current = active;
   const { projectId, createProject } = search;
@@ -50,39 +48,26 @@ export function HomeWorkspace({ search, active }: { search: HomeSearch; active: 
         <WorkshopLanding
           collection="Experiments"
           composer={
-            <div className="space-y-4">
-              <AssistantComposer
-                datasets={datasets.filter((d) => selected.includes(d.id))}
-                key={`${projectId}:${composerKey}`}
-                onAddDataset={(dataset) =>
-                  setSelected((old) => (old.includes(dataset.id) ? old : [...old, dataset.id]))
-                }
-                onRemoveDataset={(id) => setSelected((old) => old.filter((value) => value !== id))}
-                onStarted={(experimentId) => {
-                  void client.invalidateQueries({ queryKey: ["research-experiments", projectId] });
-                  setSelected([]);
-                  setComposerKey((key) => key + 1);
-                  if (isActive.current)
-                    void navigate({
-                      params: { experimentId },
-                      search: { projectId, workspaceTab: `/experiments:${experimentId}` },
-                      to: "/experiments/$experimentId",
-                    });
-                }}
-                projectId={projectId}
-                ref={composer}
-              />
-              {active && (
-                <HomeQuickstart
-                  key={`quickstart:${projectId}`}
-                  onPrompt={(draft) => {
-                    if (draft.datasetId) setSelected([draft.datasetId]);
-                    composer.current?.compose(draft);
-                  }}
-                  projectId={projectId}
-                />
-              )}
-            </div>
+            <AssistantComposer
+              datasets={datasets.filter((d) => selected.includes(d.id))}
+              key={`${projectId}:${composerKey}`}
+              onAddDataset={(dataset) =>
+                setSelected((old) => (old.includes(dataset.id) ? old : [...old, dataset.id]))
+              }
+              onRemoveDataset={(id) => setSelected((old) => old.filter((value) => value !== id))}
+              onStarted={(experimentId) => {
+                void client.invalidateQueries({ queryKey: ["research-experiments", projectId] });
+                setSelected([]);
+                setComposerKey((key) => key + 1);
+                if (isActive.current)
+                  void navigate({
+                    params: { experimentId },
+                    search: { projectId, workspaceTab: `/experiments:${experimentId}` },
+                    to: "/experiments/$experimentId",
+                  });
+              }}
+              projectId={projectId}
+            />
           }
           focused={tableFocused}
           heading={<HomeHeading active={active && !tableFocused} />}
