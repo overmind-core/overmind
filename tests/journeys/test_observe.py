@@ -60,9 +60,8 @@ def test_observe(
     console.goto(f"/capabilities?projectId={project}")
     for truth in sample_agent.truth["capabilities"].values():
         console.sees(truth["name"])
-    console.goto(f"/telemetry/reporting?projectId={project}")
-    console.sees("Reporting")
-    console.press("Metrics")
+    console.goto(f"/telemetry/metrics?projectId={project}")
+    console.sees("Overview (RED & GenAI)")
     console.goto(f"/observability?projectId={project}")
     console.sees("handle_ticket")
 
