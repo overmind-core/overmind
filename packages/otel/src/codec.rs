@@ -5,7 +5,7 @@ use bytes::Bytes;
 use flate2::read::GzDecoder;
 use serde::{
     Serialize,
-    de::{DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
 
 const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
@@ -58,26 +58,26 @@ impl Format {
     }
 }
 
-// Count values without retaining a tree: small empty containers can expand far
-// beyond the wire-size limit when deserialized into protobuf structs or Value.
+// Enforce a shared allocation budget while parsing, before constructing typed
+// requests: tiny containers can expand far beyond their wire size.
 pub fn decode_json<M: DeserializeOwned>(body: &[u8]) -> Result<M, String> {
     if body.len() > MAX_DECOMPRESSED_BYTES {
         return Err("body exceeds decompressed size limit".into());
     }
     let mut parser = serde_json::Deserializer::from_slice(body);
-    (&mut JsonBudget(MAX_JSON_VALUES))
+    let value = (&mut JsonBudget(MAX_JSON_VALUES))
         .deserialize(&mut parser)
         .map_err(|e| e.to_string())?;
     parser.end().map_err(|e| e.to_string())?;
-    serde_json::from_slice(body).map_err(|e| e.to_string())
+    M::deserialize(value).map_err(|e| e.to_string())
 }
 
 struct JsonBudget(usize);
 
 impl<'de> DeserializeSeed<'de> for &mut JsonBudget {
-    type Value = ();
+    type Value = serde_json::Value;
 
-    fn deserialize<D: serde::Deserializer<'de>>(self, parser: D) -> Result<(), D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(self, parser: D) -> Result<Self::Value, D::Error> {
         self.0 = self.0.checked_sub(1).ok_or_else(|| {
             serde::de::Error::custom("too many JSON values; split the export into smaller batches")
         })?;
@@ -86,41 +86,50 @@ impl<'de> DeserializeSeed<'de> for &mut JsonBudget {
 }
 
 impl<'de> Visitor<'de> for &mut JsonBudget {
-    type Value = ();
+    type Value = serde_json::Value;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
         formatter.write_str("a JSON value")
     }
 
-    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
-        Ok(())
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(value.into())
     }
-    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
-        Ok(())
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(value.into())
     }
-    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
-        Ok(())
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(value.into())
     }
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
-        Ok(())
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+        serde_json::Number::from_f64(value)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| E::custom("invalid JSON number"))
     }
-    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(value.into())
     }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<(), A::Error> {
-        while values.next_element_seed(&mut *self)?.is_some() {}
-        Ok(())
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::Null)
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut values: A) -> Result<(), A::Error> {
-        while values.next_key::<IgnoredAny>()?.is_some() {
-            values.next_value_seed(&mut *self)?;
+    fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
+        let mut array = Vec::new();
+        while let Some(value) = values.next_element_seed(&mut *self)? {
+            array.push(value);
         }
-        Ok(())
+        Ok(serde_json::Value::Array(array))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = values.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(serde::de::Error::custom("duplicate JSON field"));
+            }
+            object.insert(key, values.next_value_seed(&mut *self)?);
+        }
+        Ok(serde_json::Value::Object(object))
     }
 }
 
@@ -185,6 +194,16 @@ mod tests {
             .unwrap();
         assert!(decoded.resource_spans.is_empty());
         assert!(decode_json::<serde_json::Value>(body).is_ok());
+    }
+
+    #[test]
+    fn rejects_duplicate_fields_and_trailing_data() {
+        for body in [
+            br#"{"resourceSpans":[],"resourceSpans":[]}"#.as_slice(),
+            br#"{"resourceSpans":[]} {}"#.as_slice(),
+        ] {
+            assert!(Format::Json.decode::<opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest>(body).is_err());
+        }
     }
 
     #[test]
