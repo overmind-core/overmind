@@ -332,7 +332,7 @@ function RootLayout() {
       }}
     >
       <WorkspaceChatPanelContext.Provider value={chatHost}>
-        <SidebarProvider defaultOpen={false}>
+        <SidebarProvider>
           <AppSidebar collapsible="icon" onSearchOpen={() => setCmdOpen(true)} />
           <CommandPalette onOpenChange={setCmdOpen} open={cmdOpen} />
           <SidebarInset className="min-w-0 bg-sidebar">
