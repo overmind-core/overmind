@@ -51,6 +51,11 @@ def build_console(shared: Path) -> Path:
     return dist
 
 
+class _ConsoleServer(ThreadingHTTPServer):
+    # Split routes open bursts of asset connections; the default backlog is only five.
+    request_queue_size = 128
+
+
 class _SinglePageApp(SimpleHTTPRequestHandler):
     api_url = ""
 
@@ -98,7 +103,7 @@ def serve_console(built: Path, into: Path, api_url: str) -> Iterator[str]:
             if API_PLACEHOLDER in text:
                 path.write_text(text.replace(API_PLACEHOLDER, api_url))
     _SinglePageApp.api_url = api_url
-    server = ThreadingHTTPServer(
+    server = _ConsoleServer(
         ("127.0.0.1", 0), functools.partial(_SinglePageApp, directory=str(dist))
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -136,6 +141,14 @@ class Console:
         self._browser, self._page = browser, page
         self.page_errors = []
         self.server_errors = []
+        self.failed_requests = []
+        browser.call(
+            page.on,
+            "requestfailed",
+            lambda request: self.failed_requests.append(
+                {"url": request.url, "failure": request.failure}
+            ),
+        )
         browser.call(page.on, "pageerror", lambda error: self.page_errors.append(str(error)))
         browser.call(
             page.on,
@@ -195,7 +208,11 @@ class Console:
             """() => ({url: location.href, text: document.body.innerText,
                 colorScheme: getComputedStyle(document.documentElement).colorScheme})""",
         )
-        facts.update(page_errors=self.page_errors, server_errors=self.server_errors)
+        facts.update(
+            page_errors=self.page_errors,
+            server_errors=self.server_errors,
+            failed_requests=self.failed_requests,
+        )
         (RUNS / f"{name}.browser.json").write_text(json.dumps(facts, indent=2))
         return facts
 
