@@ -136,7 +136,6 @@ def test_base_keeps_its_name_without_adapters(tmp_path: Path) -> None:
 
 def test_sglang_dflash_argv_and_engine_choice() -> None:
     from modal_shared.serving.engine import engine_for, serverless_engine
-    from modal_shared.serving.lfm3_lora import SGLANG_TARGETS
     from modal_shared.serving.sglang import build_sglang_args, sglang_tool_parser
     from modal_shared.serving.speculative import mtp_for
 
@@ -201,7 +200,7 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
     assert engine_for("Qwen/Qwen3-Coder-30B-A3B-Instruct") == "vllm"
     assert engine_for("meta-llama/Llama-3.1-8B-Instruct") == "vllm"
     assert engine_for("Qwen/Qwen3-0.6B") == "vllm"
-    assert engine_for("LiquidAI/LFM3-1.7B") == "sglang_lfm3"
+    assert engine_for("LiquidAI/LFM3-1.7B") == "vllm_lfm3"
     assert engine_for("Qwen/Qwen4-35B-A3B") == "sglang_qwen4"
     assert serverless_engine("Qwen/Qwen4-35B-A3B") == "sglang_qwen4"
     qwen4 = build_qwen4_args(
@@ -225,11 +224,11 @@ def test_sglang_dflash_argv_and_engine_choice() -> None:
     assert serverless_engine("Qwen/Qwen3-0.6B") == "sglang"
     assert serverless_engine("unsloth/Llama-3.2-1B-Instruct") == "sglang"
     assert serverless_engine("Qwen/Qwen3-Coder-30B-A3B-Instruct") == "vllm"
-    assert serverless_engine("LiquidAI/LFM3-1.7B") == "sglang_lfm3"
+    assert serverless_engine("LiquidAI/LFM3-1.7B") == "vllm_lfm3"
     assert serverless_engine("openai/gpt-oss-20b") == "vllm"
     lfm = resolve("LiquidAI/LFM3-1.7B")
-    assert lfm.sglang_adapter_targets == SGLANG_TARGETS
-    assert lfm.sglang_serve_lora_targets == "all"
+    assert lfm.serve_image == "vllm_lfm3"
+    assert lfm.sglang_process_env == ""
     gemma = build_sglang_args(
         model_path="/tmp/folded",
         served_name="dedicated/ft",
@@ -485,18 +484,8 @@ def test_nemotron_expert_lora_is_marked_3d() -> None:
     assert NemotronHForCausalLM.is_3d_moe_weight is True
 
 
-def test_lfm3_hidden_dims_and_unsloth_target_rewrite(tmp_path: Path) -> None:
-    from modal_shared.serving.lfm3_lora import hidden_dim, stacked_multiply
+def test_sglang_adapter_target_rewrite(tmp_path: Path) -> None:
     from modal_shared.serving.sglang import normalize_sglang_adapter
-
-    assert hidden_dim("in_proj", 2048, 7680) == (2048, 6144)
-    assert hidden_dim("out_proj", 2048, 7680) == (2048, 2048)
-    assert hidden_dim("w1", 2048, 7680) == (2048, 7680)
-    assert hidden_dim("w3", 2048, 7680) == (2048, 7680)
-    assert hidden_dim("w2", 2048, 7680) == (7680, 2048)
-    assert hidden_dim("q_proj", 2048, 7680) is None
-    assert stacked_multiply("in_proj") == 3
-    assert stacked_multiply("w1") is None
 
     adapter = tmp_path / "adapter"
     adapter.mkdir()

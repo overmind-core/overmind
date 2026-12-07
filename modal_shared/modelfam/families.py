@@ -159,8 +159,9 @@ MUSE_GLIMMER = FamilySpec(
 LFM3 = FamilySpec(
     key="lfm3",
     patterns=("lfm3",),
-    # vLLM 0.33 and SGLang v0.5.22 both refuse this architecture.
-    serve_image="sglang_lfm3",
+    # vLLM 0.33 and SGLang v0.5.22 both refuse this architecture. vLLM 0.34
+    # loads it, including a LoRA on the conv projections.
+    serve_image="vllm_lfm3",
     train_image=TRAIN_U2026_10_7,
     trust_remote_code=True,
     # Attention out-proj is o_proj; conv out-proj stays out_proj. gate_proj is optional.
@@ -171,10 +172,6 @@ LFM3 = FamilySpec(
     dtype_override="bfloat16",
     notes="Tri-hybrid conv + sliding + full attention. Custom code. Thinking closes when enable_thinking is false.",
     hooks_module="families.lfm3",
-    # The LFM3 image allowlist has no conv or MLP names. "all" admits them.
-    sglang_serve_lora_targets="all",
-    sglang_adapter_targets="q_proj,k_proj,v_proj,o_proj,in_proj,out_proj",
-    sglang_process_env="modal_shared.serving.lfm3_lora",
 )
 
 LFM2 = FamilySpec(

@@ -128,9 +128,9 @@ from modal_shared.images.serve import (  # noqa: E402
     dedicated_sglang_image,
     dedicated_sglang_inkling_image,
     dedicated_sglang_kev_image,
-    dedicated_sglang_lfm3_image,
     dedicated_sglang_qwen4_image,
     dedicated_vllm_image,
+    dedicated_vllm_lfm3_image,
 )
 from modal_shared.stacks import GPU_TIER, WORKER_CLS, WORKER_MEMORY_MIB  # noqa: E402
 
@@ -1482,7 +1482,7 @@ def register_dedicated_classes(target_app, owner) -> None:
             image_override=dedicated_sglang_image,
         )
         owner[sglang_name] = sglang_slot[sglang_name]
-        lfm3_name = f"{token}_sglang_lfm3_dedicated"
+        lfm3_name = f"{token}_vllm_lfm3_dedicated"
         lfm3_slot = {}
         _register_worker(
             lfm3_name,
@@ -1491,10 +1491,10 @@ def register_dedicated_classes(target_app, owner) -> None:
             target_app=target_app,
             pin_resources=True,
             snapshot=False,
-            engine="sglang_lfm3",
+            engine="vllm_lfm3",
             max_containers=8,
             owner=lfm3_slot,
-            image_override=dedicated_sglang_lfm3_image,
+            image_override=dedicated_vllm_lfm3_image,
         )
         owner[lfm3_name] = lfm3_slot[lfm3_name]
         inkling_name = f"{token}_sglang_inkling_dedicated"

@@ -625,8 +625,8 @@ def test_lfm3_warm_and_inference_carry_the_base_id(deployed, fake_modal):
     )
     deployed.refresh_from_db()
     _, kwargs = deployment.verification_operation(deployed)
-    assert serve_image_key(kwargs["model_id"]) == "sglang_lfm3"
-    assert serve_image_key(kwargs["base_model_id"], kwargs["model_id"]) == "sglang_lfm3"
+    assert serve_image_key(kwargs["model_id"]) == "vllm_lfm3"
+    assert serve_image_key(kwargs["base_model_id"], kwargs["model_id"]) == "vllm_lfm3"
     request = inference_requests.submit(
         deployed,
         None,
@@ -635,7 +635,7 @@ def test_lfm3_warm_and_inference_carry_the_base_id(deployed, fake_modal):
     )
     assert (
         serve_image_key(request.payload["base_model_id"], request.payload["model_id"])
-        == "sglang_lfm3"
+        == "vllm_lfm3"
     )
 
 

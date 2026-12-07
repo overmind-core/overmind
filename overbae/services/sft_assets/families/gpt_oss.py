@@ -43,6 +43,48 @@ from typing import Any
 
 from families import DefaultHooks
 
+_EOS_CANDIDATES = ("<|return|>", "<|im_end|>", "<|eot_id|>", "</s>", "<|endoftext|>", "<|end|>")
+
+
+def resolve_eos(tokenizer: Any) -> None:
+    """Replace Unsloth's `<EOS_TOKEN>` sentinel with a token the vocab contains.
+
+    TRL rejects the sentinel on TokenizersBackend. gpt-oss's end token is `<|return|>`.
+    """
+    targets = [tokenizer]
+    inner = getattr(tokenizer, "tokenizer", None)
+    if inner is not None and inner is not tokenizer:
+        targets.append(inner)
+    for tok in targets:
+        eos = getattr(tok, "eos_token", None)
+        if eos and eos != "<EOS_TOKEN>":
+            if getattr(tok, "pad_token", None) is None:
+                tok.pad_token = eos
+            continue
+        vocab = tok.get_vocab() if hasattr(tok, "get_vocab") else {}
+        chosen = next((cand for cand in _EOS_CANDIDATES if cand in vocab), None)
+        if chosen is None:
+            for key in vocab:
+                if "return" in key or key in {"<|end|>", "<|im_end|>", "<|endoftext|>"}:
+                    chosen = key
+                    break
+        if chosen is None and hasattr(tok, "convert_tokens_to_ids"):
+            unk = getattr(tok, "unk_token_id", None)
+            for cand in _EOS_CANDIDATES:
+                token_id = tok.convert_tokens_to_ids(cand)
+                if token_id is not None and token_id != unk:
+                    chosen = cand
+                    break
+        if not chosen:
+            continue
+        tok.eos_token = chosen
+        token_id = vocab.get(chosen)
+        if token_id is not None:
+            with contextlib.suppress(Exception):
+                tok.eos_token_id = token_id
+        if getattr(tok, "pad_token", None) is None:
+            tok.pad_token = chosen
+
 
 def _require_kernels() -> None:
     try:
@@ -189,6 +231,7 @@ class GptOssHooks(DefaultHooks):
         return {}
 
     def post_load(self, model: Any, tokenizer: Any, *, use_lora: bool) -> None:
+        resolve_eos(tokenizer)
         _patch_empty_router_aux_loss(model)
 
         cfg = getattr(model, "config", None)

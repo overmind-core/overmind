@@ -106,11 +106,13 @@ def train_function_name(stack_or_alias: str | None) -> str:
 
 # --- serve stacks (FamilySpec.serve_image / routing headers) ---------------
 # vLLM 0.33.0 is the shared pool and the dedicated pool. SGLang is the shared
-# pool for the adapter bake-off winners only. LFM3 has its own image.
+# pool for the adapter bake-off winners only. LFM3 is vLLM 0.34: 0.33 and
+# SGLang v0.5.22 refuse the architecture, and the dev SGLang image cannot
+# size a conv LoRA.
 
 SERVE_VLLM = "vllm"
 SERVE_SGLANG = "sglang"
-SERVE_SGLANG_LFM3 = "sglang_lfm3"
+SERVE_VLLM_LFM3 = "vllm_lfm3"
 # Kev's pointer head is served by SGLang 0.5.23. 0.5.22 does not load it.
 SERVE_SGLANG_KEV = "sglang_kev"
 # Inkling2Loop is not in v0.5.22. The vendor image is the one that loads it.
@@ -121,7 +123,7 @@ SERVE_SGLANG_QWEN4 = "sglang_qwen4"
 SERVE_STACKS: tuple[str, ...] = (
     SERVE_VLLM,
     SERVE_SGLANG,
-    SERVE_SGLANG_LFM3,
+    SERVE_VLLM_LFM3,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_QWEN4,
@@ -130,7 +132,7 @@ SERVE_STACKS: tuple[str, ...] = (
 SERVE_STACK_PINS: dict[str, str] = {
     SERVE_VLLM: "vllm/vllm-openai:v0.33.0 + runai-model-streamer>=0.15.7",
     SERVE_SGLANG: "lmsysorg/sglang:v0.5.22",
-    SERVE_SGLANG_LFM3: "lmsysorg/sglang:dev-lfm3",
+    SERVE_VLLM_LFM3: "vllm/vllm-openai:v0.34.0 + runai-model-streamer>=0.15.7",
     SERVE_SGLANG_KEV: "lmsysorg/sglang:v0.5.23",
     SERVE_SGLANG_INKLING: "lmsysorg/sglang:inkling-2-mini",
     SERVE_SGLANG_QWEN4: "lmsysorg/sglang@sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",

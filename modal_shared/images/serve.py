@@ -9,9 +9,9 @@ from modal_shared.stacks import (
     SERVE_SGLANG,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
-    SERVE_SGLANG_LFM3,
     SERVE_SGLANG_QWEN4,
     SERVE_VLLM,
+    SERVE_VLLM_LFM3,
 )
 
 _SERVE_ENV = {
@@ -81,8 +81,6 @@ dedicated_sglang_kev_image = attach_modelfam(
     .entrypoint([])
     .pip_install("runai-model-streamer==0.16.1")
 )
-# LFM3 conv layers are absent from v0.5.22 and from vLLM 0.33. Support is the
-# untagged image built from sgl-project/sglang#46858. Do not point other models here.
 # Inkling2Loop is absent from v0.5.22. This tag is the Thinking Machines image.
 dedicated_sglang_inkling_image = attach_modelfam(
     modal.Image.from_registry(
@@ -99,19 +97,13 @@ dedicated_sglang_qwen4_image = attach_modelfam(
         setup_dockerfile_commands=["RUN ln -sf $(command -v python3) /usr/local/bin/python"],
     ).entrypoint([])
 )
-dedicated_sglang_lfm3_image = attach_modelfam(
-    modal.Image.from_registry(
-        "lmsysorg/sglang:dev-lfm3",
-        setup_dockerfile_commands=["RUN ln -sf $(command -v python3) /usr/local/bin/python"],
-    )
-    .entrypoint([])
-    .pip_install("runai-model-streamer>=0.15.7")
-)
+# v0.33 has no LFM3. This tag loads the architecture and a conv LoRA.
+dedicated_vllm_lfm3_image = _from_vllm_openai("v0.34.0")
 
 SERVE_IMAGES: dict[str, modal.Image] = {
     SERVE_VLLM: vllm_image,
     SERVE_SGLANG: dedicated_sglang_image,
-    SERVE_SGLANG_LFM3: dedicated_sglang_lfm3_image,
+    SERVE_VLLM_LFM3: dedicated_vllm_lfm3_image,
     SERVE_SGLANG_KEV: dedicated_sglang_kev_image,
     SERVE_SGLANG_INKLING: dedicated_sglang_inkling_image,
     SERVE_SGLANG_QWEN4: dedicated_sglang_qwen4_image,
