@@ -16,6 +16,8 @@ from test_research_team import assignment
 from overbae.core.errors import InputValidationError
 from overbae.services import (
     experiment_checkpoints,
+    experiment_engine,
+    experiment_operator,
     research,
     research_agent,
     research_orchestration,
@@ -253,6 +255,58 @@ def test_interrupted_operator_restarts_without_waiting_for_changed_evidence(engi
     assert agent.checkpoint_manifest["launch"]["name"] != launch["name"]
     assert agent.sdk_conversation_id == conversation
     assert not research_sdk.waiting(agent)
+
+
+@pytest.mark.parametrize("exit_code", [None, 0, 1])
+def test_operator_switch_stops_only_supervision_and_preserves_its_conversation(
+    engine, settings, exit_code
+):
+    with experiment_checkpoints.store() as store:
+        store.setup()
+    experiment, user = flow()
+    run, agent = supervised(experiment, user)
+    research_sdk.advance(agent.pk)
+    agent.refresh_from_db()
+    launch = agent.checkpoint_manifest["launch"]
+    conversation = agent.sdk_conversation_id
+    identity = research_runtime.session_identity(agent)
+
+    if exit_code is not None:
+        engine["containers"][launch["name"]]["State"] = {
+            "Running": False,
+            "Status": "exited",
+            "ExitCode": exit_code,
+        }
+        agent.checkpoint_manifest["consecutive_failures"] = 2
+        agent.save(update_fields=["checkpoint_manifest"])
+    settings.EXPERIMENT_OPERATOR_ENABLED = False
+    with pytest.raises(InputValidationError, match="temporarily disabled"):
+        research_runtime.heartbeat(identity)
+    assert research_sdk.advance(agent.pk)["state"] == "wait"
+    assert engine["stopped"] == ([launch["name"]] if exit_code is None else [])
+    assert research_sdk.advance(agent.pk)["state"] == "wait"
+    assert len(engine["containers"]) == 1
+    run.refresh_from_db()
+    agent.assignment.refresh_from_db()
+    assert run.state == agent.assignment.state == "running"
+    assert not experiment_operator.activity(experiment)["agents"][0]["active"]
+
+    other, owner = flow()
+    experiment_engine.start(
+        other, owner, revision=2, request_key="unwatched", budget={}, operator="remediate"
+    )
+    assert not experiment_operator.operators(other).exists()
+    _, lead = assignment()
+    research_sdk.advance(lead.pk)
+    lead.refresh_from_db()
+    research_runtime.heartbeat(research_runtime.session_identity(lead))
+
+    settings.EXPERIMENT_OPERATOR_ENABLED = True
+    research_sdk.advance(agent.pk)
+    agent.refresh_from_db()
+    assert agent.sdk_conversation_id == conversation
+    assert agent.checkpoint_manifest["launch"]["name"] != launch["name"]
+    assert len(engine["containers"]) == 3
 
 
 def test_permanent_launch_failure_fences_its_actual_admitted_epoch(engine):

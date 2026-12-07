@@ -54,6 +54,7 @@ def admitted(agent):
         and agent.lease_expires_at > timezone.now()
         and agent.assignment.deadline > timezone.now()
         and research.authorized(agent.assignment)
+        and not experiment_operator.suspended(agent.assignment)
     )
 
 
@@ -185,7 +186,7 @@ def advance(identifier):
         retired = agent.checkpoint_manifest.get("retired_launch") == launch.name
         if status is not None and status.state == "created" and valid and not retired:
             return start_launch(agent, runtime)
-        interrupted = active or retired
+        interrupted = active or retired or experiment_operator.suspended(agent.assignment)
         exit_code = status.exit_code or 0 if status is not None and not interrupted else 0
         unavailable = exit_code == TRANSPORT_UNAVAILABLE
         failed_exit = bool(exit_code)
@@ -226,6 +227,8 @@ def advance(identifier):
         agent = load(identifier)
     if agent.assignment.state != "running" or agent.state in research.TERMINAL:
         return {"state": "end"}
+    if experiment_operator.suspended(agent.assignment):
+        return {"state": "wait", "seconds": 60}
     if not research.authorized(agent.assignment) or agent.assignment.deadline <= timezone.now():
         research_agent.reconcile(research.stop(agent.assignment))
         return {"state": "end"}

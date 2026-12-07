@@ -95,3 +95,12 @@ or fake migrations to bypass that difference. Preserve a database backup and use
 a separately migrated database until retained records have been explicitly
 converted and validated. Normal migrations on databases following main also add
 the project Slack and MCP integrations.
+
+## Temporarily suspend experiment operators
+
+Set `EXPERIMENT_OPERATOR_ENABLED=0` in `.env.compose.local` and recreate the API and
+research worker services with the same compose files used by the running deployment.
+Apply the setting to every backend service. Existing operator executors stop, their
+conversations remain retained, and new runs do not create operators. Flow execution,
+chat agents and Workshop remain enabled. Set it back to `1` and recreate the services
+to resume operators within their original execution deadlines.

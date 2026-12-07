@@ -19,6 +19,7 @@ from overbae.models import BillingService, ResearchAgent, ResearchAssignment, Re
 from overbae.services import (
     agent_mcp,
     billing_ledger,
+    experiment_operator,
     model_catalog,
     model_meter,
     research,
@@ -363,6 +364,8 @@ def locked_agent(identity):
     # Existing scientific admission locks the experiment before assignment and agent.
     research_science.experiment_for(agent.assignment, lock=True)
     assignment = ResearchAssignment.objects.select_for_update().get(pk=identity["assignment"])
+    if experiment_operator.suspended(assignment):
+        raise InputValidationError("Experiment operator is temporarily disabled")
     agent = ResearchAgent.objects.select_for_update().get(pk=agent.pk)
     if (
         str(assignment.project_id) != identity["project"]

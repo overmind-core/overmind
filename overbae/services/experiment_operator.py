@@ -1,5 +1,6 @@
 import logging
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Prefetch, Q
 from django.utils import timezone
@@ -40,6 +41,10 @@ OBJECTIVE = (
 
 def is_operator(assignment):
     return assignment.specification.get("task", {}).get("operator") is True
+
+
+def suspended(assignment):
+    return not settings.EXPERIMENT_OPERATOR_ENABLED and is_operator(assignment)
 
 
 def experiment(assignment):
@@ -98,6 +103,8 @@ def create(target, user):
 def attach(run):
     """Give a supervised run its experiment's operator. A new operator starts ready, and one
     that stands by is woken: either way its next turn reads the run that just started."""
+    if not settings.EXPERIMENT_OPERATOR_ENABLED:
+        return None
     target = run.execution.revision.experiment
     operator = current(target) or create(target, run.created_by)
     research_wakes.request(operator.pk)
@@ -105,6 +112,8 @@ def attach(run):
 
 
 def notify(run):
+    if not settings.EXPERIMENT_OPERATOR_ENABLED:
+        return
     task = run.specification.get("task", {})
     if "supervision" not in task:
         return
@@ -376,7 +385,8 @@ def activity(target, *, before=None):
                 "role": "operator" if agent.parent_id is None else agent.role,
                 "state": agent.state,
                 "active": agent.assignment.state == "running"
-                and agent.assignment.deadline > timezone.now(),
+                and agent.assignment.deadline > timezone.now()
+                and not suspended(agent.assignment),
                 "activity": agent.latest_actions[0].arguments if agent.latest_actions else {},
                 "tool": agent.latest_actions[0].tool if agent.latest_actions else "",
                 "updated_at": agent.latest_actions[0].created_at

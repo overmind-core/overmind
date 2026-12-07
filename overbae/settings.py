@@ -834,6 +834,7 @@ WORKSHOP_CACHE_BYTES = max(0, int(os.environ.get("WORKSHOP_CACHE_BYTES", str(2 *
 TEMPORAL_ADDRESS = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
 TEMPORAL_NAMESPACE = os.environ.get("TEMPORAL_NAMESPACE", "default")
 TEMPORAL_API_KEY = os.environ.get("TEMPORAL_API_KEY", "")
+EXPERIMENT_OPERATOR_ENABLED = os.environ.get("EXPERIMENT_OPERATOR_ENABLED", "1") == "1"
 # Where a research agent's executor runs: modal (a Modal Sandbox), or docker (the local
 # engine at RESEARCH_DOCKER_SOCKET) for development.
 RESEARCH_EXECUTOR = os.environ.get("RESEARCH_EXECUTOR", "modal")
