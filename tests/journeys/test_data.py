@@ -321,9 +321,6 @@ def land_selected_traces_as_rows(workshop, fake_llm, worker):
 
 def open_traces_selected_in_the_console(console, workshop, project, live_api, worker):
     console.goto(f"/observability?projectId={project}")
-    console._browser.call(
-        lambda: console._page.get_by_role("tab", name="Traces", exact=True).click()
-    )
     console.sees("handle_ticket")
     console._browser.call(
         lambda: console._page.get_by_role("checkbox", name="Select row", exact=True).first.click()

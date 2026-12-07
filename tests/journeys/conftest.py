@@ -145,7 +145,7 @@ def rest_for(live_api):
 
 @pytest.fixture
 def llm_url(fake_llm):
-    with fake_llm.serve() as url:
+    with fake_llm.serve(host="0.0.0.0") as url:
         yield url
 
 
