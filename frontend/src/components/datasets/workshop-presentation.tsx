@@ -28,7 +28,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { sessionStore } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import type {
   WorkshopCellReference,
@@ -284,7 +283,7 @@ function Question(props: WorkshopProps<"Question"> | WorkshopProps<"Choices">) {
           )
         : {};
     try {
-      return { ...defaults, ...JSON.parse(sessionStore.get(storageKey) || "{}") };
+      return { ...defaults, ...JSON.parse(sessionStorage.getItem(storageKey) || "{}") };
     } catch {
       return defaults;
     }
@@ -295,8 +294,12 @@ function Question(props: WorkshopProps<"Question"> | WorkshopProps<"Choices">) {
     if (wasWithdrawn) setSubmitted(false);
   }, [wasWithdrawn]);
   useEffect(() => {
-    if (retained || submitted) sessionStore.remove(storageKey);
-    else sessionStore.set(storageKey, JSON.stringify(values));
+    try {
+      if (retained || submitted) sessionStorage.removeItem(storageKey);
+      else sessionStorage.setItem(storageKey, JSON.stringify(values));
+    } catch {
+      /* Storage can be unavailable; the form remains usable. */
+    }
   }, [values, storageKey, retained, submitted]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);

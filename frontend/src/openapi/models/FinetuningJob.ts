@@ -13,13 +13,13 @@
  */
 
 import { mapValues } from '../runtime';
-import type { ProviderEnum } from './ProviderEnum';
+import type { Provider199Enum } from './Provider199Enum';
 import {
-    ProviderEnumFromJSON,
-    ProviderEnumFromJSONTyped,
-    ProviderEnumToJSON,
-    ProviderEnumToJSONTyped,
-} from './ProviderEnum';
+    Provider199EnumFromJSON,
+    Provider199EnumFromJSONTyped,
+    Provider199EnumToJSON,
+    Provider199EnumToJSONTyped,
+} from './Provider199Enum';
 import type { SplitMethodE87Enum } from './SplitMethodE87Enum';
 import {
     SplitMethodE87EnumFromJSON,
@@ -261,10 +261,10 @@ export interface FinetuningJob {
     modelTier?: FinetuningJobModelTierEnum;
     /**
      *
-     * @type {ProviderEnum}
+     * @type {Provider199Enum}
      * @memberof FinetuningJob
      */
-    readonly provider: ProviderEnum;
+    readonly provider: Provider199Enum;
     /**
      *
      * @type {string}
@@ -484,7 +484,7 @@ export function FinetuningJobFromJSONTyped(json: any, ignoreDiscriminator: boole
         'status': FinetuningJobStatusEnumFromJSON(json['status']),
         'groupId': json['group_id'] == null ? undefined : json['group_id'],
         'modelTier': json['model_tier'] == null ? undefined : json['model_tier'],
-        'provider': ProviderEnumFromJSON(json['provider']),
+        'provider': Provider199EnumFromJSON(json['provider']),
         'modelWeightsLocation': json['model_weights_location'],
         'outputModelName': json['output_model_name'],
         'deployedModelId': json['deployed_model_id'],

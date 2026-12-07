@@ -5,6 +5,7 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
@@ -114,6 +115,7 @@ if DEBUG and not TESTING:
     }
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
+CORS_ALLOW_HEADERS = (*default_headers, "x-project-id")
 
 CORS_ALLOWED_ORIGINS = [
     o.strip()
@@ -436,6 +438,7 @@ LIVE_SCORING_MAX_IN_FLIGHT = int(os.environ.get("LIVE_SCORING_MAX_IN_FLIGHT", "1
 LIVE_SCORING_MAX_PER_PROJECT = int(os.environ.get("LIVE_SCORING_MAX_PER_PROJECT", "2"))
 
 CELERY_TASK_ROUTES = {
+    "overbae.tasks.slack.deliver_notifications": {"queue": "io"},
     "overbae.tasks.datasets.check_pipeline_runtime": {"queue": "interactive"},
     "overbae.tasks.datasets.refresh_pipeline_bindings": {"queue": "batch"},
     "overbae.tasks.training_experiments.prepare_experiment": {"queue": "batch"},
@@ -491,6 +494,11 @@ CELERY_TASK_ROUTES = {
 }
 
 CELERY_BEAT_SCHEDULE = {
+    "slack-notifications": {
+        "task": "overbae.tasks.slack.deliver_notifications",
+        "schedule": 30.0,
+        "options": {"expires": 25.0},
+    },
     "workshop-bindings": {
         "task": "overbae.tasks.datasets.refresh_pipeline_bindings",
         "schedule": 30.0,
@@ -868,3 +876,7 @@ if _missing_keys:
         + "; ".join(_missing_keys)
         + ". .env.example describes each one."
     )
+
+SLACK_CLIENT_ID = os.environ.get("SLACK_CLIENT_ID", "")
+SLACK_CLIENT_SECRET = os.environ.get("SLACK_CLIENT_SECRET", "")
+SLACK_REDIRECT_URI = os.environ.get("SLACK_REDIRECT_URI", "")

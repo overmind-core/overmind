@@ -16,9 +16,11 @@ import {
 } from "@/components/ui/dialog";
 import { PageShell } from "@/components/ui/page-shell";
 import { projectIdSearchSchema } from "@/lib/schemas";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/datasets/$datasetId/")({
   component: DatasetNotebookPage,
+  search: { middlewares: [retainWorkspaceTab("/datasets")] },
   validateSearch: projectIdSearchSchema.extend({
     /** Exact cell focus carried by run back-links. */
     cell: z.string().optional(),

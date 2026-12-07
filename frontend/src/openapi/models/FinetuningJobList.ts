@@ -20,13 +20,13 @@ import {
     ModelTierEnumToJSON,
     ModelTierEnumToJSONTyped,
 } from './ModelTierEnum';
-import type { ProviderEnum } from './ProviderEnum';
+import type { Provider199Enum } from './Provider199Enum';
 import {
-    ProviderEnumFromJSON,
-    ProviderEnumFromJSONTyped,
-    ProviderEnumToJSON,
-    ProviderEnumToJSONTyped,
-} from './ProviderEnum';
+    Provider199EnumFromJSON,
+    Provider199EnumFromJSONTyped,
+    Provider199EnumToJSON,
+    Provider199EnumToJSONTyped,
+} from './Provider199Enum';
 import type { SplitMethodE87Enum } from './SplitMethodE87Enum';
 import {
     SplitMethodE87EnumFromJSON,
@@ -219,10 +219,10 @@ export interface FinetuningJobList {
     readonly modelTier: ModelTierEnum;
     /**
      *
-     * @type {ProviderEnum}
+     * @type {Provider199Enum}
      * @memberof FinetuningJobList
      */
-    readonly provider: ProviderEnum;
+    readonly provider: Provider199Enum;
     /**
      *
      * @type {string}
@@ -404,7 +404,7 @@ export function FinetuningJobListFromJSONTyped(json: any, ignoreDiscriminator: b
         'status': FinetuningJobStatusEnumFromJSON(json['status']),
         'groupId': json['group_id'],
         'modelTier': ModelTierEnumFromJSON(json['model_tier']),
-        'provider': ProviderEnumFromJSON(json['provider']),
+        'provider': Provider199EnumFromJSON(json['provider']),
         'outputModelName': json['output_model_name'],
         'deployedModelId': json['deployed_model_id'],
         'decisionJobId': json['decision_job_id'],

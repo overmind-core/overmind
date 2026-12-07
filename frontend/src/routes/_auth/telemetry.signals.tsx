@@ -8,6 +8,8 @@ import { SignalChecksSheet } from "@/components/otel/signal-checks-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
+import { lazyChart } from "@/components/ui/lazy-chart";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   Select,
   SelectContent,
@@ -41,6 +43,14 @@ export const Route = createFileRoute("/_auth/telemetry/signals")({
   },
   validateSearch: parseSignalsSearch,
 });
+
+const SignalMixChart = lazyChart(
+  () =>
+    import("@/components/otel/signal-mix-chart").then((module) => ({
+      default: module.SignalMixChart,
+    })),
+  { minHeight: 176 }
+);
 
 const WINDOW_OPTIONS = [
   { label: "7 days", value: "7" },
@@ -128,26 +138,8 @@ function SignalsPage() {
   return (
     <main className="flex h-[calc(100svh-3.5rem)] flex-col bg-background">
       <section className="grid gap-3 border-b border-border/70 bg-card px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Icon.circle className="size-4 text-muted-foreground" />
-              <h1 className="title-card text-foreground">Signals</h1>
-            </div>
-            {insights.data ? (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>{Number(insights.data.totalEvents).toLocaleString()} events</span>
-                <span>·</span>
-                <span
-                  className={insights.data.totalUnseen > 0n ? "font-medium text-foreground" : ""}
-                >
-                  {Number(insights.data.totalUnseen).toLocaleString()} unseen
-                </span>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="flex items-center gap-3">
+        <PageHeader
+          actions={
             <Select
               onValueChange={(value) =>
                 update({
@@ -167,8 +159,23 @@ function SignalsPage() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
-        </div>
+          }
+          meta={
+            insights.data ? (
+              <>
+                <span>{Number(insights.data.totalEvents).toLocaleString()} events</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={insights.data.totalUnseen > 0n ? "font-medium text-foreground" : ""}
+                >
+                  {Number(insights.data.totalUnseen).toLocaleString()} unseen
+                </span>
+              </>
+            ) : null
+          }
+          title="Signals"
+          variant="workspace"
+        />
 
         {insights.isPending ? (
           <div className="grid gap-3">
@@ -177,25 +184,39 @@ function SignalsPage() {
                 <Skeleton className="h-20 w-full" key={idx} />
               ))}
             </div>
+            <Skeleton className="h-44 w-full" />
           </div>
         ) : insights.isError ? (
           <p className="text-xs text-destructive">{errorMessage(insights.error)}</p>
         ) : insightList.length > 0 ? (
-          <div className="flex gap-2 overflow-x-auto pb-0.5">
-            {insightList.map((insight) => (
-              <InsightCard
-                active={signalType === insight.signalType}
-                insight={insight}
-                key={insight.signalType}
-                onSelect={() => {
-                  update({
-                    event: undefined,
-                    signal: signalType === insight.signalType ? undefined : insight.signalType,
-                  });
-                }}
-              />
-            ))}
-          </div>
+          <>
+            <SignalMixChart
+              insights={insightList}
+              onSelect={(next) => {
+                update({
+                  event: undefined,
+                  signal: signalType === next ? undefined : next,
+                });
+              }}
+              selectedType={signalType}
+              showSeriesList={false}
+            />
+            <div className="flex gap-2 overflow-x-auto pb-0.5">
+              {insightList.map((insight) => (
+                <InsightCard
+                  active={signalType === insight.signalType}
+                  insight={insight}
+                  key={insight.signalType}
+                  onSelect={() => {
+                    update({
+                      event: undefined,
+                      signal: signalType === insight.signalType ? undefined : insight.signalType,
+                    });
+                  }}
+                />
+              ))}
+            </div>
+          </>
         ) : (
           <p className="text-xs text-muted-foreground">
             No signals triggered in the last {days} days. Run a check after ingesting traces.

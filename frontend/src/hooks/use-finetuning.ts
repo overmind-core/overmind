@@ -84,10 +84,9 @@ export function finetuningJobsPollInterval(
     : false;
 }
 
-/** `idle` keeps polling when nothing runs, so jobs started elsewhere are found. */
 export const useFinetuningJobsQuery = (
   projectId: string | undefined,
-  idle: number | false = false
+  idleRefetchInterval: number | false = false
 ) =>
   useQuery({
     enabled: !!projectId,
@@ -98,7 +97,10 @@ export const useFinetuningJobsQuery = (
       }),
     queryKey: ["finetuning-jobs", projectId],
     refetchInterval: (q) =>
-      backoffPolling(q, () => finetuningJobsPollInterval(q.state.data?.results) || idle),
+      backoffPolling(
+        q,
+        () => finetuningJobsPollInterval(q.state.data?.results) || idleRefetchInterval
+      ),
   });
 
 export interface FinetuningRunsQueryParams {

@@ -17,13 +17,11 @@ it("switches views without discarding the chat draft", () => {
       chat={<textarea aria-label="Draft" />}
     />
   );
-  expect(screen.getByRole("tab", { name: "Agent activity" }).getAttribute("aria-selected")).toBe(
-    "true"
-  );
+  expect(screen.getByRole("tab", { name: "Activity" }).getAttribute("aria-selected")).toBe("true");
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Chat" }), { button: 0 });
   expect(screen.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected")).toBe("true");
   fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "Review this experiment" } });
-  fireEvent.mouseDown(screen.getByRole("tab", { name: "Agent activity" }), { button: 0 });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Activity" }), { button: 0 });
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Chat" }), { button: 0 });
   expect((screen.getByLabelText("Draft") as HTMLTextAreaElement).value).toBe(
     "Review this experiment"

@@ -76,7 +76,8 @@ describe("useDeployedModelsQuery", () => {
     mocks.deployedModelsList.mockResolvedValueOnce(first);
     mocks.deployedModelsList.mockReturnValue(new Promise(() => {}));
     const { result, rerender } = renderHook(
-      (params: Parameters<typeof useDeployedModelsQuery>[0]) => useDeployedModelsQuery(params),
+      (params: Parameters<typeof useDeployedModelsQuery>[0]) =>
+        useDeployedModelsQuery({ ...params, retainPreviousPage: true }),
       { initialProps: { page: 1, projectId: "proj-1" }, wrapper }
     );
     await waitFor(() => {

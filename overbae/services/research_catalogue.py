@@ -3,6 +3,7 @@ from django.conf import settings
 from agent_runtime.tool_contract import ToolResponse
 from modal_shared.decisions import DECISION_OBJECTIVES, TEXT_OBJECTIVE
 from overbae.services import (
+    agent_mcp,
     context_graph,
     context_query,
     experiment_operator,
@@ -99,6 +100,7 @@ def definitions(agent):
                 },
             }
         )
+    definitions.extend(agent_mcp.catalogue(agent.assignment.project_id))
     return definitions
 
 

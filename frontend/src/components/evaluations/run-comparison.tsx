@@ -63,7 +63,6 @@ const STATUS_TONE: Record<string, StatusTone> = {
   regressed: "error",
   removed: "warning",
   unchanged: "neutral",
-  unmeasured: "neutral",
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -72,7 +71,6 @@ const STATUS_LABEL: Record<string, string> = {
   regressed: "Regressed",
   removed: "Lost coverage",
   unchanged: "Unchanged",
-  unmeasured: "No paired scores",
 };
 
 function StatusPill({ status }: { status: string }) {

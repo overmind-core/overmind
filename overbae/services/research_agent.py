@@ -29,6 +29,7 @@ from overbae.models import (
     ResearchEvent,
 )
 from overbae.services import (
+    agent_mcp,
     billing_ledger,
     context_graph,
     execution_mandates,
@@ -911,9 +912,12 @@ def accept_model_response(
                 name,
                 research_identifiers.repair(json.loads(call["function"]["arguments"]), sent),
             )
-            if name not in TOOLS:
+            if agent_mcp.binding(locked.assignment.project_id, name) is None:
+                if name not in TOOLS:
+                    raise ValueError("Unknown tool")
+                TOOLS[name].parse(arguments)
+            elif not isinstance(arguments, dict):
                 raise ValueError("Unknown tool")
-            TOOLS[name].parse(arguments)
             research.claim(locked, call["id"], name, arguments, authored_by=action)
         except (ValueError, ValidationError) as exc:
             invalid = research.claim(

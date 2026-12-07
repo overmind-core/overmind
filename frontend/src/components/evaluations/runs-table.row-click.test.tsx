@@ -67,6 +67,7 @@ vi.mock("@/hooks/use-persisted-state", () => ({
   usePersistedState: (_k: string, initial: string) => [initial, vi.fn()],
 }));
 
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunsTable } from "./runs-table";
 
 beforeEach(() => {
@@ -113,6 +114,12 @@ const renderTable = () =>
     />
   );
 
+function deleteFromMenu() {
+  const row = screen.getByRole("row", { name: /nightly/ });
+  fireEvent.contextMenu(row, { clientX: 20, clientY: 40 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete run" }));
+}
+
 describe("RunsTable row click", () => {
   it("selects the run without navigating when the checkbox is clicked", () => {
     renderTable();
@@ -123,10 +130,10 @@ describe("RunsTable row click", () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  it("deletes from the row menu without navigating", () => {
+  it("deletes without navigating when the context menu action is selected", () => {
     renderTable();
 
-    deleteFromRowMenu();
+    deleteFromMenu();
 
     expect(mocks.undoable).toHaveBeenCalledTimes(1);
     expect(mocks.navigate).not.toHaveBeenCalled();
@@ -138,7 +145,7 @@ it("selects and deletes a decision run without navigating", async () => {
   renderTable();
   fireEvent.click(screen.getByRole("checkbox", { name: "Select run nightly" }));
   expect(screen.getByText("1 selected")).toBeTruthy();
-  deleteFromRowMenu();
+  deleteFromMenu();
   const deletion = mocks.undoable.mock.calls[0][0];
   act(() => deletion.optimistic());
   expect(screen.queryByText("nightly")).toBeNull();
@@ -186,7 +193,7 @@ it("restores a failed single deletion", async () => {
   mocks.rows[0].kind = "decision";
   mocks.mutateAsync.mockRejectedValue(new Error("In-flight work"));
   renderTable();
-  deleteFromRowMenu();
+  deleteFromMenu();
   const deletion = mocks.undoable.mock.calls[0][0];
   act(() => deletion.optimistic());
   expect(screen.queryByText("nightly")).toBeNull();
@@ -195,16 +202,13 @@ it("restores a failed single deletion", async () => {
   expect(mocks.error).toHaveBeenCalled();
 });
 
-function deleteFromRowMenu() {
-  fireEvent.contextMenu(screen.getByText("nightly").closest("tr")!);
-  fireEvent.click(screen.getByRole("menuitem", { name: "Delete run" }));
-}
-
 function render(children: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderComponent(children, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
     ),
   });
 }

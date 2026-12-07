@@ -122,12 +122,12 @@ export function useTrainWizard({
   const [drafts, setDrafts] = useState<ModelDraft[]>([]);
   const [deselected, setDeselected] = useState<Set<string>>(new Set());
   const [runName, setRunName] = useState("");
-  const [executionBudget, setExecutionBudget] = useState("25");
-  const [executionHours, setExecutionHours] = useState("24");
   const [runNameDirty, setRunNameDirty] = useState(false);
   const [seededFor, setSeededFor] = useState("");
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [executionBudget, setExecutionBudget] = useState("25");
+  const [executionHours, setExecutionHours] = useState("24");
 
   const { hasCredits } = useCredits();
 
@@ -512,10 +512,6 @@ export function useTrainWizard({
     return {
       longest,
       pricedCount: priced.length,
-      // A total over priced models only; the rest are named, never counted as zero.
-      unpriced: selectedDrafts
-        .filter((d) => estimates.get(d.id)?.costEstimate == null)
-        .map((d) => d.displayName),
       usd: priced.reduce((sum, e) => sum + (e?.costEstimate?.usd ?? 0), 0),
     };
   }, [selectedDrafts, estimates]);
@@ -643,20 +639,25 @@ export function useTrainWizard({
           groupId,
           hyperparameters: {
             ...buildHyperparameters(fixed),
+            ...(catalog.backend === "modal"
+              ? {
+                  agent_parameters: ["weight_decay", "max_grad_norm"],
+                  execution_limits: {
+                    clip_norm: [0.1, 2],
+                    learning_rate: [0.0000001, 0.01],
+                    max_cost_usd: Number(executionBudget),
+                    max_interventions: 4,
+                    max_reviews: 12,
+                    max_seconds: Math.round(Number(executionHours) * 3600),
+                  },
+                }
+              : {}),
             monitoring: {
               ...MONITORING,
               ...(nativeDecision ? { initial: preTrainingBaseline } : {}),
             },
             ...(nativeDecision
               ? { objective: decisionObjective, pre_training_baseline: preTrainingBaseline }
-              : {}),
-            ...(catalog.backend === "modal" && !nativeDecision
-              ? {
-                  execution_limits: {
-                    max_cost_usd: Number(executionBudget),
-                    max_seconds: Math.round(Number(executionHours) * 3600),
-                  },
-                }
               : {}),
           },
           modelTier: fixed.tier as FinetuningJobRequestModelTierEnum,
@@ -683,9 +684,9 @@ export function useTrainWizard({
     }
   }, [
     canLaunch,
-    catalog.backend,
     executionBudget,
     executionHours,
+    catalog.backend,
     preTrainingBaseline,
     decisionObjective,
     evaluationEnabled,

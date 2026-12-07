@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { MatrixRowDetail } from "@/components/evaluations/eval-matrix-table";
 import { evaluationName } from "@/components/evaluations/evaluation-presentation";
+import { OnlineEvaluationDetail } from "@/components/evaluations/online-evaluation-detail";
 import { Icon } from "@/components/ui/icons";
 import type { EvalMatrix } from "@/openapi";
 import { TrajectoryMetricScore } from "./TrajectoryRunScores";
@@ -44,7 +44,7 @@ export function TrajectoryEvaluationList({ rows, label }: { rows: EvalMatrix[]; 
     <section aria-label={label}>
       {content}
       <div onClick={(event) => event.stopPropagation()} role="presentation">
-        <MatrixRowDetail onClose={() => setViewing(null)} row={viewing} />
+        <OnlineEvaluationDetail onClose={() => setViewing(null)} row={viewing} />
       </div>
     </section>
   );

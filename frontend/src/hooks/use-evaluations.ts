@@ -151,13 +151,16 @@ export const fetchAllEvalRuns = async (projectId: string): Promise<PaginatedEval
   return { count, next: null, previous: null, results };
 };
 
-/** `idle` keeps polling when nothing runs, so runs started elsewhere are found. */
-export const useAllEvalRunsQuery = (projectId: string | undefined, idle: number | false = false) =>
+export const useAllEvalRunsQuery = (
+  projectId: string | undefined,
+  idleRefetchInterval: number | false = false
+) =>
   useQuery({
     enabled: !!projectId,
     queryFn: () => fetchAllEvalRuns(projectId!),
     queryKey: ["eval-runs", "all", projectId],
-    refetchInterval: (q) => backoffPolling(q, () => runsPolling(q.state.data?.results) || idle),
+    refetchInterval: (q) =>
+      backoffPolling(q, () => runsPolling(q.state.data?.results) || idleRefetchInterval),
   });
 
 export type EvalRunsQueryParams = {

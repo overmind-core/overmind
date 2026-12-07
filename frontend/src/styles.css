@@ -79,8 +79,9 @@ code {
 }
 
 @layer components {
-  /* Recharts SVGs receive a browser focus outline even after pointer clicks. */
-  .recharts-surface:focus:not(:focus-visible) {
+  /* Recharts SVGs and chart layers receive a browser focus outline after pointer clicks. */
+  .recharts-surface:focus:not(:focus-visible),
+  .recharts-zIndex-layer_300:focus:not(:focus-visible) {
     outline: none;
   }
 
@@ -299,6 +300,10 @@ code {
   }
 }
 
+.thinking-eye {
+  image-rendering: pixelated;
+}
+
 .workshop-stage {
   --workshop-inset: 1rem;
   --workshop-panel-top: 350px;
@@ -346,10 +351,6 @@ code {
   top: 0;
   border: 0;
   transform: translate(-50%, 0);
-}
-
-.workshop-cursor {
-  animation: blink 1.1s step-end infinite;
 }
 
 .workshop-chat-surface {
@@ -558,7 +559,6 @@ code {
   ::view-transition-new(workshop-chat) {
     animation-duration: 1ms;
   }
-  .workshop-cursor,
   .workshop-attachment {
     animation: none;
   }
@@ -574,6 +574,12 @@ code {
   --instrument-cat-4: #b29ae8;
   --instrument-cat-5: #e08abf;
   --instrument-cat-6: #a4988b;
+  --instrument-cat-7: #b5c96b;
+  --instrument-cat-8: #8290eb;
+  --instrument-cat-9: #d66dd3;
+  --instrument-cat-10: #7eac78;
+  --instrument-cat-11: #b0d9e9;
+  --instrument-cat-12: #d9a6ad;
 }
 
 @keyframes workshop-working {
@@ -695,6 +701,12 @@ code {
   --cat-4: var(--instrument-cat-4);
   --cat-5: var(--instrument-cat-5);
   --cat-6: var(--instrument-cat-6);
+  --cat-7: var(--instrument-cat-7);
+  --cat-8: var(--instrument-cat-8);
+  --cat-9: var(--instrument-cat-9);
+  --cat-10: var(--instrument-cat-10);
+  --cat-11: var(--instrument-cat-11);
+  --cat-12: var(--instrument-cat-12);
   /* A tonal step below the canvas separates the sidebar. */
   --sidebar: #080604;
   --sidebar-foreground: #f6f3ef;
@@ -792,6 +804,12 @@ code {
   --color-cat-4: var(--instrument-cat-4);
   --color-cat-5: var(--instrument-cat-5);
   --color-cat-6: var(--instrument-cat-6);
+  --color-cat-7: var(--instrument-cat-7);
+  --color-cat-8: var(--instrument-cat-8);
+  --color-cat-9: var(--instrument-cat-9);
+  --color-cat-10: var(--instrument-cat-10);
+  --color-cat-11: var(--instrument-cat-11);
+  --color-cat-12: var(--instrument-cat-12);
   --color-auth-panel: var(--auth-panel);
   --color-auth-field: var(--auth-field);
   --color-auth-field-hover: var(--auth-field-hover);
@@ -1129,8 +1147,13 @@ body:has(
   isolation: isolate;
 }
 
-/* In the components layer, so a utility on the same element wins. */
 @layer components {
+  /* Assistant chat: a bar at the bottom of the canvas that opens into a panel on the left. */
+
+  /* Notices stand in the dock's column, above its bar. */
+
+  /* The open panel covers the canvas's left edge, so the canvas's notices move right. */
+
   .assistant-chat-inner {
     position: relative;
     border-radius: var(--radius-sm);
@@ -1141,272 +1164,19 @@ body:has(
     border-color: var(--input);
   }
 
-  /* Chat sidebar: beside the canvas from 640px, over the shell below it. */
-  .workspace-chat-panel {
-    position: absolute;
-    inset: 0;
-    z-index: 30;
-    pointer-events: none;
-    border: 0 solid var(--border);
-    border-radius: var(--radius);
-    opacity: 0;
-    filter: blur(4px);
-    transform: translateX(8px);
-    transition:
-      width 280ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 200ms ease,
-      filter 200ms ease,
-      transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .workspace-chat-panel[data-open="true"] {
-    pointer-events: auto;
-    border-width: 1px;
-    opacity: 1;
-    filter: blur(0);
-    transform: translateX(0);
-  }
-
-  .workspace-chat-divider {
-    flex: none;
-    width: 0;
-    overflow: hidden;
-    opacity: 0;
-    transition:
-      width 280ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 200ms ease;
-  }
-
-  .workspace-chat-divider[data-open="true"] {
-    width: 0.625rem;
-    opacity: 1;
-  }
-
-  @media (min-width: 640px) {
-    .workspace-chat-panel {
-      position: static;
-      width: 0;
-      transform: none;
-    }
-    .workspace-chat-panel[data-open="true"] {
-      width: var(--chat-panel-width);
-    }
-    /* The content keeps its width while the panel opens and closes around it. */
-    .workspace-chat-content {
-      width: calc(var(--chat-panel-width) - 2px);
-    }
-  }
-
-  .workspace-chat-panel[data-resizing="true"],
-  .workspace-chat-divider[data-resizing="true"] {
-    user-select: none;
-    transition: none;
-  }
-
-  .chat-resize-handle {
-    display: grid;
-    place-items: center;
-    width: 0.625rem;
-    height: 100%;
-    touch-action: none;
-    cursor: col-resize;
-    user-select: none;
-    outline: none;
-  }
-
-  .chat-resize-grip {
-    width: 2px;
-    height: 1.5rem;
-    background: var(--muted-foreground);
-    border-radius: 9999px;
-    opacity: 0;
-    transition: opacity 150ms ease;
-  }
-
-  .workspace-chat-divider:is(:hover, :focus-within, [data-resizing="true"]) .chat-resize-grip {
-    opacity: 1;
-  }
-
-  .chat-resize-handle:focus-visible .chat-resize-grip {
-    outline: 1px solid var(--ring);
-    outline-offset: 1px;
-  }
-
-  .chat-thread-scroller {
-    scrollbar-gutter: stable both-edges;
-    scrollbar-color: var(--border) transparent;
-    scrollbar-width: thin;
-  }
-
-  .chat-user-bubble {
-    max-width: 92%;
-    padding: 8px 10px;
-  }
-
-  .chat-user-folded {
-    mask-image: linear-gradient(to bottom, black calc(100% - 3rem), transparent);
-  }
-
-  /* The sidebar's type: 14px messages, 15px headings, 13px code and tables. */
-  .chat-user-text {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-  }
-  .chat-composer-stack {
-    gap: 8px;
-    padding: 8px 12px;
-  }
-
-  .chat-composer {
-    gap: 8px;
-    padding: 10px;
-    background: var(--background);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    transition: border-color 140ms ease;
-  }
-
-  .chat-composer:focus-within {
-    border-color: var(--ring);
-  }
-
-  .chat-composer-input {
-    min-height: 56px;
-    max-height: 160px;
-    font-size: 14px;
-    line-height: 1.45;
-    caret-color: var(--foreground);
-    field-sizing: content;
-  }
-
-  .chat-composer-footer {
-    gap: 4px;
-  }
-
-  .chat-composer-footer > :last-child {
-    margin-left: auto;
-  }
-
-  .thinking-eye {
-    image-rendering: pixelated;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .workspace-chat-panel,
-    .workspace-chat-divider {
-      filter: none;
-      transform: none;
-      transition: none;
-    }
-    .chat-resize-grip {
-      transition: none;
-    }
-  }
+  /* The elbow that joins each tool call to its group. */
 
   .assistant-surface pre {
     font-variant-numeric: tabular-nums;
-  }
-
-  /* Chat replies: 15px body, 1.6 line height, 12px between blocks, headings at 1.3em and
-     1.15em, code and tables at 0.86em. Element rules out-rank the renderer's spacing utilities. */
-  .chat-prose {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    font-size: 15px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
-  .chat-prose :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, hr) {
-    margin: 0;
-  }
-  .chat-prose :is(h1, h2, h3, h4, h5, h6) {
-    padding: 0;
-    font-weight: 600;
-    line-height: 1.35;
-    text-wrap: balance;
-    border: 0;
-  }
-  .chat-prose h1 {
-    font-size: 1.3em;
-  }
-  .chat-prose h2 {
-    font-size: 1.15em;
-  }
-  .chat-prose :is(h3, h4, h5, h6) {
-    font-size: 1em;
-  }
-  .chat-prose :is(code, table) {
-    font-size: 0.86em;
-  }
-  .chat-prose table {
-    line-height: 1.45;
-  }
-
-  .workspace-chat-panel .chat-prose {
-    font-size: 14px;
-    line-height: 1.45;
-  }
-  .workspace-chat-panel .chat-prose :is(h1, h2) {
-    margin-top: 4px;
-    font-size: 15px;
-    line-height: 1.4;
-  }
-  .workspace-chat-panel .chat-prose :is(h3, h4, h5, h6) {
-    margin-top: 4px;
-    font-size: 14px;
-  }
-  .workspace-chat-panel .chat-prose :is(ul, ol) {
-    padding-left: 22px;
-  }
-  .workspace-chat-panel .chat-prose :is(code, table, pre) {
-    font-size: 13px;
-  }
-  .workspace-chat-panel .chat-prose pre code {
-    font-size: inherit;
-  }
-
-  .assistant-result {
-    font-size: 0.8125rem;
   }
 
   /* Datasets landing: the composer over the star field, the dataset list as a sheet below. */
 
   /* A tab on the sheet's top border: it sits on the border while the sheet is
      lowered and hangs from it while raised. */
-  .assistant-dataset-handle {
-    top: 0;
-    transform: translate(-50%, -100%);
-    transition:
-      transform 560ms cubic-bezier(0.22, 1, 0.36, 1),
-      background-color 150ms;
-  }
-
-  .assistant-datasets[data-expanded="true"] .assistant-dataset-handle {
-    transform: translate(-50%, 0);
-  }
-
-  .assistant-cursor {
-    width: 0.24em;
-    height: 0.8em;
-    animation: blink 1.1s step-end infinite;
-  }
 
   .assistant-attachments {
     scrollbar-width: thin;
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    .assistant-attachment-remove {
-      opacity: 0;
-    }
-    .assistant-attachment:hover .assistant-attachment-remove,
-    .assistant-attachment:focus-within .assistant-attachment-remove {
-      opacity: 1;
-    }
   }
 
   .assistant-composer {
@@ -1418,14 +1188,27 @@ body:has(
     border-color: var(--input);
   }
 
+  /* The landing composer becomes the canvas dock across the navigation. */
+  .assistant-surface {
+    view-transition-name: assistant-chat;
+  }
+
+  ::view-transition-group(assistant-chat) {
+    overflow: clip;
+    border-radius: var(--radius-md);
+    animation-duration: 700ms;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  ::view-transition-old(assistant-chat),
+  ::view-transition-new(assistant-chat) {
+    height: 100%;
+    object-fit: none;
+    object-position: bottom;
+    animation-duration: 350ms;
+  }
+
   @media (prefers-reduced-motion: reduce) {
-    .assistant-datasets,
-    .assistant-dataset-handle {
-      transition: none;
-    }
-    .assistant-cursor {
-      animation: none;
-    }
     ::view-transition-group(assistant-chat),
     ::view-transition-old(assistant-chat),
     ::view-transition-new(assistant-chat) {
@@ -1494,37 +1277,6 @@ body:has(
 @media (prefers-reduced-motion: reduce) {
   .home-typing-cursor {
     animation: none;
-  }
-}
-
-/* Text the chat's selection toolbar acts on stays marked while its field holds the focus. */
-::highlight(chat-selection) {
-  color: HighlightText;
-  background-color: Highlight;
-}
-
-/* A working label sweeps light across its text. */
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .status-shimmer {
-    color: transparent;
-    background-image: linear-gradient(
-      110deg,
-      var(--muted-foreground) 40%,
-      var(--foreground) 50%,
-      var(--muted-foreground) 60%
-    );
-    background-clip: text;
-    background-size: 250% 100%;
-    animation: status-shimmer 2s linear infinite;
-  }
-}
-
-@keyframes status-shimmer {
-  from {
-    background-position: 100% center;
-  }
-  to {
-    background-position: 0% center;
   }
 }
 
@@ -1613,6 +1365,74 @@ body:has(
   transform: none;
 }
 
+.workspace-chat-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  border: 0 solid var(--border);
+  border-radius: var(--radius);
+  opacity: 0;
+  filter: blur(4px);
+  transform: translateX(8px);
+  transition:
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    filter 200ms ease,
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.workspace-chat-panel[data-open="true"] {
+  pointer-events: auto;
+  border-width: 1px;
+  opacity: 1;
+  filter: blur(0);
+  transform: translateX(0);
+}
+.workspace-chat-divider {
+  flex: none;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+.workspace-chat-divider[data-open="true"] {
+  width: 0.625rem;
+  opacity: 1;
+}
+@media (max-width: 639px) {
+  .workspace-chat-panel {
+    grid-column: 1 / -1;
+  }
+}
+@media (min-width: 640px) {
+  .workspace-chat-panel {
+    position: static;
+    width: 0;
+    transform: none;
+  }
+  .workspace-chat-panel[data-open="true"] {
+    width: var(--chat-panel-width);
+  }
+  .workspace-chat-content {
+    width: calc(var(--chat-panel-width) - 2px);
+  }
+}
+.workspace-chat-panel[data-resizing="true"],
+.workspace-chat-divider[data-resizing="true"] {
+  user-select: none;
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-chat-panel,
+  .workspace-chat-divider {
+    filter: none;
+    transform: none;
+    transition: none;
+  }
+}
+
 /* The sidebar shares the shell; only the composer needs its own surface. */
 .workspace-chat-panel .workshop-dock[data-fullscreen="true"][data-panel="true"] {
   gap: 0;
@@ -1682,6 +1502,22 @@ body:has(
 }
 .workspace-chat-panel .workshop-dock .workshop-dock-footer > :last-child {
   margin-left: auto;
+}
+.workspace-chat-divider .resize-handle {
+  background: none;
+}
+.workspace-chat-divider .resize-handle-grip {
+  width: 2px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.workspace-chat-divider:is(:hover, :focus-within, [data-resizing="true"]) .resize-handle-grip {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-chat-divider .resize-handle-grip {
+    transition: none;
+  }
 }
 
 .workspace-chat-panel [data-slot="chat-thread-scroller"] {

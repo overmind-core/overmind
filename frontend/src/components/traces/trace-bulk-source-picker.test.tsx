@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/client", () => ({
   default: {
     capabilities: { capabilitiesList: mocks.capabilitiesList },
+    traces: { tracesList: mocks.tracesList },
   },
   resolveToken: async () => null,
 }));

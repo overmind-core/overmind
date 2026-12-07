@@ -17,6 +17,23 @@ export const projectIdSearchSchema = z.object({
  * backend untouched. Every param must be declared even if only the client reads
  * it, or the router treats it as unknown and drops it.
  */
+export const reportingSearchSchema = z.object({
+  call: z.string().optional(),
+  event: z.string().optional(),
+  eventDirection: z.enum(["asc", "desc"]).optional(),
+  eventSort: z.enum(["event", "signal", "severity", "occurred"]).optional(),
+  model: z.string().optional(),
+  projectId: z.string().optional(),
+  service: z.string().optional(),
+  signal: z.string().optional(),
+  signalDays: z.union([z.literal(7), z.literal(14), z.literal(30)]).optional(),
+  signalEnd: z.iso.date().optional(),
+  signalStart: z.iso.date().optional(),
+  since: z.coerce.number().int().positive().optional(),
+  view: z.enum(["signals", "metrics"]).optional(),
+});
+export type ReportingSearch = z.infer<typeof reportingSearchSchema>;
+
 export const tracesSearchSchema = z.object({
   application_name__icontains: z.string().optional(),
   capability: z.string().optional(),
@@ -44,6 +61,7 @@ export const tracesSearchSchema = z.object({
 
   received_at__gte: z.string().optional(),
   received_at__lte: z.string().optional(),
+  reportingReturn: reportingSearchSchema.optional(),
 
   score__gte: z.string().optional(),
   score__lte: z.string().optional(),
@@ -58,6 +76,7 @@ export const tracesSearchSchema = z.object({
 
   source__in: z.string().optional(),
   span_type: z.string().optional(),
+  spanId: z.string().optional(),
   status_code: z.string().optional(),
 
   /** Drives `received_at__gte`/`__lte` unless set to "custom". */
@@ -76,10 +95,11 @@ export const tracesSearchSchema = z.object({
   trace_group__icontains: z.string().optional(),
   trace_id: z.string().optional(),
   unseen: z.boolean().optional().catch(undefined),
-  view: z.enum(["roots", "signals"]).optional().catch("roots").default("roots"),
+  view: z.enum(["roots", "sessions", "signals"]).optional().catch("roots").default("roots"),
 });
 
 export const evaluationsSearchSchema = projectIdSearchSchema.extend({
+  evalSet: z.string().optional(),
   page: z.coerce.number().min(1).optional().default(1),
   page_size: z.coerce.number().min(5).max(100).optional().default(25),
   // "all" means no filter.
@@ -91,12 +111,7 @@ export const evaluationsSearchSchema = projectIdSearchSchema.extend({
     .optional()
     .default("all")
     .catch("all"),
-  // `matrix` was the online tab's earlier name; old links still land on it.
-  view: z
-    .preprocess((v) => (v === "matrix" ? "online" : v), z.enum(["runs", "sets", "online"]))
-    .optional()
-    .default("runs")
-    .catch("runs"),
+  view: z.enum(["runs", "sets", "online"]).optional().default("runs").catch("runs"),
 });
 
 export type EvaluationsSearch = z.infer<typeof evaluationsSearchSchema>;

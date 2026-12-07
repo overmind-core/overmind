@@ -5,83 +5,83 @@ import { Icon } from "@/components/ui/icons";
 import type { SpanRow } from "@/hooks/use-traces";
 import { formatDuration } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
-import { traceWindow } from "./lib/tree-building";
+import { buildSpanTree, type SpanTreeNode, traceWindow } from "./lib/tree-building";
 
-const GRID = "grid grid-cols-[minmax(0,1fr)_minmax(3rem,1.65fr)_3.25rem_4rem] items-center gap-2";
-const TICKS = [0, 0.25, 0.5, 0.75, 1];
-const compact = new Intl.NumberFormat(undefined, { notation: "compact" });
+const columns =
+  "grid grid-cols-[minmax(0,1fr)_minmax(3rem,1.65fr)_3.25rem_4rem] items-center gap-2 px-2";
+const compactNumber = new Intl.NumberFormat("en", { notation: "compact" });
+const ticks = [0, 0.25, 0.5, 0.75, 1];
 
-function depthOf(span: SpanRow, byId: Map<string, SpanRow>) {
-  let depth = 0;
-  const seen = new Set<string>();
-  for (let parent = span.parentSpanId; parent && byId.has(parent) && !seen.has(parent); depth++) {
-    seen.add(parent);
-    parent = byId.get(parent)!.parentSpanId;
-  }
-  return depth;
-}
-
-function tone(span: SpanRow) {
+function spanColor(span: SpanRow) {
   if (span.statusCode === 2) return "text-destructive";
   if (span.spanType === "llm_call") return "text-cat-1";
   if (span.spanType === "tool_call") return "text-cat-2";
   return "text-cat-4";
 }
 
-/** Spans in start order on one time axis, coloured by kind; failures in red. */
 export function TraceFlameChart({
+  spans,
   onSpanClick,
   selectedSpanId,
-  spans,
 }: {
+  spans: SpanRow[];
   onSpanClick: (span: SpanRow) => void;
   selectedSpanId: string | null;
-  spans: SpanRow[];
 }) {
-  const timing = useMemo(() => traceWindow(spans), [spans]);
   const rows = useMemo(() => {
-    const byId = new Map(spans.map((span) => [span.spanId, span]));
+    const depths = new Map<string, number>();
+    function visit(node: SpanTreeNode, depth: number) {
+      depths.set(node.id, depth);
+      for (const child of node.children) visit(child, depth + 1);
+    }
+    for (const node of buildSpanTree(spans)) visit(node, 0);
     return [...spans]
       .sort((a, b) => a.startTimeUnixNano - b.startTimeUnixNano)
-      .map((span) => ({ depth: depthOf(span, byId), span }));
+      .map((span) => ({ depth: Math.min(depths.get(span.spanId) ?? 0, 3), span }));
   }, [spans]);
-  if (!timing || !rows.length)
-    return <p className="p-3 text-xs text-muted-foreground">No spans to display</p>;
-  const { elapsed, start } = timing;
-  const at = (ns: number) =>
-    elapsed > 0 ? Math.min(100, Math.max(0, ((ns - start) / elapsed) * 100)) : 0;
-  const selected = spans.find((span) => span.spanId === selectedSpanId);
-  const band = selected && {
-    left: at(selected.startTimeUnixNano),
-    width: at(selected.startTimeUnixNano + selected.durationNano) - at(selected.startTimeUnixNano),
-  };
+  const { start, elapsed } = traceWindow(spans);
+  const markers = elapsed > 0 ? ticks : [];
+  function position(span: SpanRow | undefined) {
+    if (
+      !span ||
+      elapsed <= 0 ||
+      !Number.isFinite(span.startTimeUnixNano) ||
+      span.startTimeUnixNano < start ||
+      !Number.isFinite(span.durationNano) ||
+      span.durationNano <= 0
+    )
+      return;
+    return {
+      left: `${((span.startTimeUnixNano - start) / elapsed) * 100}%`,
+      width: `${(span.durationNano / elapsed) * 100}%`,
+    };
+  }
+  const selectedSpan = spans.find((span) => span.spanId === selectedSpanId);
+  const selectedWindow = position(selectedSpan);
 
   return (
-    <div aria-label="Trace waterfall" className="min-w-0 text-xs" role="region">
-      <div
-        className={cn(GRID, "sticky top-0 z-10 h-7 border-b bg-card px-2 text-muted-foreground")}
-      >
+    <div aria-label="Trace waterfall" className="px-1 pb-1 text-xs" role="region">
+      <div className={cn(columns, "sticky top-0 z-10 bg-card py-1.5 text-muted-foreground")}>
         <span>Span</span>
-        <span className="relative h-full">
-          {TICKS.map((tick) => (
+        <span className="relative h-4 min-w-0 tabular-nums">
+          {markers.map((tick, index) => (
             <span
               className={cn(
-                "absolute top-1/2 -translate-y-1/2 tabular-nums first:translate-x-0 last:-translate-x-full",
-                tick !== 0 && tick !== 1 && "-translate-x-1/2",
-                (tick === 0.25 || tick === 0.75) && "hidden lg:inline"
+                "absolute whitespace-nowrap",
+                index % 2 !== 0 && "hidden lg:inline",
+                index === 4 ? "-translate-x-full" : index > 0 && "-translate-x-1/2"
               )}
               key={tick}
               style={{ left: `${tick * 100}%` }}
             >
-              {formatDuration((elapsed * tick) / 1e6)}
+              {tick === 0 ? "0" : formatDuration((elapsed * tick) / 1_000_000)}
             </span>
           ))}
         </span>
         <span className="text-right">Tokens</span>
         <span className="text-right">Duration</span>
       </div>
-      {rows.map(({ depth, span }) => {
-        const left = at(span.startTimeUnixNano);
+      {rows.map(({ span, depth }) => {
         const failed = span.statusCode === 2;
         const Glyph =
           span.spanType === "llm_call"
@@ -89,12 +89,14 @@ export function TraceFlameChart({
             : span.spanType === "tool_call"
               ? Icon.tool
               : Icon.gitBranch;
+        const name = span.name || span.scopeName || "Unnamed span";
+        const bar = position(span);
         return (
           <button
             aria-pressed={span.spanId === selectedSpanId}
             className={cn(
-              GRID,
-              "h-7 w-full rounded-sm px-2 text-left outline-none hover:bg-wash-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:bg-primary/15"
+              columns,
+              "min-h-8 w-full rounded-sm text-left outline-none transition-colors hover:bg-wash-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:bg-wash-raised"
             )}
             key={span.spanId}
             onClick={() => onSpanClick(span)}
@@ -102,50 +104,56 @@ export function TraceFlameChart({
           >
             <span
               className="flex min-w-0 items-center gap-1.5"
-              style={{ paddingLeft: Math.min(depth, 3) * 8 }}
+              style={{ paddingInlineStart: depth * 8 }}
+              title={name}
             >
               {span.model ? (
-                <ModelOptionLabel model={span.model} />
+                <ModelOptionLabel
+                  model={span.model}
+                  name={span.spanType === "llm_call" ? undefined : name}
+                />
               ) : (
                 <>
-                  <Glyph aria-hidden className={cn("size-3.5 shrink-0", tone(span))} />
-                  <span className="truncate">{span.name || span.scopeName || "Unnamed"}</span>
+                  <Glyph aria-hidden className={cn("size-3.5 shrink-0", spanColor(span))} />
+                  <span className="truncate">{name}</span>
                 </>
               )}
               {failed && (
-                <Icon.warning aria-label="Failed" className="size-3.5 shrink-0 text-destructive" />
+                <Icon.warning aria-label="Failed" className="size-3 shrink-0 text-destructive" />
               )}
             </span>
-            <span className={cn("relative h-full", tone(span))}>
-              {TICKS.map((tick) => (
+            <span aria-hidden className="relative h-full min-h-8 min-w-0 overflow-hidden">
+              {markers.map((tick) => (
                 <span
-                  aria-hidden
-                  className="absolute inset-y-0 w-px bg-border/60"
+                  className="absolute inset-y-0 w-px bg-border/70"
                   key={tick}
                   style={{ left: `${tick * 100}%` }}
                 />
               ))}
-              {band && (
+              {selectedWindow && selectedSpan && (
                 <span
-                  aria-hidden
-                  className="absolute inset-y-0 bg-primary/15"
-                  style={{ left: `${band.left}%`, width: `${band.width}%` }}
+                  className={cn(
+                    "absolute inset-y-0 bg-current opacity-15",
+                    spanColor(selectedSpan)
+                  )}
+                  style={selectedWindow}
                 />
               )}
-              <span
-                aria-hidden
-                className="absolute top-1/2 h-2 min-w-[3px] -translate-y-1/2 rounded-xs bg-current"
-                style={{
-                  left: `${left}%`,
-                  width: `${at(span.startTimeUnixNano + span.durationNano) - left}%`,
-                }}
-              />
+              {bar && (
+                <span
+                  className={cn(
+                    "absolute top-1/2 h-2 min-w-[3px] -translate-y-1/2 rounded-xs bg-current",
+                    spanColor(span)
+                  )}
+                  style={bar}
+                />
+              )}
             </span>
             <span className="text-right tabular-nums text-muted-foreground">
-              {span.totalTokens != null ? compact.format(span.totalTokens) : "—"}
+              {span.totalTokens != null ? compactNumber.format(span.totalTokens) : "—"}
             </span>
             <span className="text-right tabular-nums">
-              {span.durationNano > 0 ? formatDuration(span.durationNano / 1e6) : "—"}
+              {span.durationNano > 0 ? formatDuration(span.durationNano / 1_000_000) : "—"}
             </span>
           </button>
         );

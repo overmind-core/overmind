@@ -9,7 +9,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useProjectCapabilitiesQuery } from "@/hooks/use-evaluations";
 import type { InferenceSearch } from "@/lib/schemas";
 
 /** Agentless sentinel — the datasets list and the backend filter use this value too. */
@@ -32,7 +31,7 @@ export interface InferenceToolbarProps {
   onDeploymentFilterChange?: (value: InferenceSearch["inf_deployment"]) => void;
   ordering?: InferenceSearch["inf_ordering"];
   onOrderingChange?: (value: InferenceSearch["inf_ordering"]) => void;
-  projectId?: string;
+  capabilities?: readonly { id?: string; name?: string }[];
   /** A capability id, `NO_CAPABILITY`, or `"all"`. */
   capabilityFilter: string;
   onCapabilityFilterChange: (value: string) => void;
@@ -51,7 +50,7 @@ export function InferenceToolbar({
   onDeploymentFilterChange,
   ordering = "-created_at",
   onOrderingChange,
-  projectId,
+  capabilities,
   capabilityFilter,
   onCapabilityFilterChange,
   search,
@@ -61,11 +60,9 @@ export function InferenceToolbar({
   onClearFilters,
   resultCount,
 }: InferenceToolbarProps) {
-  const { data: capabilitiesData } = useProjectCapabilitiesQuery(projectId);
-
   const capabilityOptions = useMemo(() => {
     const byId = new Map<string, string>();
-    for (const a of capabilitiesData?.results ?? []) {
+    for (const a of capabilities ?? []) {
       if (a.id) byId.set(a.id, a.name || `Capability ${a.id.slice(0, 8)}`);
     }
     if (
@@ -78,7 +75,7 @@ export function InferenceToolbar({
     return [...byId]
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [capabilitiesData, capabilityFilter]);
+  }, [capabilities, capabilityFilter]);
 
   const showCapabilitySelect = capabilityOptions.length > 0 || capabilityFilter !== "all";
 

@@ -282,35 +282,6 @@ function ConfidenceGroup({ name, rows }: { name: string; rows: ModelRow[] }) {
   );
 }
 
-/** Accuracy per candidate and its paired difference from the baseline. */
-function AccuracySummary({ rows }: { rows: ModelRow[] }) {
-  return rows.map((row) => {
-    const accuracy = row.card.metrics.accuracy?.mean;
-    const delta = row.delta?.accuracy;
-    const diff = delta?.candidate_minus_baseline;
-    if (diff == null || accuracy == null) return null;
-    const pp = (value: number) => `${value > 0 ? "+" : ""}${(value * 100).toFixed(1)} pp`;
-    return (
-      <div
-        aria-label={`${row.name} accuracy summary`}
-        className="flex items-center gap-4"
-        key={row.key}
-      >
-        <strong className="text-2xl font-medium tabular-nums">
-          {format(accuracy, "accuracy")}
-        </strong>
-        <div className="space-y-1 text-xs text-muted-foreground">
-          <p className="font-medium text-foreground">Accuracy · {row.name}</p>
-          <p className={diff > 0 ? "text-success" : diff < 0 ? "text-destructive" : undefined}>
-            {pp(diff)} vs baseline
-            {delta?.interval_95 && ` (95% interval ${delta.interval_95.map(pp).join(" to ")})`}
-          </p>
-        </div>
-      </div>
-    );
-  });
-}
-
 type ComparisonProps = {
   colorIndices: Record<string, number>;
   comparisons: Comparisons;
@@ -391,7 +362,6 @@ export function ComparisonMetrics({
         {groups.map((group) => (
           <section aria-label={group.name} className="space-y-3" key={group.name}>
             {groups.length > 1 && <h3 className="text-sm font-medium">{group.name}</h3>}
-            <AccuracySummary rows={group.rows} />
             <div className="grid items-start gap-4 xl:grid-cols-2">
               <GroupMetricBars group={group} />
               <ConfidenceGroup {...group} />
@@ -499,30 +469,33 @@ function GroupMetricBars({
   group: ReturnType<typeof comparisonGroups>[number];
   embedded?: boolean;
 }) {
-  return group.metrics
-    .filter((metric) => metric !== "calibration_error")
-    .map((metric) => {
-      const rows = group.rows.flatMap((row) => {
-        const value = row.card.metrics[metric]?.mean;
-        return typeof value === "number" && Number.isFinite(value)
-          ? [{ colorIndex: row.colorIndex, key: row.key, name: row.name, value }]
-          : [];
-      });
-      return rows.length ? (
-        <MetricBars
-          benchmark={group.name}
-          description={descriptions[metric]}
-          embedded={embedded}
-          key={JSON.stringify([group.name, metric])}
-          percentage={percentages.has(metric)}
-          rows={rows}
-          title={label(metric)}
-        />
-      ) : null;
-    });
+  return (
+    <>
+      {group.metrics
+        .filter((metric) => metric !== "calibration_error")
+        .map((metric) => {
+          const rows = group.rows.flatMap((row) => {
+            const value = row.card.metrics[metric]?.mean;
+            return typeof value === "number" && Number.isFinite(value)
+              ? [{ colorIndex: row.colorIndex, key: row.key, name: row.name, value }]
+              : [];
+          });
+          return rows.length ? (
+            <MetricBars
+              benchmark={group.name}
+              description={descriptions[metric]}
+              embedded={embedded}
+              key={JSON.stringify([group.name, metric])}
+              percentage={percentages.has(metric)}
+              rows={rows}
+              title={label(metric)}
+            />
+          ) : null;
+        })}
+    </>
+  );
 }
 
-/** Each benchmark's accuracy summary and metric bars, without the comparison table. */
 export function ComparisonMetricBars({
   comparisons,
   names,

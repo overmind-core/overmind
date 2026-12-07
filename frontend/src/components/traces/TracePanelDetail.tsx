@@ -18,6 +18,7 @@ export function TracePanelDetail() {
   if (spans.length === 0) {
     return (
       <EmptyState
+        className="h-full"
         description="This trace has no spans, or they haven't finished processing yet."
         icon={Icon.observability}
         size="compact"

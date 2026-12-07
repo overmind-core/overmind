@@ -11,9 +11,7 @@ export function newWorkspaceTab(pathname: string) {
 
 export function workspaceTabId(pathname: string, search: Record<string, unknown>) {
   if (pathname === "/")
-    return typeof search.workspace === "string" && search.workspace
-      ? `chat:${search.workspace}`
-      : "home";
+    return typeof search.workspace === "string" ? `chat:${search.workspace}` : "home";
   const section = workspaceSection(pathname);
   return typeof search.workspaceTab === "string" && search.workspaceTab.startsWith(`${section}:`)
     ? search.workspaceTab
@@ -26,31 +24,26 @@ export function clearStaleWorkspaceTab(location: {
   hash: string;
 }) {
   const tab = location.search.workspaceTab;
-  if (
-    typeof tab === "string" &&
-    tab &&
-    !tab.startsWith(`${workspaceSection(location.pathname)}:`)
-  ) {
-    // An empty id, not undefined: retainWorkspaceTab would restore the stale id when the key is absent, and loop.
+  if (typeof tab === "string" && !tab.startsWith(`${workspaceSection(location.pathname)}:`)) {
     throw redirect({
       hash: location.hash,
       replace: true,
-      search: { ...location.search, workspaceTab: "" },
+      search: { ...location.search, workspaceTab: undefined },
       to: location.pathname,
     });
   }
 }
 
-/** Keeps an independent tab's id across navigations that don't name one; beforeLoad drops it on leaving the section. */
-export const retainWorkspaceTab: SearchMiddleware<{ workspaceTab?: string }> = ({
-  search,
-  next,
-}) => {
-  const result = next(search);
-  return "workspaceTab" in result || !search.workspaceTab
-    ? result
-    : { ...result, workspaceTab: search.workspaceTab };
-};
+export function retainWorkspaceTab<T extends object>(section: string): SearchMiddleware<T> {
+  return ({ search, next }) => {
+    const result = next(search);
+    const tab = "workspaceTab" in search ? search.workspaceTab : undefined;
+    if (!("workspaceTab" in result) && typeof tab === "string" && tab.startsWith(`${section}:`)) {
+      return { ...result, workspaceTab: tab };
+    }
+    return result;
+  };
+}
 
 export function workspaceTabDestination(href: string) {
   const url = new URL(href, "http://workspace.local");

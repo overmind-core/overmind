@@ -120,6 +120,7 @@ const NAV_KEYWORDS: Record<string, string[]> = {
     "invoice",
     "usage",
   ],
+  "/telemetry/reporting": ["observability", "reporting", "signals", "metrics"],
   "/training": [
     "training",
     "finetuning",
@@ -139,11 +140,12 @@ const NAV_KEYWORDS: Record<string, string[]> = {
 const ACTIONS: ActionDef[] = [
   {
     icon: Icon.datasetAdd,
-    id: "action:new-experiment",
-    keywords: ["new experiment", "new dataset", "upload dataset", "data workshop"],
-    label: "New experiment",
+    id: "action:create-dataset",
+    keywords: ["new dataset", "create dataset", "upload dataset", "import traces", "data workshop"],
+    label: "New dataset",
     projectScoped: true,
-    to: "/",
+    search: { create: "true" },
+    to: "/datasets",
   },
   {
     icon: Icon.projectAdd,

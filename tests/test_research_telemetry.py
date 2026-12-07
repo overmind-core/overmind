@@ -6,10 +6,10 @@ from celery.signals import worker_process_shutdown, worker_shutdown
 from django.utils import timezone
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from test_research_team import assignment
-from tests.fakes.otlp import collector
 
 from overbae.services import research, research_telemetry
 from overmind import tracing
+from tests.fakes.otlp import collector
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("sdk-wire")]
 

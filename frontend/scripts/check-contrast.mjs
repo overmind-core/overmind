@@ -20,7 +20,7 @@ function block(selector) {
     }
   }
   // --cat-N (via @theme inline) and --chart-N both alias --instrument-cat-N.
-  for (let n = 1; n <= 6; n++) out[`cat-${n}`] = out[`instrument-cat-${n}`];
+  for (let n = 1; n <= 12; n++) out[`cat-${n}`] = out[`instrument-cat-${n}`];
   for (let n = 1; n <= 5; n++) out[`chart-${n}`] = out[`instrument-cat-${n}`];
   return out;
 }
@@ -76,7 +76,12 @@ const PAIRS = [
   ["info", "background", TEXT, "info text on canvas"],
   ["destructive", "background", TEXT, "error text on canvas"],
   // --cat-N is also chip text (text-cat-N), so it is held to the text bar.
-  ...[1, 2, 3, 4, 5, 6].map((n) => [`cat-${n}`, "card", TEXT, `cat-${n} as chip text`]),
+  ...Array.from({ length: 12 }, (_, i) => i + 1).map((n) => [
+    `cat-${n}`,
+    "card",
+    TEXT,
+    `cat-${n} as chip text`,
+  ]),
   ...[1, 2, 3, 4, 5].map((n) => [`chart-${n}`, "card", UI, `chart-${n} mark on card`]),
   ["sidebar-foreground", "sidebar", TEXT, "sidebar label"],
   ["sidebar-primary", "sidebar", UI, "sidebar active accent"],

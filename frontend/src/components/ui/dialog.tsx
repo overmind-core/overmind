@@ -5,7 +5,6 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
-import { PageToolbarControls } from "@/components/ui/list-toolbar";
 import { PROSE, TITLE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 
@@ -85,8 +84,7 @@ function DialogContent({
         {...props}
       >
         <DialogCloseSlotContext.Provider value={showCloseButton}>
-          {/* A page's view switch belongs to the page, not to lists inside its dialogs. */}
-          <PageToolbarControls.Provider value={null}>{children}</PageToolbarControls.Provider>
+          {children}
         </DialogCloseSlotContext.Provider>
       </DialogPrimitive.Content>
     </DialogPortal>

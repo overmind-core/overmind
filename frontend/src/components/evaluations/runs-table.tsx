@@ -81,6 +81,7 @@ interface RunsTableProps {
   projectId: string;
   /** Toolbar CTA rendered before the search input. */
   action?: ReactNode;
+  toolbarEnd?: ReactNode;
   page: number;
   pageSize: number;
   filters: RunsFilters;
@@ -90,6 +91,7 @@ interface RunsTableProps {
 export function RunsTable({
   projectId,
   action,
+  toolbarEnd,
   page,
   pageSize,
   filters,
@@ -239,19 +241,6 @@ export function RunsTable({
       const next = new Set(p);
       next.delete(id);
       return next;
-    });
-  // Carry the whole search, not just `projectId`: the breadcrumb back out
-  // rebuilds this URL from the detail page's search.
-  const openRun = (r: EvaluationActivity, workspaceTab?: string) =>
-    navigate({
-      params: { runId: r.id! },
-      resetScroll: false,
-      search: (prev) => ({
-        ...prev,
-        format: r.kind === "decision" ? "decision" : undefined,
-        ...(workspaceTab && { workspaceTab }),
-      }),
-      to: "/evaluations/runs/$runId",
     });
   const handleDelete = (run: RunIdentity) => {
     const key = runKey(run);
@@ -409,6 +398,8 @@ export function RunsTable({
 
   const toolbar = (
     <ListToolbar
+      actions={toolbarEnd}
+      className="shrink-0 overflow-x-auto [&>div]:flex-nowrap"
       filters={
         <>
           <Select
@@ -475,7 +466,7 @@ export function RunsTable({
       primary={action}
       search={
         <SearchInput
-          className="min-w-0 flex-1"
+          className="min-w-32 flex-1"
           label="Search runs"
           onChange={(e) => {
             setSearch(e.target.value);
@@ -554,21 +545,41 @@ export function RunsTable({
       onPageChange={(p) => onSearchChange({ page: p })}
       onPageSizeChange={(s) => onSearchChange({ page: 1, page_size: s })}
       onRetry={() => refetch()}
-      onRowClick={(r) => openRun(r)}
+      // Carry the whole search, not just `projectId`: the breadcrumb back out
+      // rebuilds this URL from the detail page's search.
+      onRowClick={(r) =>
+        navigate({
+          params: { runId: r.id! },
+          resetScroll: false,
+          search: (prev) => ({ ...prev, format: r.kind === "decision" ? "decision" : undefined }),
+          to: "/evaluations/runs/$runId",
+        })
+      }
       onRowMouseEnter={(r) => {
         if (r.id) clearUnseenCompletion(`eval:${r.id}`);
       }}
-      onRowOpenInTab={(r) => openRun(r, newWorkspaceTab("/evaluations"))}
+      onRowOpenInTab={(r) =>
+        navigate({
+          params: { runId: r.id! },
+          resetScroll: false,
+          search: (prev) => ({
+            ...prev,
+            format: r.kind === "decision" ? "decision" : undefined,
+            workspaceTab: newWorkspaceTab("/evaluations"),
+          }),
+          to: "/evaluations/runs/$runId",
+        })
+      }
       ordering={ordering || undefined}
       page={page}
       pageSize={pageSize}
-      rowActions={(r) => [
+      rowActions={(run) => [
         {
           destructive: true,
           disabled: bulkDeletePending,
           icon: <Icon.delete aria-hidden />,
           label: "Delete run",
-          onSelect: () => handleDelete(r),
+          onSelect: () => handleDelete(run),
         },
       ]}
       rowClassName={(r) =>

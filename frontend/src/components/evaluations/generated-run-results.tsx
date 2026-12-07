@@ -91,10 +91,10 @@ export function matchesDatapoint(
       : [point.samples[participant]].filter(Boolean);
   if (!samples.length) return false;
   const matching = samples.filter((sample) => {
-    const errored = !!sample.error || !!sample.scoreError || sample.degraded;
-    if (outcome === "errored") return errored;
-    if (outcome === "failing") return !errored && sample.score != null && sample.score < 0.5;
-    if (outcome === "unscored") return sample.score == null && !errored;
+    if (outcome === "errored") return !!sample.error || sample.degraded;
+    if (outcome === "failing")
+      return !sample.error && !sample.degraded && sample.score != null && sample.score < 0.5;
+    if (outcome === "unscored") return sample.score == null && !sample.error && !sample.degraded;
     return true;
   });
   const query = search.trim().toLowerCase();
@@ -107,7 +107,6 @@ export function matchesDatapoint(
         sample.output,
         sample.reference,
         sample.error,
-        sample.scoreError,
         sample.metrics,
       ].some((value) => JSON.stringify(value)?.toLowerCase().includes(query))
   );
@@ -456,9 +455,6 @@ export function GeneratedRunResults({ runs }: { runs: EvalRun[] }) {
                     <>
                       {sample.error && (
                         <p className="text-sm text-muted-foreground">{sample.error}</p>
-                      )}
-                      {sample.scoreError && (
-                        <p className="text-sm text-warning">{sample.scoreError}</p>
                       )}
                       {sample.degraded && (
                         <p className="text-sm text-warning">

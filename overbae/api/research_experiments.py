@@ -435,6 +435,14 @@ class ExperimentListSerializer(serializers.ModelSerializer):
     runs = serializers.SerializerMethodField()
 
     last_run_at = serializers.SerializerMethodField()
+    datasets = serializers.SerializerMethodField()
+    models = serializers.SerializerMethodField()
+
+    def get_datasets(self, obj) -> list[str]:
+        return research_experiments.table_references(obj)["datasets"]
+
+    def get_models(self, obj) -> list[str]:
+        return research_experiments.table_references(obj)["models"]
 
     def latest_run(self, obj):
         return max(
@@ -473,6 +481,8 @@ class ExperimentListSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "last_run_at",
+            "datasets",
+            "models",
         ]
         read_only_fields = fields
 

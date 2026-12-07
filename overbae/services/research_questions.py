@@ -3,6 +3,7 @@ from django.db import transaction
 from overbae.core.errors import InputValidationError
 from overbae.models import EvalSet, ResearchAssignment
 from overbae.services import (
+    agent_mcp,
     context_graph,
     eval_set_drafts,
     research,
@@ -88,6 +89,12 @@ def ask(action, request):
 
 @transaction.atomic
 def request_access(action, request):
+    for name in request.credentials:
+        if not agent_mcp.connected(action.agent.assignment.project, name):
+            raise InputValidationError(
+                f"{agent_mcp.PRESETS[name]['label']} is not connected to this project. "
+                "Request access without it, or ask the user to connect it in Integrations."
+            )
     return pause(action, {"questions": [], "internet_access": request.model_dump(mode="json")})
 
 

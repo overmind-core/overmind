@@ -450,7 +450,7 @@ export function JobsHistory({
       onPageChange={(p) => onSearchChange({ page: p })}
       onPageSizeChange={(s) => onSearchChange({ page: 1, page_size: s })}
       onRetry={() => refetch()}
-      onRowClick={(run) => onMonitorRun(run)}
+      onRowClick={onMonitorRun}
       onRowMouseEnter={(run) => {
         for (const key of finetuningUnseenKeys(run.jobs)) clearUnseenCompletion(key);
       }}
@@ -458,17 +458,18 @@ export function JobsHistory({
       ordering={ordering}
       page={page}
       pageSize={pageSize}
-      rowActions={(run) =>
-        run.jobs.length === 1
+      rowActions={(run) => {
+        const job = run.jobs.length === 1 ? run.jobs[0] : null;
+        return job
           ? [
               {
                 icon: <Icon.search aria-hidden />,
                 label: "Quick peek",
-                onSelect: () => onPeekJob(run.jobs[0].id),
+                onSelect: () => onPeekJob(job.id),
               },
             ]
-          : []
-      }
+          : [];
+      }}
       rowClassName={(run) =>
         run.jobs.some((job) => highlights[`training_job:${job.id}`])
           ? "activity-highlight"

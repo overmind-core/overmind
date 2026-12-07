@@ -14,6 +14,7 @@ from overbae.models import (
     ResearchEvent,
 )
 from overbae.services import (
+    agent_mcp,
     context_graph,
     experiment_training,
     research_evidence,
@@ -759,7 +760,7 @@ def fence_stop(agent, *, actor=None):
 def pending_tools(agent):
     return agent.actions.filter(
         state__in=["pending", "running"],
-        tool__in=list(TOOLS),
+        tool__in=[*TOOLS, *agent_mcp.names(agent.assignment.project_id)],
     ).order_by("created_at")
 
 

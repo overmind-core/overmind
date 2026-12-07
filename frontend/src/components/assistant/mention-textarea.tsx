@@ -1,6 +1,6 @@
+// Adapted from https://www.aisdkagents.com/ai-components/mention-menu
 import {
   type ComponentProps,
-  type ReactNode,
   type Ref,
   useId,
   useImperativeHandle,
@@ -16,22 +16,15 @@ import { useMentionEntities } from "@/hooks/use-mention-entities";
 import { editMentionRanges, type MentionEntity, type MentionRange } from "@/lib/entity-mentions";
 import { cn } from "@/lib/utils";
 
-const ICONS: Record<string, (typeof Icon)[keyof typeof Icon]> = {
+const entityIcons = {
   Benchmarks: Icon.trophy,
   Capabilities: Icon.capability,
   Datasets: Icon.dataset,
   Evaluations: Icon.eval,
 };
 
-export type LocalMention = MentionEntity & { icon: ReactNode };
-
-/** A textarea where `@` searches the project's evaluations, benchmarks, datasets and
- *  capabilities, or the given records instead; a picked record is kept as a mention of that
- *  exact record. */
 export function MentionTextarea({
   projectId,
-  local,
-  overlay,
   references,
   onReferencesChange,
   onMention,
@@ -44,24 +37,15 @@ export function MentionTextarea({
 }: Omit<ComponentProps<"textarea">, "ref" | "value" | "onChange"> & {
   ref?: Ref<HTMLTextAreaElement>;
   projectId: string;
-  /** Records to mention in place of the project's, filtered here by label. */
-  local?: LocalMention[];
-  /** Drawn over the field, inside its box. */
-  overlay?: ReactNode;
   value: string;
   onValueChange: (text: string) => void;
   references: MentionRange[];
   onReferencesChange: (ranges: MentionRange[]) => void;
   onMention?: (entity: MentionEntity) => void;
 }) {
-  const field = useRef<HTMLTextAreaElement>(null);
-  const mirror = useRef<HTMLDivElement>(null);
-  // The textarea scrolls to its caret; the highlighted text under it scrolls with it.
-  const syncScroll = () => {
-    if (mirror.current && field.current) mirror.current.scrollTop = field.current.scrollTop;
-  };
-  useLayoutEffect(syncScroll);
-  useImperativeHandle(ref, () => field.current as HTMLTextAreaElement, []);
+  const field = useRef<HTMLTextAreaElement>(null),
+    mirror = useRef<HTMLDivElement>(null);
+  useImperativeHandle(ref, () => field.current!, []);
   const [caret, setCaret] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [active, setActive] = useState(0);
@@ -75,23 +59,7 @@ export function MentionTextarea({
     !!match &&
     start !== dismissed &&
     !references.some((r) => start >= r.start && start < r.end);
-  const query = open && match ? match[1] : null;
-  const searched = useMentionEntities(projectId, local ? null : query);
-  const catalogue = local
-    ? {
-        loading: false,
-        sections: [
-          {
-            error: false,
-            group: local[0]?.group ?? "",
-            items: local
-              .filter((item) => item.label.toLowerCase().includes((query ?? "").toLowerCase()))
-              .slice(0, 8),
-          },
-        ],
-      }
-    : searched;
-  const icons = new Map(local?.map((item) => [item.id, item.icon]));
+  const catalogue = useMentionEntities(projectId, open ? match![1] : null);
   const rows = catalogue.sections.flatMap((section) => section.items);
   const selected = Math.max(0, Math.min(active, rows.length - 1));
   useLayoutEffect(() => {
@@ -103,8 +71,7 @@ export function MentionTextarea({
   useLayoutEffect(() => {
     if (!open || !field.current) return;
     const place = () => {
-      const box = field.current?.getBoundingClientRect();
-      if (!box) return;
+      const box = field.current!.getBoundingClientRect();
       setPosition({
         bottom: window.innerHeight - box.top + 8,
         left: Math.min(box.left, window.innerWidth - Math.min(box.width, 320) - 8),
@@ -119,23 +86,30 @@ export function MentionTextarea({
       window.removeEventListener("scroll", place, true);
     };
   }, [open]);
+  useLayoutEffect(() => {
+    if (open) document.getElementById(`${id}-${selected}`)?.scrollIntoView({ block: "nearest" });
+  }, [open, selected, id]);
+  const change = (next: string, ranges: MentionRange[]) => {
+    onReferencesChange(ranges);
+    onValueChange(next);
+  };
   const replace = (from: number, to: number, insert: string, entity?: MentionEntity) => {
     const next = value.slice(0, from) + insert + value.slice(to);
-    const ranges = editMentionRanges(value, next, references, from + insert.length);
+    const ranges = editMentionRanges(value, next, references);
     if (entity) ranges.push({ end: from + entity.label.length + 1, entity, start: from });
     pending.current = from + insert.length;
-    onReferencesChange(ranges.sort((a, b) => a.start - b.start));
-    onValueChange(next);
+    change(
+      next,
+      ranges.sort((a, b) => a.start - b.start)
+    );
     setCaret(pending.current);
     field.current?.focus();
   };
   const pick = (entity: MentionEntity) => {
-    if (caret === null) return;
-    replace(start, caret, `@${entity.label} `, entity);
+    replace(start, caret!, `@${entity.label} `, entity);
     setDismissed(start);
     onMention?.(entity);
   };
-  // Mention chips are taller than text; a looser line keeps the mirror and the field aligned.
   const inputClass = cn(className, references.length > 0 && "leading-6");
   return (
     <div className="relative min-w-0">
@@ -155,13 +129,15 @@ export function MentionTextarea({
           props.onBlur?.(event);
         }}
         onChange={(event) => {
-          onReferencesChange(
-            editMentionRanges(value, event.target.value, references, event.target.selectionEnd)
-          );
+          onReferencesChange(editMentionRanges(value, event.target.value, references));
           onValueChange(event.target.value);
           setCaret(event.target.selectionStart);
           setActive(0);
           setDismissed(null);
+        }}
+        onFocus={(event) => {
+          setCaret(event.currentTarget.selectionStart);
+          props.onFocus?.(event);
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
@@ -171,14 +147,14 @@ export function MentionTextarea({
             setDismissed(start);
             return;
           }
-          if (open && (event.key === "ArrowDown" || event.key === "ArrowUp") && rows.length) {
+          if (open && ["ArrowDown", "ArrowUp"].includes(event.key) && rows.length) {
             event.preventDefault();
             setActive(
               (selected + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length
             );
             return;
           }
-          if (open && (event.key === "Enter" || event.key === "Tab")) {
+          if (open && ["Enter", "Tab"].includes(event.key)) {
             event.preventDefault();
             if (rows.length) pick(rows[selected]);
             return;
@@ -186,7 +162,7 @@ export function MentionTextarea({
           const node = event.currentTarget;
           if (
             node.selectionStart === node.selectionEnd &&
-            (event.key === "Backspace" || event.key === "Delete")
+            ["Backspace", "Delete"].includes(event.key)
           ) {
             const range = references.find((r) =>
               event.key === "Backspace"
@@ -202,7 +178,7 @@ export function MentionTextarea({
           onKeyDown?.(event);
         }}
         onScroll={(event) => {
-          syncScroll();
+          if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop;
           props.onScroll?.(event);
         }}
         onSelect={(event) => {
@@ -214,11 +190,10 @@ export function MentionTextarea({
         role="combobox"
         value={value}
       />
-      {overlay}
       {open &&
         createPortal(
           <div
-            aria-label="Mention a record"
+            aria-label="Mention an entity"
             className="fixed z-[100] max-h-[min(320px,45vh)] overflow-y-auto rounded-md border border-border bg-popover p-1.5 text-popover-foreground"
             id={id}
             onMouseDown={(event) => event.preventDefault()}
@@ -232,14 +207,14 @@ export function MentionTextarea({
                 )}
                 {section.items.map((entity) => {
                   const index = rows.indexOf(entity);
-                  const Glyph = ICONS[entity.group] ?? Icon.link;
-                  const icon = icons.get(entity.id);
+                  const EntityIcon =
+                    entityIcons[entity.group as keyof typeof entityIcons] ?? Icon.link;
                   return (
                     <button
                       aria-label={`${entity.label}, ${entity.group}, ${entity.id.slice(0, 8)}`}
                       aria-selected={selected === index}
                       className={cn(
-                        "flex h-7 w-full items-center gap-1.5 rounded-sm px-2 text-left text-xs",
+                        "flex w-full items-center h-7 gap-1.5 rounded-sm px-2 text-left text-xs",
                         selected === index && "bg-accent"
                       )}
                       id={`${id}-${index}`}
@@ -250,19 +225,12 @@ export function MentionTextarea({
                       tabIndex={-1}
                       type="button"
                     >
-                      {icon ?? <Glyph className="size-4 shrink-0 text-info" />}
+                      <EntityIcon className="size-4 shrink-0 text-info" />
                       <span className="min-w-0 flex-1 truncate">{entity.label}</span>
-                      {!local && (
-                        <span className="text-muted-foreground">{entity.id.slice(0, 8)}</span>
-                      )}
+                      <span className="text-xs text-muted-foreground">{entity.id.slice(0, 8)}</span>
                     </button>
                   );
                 })}
-                {section.items.length === 20 && (
-                  <p className="px-2 text-xs text-muted-foreground">
-                    First 20 shown · type to narrow
-                  </p>
-                )}
                 {section.error && (
                   <p className="px-2 text-xs text-destructive">
                     Couldn’t load {section.group.toLowerCase()}.
@@ -272,7 +240,7 @@ export function MentionTextarea({
             ))}
             {catalogue.loading && <p className="p-2 text-xs text-muted-foreground">Searching…</p>}
             {!rows.length && !catalogue.loading && (
-              <p className="p-2 text-xs text-muted-foreground">No matching records</p>
+              <p className="p-2 text-xs text-muted-foreground">No matching entities</p>
             )}
           </div>,
           document.body

@@ -55,7 +55,7 @@ class TrainingControlRequestSerializer(serializers.Serializer):
 
 class TrainingLimitsSerializer(serializers.Serializer):
     max_seconds = serializers.IntegerField()
-    max_cost_usd = serializers.FloatField()
+    max_cost_usd = serializers.FloatField(allow_null=True)
     max_reviews = serializers.IntegerField()
     max_interventions = serializers.IntegerField()
     learning_rate = serializers.ListField(child=serializers.FloatField())

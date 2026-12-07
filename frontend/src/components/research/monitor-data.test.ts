@@ -45,7 +45,10 @@ it("shows waiting operators and training runs without claiming that a model is w
     detail: "The flow is complete",
     state: "waiting",
   });
-  expect(operatorWorkers([{ ...agent, active: false }])).toEqual([]);
+  expect(operatorWorkers([{ ...agent, active: false }])[0]).toMatchObject({
+    detail: "The flow is complete",
+    state: "done",
+  });
   const binding = { id: "campaign", node: "train", run: "run", title: "Train" };
   expect(campaignWorker(binding, campaign("running", [trial(1, "succeeded")])).state).toBe(
     "waiting"

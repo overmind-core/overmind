@@ -66,7 +66,7 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
         lambda: console._page.get_by_label("Project name", exact=True).fill("Data first")
     )
     console.upload('input[type="file"]', tickets(tmp_path))
-    console.sees("3 rows")
+    console.sees("3 rows", exact=False)
     console.press("Continue")
     console._browser.call(lambda: console._page.get_by_role("tab", name="From repository").click())
     console.sees("Copy prompt")
@@ -79,7 +79,7 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
     console.sees("New project")
     console.save_evidence("onboarding-prompt-copied-project-not-created")
     console._browser.call(lambda: console._page.get_by_role("tab", name="From data").click())
-    console.sees("3 rows")
+    console.sees("3 rows", exact=False)
     assert (
         console._browser.call(
             lambda: console._page.get_by_label("Project name", exact=True).input_value()

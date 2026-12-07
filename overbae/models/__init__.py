@@ -120,6 +120,12 @@ from .training_plan import TrainingPlan
 from .workshop_agent import WorkshopAction, WorkshopChatEvent, WorkshopTask
 
 __all__ = [
+    "McpAuthorization",
+    "McpConnection",
+    "SlackAuthorization",
+    "SlackConnection",
+    "SlackDelivery",
+    "SlackRunSubscription",
     "Experiment",
     "ExperimentEvent",
     "ExperimentRevision",
@@ -244,3 +250,6 @@ __all__ = [
     "WorkshopChatEvent",
     "WorkshopTask",
 ]
+
+from .mcp_connection import McpAuthorization, McpConnection
+from .slack import SlackAuthorization, SlackConnection, SlackDelivery, SlackRunSubscription

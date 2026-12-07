@@ -16,7 +16,6 @@ import { TraceFlameChart } from "./TraceFlameChart";
 const MIN_HEIGHT = 112;
 const MAX_HEIGHT = 640;
 const DEFAULT_HEIGHT = 240;
-const STICKY_HEADER = 28;
 
 export function TracePanelNavigation() {
   const { spans } = useTraceData();
@@ -30,28 +29,26 @@ export function TracePanelNavigation() {
     collapseAll,
   } = useTraceSelection();
   const [search, setSearch] = useState("");
+  const [height, setHeight] = useState(DEFAULT_HEIGHT);
+  const plotId = useId();
+  const plot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!selectedSpanId || viewMode !== "timeline") return;
+    const viewport = plot.current;
+    const row = viewport?.querySelector('button[aria-pressed="true"]');
+    if (!viewport || !row) return;
+    const visible = viewport.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    if (bounds.top < visible.top + 28 || bounds.bottom > visible.bottom) {
+      viewport.scrollTop += bounds.top - visible.top - (visible.height - bounds.height) / 2;
+    }
+  }, [selectedSpanId, viewMode]);
   const roots = useMemo(() => buildSpanTree(spans), [spans]);
   const failedSpans = spans.filter((span) => span.statusCode === 2);
   const collapsed = roots.length > 0 && roots.every((root) => collapsedNodes.has(root.id));
-  const [height, setHeight] = useState(DEFAULT_HEIGHT);
-  const scrollerId = useId();
-  const scroller = useRef<HTMLDivElement>(null);
-  // Brings the selected row into view inside the bounded scroller, below the sticky axis.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: switching view mounts new rows to scroll to
-  useEffect(() => {
-    const box = scroller.current;
-    const row = box?.querySelector<HTMLElement>('button[aria-pressed="true"]');
-    if (!box || !row || !selectedSpanId) return;
-    const top = row.offsetTop - box.offsetTop;
-    if (
-      top < box.scrollTop + STICKY_HEADER ||
-      top + row.offsetHeight > box.scrollTop + box.clientHeight
-    )
-      box.scrollTo({ top: top - box.clientHeight / 2 });
-  }, [selectedSpanId, viewMode]);
   return (
-    <div className="flex min-w-0 flex-col rounded-md border bg-card">
-      <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-2">
+    <div className="flex min-w-0 flex-col rounded-md border border-border bg-card">
+      <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 px-2">
         <Tabs onValueChange={(value) => setViewMode(value as "tree" | "timeline")} value={viewMode}>
           <TabsList aria-label="Span navigation" className="h-7 bg-transparent p-0">
             <TabsTrigger
@@ -110,27 +107,26 @@ export function TracePanelNavigation() {
         </div>
       )}
       <div
-        className="min-h-0 min-w-0 overflow-auto"
-        id={scrollerId}
-        ref={scroller}
+        className="min-w-0 overflow-auto overscroll-contain"
+        id={plotId}
+        ref={plot}
         style={{ maxHeight: height }}
       >
         {viewMode === "tree" ? (
           <SpanTree search={search} />
         ) : (
-          <div className="p-2">
-            <TraceFlameChart
-              onSpanClick={(span) => setSelectedSpanId(span.spanId)}
-              selectedSpanId={selectedSpanId}
-              spans={spans}
-            />
-          </div>
+          <TraceFlameChart
+            onSpanClick={(span) => setSelectedSpanId(span.spanId)}
+            selectedSpanId={selectedSpanId}
+            spans={spans}
+          />
         )}
       </div>
       {viewMode === "timeline" && (
         <ResizeHandle
           axis="y"
-          controls={scrollerId}
+          controls={plotId}
+          getDragSize={() => plot.current?.clientHeight || height}
           label="Resize waterfall"
           max={MAX_HEIGHT}
           min={MIN_HEIGHT}

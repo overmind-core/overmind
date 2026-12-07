@@ -7,6 +7,7 @@ import {
   currentLaunchedTabs,
   launchJobTab,
   launchRecordedTab,
+  runningNativeEvaluations,
   scopedLaunchedTabs,
   withLaunchedTabs,
 } from "./launched-tabs";
@@ -74,4 +75,23 @@ it("keeps unviewed job tabs within their project and account", () => {
   ]);
   expect(scopedLaunchedTabs(stored, undefined, "project-a")).toEqual([]);
   expect(scopedLaunchedTabs(stored, "alice", "other")).toEqual([]);
+});
+
+it("opens native jobs only once execution is active", () => {
+  const plans = [
+    { id: "candidate", state: "running" },
+    { id: "predictions", state: "predicting" },
+    { id: "scores", state: "scoring" },
+    { id: "finished", state: "completed" },
+    { id: "new", state: "preparing" },
+    { id: "draft", state: "draft" },
+    { id: "paused", state: "paused" },
+    { id: "prepared", state: "prepared" },
+    { id: "queued", state: "queued" },
+  ];
+  expect(runningNativeEvaluations(plans).map((plan) => plan.id)).toEqual([
+    "candidate",
+    "predictions",
+    "scores",
+  ]);
 });

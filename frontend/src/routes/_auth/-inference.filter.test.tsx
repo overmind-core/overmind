@@ -28,7 +28,10 @@ vi.mock("@tanstack/react-router", () => ({
 
 const deployedModelsQuery = vi.hoisted(() => vi.fn());
 const inference = vi.hoisted(() => ({
+  activityPending: false,
+  capabilitiesLoading: false,
   dedicated: null as Record<string, unknown> | null,
+  metrics: undefined as Record<string, unknown> | undefined,
   models: [] as Record<string, unknown>[],
 }));
 vi.mock("@/hooks/use-inference", () => ({
@@ -41,9 +44,9 @@ vi.mock("@/hooks/use-inference", () => ({
       isLoading: false,
     };
   },
-  useModelActivityQuery: () => ({ data: undefined, isPending: false }),
+  useModelActivityQuery: () => ({ data: undefined, isPending: inference.activityPending }),
   useModelLiveQuery: () => ({ data: undefined }),
-  useModelMetricsQuery: () => ({ data: undefined }),
+  useModelMetricsQuery: () => ({ data: inference.metrics }),
   useStartDedicatedMutation: () => ({ isPending: false, mutate: () => {} }),
   useStopDedicatedMutation: () => ({ isPending: false, mutate: () => {} }),
   useUpdateDedicatedMutation: () => ({ isPending: false, mutate: () => {} }),
@@ -52,6 +55,7 @@ vi.mock("@/hooks/use-inference", () => ({
 vi.mock("@/hooks/use-evaluations", () => ({
   useProjectCapabilitiesQuery: () => ({
     data: { results: [{ id: "capability-1", name: "billing-bot" }] },
+    isLoading: inference.capabilitiesLoading,
   }),
 }));
 
@@ -94,6 +98,9 @@ afterEach(() => {
   vi.useRealTimers();
   routeState.navigate.mockClear();
   deployedModelsQuery.mockClear();
+  inference.activityPending = false;
+  inference.capabilitiesLoading = false;
+  inference.metrics = undefined;
   inference.dedicated = null;
   inference.models = [];
 });
@@ -256,5 +263,27 @@ describe("Inference model card", () => {
     const card = screen.getByLabelText("ft-model");
     expect(card.textContent).toContain("Offline");
     expect(card.textContent).toContain("Unknown");
+  });
+
+  it("holds the first layout until the capability controls are ready", () => {
+    inference.capabilitiesLoading = true;
+    inference.models = [model];
+    renderPage({});
+
+    expect(screen.getByText("Loading models")).toBeTruthy();
+    expect(screen.queryByLabelText("Search models")).toBeNull();
+    expect(screen.queryByLabelText("ft-model")).toBeNull();
+  });
+
+  it("keeps summary metrics and trends together while the trend request is pending", () => {
+    inference.models = [model];
+    inference.metrics = { failedRequestCount: 0, requestCount: 123 };
+    inference.activityPending = true;
+    renderPage({});
+
+    const traffic = screen.getByLabelText("Application traffic · last 24 hours");
+    expect(traffic.getAttribute("aria-busy")).toBe("true");
+    expect(traffic.textContent).not.toContain("123");
+    expect(traffic.textContent).not.toContain("No measurements");
   });
 });

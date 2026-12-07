@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import type { Table } from "@tanstack/react-table";
@@ -12,6 +12,13 @@ import { Input } from "@/components/ui/input";
 import { ListToolbar } from "@/components/ui/list-toolbar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SearchInput } from "@/components/ui/search-input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { NATIVE_DATE_TRIGGER } from "@/lib/colors";
 import { cn } from "@/lib/utils";
@@ -55,9 +62,13 @@ export function resolveTimeRange(
   return { gte };
 }
 
+/** Mirrors the `?view=` search param. */
+export type TracesViewMode = "roots" | "sessions";
+
+const ALL_CAPABILITIES = "__all__";
+
 interface TracesTableToolbarProps<TData> {
   table: Table<TData>;
-  viewTabs?: ReactNode;
   searchValue: string;
   onSearchChange: (value: string) => void;
 
@@ -71,6 +82,8 @@ interface TracesTableToolbarProps<TData> {
   filters: FilterEntry[];
   onFiltersChange: (filters: FilterEntry[]) => void;
 
+  view: TracesViewMode;
+
   projectId: string;
 
   onResetAll: () => void;
@@ -80,7 +93,6 @@ interface TracesTableToolbarProps<TData> {
 
 export function TracesTableToolbar<TData>({
   table,
-  viewTabs,
   searchValue,
   onSearchChange,
   timeRange,
@@ -89,22 +101,39 @@ export function TracesTableToolbar<TData>({
   status,
   filters,
   onFiltersChange,
+  view,
   projectId,
   onResetAll,
   onRefresh,
   isRefetching,
 }: TracesTableToolbarProps<TData>) {
   const [spinning, setSpinning] = useState(false);
+  const isSessionsView = view === "sessions";
 
-  // Fetched when a capability filter is active so the chip can show a name, not a UUID.
+  // Sessions filter by a plain select (the span filter builder doesn't apply to
+  // session rows), but reuse the traces `capability` entry so the choice survives a
+  // view switch.
+  const capabilityFilterValue =
+    filters.find((f) => f.field === "capability" && f.lookup === "eq")?.value || undefined;
+  // Also fetched in trace views, so the filter chip can show a name, not a UUID.
   const { data: capabilitiesData } = useQuery({
-    enabled: !!projectId && filters.some((f) => f.field === "capability"),
+    enabled: !!projectId && (isSessionsView || filters.some((f) => f.field === "capability")),
     queryFn: () => apiClient.capabilities.capabilitiesList({ pageSize: 100, project: projectId }),
     queryKey: ["capabilities", projectId],
   });
   const capabilityNameById = useMemo(
     () => new Map((capabilitiesData?.results ?? []).map((a) => [a.id, a.name])),
     [capabilitiesData]
+  );
+  const handleCapabilitySelect = useCallback(
+    (value: string) => {
+      const next = filters.filter((f) => f.field !== "capability");
+      if (value !== ALL_CAPABILITIES) {
+        next.push({ field: "capability", id: `f-capability-${Date.now()}`, lookup: "eq", value });
+      }
+      onFiltersChange(next);
+    },
+    [filters, onFiltersChange]
   );
 
   function handleRefresh() {
@@ -145,40 +174,65 @@ export function TracesTableToolbar<TData>({
           </ToolbarTooltip>
         }
         filters={
-          <>
-            <TracesFilters
-              filters={filters}
-              onFiltersChange={onFiltersChange}
-              projectId={projectId}
-            />
-            <DataTableViewOptions table={table} />
-          </>
+          isSessionsView ? (
+            <>
+              <Select
+                onValueChange={handleCapabilitySelect}
+                value={capabilityFilterValue ?? ALL_CAPABILITIES}
+              >
+                <SelectTrigger
+                  aria-label="Filter runs by capability"
+                  className="w-[200px]"
+                  size="default"
+                >
+                  <SelectValue placeholder="All capabilities" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL_CAPABILITIES}>All capabilities</SelectItem>
+                  {(capabilitiesData?.results ?? []).map((a) => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {a.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <DataTableViewOptions table={table} />
+            </>
+          ) : (
+            <>
+              <TracesFilters
+                filters={filters}
+                onFiltersChange={onFiltersChange}
+                projectId={projectId}
+              />
+              <DataTableViewOptions table={table} />
+            </>
+          )
         }
         hasActiveFilters={hasAnyState}
         onClearFilters={onResetAll}
         primary={
-          <>
-            {viewTabs}
+          !isSessionsView && (
             <TimeRangeButton
               customTimeRange={customTimeRange}
               onChange={onTimeRangeChange}
               value={timeRange}
             />
-          </>
+          )
         }
         search={
           <SearchInput
             className="min-w-[220px] flex-1"
-            label="Search traces"
+            label={isSessionsView ? "Search runs" : "Search traces"}
             onChange={(e) => onSearchChange(e.target.value)}
             onClear={() => onSearchChange("")}
-            placeholder="Search traces…"
+            placeholder={isSessionsView ? "Search runs…" : "Search traces…"}
             value={searchValue}
           />
         }
         shareable
       >
-        {filters.length > 0 && (
+        {!isSessionsView && filters.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             {filters.map((f) => (
               <span

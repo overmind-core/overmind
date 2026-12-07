@@ -9,7 +9,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { DatasetUpload } from "@/hooks/use-uploads";
-import { pdfThumbnail } from "@/lib/pdf-thumbnail";
 import { cn } from "@/lib/utils";
 
 function fileSize(bytes: number) {
@@ -32,34 +31,35 @@ export function Attachment({
   disabled: boolean;
   onRemove: () => void;
   onRetry: () => void;
-  /** Opens the file's import review in place of the quick-look popover. */
   onPreview?: () => void;
   detailed?: boolean;
   compact?: boolean;
 }) {
   const statusId = useId();
-  const isImage = /\.(png|jpe?g|webp)$/i.test(entry.file.name);
-  const [preview, setPreview] = useState<string | null>(null);
-  const isPdf = /\.pdf$/i.test(entry.file.name);
   const reduce = useReducedMotion();
+  const appearance = fileTypeAppearance(entry.file.name);
+  const isImage = /\.(png|jpe?g|webp)$/i.test(entry.file.name);
+  const isPdf = /\.pdf$/i.test(entry.file.name);
+  const [preview, setPreview] = useState<string | null>(null);
   useEffect(() => {
+    setPreview(null);
     if (!isImage && !isPdf) return;
+    const controller = new AbortController();
     let url: string | undefined;
-    let gone = false;
-    const drawing = new AbortController();
-    const show = (made: string) => {
-      if (gone) URL.revokeObjectURL(made);
-      else {
-        url = made;
-        setPreview(made);
+    void (async () => {
+      try {
+        const blob = isPdf
+          ? await (await import("@/lib/pdf-thumbnail")).pdfThumbnail(entry.file, controller.signal)
+          : entry.file;
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        setPreview(url);
+      } catch {
+        // Unreadable or encrypted documents still retain their upload and file details.
       }
-    };
-    if (isImage) show(URL.createObjectURL(entry.file));
-    // A PDF that cannot be drawn keeps the file icon.
-    else void pdfThumbnail(entry.file, drawing.signal).then(show, () => undefined);
+    })();
     return () => {
-      gone = true;
-      drawing.abort();
+      controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [entry.file, isImage, isPdf]);
@@ -71,21 +71,19 @@ export function Attachment({
     ready: isImage ? "Ready for OCR" : "Ready",
     uploading: `Uploading ${entry.percent}%`,
   }[entry.status];
-  const appearance = fileTypeAppearance(entry.file.name);
   const type = entry.file.name.replace(/\.gz$/i, "").split(".").at(-1)?.toUpperCase();
   return (
     <motion.li
-      animate={{ opacity: 1, x: 0 }}
+      animate={{ opacity: 1, scale: 1 }}
       className={cn(
         "flex h-8 min-w-0 max-w-full items-center rounded-sm bg-control pr-1 sm:max-w-72",
-        detailed && "h-auto w-full gap-2 border border-border bg-muted py-1.5 sm:max-w-none",
         compact &&
           "assistant-attachment relative h-9 w-44 max-w-44 shrink-0 rounded-md border border-border bg-card pr-1 sm:max-w-44",
         entry.status === "error" && "border-destructive/40 bg-destructive/10 text-destructive"
       )}
       exit={{ opacity: 0, scale: reduce ? 1 : 0.92 }}
-      initial={{ opacity: 0, x: reduce ? 0 : 10 }}
-      layout={!reduce}
+      initial={compact ? { opacity: 0, scale: 0.92 } : false}
+      layout={compact && !reduce}
       transition={{ duration: reduce ? 0 : 0.2, ease: [0.4, 0, 0.2, 1] }}
     >
       <Popover
@@ -108,11 +106,9 @@ export function Attachment({
           <span
             className={cn(
               "grid shrink-0 place-items-center",
-              compact && [
-                "size-6 overflow-hidden rounded-sm",
-                appearance.background,
-                appearance.accent,
-              ]
+              compact && "size-6 overflow-hidden rounded-sm",
+              compact && appearance.background,
+              compact && appearance.accent
             )}
           >
             {working ? (
@@ -121,35 +117,33 @@ export function Attachment({
               <Icon.warning className="size-3.5 text-destructive" />
             ) : entry.status === "queued" ? (
               <Icon.job className="size-3.5" />
-            ) : preview ? (
+            ) : preview && (!compact || isImage) ? (
               <img
                 alt=""
                 className={cn(
                   "size-6 rounded-sm bg-background",
                   isPdf ? "object-contain" : "object-cover",
-                  compact && "size-6 rounded-none"
+                  compact && "size-6"
                 )}
                 onError={() => setPreview(null)}
                 src={preview}
               />
-            ) : compact ? (
-              <appearance.icon className="size-3.5" />
             ) : (
               <FileTypeIcon className="size-3.5" filename={entry.file.name} />
             )}
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate">{entry.file.name}</span>
-            {detailed && (
-              <span className="block truncate text-xs text-muted-foreground">
-                {entry.error ||
-                  (entry.rows != null ? `${entry.rows.toLocaleString()} rows` : status)}
-              </span>
-            )}
             {compact && (
               <span className="block truncate text-muted-foreground">
                 {entry.error ||
                   (entry.status === "ready" ? `${type} · ${fileSize(entry.file.size)}` : status)}
+              </span>
+            )}
+            {detailed && (
+              <span className="block truncate text-xs text-muted-foreground">
+                {entry.error ||
+                  (entry.rows != null ? `${entry.rows.toLocaleString()} rows` : status)}
               </span>
             )}
           </span>
@@ -192,6 +186,13 @@ export function Attachment({
           )}
         </PopoverContent>
       </Popover>
+      {compact && working && (
+        <Progress
+          className="absolute inset-x-0 bottom-0 h-0.5"
+          label={`Uploading ${entry.file.name}`}
+          percent={entry.status === "counting" ? null : entry.percent}
+        />
+      )}
       {detailed && (
         <>
           <span className="shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
@@ -201,13 +202,6 @@ export function Attachment({
             {fileSize(entry.file.size)}
           </span>
         </>
-      )}
-      {compact && working && (
-        <Progress
-          className="absolute inset-x-0 bottom-0 h-0.5"
-          label={`Uploading ${entry.file.name}`}
-          percent={entry.status === "counting" ? null : entry.percent}
-        />
       )}
       <span className="sr-only" id={statusId} role="status">
         {status}

@@ -8,13 +8,6 @@ import type { StepNodeData } from "./buildTrajectoryGraph";
 import { TrajectoryConnector } from "./TrajectoryConnector";
 import { trajectoryNodeTypes } from "./TrajectoryNodes";
 
-vi.mock("@/components/model-provider-chip", () => ({
-  getProviderIcon: () => undefined,
-  ModelProviderChip: ({ model }: { model: string }) => (
-    <span data-testid="model-chip">{model}</span>
-  ),
-}));
-
 const StepNode = trajectoryNodeTypes.step;
 afterEach(cleanup);
 const prompt =
@@ -55,7 +48,7 @@ describe("trajectory model call card", () => {
         selection: "The caller can supply another model.",
       },
     });
-    expect(screen.getByTestId("model-chip").textContent).toBe("bu-2-0");
+    expect(screen.getByTitle("bu-2-0")).toBeTruthy();
     expect(screen.getByText("Source default")).toBeTruthy();
   });
 
@@ -69,7 +62,7 @@ describe("trajectory model call card", () => {
       },
     });
     expect(screen.getByText("Selected at runtime")).toBeTruthy();
-    expect(screen.queryByTestId("model-chip")).toBeNull();
+    expect(screen.queryByTitle("anthropic/claude-sonnet-4-5")).toBeNull();
   });
   it("opens attached evaluations without selecting the graph node", () => {
     const onClick = vi.fn();
@@ -139,11 +132,10 @@ describe("trajectory model call card", () => {
 
   it("groups provider and model identity while retaining the behaviour and contract", () => {
     renderStep();
-    const chip = screen.getByTestId("model-chip");
-    expect(chip.textContent).toBe("anthropic/claude-sonnet-4-5");
+    const chip = screen.getByTitle("anthropic/claude-sonnet-4-5");
+    expect(within(chip).getByText("Anthropic", { selector: "span" })).toBeTruthy();
     expect(screen.getByText("Request the capability output")).toBeTruthy();
-    expect(screen.getByText("Anthropic")).toBeTruthy();
-    expect(screen.queryByText("Model call")).toBeNull();
+    expect(screen.getByText("Model call")).toBeTruthy();
     expect(screen.getByText("Metrics")).toBeTruthy();
   });
 
@@ -172,7 +164,7 @@ describe("trajectory model call card", () => {
 
   it("shows missing capture state without an empty expand control", () => {
     renderStep({ model: "", systemPrompt: "" });
-    expect(screen.queryByTestId("model-chip")).toBeNull();
+    expect(screen.queryByTitle("anthropic/claude-sonnet-4-5")).toBeNull();
     expect(screen.getByText("Model not captured")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Expand system prompt/ })).toBeNull();
   });
@@ -180,7 +172,7 @@ describe("trajectory model call card", () => {
   it("leaves non-model cards unchanged", () => {
     renderStep({ actor: "agent", contract: null, model: "", systemPrompt: "" });
     expect(screen.getByText("Request the capability output")).toBeTruthy();
-    expect(screen.queryByTestId("model-chip")).toBeNull();
+    expect(screen.queryByTitle("anthropic/claude-sonnet-4-5")).toBeNull();
     expect(screen.queryByText("System prompt")).toBeNull();
   });
 });

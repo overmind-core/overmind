@@ -24,10 +24,6 @@ const capabilities = vi.hoisted(() => ({
   ] as { id: string; name?: string }[],
 }));
 
-vi.mock("@/hooks/use-evaluations", () => ({
-  useProjectCapabilitiesQuery: () => ({ data: { results: capabilities.rows } }),
-}));
-
 import { InferenceToolbar, NO_CAPABILITY } from "./inference-toolbar";
 
 afterEach(() => {
@@ -41,13 +37,13 @@ afterEach(() => {
 const renderToolbar = (props: Partial<ComponentProps<typeof InferenceToolbar>> = {}) =>
   render(
     <InferenceToolbar
+      capabilities={capabilities.rows}
       capabilityFilter="all"
       hasActiveFilters={false}
       onCapabilityFilterChange={vi.fn()}
       onClearFilters={vi.fn()}
       onSearchChange={vi.fn()}
       onSearchClear={vi.fn()}
-      projectId="proj-1"
       search=""
       {...props}
     />

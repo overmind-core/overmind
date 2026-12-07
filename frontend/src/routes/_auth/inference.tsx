@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { InferenceToolbar } from "@/components/inference/inference-toolbar";
-import { InferenceModelCard, InferenceModelCardSkeleton } from "@/components/inference/model-card";
+import { InferenceModelCard } from "@/components/inference/model-card";
 import { ProjectRequiredEmptyState } from "@/components/project-required-empty-state";
 import { DetailErrorState } from "@/components/route-error";
 import { Button } from "@/components/ui/button";
@@ -11,15 +11,30 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
+import { LoadingState } from "@/components/ui/spinner";
 import { TablePagination } from "@/components/ui/table-pagination";
+import { useProjectCapabilitiesQuery } from "@/hooks/use-evaluations";
 import { useDeployedModelsQuery } from "@/hooks/use-inference";
 import { type InferenceSearch, inferenceSearchSchema } from "@/lib/schemas";
-import { cn } from "@/lib/utils";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
-const INFERENCE_HEADER = <PageHeader title="Inference" variant="workspace" />;
+const INFERENCE_HEADER = (
+  <PageHeader
+    description="Serve, monitor and call your fine-tuned models."
+    icon={
+      <Icon.inferenceTitle
+        aria-hidden
+        className="size-6 shrink-0 [image-rendering:pixelated] invert"
+      />
+    }
+    title="Inference"
+    variant="workspace"
+  />
+);
 
 export const Route = createFileRoute("/_auth/inference")({
   component: InferencePage,
+  search: { middlewares: [retainWorkspaceTab("/inference")] },
   validateSearch: inferenceSearchSchema,
 });
 
@@ -53,6 +68,7 @@ function InferencePage() {
     setSearchText((cur) => (search === cur.trim() ? cur : search));
   }, [search]);
 
+  const capabilities = useProjectCapabilitiesQuery(projectId);
   const { data, isLoading, isPlaceholderData, error, refetch } = useDeployedModelsQuery({
     capability: capability === "all" ? undefined : capability,
     deploymentType: deploymentType === "all" ? undefined : deploymentType,
@@ -60,6 +76,7 @@ function InferencePage() {
     page,
     pageSize,
     projectId,
+    retainPreviousPage: true,
     search,
   });
 
@@ -91,11 +108,20 @@ function InferencePage() {
     );
   }
 
+  if (isLoading || (!error && capabilities.isLoading)) {
+    return (
+      <PageShell header={INFERENCE_HEADER} variant="full">
+        <LoadingState fullPage label="Loading models" />
+      </PageShell>
+    );
+  }
+
   return (
     <PageShell header={INFERENCE_HEADER} variant="full">
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="relative z-10 shrink-0">
           <InferenceToolbar
+            capabilities={capabilities.data?.results}
             capabilityFilter={capability}
             deploymentFilter={deploymentType}
             hasActiveFilters={hasActiveFilters}
@@ -113,8 +139,7 @@ function InferencePage() {
               patchFilters({ inf_search: "" });
             }}
             ordering={ordering}
-            projectId={projectId}
-            resultCount={data?.count}
+            resultCount={isPlaceholderData ? undefined : data?.count}
             search={searchText}
           />
           <div
@@ -123,19 +148,10 @@ function InferencePage() {
           />
         </div>
         <div
-          aria-busy={isLoading || isPlaceholderData}
-          className={cn(
-            "flex-1 space-y-4 overflow-y-auto py-4 transition-opacity",
-            isPlaceholderData && "opacity-60"
-          )}
+          aria-busy={isPlaceholderData}
+          className="flex-1 space-y-4 overflow-y-auto scroll-fade-y py-4"
+          inert={isPlaceholderData}
         >
-          {isLoading && (
-            <div aria-label="Loading models" className="space-y-4" role="status">
-              {[0, 1, 2].map((slot) => (
-                <InferenceModelCardSkeleton key={slot} />
-              ))}
-            </div>
-          )}
           {error && (
             <DetailErrorState
               action={
@@ -150,7 +166,7 @@ function InferencePage() {
           {data?.results.map((model) => (
             <InferenceModelCard key={model.id} model={model} projectId={projectId} />
           ))}
-          {!isLoading && !isPlaceholderData && !error && !data?.results.length && (
+          {!error && !isPlaceholderData && !data?.results.length && (
             <EmptyState
               action={
                 hasActiveFilters ? (
@@ -170,6 +186,7 @@ function InferencePage() {
         {data && (data.count > 0 || page > 1) && (
           <TablePagination
             count={data.count}
+            loading={isPlaceholderData}
             onPageChange={(next) => void navigate({ search: (prev) => ({ ...prev, page: next }) })}
             onPageSizeChange={(size) =>
               void navigate({ search: (prev) => ({ ...prev, page: 1, page_size: size }) })

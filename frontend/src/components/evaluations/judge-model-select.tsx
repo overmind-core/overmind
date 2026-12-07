@@ -88,8 +88,8 @@ export function JudgeModelSelect({
       <SelectContent align="start" className="w-112 max-w-[calc(100vw-2rem)]" position="popper">
         {!compact && (
           <p className="max-w-80 px-2 py-1.5 text-xs text-muted-foreground">
-            Estimate in credits · all judges · one dataset pass per evaluated model · reserved
-            output. Excludes retries and caching.
+            USD budget · all judges · one dataset pass per evaluated model · reserved output.
+            Excludes retries and caching.
           </p>
         )}
         <SelectItem
@@ -117,7 +117,10 @@ export function JudgeModelSelect({
                   {contextStatusLabel(option.status)}
                 </span>
                 <span className="text-muted-foreground">
-                  <CostComparison cost={option.estimatedCredits} delta={option.creditsDelta} />
+                  <CostComparison
+                    cost={option.estimatedCredits == null ? null : option.estimatedCredits / 100}
+                    delta={option.creditsDelta == null ? null : option.creditsDelta / 100}
+                  />
                 </span>
               </span>
             </ModelOptionLabel>

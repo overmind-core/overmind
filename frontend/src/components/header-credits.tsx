@@ -60,7 +60,7 @@ export function HeaderCredits() {
   const low = !out && balance < LOW_BALANCE_USD;
 
   const detail = out
-    ? "Paused: credits needed. Scoring, signals and scheduled work resume after a top-up in Settings."
+    ? "You're out of credits. Add credits in Settings."
     : low
       ? "Credits are low. Add credits in Settings."
       : "Credits pay for training, inference and analysis.";

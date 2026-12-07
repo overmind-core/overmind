@@ -37,7 +37,7 @@ export function SwarmRoster({ workers }: { workers: MonitorWorker[] }) {
                 <button
                   aria-controls={detailId}
                   aria-expanded={open}
-                  className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-1.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex w-full min-w-0 items-start gap-2.5 rounded-md px-1.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setOpened((current) => ({ ...current, [worker.id]: !open }))}
                   type="button"
                 >
@@ -53,9 +53,9 @@ export function SwarmRoster({ workers }: { workers: MonitorWorker[] }) {
                       <Icon.algorithm className="size-4" />
                     )}
                   </span>
-                  <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <span className="shrink-0 text-sm">{worker.name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-sm">{worker.name}</span>
+                    <span className="truncate text-xs text-muted-foreground">
                       {worker.activity}
                     </span>
                   </span>

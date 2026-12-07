@@ -66,6 +66,7 @@ function renderToolbar(onFiltersChange = vi.fn(), filters: FilterEntry[] = []) {
         status="all"
         table={emptyTable}
         timeRange="all"
+        view="roots"
       />
     </QueryClientProvider>
   );

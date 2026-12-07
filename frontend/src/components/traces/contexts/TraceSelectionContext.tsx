@@ -8,7 +8,6 @@ import {
   useState,
 } from "react";
 
-import type { SpanRow } from "@/hooks/use-traces";
 import { useTraceData } from "./TraceDataContext";
 
 interface TraceSelectionContextValue {
@@ -34,27 +33,35 @@ export function useTraceSelection(): TraceSelectionContextValue {
 
 interface TraceSelectionProviderProps {
   children: ReactNode;
+  initialSpanId?: string;
 }
 
-export function TraceSelectionProvider({ children }: TraceSelectionProviderProps) {
+export function TraceSelectionProvider({ children, initialSpanId }: TraceSelectionProviderProps) {
   const { traceId, spans } = useTraceData();
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<"tree" | "timeline">("timeline");
 
-  // Once per trace, not whenever nothing is selected: re-selecting on every null would
-  // make click-to-deselect impossible. Opens on the first failure, else the slowest call.
+  // Keep a user selection when live telemetry adds spans.
   const autoSelectedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!traceId || spans.length === 0) return;
     if (autoSelectedFor.current === traceId) return;
     autoSelectedFor.current = traceId;
     const calls = spans.filter((span) => span.spanType !== null);
-    const candidates = calls.length ? calls : spans;
-    const failed = (span: SpanRow) => span.statusCode === 2;
-    const slowest = candidates.reduce((a, b) => (b.durationNano > a.durationNano ? b : a));
-    setSelectedSpanId((candidates.find(failed) ?? spans.find(failed) ?? slowest).spanId);
-  }, [traceId, spans]);
+    const candidates = calls.length > 0 ? calls : spans;
+    const slowest = candidates.reduce((current, span) =>
+      span.durationNano > current.durationNano ? span : current
+    );
+    const failed =
+      candidates.find((span) => span.statusCode === 2) ??
+      spans.find((span) => span.statusCode === 2);
+    setSelectedSpanId(
+      spans.find((span) => span.spanId === initialSpanId)?.spanId ??
+        failed?.spanId ??
+        slowest.spanId
+    );
+  }, [traceId, spans, initialSpanId]);
 
   const toggleCollapsed = useCallback((id: string) => {
     setCollapsedNodes((prev) => {

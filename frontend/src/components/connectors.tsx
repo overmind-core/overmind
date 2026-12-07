@@ -9,7 +9,6 @@ import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -25,7 +24,6 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/notify";
-import { PROSE } from "@/lib/typography";
 import type { ConnectorCredential } from "@/openapi";
 
 //
@@ -142,8 +140,8 @@ export function ConnectorDialog({
   onSaved,
 }: ConnectorDialogProps) {
   const qc = useQueryClient();
-  const [name, setName] = useState(existing?.name ?? meta.label);
-  const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? "");
+  const name = existing?.name ?? meta.label;
+  const baseUrl = existing?.baseUrl ?? "";
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -167,6 +165,7 @@ export function ConnectorDialog({
         connectorCredentialRequest: {
           apiKey,
           apiSecret,
+          autoSyncEnabled: false,
           baseUrl,
           connectorType: meta.type as ConnectorCredential["connectorType"],
           name,
@@ -188,45 +187,15 @@ export function ConnectorDialog({
         <DialogHeader>
           <div className="flex items-center gap-3">
             {meta.logoUrl && (
-              <img alt={meta.label} className="size-8 shrink-0 rounded-md" src={meta.logoUrl} />
+              <img alt={meta.label} className="size-8 shrink-0 object-contain" src={meta.logoUrl} />
             )}
             <div>
               <DialogTitle>{isEdit ? `Edit ${meta.label}` : `Connect ${meta.label}`}</DialogTitle>
-              <DialogDescription className="mt-0.5 text-xs">{meta.description}</DialogDescription>
             </div>
           </div>
         </DialogHeader>
         <DialogBody>
           <div className="flex flex-col gap-4 pt-1">
-            <div>
-              <Label className="mb-1.5 block text-sm text-muted-foreground" htmlFor="conn-name">
-                Connection name
-              </Label>
-              <Input
-                id="conn-name"
-                onChange={(e) => setName(e.target.value)}
-                placeholder={meta.label}
-                value={name}
-              />
-            </div>
-
-            {meta.needsBaseUrl && (
-              <div>
-                <Label className="mb-1.5 block text-sm text-muted-foreground" htmlFor="conn-url">
-                  {meta.baseUrlLabel ?? "Base URL"}
-                  {meta.baseUrlHint ? (
-                    <span className="ml-1 text-muted-foreground/50">{meta.baseUrlHint}</span>
-                  ) : null}
-                </Label>
-                <Input
-                  id="conn-url"
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder={meta.baseUrlPlaceholder}
-                  value={baseUrl}
-                />
-              </div>
-            )}
-
             <div>
               <Label className="mb-1.5 block text-sm text-muted-foreground" htmlFor="conn-key">
                 {meta.apiKeyLabel}
@@ -279,10 +248,6 @@ export function ConnectorDialog({
               Where to find your credentials
             </a>
 
-            <p className={`${PROSE} text-xs text-muted-foreground/70`}>
-              Imported traces are not live-scored. Native SDK telemetry is.
-            </p>
-
             {error && (
               <div className="flex items-start gap-2 py-2">
                 <Icon.warning className="mt-0.5 size-4 shrink-0 text-warning" />
@@ -296,7 +261,10 @@ export function ConnectorDialog({
                 Cancel
               </Button>
               <Button
-                disabled={saveMutation.isPending || !name || (!isEdit && !apiKey)}
+                disabled={
+                  saveMutation.isPending ||
+                  (!isEdit && (!apiKey.trim() || (meta.needsSecret && !apiSecret.trim())))
+                }
                 onClick={() => saveMutation.mutate()}
               >
                 {saveMutation.isPending ? (

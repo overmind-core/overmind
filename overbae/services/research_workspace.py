@@ -23,6 +23,7 @@ from overbae.models import (
     ResearchAssignment,
 )
 from overbae.services import (
+    agent_mcp,
     provider_pricing,
     research,
     research_evidence,
@@ -208,7 +209,10 @@ def network_access(agent):
 def network_secrets(agent, saved):
     if not saved.get("network"):
         return []
-    return [modal.Secret.from_dict({"OVERMIND_NETWORK": "1"})]
+    values = {"OVERMIND_NETWORK": "1"}
+    if "huggingface" in saved["network"].get("credentials", []):
+        values["HF_TOKEN"] = agent_mcp.credential(agent.assignment.project, "huggingface")
+    return [modal.Secret.from_dict(values)]
 
 
 def attach(agent, *, initialize=True):

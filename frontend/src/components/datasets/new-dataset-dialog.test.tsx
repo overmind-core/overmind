@@ -144,6 +144,7 @@ describe("dataset file dialog", () => {
         capabilityId: "cap",
         intent: "eval",
         name: "Support data",
+        prepare: true,
         projectId: "project",
         source: { uploads: ["second.jsonl"] },
       })
@@ -183,6 +184,7 @@ describe("dataset file dialog", () => {
         evalPercent: 40,
         name: "first",
         position: "tail",
+        prepare: true,
         projectId: "project",
         source: { uploads: ["first.csv", "second.jsonl"] },
       })

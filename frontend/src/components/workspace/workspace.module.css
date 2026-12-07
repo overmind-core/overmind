@@ -1,3 +1,10 @@
+.tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: end;
+  min-width: 0;
+}
 .strip {
   position: relative;
   display: flex;
@@ -51,7 +58,6 @@
   outline: 1px solid var(--foreground);
   outline-offset: -1px;
 }
-/* Detached chips: the active one inverts instead of joining the panel below. */
 .tab[data-active="true"] {
   color: var(--background);
   background: var(--foreground);

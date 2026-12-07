@@ -298,6 +298,10 @@ export function serializeFiltersToSearchParams(filters: FilterEntry[]): SearchPa
   return out;
 }
 
+function newId(): string {
+  return `f-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
 interface QuickPreset {
   id: string;
   label: string;
@@ -359,10 +363,6 @@ function presetIsActive(existing: FilterEntry[], needed: FilterEntry[]): boolean
   );
 }
 
-function newId(): string {
-  return `f-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
 export interface TracesFiltersProps {
   filters: FilterEntry[];
   onFiltersChange: (filters: FilterEntry[]) => void;
@@ -414,6 +414,24 @@ export function TracesFilters({
     [onFiltersChange]
   );
 
+  function togglePreset(preset: QuickPreset) {
+    const active = presetIsActive(working, preset.filters);
+    const next = working.filter(
+      (entry) =>
+        !preset.filters.some(
+          (filter) =>
+            filter.field === entry.field &&
+            filter.lookup === entry.lookup &&
+            (!active || filter.value === entry.value)
+        )
+    );
+    if (!active) {
+      next.push(...preset.filters.map((filter) => ({ ...filter, id: newId() })));
+    }
+    setWorking(next);
+    pushToParent(next);
+  }
+
   const addFilter = useCallback(
     (fieldId: FilterField) => {
       const def = FIELDS_BY_ID[fieldId];
@@ -441,8 +459,7 @@ export function TracesFilters({
 
   const updateFilter = useCallback(
     (id: string, updates: Partial<FilterEntry>) => {
-      // A preset toggle can drop the row whose control is still reporting a change.
-      if (!workingRef.current.some((f) => f.id === id)) return;
+      if (!workingRef.current.some((entry) => entry.id === id)) return;
       const next = workingRef.current.map((f) => (f.id === id ? { ...f, ...updates } : f));
       setWorking(next);
       pushToParent(next);
@@ -458,20 +475,6 @@ export function TracesFilters({
     },
     [working, pushToParent]
   );
-
-  const togglePreset = (preset: QuickPreset) => {
-    const matches = (a: FilterEntry, b: FilterEntry) =>
-      a.field === b.field && a.lookup === b.lookup;
-    const current = workingRef.current;
-    const next = presetIsActive(current, preset.filters)
-      ? current.filter((e) => !preset.filters.some((p) => matches(e, p) && e.value === p.value))
-      : [
-          ...current.filter((e) => !preset.filters.some((p) => matches(e, p))),
-          ...preset.filters.map((p) => ({ ...p, id: newId() })),
-        ];
-    setWorking(next);
-    pushToParent(next);
-  };
 
   const clearAll = useCallback(() => {
     setWorking([]);

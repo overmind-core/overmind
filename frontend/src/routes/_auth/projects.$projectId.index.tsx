@@ -32,9 +32,11 @@ import { notify } from "@/lib/notify";
 import { localStore } from "@/lib/storage";
 import { PROSE, TITLE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/projects/$projectId/")({
   component: ProjectDetailPage,
+  search: { middlewares: [retainWorkspaceTab("/projects")] },
   validateSearch: z.object({
     // Deep-links from the command palette (⌘K "add member"): scroll straight to
     // the members card. `.catch` so retired section values fall back quietly.
@@ -358,20 +360,19 @@ function ApiKeysList({ projectId }: { projectId: string }) {
           ))}
         </TableBody>
       </Table>
-      <ConfirmDialog
-        confirmLabel="Delete key"
-        description="This API key will stop working immediately."
-        destructive
-        isPending={deleteToken.isPending}
-        onConfirm={() => {
-          if (tokenToDelete) deleteToken.mutate(tokenToDelete);
-        }}
-        onOpenChange={(open) => {
-          if (!open) setTokenToDelete(null);
-        }}
-        open={!!tokenToDelete}
-        title="Delete this API key?"
-      />
+      {tokenToDelete && (
+        <ConfirmDialog
+          confirmLabel="Delete key"
+          description="This API key will stop working immediately."
+          destructive
+          onConfirm={() => deleteToken.mutate(tokenToDelete)}
+          onOpenChange={(open) => {
+            if (!open) setTokenToDelete(null);
+          }}
+          open
+          title="Delete this API key?"
+        />
+      )}
     </div>
   );
 }
@@ -536,9 +537,9 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
   });
   const invites = invitesData?.results ?? [];
   const [accessTarget, setAccessTarget] = useState<{
-    email?: string | null;
     id: string;
-    kind: "invite" | "member";
+    kind: "member" | "invite";
+    email?: string | null;
   } | null>(null);
 
   const inviteMember = useMutation({
@@ -757,30 +758,34 @@ function ProjectMembersCard({ projectId }: { projectId: string }) {
                 ))}
               </TableBody>
             </Table>
-            <ConfirmDialog
-              confirmLabel={accessTarget?.kind === "invite" ? "Revoke invitation" : "Remove member"}
-              description={
-                accessTarget?.kind === "invite"
-                  ? `Revoke the invitation for ${accessTarget.email}? Their sign-up link stops granting access to this project.`
-                  : `Remove ${accessTarget?.email ?? "this member"} from the project? They will lose access.`
-              }
-              destructive
-              isPending={removeMember.isPending || revokeInvite.isPending}
-              keepOpenOnError
-              onConfirm={async () => {
-                if (accessTarget?.kind === "invite")
-                  await revokeInvite.mutateAsync(accessTarget.id);
-                else if (accessTarget) await removeMember.mutateAsync(accessTarget.id);
-              }}
-              onOpenChange={(open) => {
-                if (!open) setAccessTarget(null);
-              }}
-              open={!!accessTarget}
-              title={accessTarget?.kind === "invite" ? "Revoke invitation?" : "Remove member?"}
-            />
           </div>
         )}
       </div>
+      {accessTarget && (
+        <ConfirmDialog
+          confirmLabel={accessTarget.kind === "invite" ? "Revoke invitation" : "Remove member"}
+          description={
+            accessTarget.kind === "invite"
+              ? `Revoke the invitation for ${accessTarget.email}? Their sign-up link stops granting access to this project.`
+              : `Remove ${accessTarget.email ?? "this member"} from the project? They will lose access.`
+          }
+          destructive
+          isPending={
+            accessTarget.kind === "invite" ? revokeInvite.isPending : removeMember.isPending
+          }
+          keepOpenOnError
+          onConfirm={() =>
+            accessTarget.kind === "invite"
+              ? revokeInvite.mutateAsync(accessTarget.id)
+              : removeMember.mutateAsync(accessTarget.id)
+          }
+          onOpenChange={(open) => {
+            if (!open) setAccessTarget(null);
+          }}
+          open
+          title={accessTarget.kind === "invite" ? "Revoke invitation?" : "Remove member?"}
+        />
+      )}
     </section>
   );
 }

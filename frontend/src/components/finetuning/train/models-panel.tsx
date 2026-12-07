@@ -428,11 +428,8 @@ function ModelRow({
               matchRank={draft.matchRank}
             />
             {estimate?.costEstimate && (
-              <span
-                className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground"
-                title="Estimate; the job is charged for what its containers use"
-              >
-                Est. <CreditsAmount usd={estimate.costEstimate.usd} />
+              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                <CreditsAmount usd={estimate.costEstimate.usd} />
               </span>
             )}
             {estimate?.timeEstimate &&

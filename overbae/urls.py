@@ -53,6 +53,7 @@ from overbae.api.inference_requests import (
     InferenceRequestView,
     SystemOneView,
 )
+from overbae.api.mcp_connections import McpCallbackView, McpConnectionViewSet
 from overbae.api.mcp_oauth import MCPConsentView
 from overbae.api.native_evaluation import NativeEvaluationViewSet
 from overbae.api.otel_projection import ProjectSpansView
@@ -71,6 +72,7 @@ from overbae.api.research_runtime import (
     model_completion,
 )
 from overbae.api.robots import robots_txt
+from overbae.api.slack import SlackCallbackView, SlackIntegrationViewSet
 from overbae.api.sync import SyncView
 from overbae.api.training_agent import TrainingCampaignViewSet
 from overbae.api.training_experiments import TrainingExperimentViewSet
@@ -96,6 +98,8 @@ from overbae.api.workbench import (
 from overbae.api.workshop_agent import WorkshopTaskViewSet
 
 router = DefaultRouter()
+router.register(r"slack-integrations", SlackIntegrationViewSet, basename="slack-integration")
+router.register(r"mcp-connections", McpConnectionViewSet, basename="mcp-connection")
 router.register("assistant-threads", AssistantThreadViewSet, basename="assistant-thread")
 router.register("research-assignments", ResearchViewSet, basename="research-assignment")
 router.register("research-experiments", ResearchExperimentViewSet, basename="research-experiment")
@@ -159,6 +163,8 @@ router.register(r"eval-scores", EvalScoreViewSet, basename="evalscore")
 
 
 urlpatterns = [
+    path("api/slack/callback/", SlackCallbackView.as_view(), name="slack-callback"),
+    path("api/mcp-connections/callback/", McpCallbackView.as_view(), name="mcp-callback"),
     # The research executor calls these with its agent's signed runtime token.
     path("api/internal/research/bootstrap/", RuntimeBootstrapView.as_view()),
     path("api/internal/research/heartbeat/", RuntimeHeartbeatView.as_view()),

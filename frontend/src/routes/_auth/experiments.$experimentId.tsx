@@ -5,7 +5,6 @@ import { createFileRoute, useBlocker, useNavigate } from "@tanstack/react-router
 import z from "zod";
 
 import apiClient from "@/client";
-import { EventTriggerPanel } from "@/components/ai-components/event-trigger";
 import { ExperimentAgent } from "@/components/research/agent";
 import type { CanvasHandle, CanvasViewport } from "@/components/research/canvas";
 import { openDatasetActivityTabs } from "@/components/research/dataset-activity-tabs";
@@ -17,7 +16,6 @@ import {
 } from "@/components/research/document";
 import { ExperimentMonitor } from "@/components/research/experiment-monitor";
 import { ExperimentSidePanel } from "@/components/research/experiment-side-panel";
-import { IntegrationTriggers } from "@/components/research/integration-trigger";
 import { RunFlow } from "@/components/research/run-flow";
 import { RunNotification } from "@/components/research/run-notification";
 import { VersionHistory } from "@/components/research/version-history";
@@ -34,7 +32,7 @@ import { useAuthContext } from "@/contexts/auth-context";
 import { useExperimentConversation } from "@/hooks/use-experiment-conversation";
 import { errorMessage } from "@/lib/notify";
 import { projectIdSearchSchema } from "@/lib/schemas";
-import { workspaceTabDestination } from "@/lib/workspace-navigation";
+import { retainWorkspaceTab, workspaceTabDestination } from "@/lib/workspace-navigation";
 import type { ExperimentSource, WorkshopMessage } from "@/openapi";
 
 const ExperimentCanvas = lazy(() =>
@@ -42,6 +40,7 @@ const ExperimentCanvas = lazy(() =>
 );
 export const Route = createFileRoute("/_auth/experiments/$experimentId")({
   component: ExperimentPage,
+  search: { middlewares: [retainWorkspaceTab("/experiments")] },
   validateSearch: projectIdSearchSchema.extend({
     focus: z.string().optional(),
     run: z.string().optional(),
@@ -387,7 +386,7 @@ function ExperimentEditor({
             </Suspense>
           </div>
           <div className="absolute right-12 top-3 z-10 flex items-center gap-2" hidden={!!focus}>
-            <RunNotification run={flowRun} />
+            <RunNotification projectId={projectId} run={flowRun} />
             <ButtonGroup aria-label="Experiment canvas actions">
               <RunFlow
                 disabled={save.isPending || invalidDraft || viewingSnapshot}
@@ -420,20 +419,6 @@ function ExperimentEditor({
                   {stop.isPending || flowRun.state === "stopping" ? "Stopping…" : "Stop run"}
                 </Button>
               )}
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button size="sm" variant="outline">
-                    <Icon.zap />
-                    Triggers
-                  </Button>
-                </PopoverTrigger>
-                <EventTriggerPanel>
-                  <IntegrationTriggers
-                    disabled={dirty || invalidDraft || viewingSnapshot}
-                    record={record}
-                  />
-                </EventTriggerPanel>
-              </Popover>
               <Popover onOpenChange={setHistoryOpen} open={historyOpen}>
                 <PopoverTrigger asChild>
                   <Button
