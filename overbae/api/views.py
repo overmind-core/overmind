@@ -742,8 +742,8 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
             plan = native_evaluation_service.schedule(
                 job, calibration_cell=calibration, final_cell=final
             )
-        except (ValueError, DatasetError) as exc:
-            raise drf_serializers.ValidationError(str(exc)) from exc
+        except (InputValidationError, DatasetError) as exc:
+            raise drf_serializers.ValidationError(exc.detail) from exc
         return Response(NativeEvaluationSerializer(plan).data, status=202)
 
     queryset = FinetuningJob.objects.all()
@@ -1445,8 +1445,8 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
                 split_method=data["split_method"],
                 hyperparameters=data["hyperparameters"],
             )
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except InputValidationError as exc:
+            return Response({"detail": exc.detail}, status=400)
 
         return Response(FinetuningEstimateResponseSerializer(result).data)
 
@@ -1482,8 +1482,8 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
             result = recommend_hyperparams_for_model(
                 str(data["dataset_id"]), base_model=data["base_model"]
             )
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except InputValidationError as exc:
+            return Response({"detail": exc.detail}, status=400)
 
         return Response(FinetuningExperimentSerializer(result).data)
 
@@ -1640,7 +1640,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             try:
                 result = get_adapter(tmp).verify()
             except Exception as exc:
-                raise drf_serializers.ValidationError({"detail": str(exc)}) from exc
+                logger.exception("Connector credential verification failed")
+                raise drf_serializers.ValidationError(
+                    {"detail": "Connector verification failed. Check the credentials and endpoint."}
+                ) from exc
             if not result.ok:
                 raise drf_serializers.ValidationError({"detail": result.detail or "Verify failed"})
         credential = serializer.save()
@@ -1748,8 +1751,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         credential = self.get_object()
         try:
             result = get_adapter(credential).verify()
-        except ValueError as exc:
-            return Response({"ok": False, "detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except ValueError:
+            logger.exception("Connector verification failed")
+            return Response(
+                {"ok": False, "detail": "Connector verification failed. Check the configuration."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if not result.ok:
             return Response(
                 {"ok": False, "detail": result.detail},
@@ -1847,8 +1854,11 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
                 window_from=data.get("backfill_from"),
                 window_to=data.get("backfill_to"),
             )
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception:
+            logger.exception("Connector record count failed")
+            return Response(
+                {"detail": "Connector record count failed."}, status=status.HTTP_502_BAD_GATEWAY
+            )
         return Response({"count": count})
 
     @extend_schema(
@@ -1919,8 +1929,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             # Ranked shapes let the wizard offer a boundary for apps that emit
             # no CAPABILITY observations, where `candidates` finds nothing.
             shapes = profile_capability_candidates(traces, adapter.conventions)
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception:
+            logger.exception("Connector capability discovery failed")
+            return Response(
+                {"detail": "Connector capability discovery failed."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         proposals = propose_capability_assignments(
             credential.project,
             [c["value"] for c in results if c.get("value")] + [s["name"] for s in shapes[:10]],
@@ -2017,8 +2031,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         credential = self.get_object()
         try:
             projects = get_adapter(credential).list_source_projects()
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception:
+            logger.exception("Connector project discovery failed")
+            return Response(
+                {"detail": "Connector project discovery failed."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         return Response({"projects": [{"id": p.id, "name": p.name} for p in projects]})
 
 
@@ -2263,8 +2281,12 @@ class DeployedModelViewSet(
             )
         try:
             file = get_checkpoint_download_url(instance.finetuning_job)
-        except CheckpointArchiveError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except CheckpointArchiveError:
+            logger.exception("Checkpoint download failed")
+            return Response(
+                {"detail": "Checkpoint download is unavailable."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         files = [file] if file is not None else []
         return Response(ModelCheckpointsSerializer({"files": files}).data)
 

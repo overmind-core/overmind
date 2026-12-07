@@ -347,3 +347,16 @@ def test_measurements_no_clock_can_hold_are_stored_without_them():
     capability.refresh_from_db()
     assert capability.last_activity_at is not None
     assert capability.last_activity_at < timezone.now()
+
+
+def test_invalid_gzip_does_not_expose_decoder_diagnostics():
+    owner = make_user()
+    project = make_project(member=owner)
+    response = api_key_client(owner, project).post(
+        "/api/v1/traces",
+        data=b"private-invalid-body",
+        content_type="application/x-protobuf",
+        HTTP_CONTENT_ENCODING="gzip",
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": "Invalid gzip body."}

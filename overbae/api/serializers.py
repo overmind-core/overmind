@@ -1479,8 +1479,8 @@ class FinetuningJobSerializer(serializers.ModelSerializer):
         if settings.FINETUNING_BACKEND == "modal":
             try:
                 validate_effective_batch(value)
-            except ValueError as exc:
-                raise serializers.ValidationError(str(exc)) from exc
+            except InputValidationError as exc:
+                raise serializers.ValidationError(exc.detail) from exc
         training_type = value.get("training_type")
         if training_type is not None:
             if not isinstance(training_type, dict):

@@ -748,8 +748,8 @@ def _parse_export(request, body: bytes) -> trace_service_pb2.ExportTraceServiceR
 def otlp_traces(request):
     try:
         body = _decoded_request_body(request)
-    except _MalformedBodyError as exc:
-        return JsonResponse({"error": str(exc)}, status=400)
+    except _MalformedBodyError:
+        return JsonResponse({"error": "Invalid gzip body."}, status=400)
     except _TooLargeError:
         return JsonResponse(
             {"error": f"OTLP export exceeds {MAX_EXPORT_BYTES} bytes; send smaller batches."},
