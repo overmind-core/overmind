@@ -3,9 +3,13 @@ use std::io::Read;
 use axum::http::{HeaderMap, header};
 use bytes::Bytes;
 use flate2::read::GzDecoder;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Serialize,
+    de::{DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 
-pub const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_JSON_VALUES: usize = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -42,7 +46,7 @@ impl Format {
         }
         match self {
             Self::Proto => M::decode(body).map_err(|e| e.to_string()),
-            Self::Json => serde_json::from_slice(body).map_err(|e| e.to_string()),
+            Self::Json => decode_json(body),
         }
     }
 
@@ -51,6 +55,72 @@ impl Format {
             Self::Proto => message.encode_to_vec(),
             Self::Json => serde_json::to_vec(message).expect("protobuf messages serialize to JSON"),
         }
+    }
+}
+
+// Count values without retaining a tree: small empty containers can expand far
+// beyond the wire-size limit when deserialized into protobuf structs or Value.
+pub fn decode_json<M: DeserializeOwned>(body: &[u8]) -> Result<M, String> {
+    if body.len() > MAX_DECOMPRESSED_BYTES {
+        return Err("body exceeds decompressed size limit".into());
+    }
+    let mut parser = serde_json::Deserializer::from_slice(body);
+    (&mut JsonBudget(MAX_JSON_VALUES))
+        .deserialize(&mut parser)
+        .map_err(|e| e.to_string())?;
+    parser.end().map_err(|e| e.to_string())?;
+    serde_json::from_slice(body).map_err(|e| e.to_string())
+}
+
+struct JsonBudget(usize);
+
+impl<'de> DeserializeSeed<'de> for &mut JsonBudget {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, parser: D) -> Result<(), D::Error> {
+        self.0 = self.0.checked_sub(1).ok_or_else(|| {
+            serde::de::Error::custom("too many JSON values; split the export into smaller batches")
+        })?;
+        parser.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for &mut JsonBudget {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<(), A::Error> {
+        while values.next_element_seed(&mut *self)?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut values: A) -> Result<(), A::Error> {
+        while values.next_key::<IgnoredAny>()?.is_some() {
+            values.next_value_seed(&mut *self)?;
+        }
+        Ok(())
     }
 }
 
@@ -91,6 +161,37 @@ mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
+
+    #[test]
+    fn limits_total_values_across_nested_arrays_before_typed_decoding() {
+        let branch = "{},".repeat(MAX_JSON_VALUES / 2) + "{}";
+        let body = format!(r#"{{"ignored":[[{branch}],[{branch}]]}}"#);
+        let error = Format::Json
+            .decode::<opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest>(
+                body.as_bytes(),
+            )
+            .unwrap_err();
+        assert!(error.contains("too many JSON values"), "{error}");
+    }
+
+    #[test]
+    fn keeps_normal_json_values_and_forward_compatible_fields() {
+        let body =
+            br#"{"resourceSpans":[],"extension":{"values":[true,null,-1,1.5,"text\\value"]}}"#;
+        let decoded = Format::Json
+            .decode::<opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest>(
+                body,
+            )
+            .unwrap();
+        assert!(decoded.resource_spans.is_empty());
+        assert!(decode_json::<serde_json::Value>(body).is_ok());
+    }
+
+    #[test]
+    fn retains_the_json_recursion_limit() {
+        let body = "[".repeat(200) + &"]".repeat(200);
+        assert!(decode_json::<serde_json::Value>(body.as_bytes()).is_err());
+    }
 
     #[test]
     fn rejects_gzip_that_exceeds_the_decompressed_limit() {

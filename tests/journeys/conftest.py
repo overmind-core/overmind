@@ -308,12 +308,10 @@ def console(browser, console_url, account, settings, request, trace_collector) -
     settings.CORS_ALLOW_ALL_ORIGINS = True
     user, _key = account
     console = browser.page(console_url)
-    console.goto("/login")
+    console.goto("/login?next=%2Fonboarding")
     console.fill("#local-email", user.email)
     console.fill("#local-password", PASSWORD)
     console.press("Continue")
-    console.wait_until("() => !!localStorage.getItem('jwt_access')")
-    console.goto("/onboarding")
     console._browser.call(
         lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
     )
