@@ -305,7 +305,7 @@ jobs:
         run: docker build -f collector/Dockerfile -t overmind-collector-test .
 
       - name: Run journeys
-        run: make test-journeys test_args="--junitxml=journeys.xml -o junit_duration_report=call"
+        run: make test-journeys WORKERS=4 test_args="--junitxml=journeys.xml -o junit_duration_report=call"
 
       - name: Check the journeys budget
         run: uv run python scripts/check_journey_budget.py journeys.xml
