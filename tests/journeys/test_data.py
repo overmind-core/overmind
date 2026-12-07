@@ -8,7 +8,7 @@ from overbae.models import Dataset
 from overbae.services.datasets import land
 
 from .datasets import evaluate, tickets, upload
-from .stack import drain, settle
+from .stack import drain, drain_scoring, settle
 
 pytestmark = pytest.mark.covers("data")
 
@@ -39,7 +39,7 @@ def test_data(
     )
 
     sample_agent.run(TICKET, api_url=live_api.url, llm_url=support_desk_llm)
-    drain(worker)
+    drain_scoring(worker)
     land_selected_traces_as_rows(workshop, fake_llm, worker)
     open_traces_selected_in_the_console(console, workshop, project, live_api, worker)
 
