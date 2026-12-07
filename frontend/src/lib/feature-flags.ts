@@ -1,4 +1,5 @@
 function readFlag(key: string, defaultValue = false): boolean {
+  if (localStorage && localStorage.getItem(key) === "true") return true;
   const raw = import.meta.env[key];
   if (raw === undefined || raw === "") return defaultValue;
   return raw === "true" || raw === "1";
