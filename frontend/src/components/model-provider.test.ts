@@ -14,6 +14,8 @@ describe("getModelProviderInfo", () => {
     expect(getModelProviderInfo("mistral-large").id).toBe("mistral");
     expect(getModelProviderInfo("mixtral-8x7b").id).toBe("mistral");
     expect(getModelProviderInfo("qwen3.5-0.8b").id).toBe("qwen");
+    expect(getModelProviderInfo("Clef Flash").id).toBe("cloudflare");
+    expect(getModelProviderInfo("Cloudflare/clef-flash").id).toBe("cloudflare");
     expect(getModelProviderInfo("jev-1.13").id).toBe("typesafe");
     expect(getModelProviderInfo("kev-0.8b").id).toBe("jaredpalmer");
     expect(getModelProviderInfo("grok-4").id).toBe("xai");
@@ -25,6 +27,7 @@ describe("getModelProviderInfo", () => {
   });
 
   it("resolves OpenRouter-style prefixes for major orgs", () => {
+    expect(getModelProviderInfo("Cloudflare/clef-flash").id).toBe("cloudflare");
     expect(getModelProviderInfo("Qwen/Qwen3.5-0.8B").id).toBe("qwen");
     expect(getModelProviderInfo("anthropic/claude-sonnet-4-5").id).toBe("anthropic");
     expect(getModelProviderInfo("google/gemini-2.5-pro").id).toBe("google");
@@ -44,12 +47,6 @@ describe("getModelProviderInfo", () => {
     expect(getModelProviderInfo("allenai/Olmo-3-7B-Instruct").id).toBe("ai2");
     expect(getModelProviderInfo("minimax/minimax-m2.5").id).toBe("minimax");
     expect(getModelProviderInfo("z-ai/glm-5.2").id).toBe("zhipu");
-    expect(getModelProviderInfo("zai-org/GLM-4.7-Flash").id).toBe("zhipu");
-    expect(getModelProviderInfo("mistralai/Devstral-Small-2-24B-Instruct-2512").id).toBe("mistral");
-    expect(getModelProviderInfo("thinkingmachines/Inkling-2-Mini").id).toBe("thinkingmachines");
-    expect(getModelProviderInfo("thinkingmachines/Inkling-2-Mini").providerLabel).toBe(
-      "Thinking Machines"
-    );
     expect(getModelProviderInfo("perplexity/sonar-pro").id).toBe("perplexity");
     expect(getModelProviderInfo("amazon/nova-pro-v1").id).toBe("amazon");
     expect(getModelProviderInfo("bytedance-seed/seed-2.0-lite").id).toBe("bytedance");

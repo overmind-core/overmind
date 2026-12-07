@@ -72,7 +72,11 @@ const AREAS: { value: FeedbackAreaEnum; label: string; path?: RegExp }[] = [
     path: /^\/(projects|capabilities)?\/?$/,
     value: FeedbackAreaEnum.setup,
   },
-  { label: "Observability", path: /^\/observability/, value: FeedbackAreaEnum.observability },
+  {
+    label: "Observability",
+    path: /^\/(observability|telemetry)(\/|$)/,
+    value: FeedbackAreaEnum.observability,
+  },
   { label: "Datasets", path: /^\/datasets/, value: FeedbackAreaEnum.datasets },
   { label: "Evaluation", path: /^\/evaluations/, value: FeedbackAreaEnum.evaluation },
   { label: "Training", path: /^\/training/, value: FeedbackAreaEnum.training },

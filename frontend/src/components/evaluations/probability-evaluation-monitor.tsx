@@ -54,6 +54,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { evaluationCancelling } from "@/lib/native-evaluation";
 import { TITLE } from "@/lib/typography";
 import type {
   NativeBenchmarkProgress,
@@ -74,8 +75,8 @@ const outcomeLabels: Record<NativeEvaluationsMonitorRetrieveOutcomeEnum, string>
   unscored: "Unscored",
 };
 const terminal = new Set([
-  "completed",
   "cancelled",
+  "completed",
   "failed",
   "paused",
   "submission_unknown",
@@ -202,7 +203,7 @@ function Execution({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={TITLE.card}>{stage}</h3>
         <div aria-live="polite" className="flex items-center gap-2 text-xs text-muted-foreground">
-          <WorkflowState state={plan.state} />
+          <WorkflowState state={evaluationCancelling(plan) ? "stopping" : plan.state} />
           <span>Provisional metrics</span>
         </div>
       </div>

@@ -4,7 +4,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { tabular, useDatasetUploads } from "./use-uploads";
+import { useDatasetUploads } from "./use-uploads";
 
 const api = vi.hoisted(() => ({
   uploadsChunkUpdate: vi.fn(),
@@ -52,7 +52,7 @@ describe("dataset uploads", () => {
     await waitFor(() => expect(result.current.files[1].status).toBe("ready"));
     expect(result.current.files.map((file) => file.uploadId)).toEqual(["two.jsonl", "three.csv"]);
     expect(api.uploadsInspectCreate).toHaveBeenCalledWith(
-      { id: "three.csv", inspectUploadRequest: { options: undefined, preview: true, size: 1 } },
+      { id: "three.csv", inspectUploadRequest: { preview: true, readOptions: undefined, size: 1 } },
       { signal: expect.any(AbortSignal) }
     );
   });
@@ -125,7 +125,7 @@ describe("dataset uploads", () => {
   });
 });
 
-it("waits for a review and rereads the same uploaded bytes with new options", async () => {
+it("reviews parsed files before admission and rereads the same uploaded bytes", async () => {
   const { result } = renderHook(() => useDatasetUploads());
   act(() => result.current.add([new File(["a;b\n1;2"], "review.csv")]));
   await waitFor(() => expect(result.current.files[0].status).toBe("ready"));
@@ -148,9 +148,4 @@ it("waits for a review and rereads the same uploaded bytes with new options", as
     },
     { signal: expect.any(AbortSignal) }
   );
-});
-
-it("reviews only files read as rows", () => {
-  expect(["a.csv", "b.TSV", "c.jsonl.gz", "d.xlsx", "e.parquet"].every(tabular)).toBe(true);
-  expect(["photo.jpg", "notes.md", "report.pdf", "brief.docx"].some(tabular)).toBe(false);
 });

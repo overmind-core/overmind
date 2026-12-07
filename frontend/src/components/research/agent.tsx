@@ -34,6 +34,7 @@ const referenceIcons: Record<string, { icon: IconName; color: string }> = {
   evaluate: { color: "text-cat-3", icon: "eval" },
   model: { color: "text-cat-4", icon: "models" },
   predict: { color: "text-cat-5", icon: "inference" },
+  program: { color: "text-cat-1", icon: "code" },
   publish: { color: "text-cat-5", icon: "server" },
   split: { color: "text-cat-2", icon: "gitBranch" },
   train: { color: "text-cat-1", icon: "finetuning" },

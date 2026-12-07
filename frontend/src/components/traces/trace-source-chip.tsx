@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import Langfuse from "@lobehub/icons/es/Langfuse";
+import Langfuse from "@lobehub/icons/es/Langfuse/components/Mono";
 
 import galileoLogo from "@/assets/galileo.png";
 import { Badge } from "@/components/ui/badge";
@@ -79,7 +79,6 @@ function Galileo({ className }: { className?: string }) {
   return <img alt="" className={cn("brightness-0 invert", className)} src={galileoLogo} />;
 }
 
-/** A connector's vendor mark, or null for one that ships no glyph. */
 export function integrationLogo(source: string, className = "size-3.5 shrink-0"): ReactNode | null {
   const key = source.trim().toLowerCase();
   if (key === "braintrust") return <Braintrust className={className} />;
@@ -90,7 +89,6 @@ export function integrationLogo(source: string, className = "size-3.5 shrink-0")
   return null;
 }
 
-/** No vendor glyph ships for every connector, so the rest get the generic one. */
 function SourceGlyph({ source }: { source: string }) {
   return integrationLogo(source) ?? <Icon.integrations className="size-3.5 shrink-0" />;
 }

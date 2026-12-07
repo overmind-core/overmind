@@ -124,7 +124,7 @@ function ctaLink(
       );
     case "upload":
       return (
-        <Link search={{ projectId }} to="/">
+        <Link search={{ create: true, ds_capability: capabilityId, projectId }} to="/datasets">
           <Icon.upload />
           Upload dataset
         </Link>

@@ -17,6 +17,7 @@ from factories import make_connector, make_project, make_user
 from fakes.vendors import LangfuseAPI, support_desk_trace
 from test_experiment_engine import investigating
 
+from collector import stored_spans
 from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import PROVIDERS
 from overbae.models import (
@@ -30,7 +31,6 @@ from overbae.models import (
     ProjectMembership,
     ResearchAction,
     ResearchArtifact,
-    Span,
 )
 from overbae.services import (
     decision_performance,
@@ -52,7 +52,11 @@ from overbae.services.workshop_agent import lifecycle
 from overbae.services.workshop_agent.contracts import StartTask
 from overbae.tasks.connector_sync import sync_connector_chunk
 
-pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.covers("state-machines")]
+pytestmark = [
+    pytest.mark.django_db(transaction=True),
+    pytest.mark.usefixtures("trace_collector"),
+    pytest.mark.covers("state-machines"),
+]
 
 
 def node(kind, operation, **arguments):
@@ -226,7 +230,7 @@ def test_provider_import_to_native_dataset_survives_duplicate_delivery(fake_llm,
         assert not DatasetImport.objects.filter(dataset__name="Imported observations").exists()
         assert not run.execution.nodes.get(node="ingest").outputs
         return
-    assert Span.objects.filter(project=experiment.project).exists()
+    assert stored_spans(experiment.project)
     credential.refresh_from_db()
     assert credential.sync_cursor == {}
     for _ in range(3):
@@ -623,7 +627,9 @@ def test_queued_connector_import_rechecks_its_owner_before_fetch(fake_llm, fault
     sync.refresh_from_db()
     assert sync.status == "failed"
     assert not vendor.requests
-    assert not Span.objects.filter(project=experiment.project).exists()
+    if fault == "membership":
+        ProjectMembership.objects.create(project=experiment.project, user=user)
+    assert not stored_spans(experiment.project)
     assert not DatasetImport.objects.filter(dataset__name="Admitted observations").exists()
 
 

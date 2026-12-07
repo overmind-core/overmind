@@ -1,14 +1,14 @@
 import type { MetricsRange } from "@/lib/otel-rpc/queries";
 
 export const CHART_COLORS = [
-  "var(--foreground)",
-  "var(--foreground)",
-  "var(--foreground)",
-  "var(--foreground)",
-  "var(--foreground)",
-  "var(--foreground)",
-  "var(--foreground)",
-  "var(--foreground)",
+  "var(--cat-1)",
+  "var(--cat-2)",
+  "var(--cat-3)",
+  "var(--cat-4)",
+  "var(--cat-5)",
+  "var(--cat-6)",
+  "var(--info)",
+  "var(--warning)",
 ] as const;
 
 export const METRICS_RANGES: { value: MetricsRange; label: string }[] = [

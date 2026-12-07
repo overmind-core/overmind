@@ -21,7 +21,7 @@ def test_cpu_heavy_queries_cannot_take_another_projects_sql_capacity(settings, t
     identities = []
     for name in ("query-noisy", "query-quiet", "query-overflow"):
         project = make_project(name=name, member=user)
-        dataset = Dataset.objects.create(project=project, name=name, intent="explore")
+        dataset = Dataset.objects.create(project=project, name=name, intent="pending")
         land.land_rows(dataset, [{"value": 1}], user=user)
         dataset.refresh_from_db()
         key, _ = APIToken.create_for_user(user, project=project)

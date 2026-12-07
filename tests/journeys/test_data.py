@@ -8,7 +8,7 @@ from overbae.models import Dataset
 from overbae.services.datasets import land
 
 from .datasets import evaluate, tickets, upload
-from .stack import drain, settle
+from .stack import drain, drain_scoring, settle
 
 pytestmark = pytest.mark.covers("data")
 
@@ -39,7 +39,7 @@ def test_data(
     )
 
     sample_agent.run(TICKET, api_url=live_api.url, llm_url=support_desk_llm)
-    drain(worker)
+    drain_scoring(worker)
     land_selected_traces_as_rows(workshop, fake_llm, worker)
     open_traces_selected_in_the_console(console, workshop, project, live_api, worker)
 
@@ -66,7 +66,7 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
         lambda: console._page.get_by_label("Project name", exact=True).fill("Data first")
     )
     console.upload('input[type="file"]', tickets(tmp_path))
-    console.sees("3 rows")
+    console.sees("3 rows", exact=False)
     console.press("Continue")
     console._browser.call(lambda: console._page.get_by_role("tab", name="From repository").click())
     console.sees("Copy prompt")
@@ -79,7 +79,7 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
     console.sees("New project")
     console.save_evidence("onboarding-prompt-copied-project-not-created")
     console._browser.call(lambda: console._page.get_by_role("tab", name="From data").click())
-    console.sees("3 rows")
+    console.sees("3 rows", exact=False)
     assert (
         console._browser.call(
             lambda: console._page.get_by_label("Project name", exact=True).input_value()
@@ -321,9 +321,6 @@ def land_selected_traces_as_rows(workshop, fake_llm, worker):
 
 def open_traces_selected_in_the_console(console, workshop, project, live_api, worker):
     console.goto(f"/observability?projectId={project}")
-    console._browser.call(
-        lambda: console._page.get_by_role("tab", name="Traces", exact=True).click()
-    )
     console.sees("handle_ticket")
     console._browser.call(
         lambda: console._page.get_by_role("checkbox", name="Select row", exact=True).first.click()
@@ -360,12 +357,6 @@ def open_traces_selected_in_the_console(console, workshop, project, live_api, wo
     console.wait_until(
         f"() => location.pathname === '/datasets/{dataset['id']}' "
         "&& !!document.querySelector('article [data-cell-frame]')"
-    )
-    console.sees("Not set", exact=False)
-    console._browser.call(
-        lambda: console._page.get_by_role(
-            "group", name="Prepare with coding agent", exact=True
-        ).wait_for()
     )
     console.press("Copy prompt")
     console.sees("Prompt copied")

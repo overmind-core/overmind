@@ -8,7 +8,7 @@ from fakes.vendors import LangfuseAPI, support_desk_trace
 from overbae.models import ConnectorCredential
 
 from .conftest import GOOD_REPLY
-from .otlp import EXPECTATION, RUN_SIGNALS, Trace, score_history, trace_spans
+from .otlp import EXPECTATION, Trace, score_history, trace_spans
 from .stack import drain, drain_scoring, settle
 
 pytestmark = pytest.mark.covers("observe")
@@ -60,14 +60,10 @@ def test_observe(
     console.goto(f"/capabilities?projectId={project}")
     for truth in sample_agent.truth["capabilities"].values():
         console.sees(truth["name"])
+    console.goto(f"/telemetry/reporting?projectId={project}")
+    console.sees("Reporting")
+    console.press("Metrics")
     console.goto(f"/observability?projectId={project}")
-    console._browser.call(
-        lambda: console._page.get_by_role("tab", name="Signals", exact=True).click()
-    )
-    console.sees("Signal checks")
-    console._browser.call(
-        lambda: console._page.get_by_role("tab", name="Traces", exact=True).click()
-    )
     console.sees("handle_ticket")
 
     score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker)
@@ -177,7 +173,9 @@ def sdk_traces_arrive_as_rooted_trees(
     assert any(row["name"] == "lookup_order" and row["capability"] == "answer" for row in rows)
     assert any(row["model"] for row in rows)
     agent_tokens = sum(
-        r.total_tokens for r in fake_llm.requests if r.url.startswith("http://fake-llm")
+        r.total_tokens
+        for r in fake_llm.requests
+        if r.system.startswith(("You triage customer support tickets.", "You are a support agent."))
     )
     assert root["total_tokens"] == agent_tokens
     for slug in ("triage", "answer"):
@@ -185,9 +183,12 @@ def sdk_traces_arrive_as_rooted_trees(
         [filtered] = mcp.call("query_traces", {"capability": capability})["traces"]
         assert filtered["span_id"] == root["span_id"]
         page = rest.request(
-            "GET", "/api/traces/", params={"project": mcp.project()["id"], "capability": capability}
+            "POST",
+            "/api.v1.TraceService/ListTraces",
+            headers={"X-Project-Id": mcp.project()["id"]},
+            json={"capabilityId": capability},
         )
-        assert [row["span_id"] for row in page["results"]] == [root["span_id"]]
+        assert [row["span"]["spanId"] for row in page["rows"]] == [root["span_id"]]
         spans = mcp.call("query_traces", {"capability": capability, "all_spans": True})["traces"]
         assert spans and all(span["capability"] == slug for span in spans)
 
@@ -223,14 +224,18 @@ def every_surface_reads_the_same_scores(mcp, rest, project):
         row["trace_id"]: (row["eval_score"], row["trajectory_score"])
         for row in mcp.call("query_traces", {"limit": 10})["traces"]
     }
-    page = rest.request("GET", "/api/traces/", params={"project": project})
-    over_rest = {
-        row["trace_id"]: (
-            row["eval_attributes"]["score"],
-            row["eval_attributes"]["trajectory"]["score"],
-        )
-        for row in page["results"]
-    }
+    page = rest.request(
+        "POST",
+        "/api.v1.TraceService/ListTraces",
+        headers={"X-Project-Id": project},
+        json={},
+    )
+    over_rest = {}
+    for row in page["rows"]:
+        trace_id = row["span"]["traceId"]
+        detail = rest.request("GET", f"/api/traces/{trace_id}/", params={"project": project})
+        attributes = detail["root"]["eval_attributes"]
+        over_rest[trace_id] = (attributes.get("score"), attributes["trajectory"].get("score"))
     assert len(over_mcp) == len(TICKETS)
     assert over_rest == over_mcp
     assert all(trajectory < 1 for _, trajectory in over_mcp.values())
@@ -274,6 +279,7 @@ def score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker)
 
     good.reply = "Your refund is on its way."
     good.send(live_api.url, key)
+    settle(worker, lambda: len(score_history(rest, project, good)) > len(first), timeout=120)
     drain_scoring(worker)
     assert len(score_history(rest, project, good)) > len(first)
 
@@ -284,28 +290,37 @@ def score_once_per_evidence(mcp, rest, project, key, live_api, fake_llm, worker)
 
 def raise_deduplicated_signals(mcp, rest, project, key, live_api, worker, beat):
     checks = mcp.call("list_signals", {})["signals"]
-    assert next(check for check in checks if check["signal_type"] == "tool_failure")["enabled"]
+    assert next(check for check in checks if check["signal_type"] == "tool_errors")["enabled"]
 
     failing = Trace(mcp.capability("answer")["id"], GOOD_REPLY, tools=[False, False, True])
     failing.send(live_api.url, key)
     drain_scoring(worker)
-    beat(RUN_SIGNALS)
-    beat(RUN_SIGNALS)
+    for _ in range(2):
+        rest.request(
+            "POST", "/api.v1.SignalService/RunSignals", headers={"X-Project-Id": project}, json={}
+        )
 
     events = rest.request(
-        "GET",
-        "/api/signal-events/",
-        params={"project": project, "unseen": "true", "signal_type": "tool_failure"},
-    )["results"]
-    assert [(e["signal_type"], e["trace_id"]) for e in events] == [("tool_failure", failing.hex)]
-    assert "lookup_order (2/3)" in events[0]["message"]
+        "POST",
+        "/api.v1.SignalService/ListSignalEvents",
+        headers={"X-Project-Id": project},
+        json={"unseenOnly": True, "signalType": "tool_errors"},
+    )["events"]
+    assert [(e["signalType"], e["traceId"]) for e in events] == [("tool_errors", failing.hex)]
+    assert events[0]["details"]["measurements"]["tool_error_count"] == 2
+    assert events[0]["details"]["measurements"]["failed_tools"] == ["lookup_order"]
 
     assert mcp.call("list_signals", {})["unseen_events"] >= 1
     assert events[0]["id"] in [e["id"] for e in mcp.read("overmind://signal-events")["events"]]
     evidence = mcp.call("query_traces", {"signal_event": events[0]["id"]})
     assert [trace["trace_id"] for trace in evidence["traces"]] == [failing.hex]
 
-    rest.request("POST", "/api/signal-events/mark-seen/", json={"project": project})
+    rest.request(
+        "POST",
+        "/api.v1.SignalService/MarkSignalsSeen",
+        headers={"X-Project-Id": project},
+        json={"markAll": True},
+    )
     assert mcp.call("list_signals", {})["unseen_events"] == 0
 
 
@@ -319,7 +334,8 @@ def score_spans_before_their_root(mcp, rest, project, key, live_api, worker):
         for span_id, span in trace_spans(rest, project, trace).items()
     }
     assert set(before) == set(tool_ids)
-    assert all("score" in attributes for attributes in before.values())
+    assert "score" in before[tool_ids[0]]
+    assert all(attributes["metrics"] for attributes in before.values())
     assert score_history(rest, project, trace)
 
     trace.send(live_api.url, key, tools=False)

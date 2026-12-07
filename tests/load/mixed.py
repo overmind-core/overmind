@@ -31,9 +31,9 @@ from overbae.models import (
     EvalRun,
     FinetuningJob,
     InferenceRequest,
-    Span,
     TrainingPreparation,
 )
+from overbae.services import otel_collector
 from overbae.services.datasets import pipeline_runner
 from overbae.tasks.finetuning_reconciler import reconcile_finetuning_jobs
 from overbae.tasks.inference_requests import reconcile_inference_requests
@@ -55,7 +55,7 @@ def percentiles(values):
     }
 
 
-def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft):
+def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft, scoring_collector):
     fake_llm.extra_models.append("fake/candidate")
     fake_llm.on(lambda request: request.model == "fake/candidate", "Answer")
 
@@ -149,7 +149,7 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
             json={
                 "project": str(identities[index][0].pk),
                 "name": f"load-{uuid.uuid4().hex}",
-                "intent": "explore",
+                "intent": "pending",
                 "source": {"uploads": [upload_id]},
             },
         )
@@ -304,7 +304,7 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                         str(capabilities[index].pk), f"Answer {uuid.uuid4().hex}", tools=[True]
                     )
                     trace.send(live_api.url, identities[index][2])
-                    traces.append(trace.hex)
+                    traces.append((identities[index][0].pk, trace.hex))
                 deadline = started + 60
                 while (
                     EvalRun.objects.filter(pk__in=run_ids)
@@ -317,11 +317,22 @@ def test_mixed_large_payload_soak(live_api, settings, fake_llm, fake_modal, sft)
                     EvalRun.objects.filter(pk__in=run_ids).values_list("status", flat=True)
                 ) == {"completed"}
                 eval_times.append(time.monotonic() - started)
-                while Span.objects.filter(
-                    trace_id__in=traces, parent_span_id__isnull=True, eval_attributes={}
-                ).exists():
-                    assert time.monotonic() < deadline, "live scoring stalled"
-                    time.sleep(0.1)
+                for project_id, trace_id in traces:
+                    while True:
+                        spans = otel_collector.fetch_traces(project_id, [trace_id]).get(
+                            trace_id, []
+                        )
+                        if spans and all(
+                            span.eval_attributes.get("metrics")
+                            and (
+                                span.parent_span_id is not None
+                                or span.eval_attributes.get("trajectory")
+                            )
+                            for span in spans
+                        ):
+                            break
+                        assert time.monotonic() < deadline, "live scoring stalled"
+                        time.sleep(0.1)
                 trace_times.append(time.monotonic() - started)
                 overlap["traces"].append((started, time.monotonic()))
         except Exception as exc:

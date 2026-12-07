@@ -112,6 +112,9 @@ message ListTracesRequest {
   // Matches traces that have a signal_events row of this type.
   string signal_type = 27;
   optional bool has_failure = 28;
+  optional int64 received_at_ms_gte = 29;
+  optional int64 received_at_ms_lte = 30;
+  repeated string trace_ids = 31;
 }
 
 message ListTracesResponse {
@@ -394,6 +397,7 @@ message TraceScore {
   optional double score = 4;
   string metrics_json = 5;
   int64 created_at_ms = 6;
+  optional int32 span_count = 7;
 }
 
 message ListTraceScoresResponse {
@@ -436,6 +440,7 @@ message FailureRow {
   string trace_id = 1;
   string summary = 2;
   string tools_json = 3;
+  string failed_scores_json = 4;
 }
 
 message ListFailuresResponse {

@@ -100,12 +100,13 @@ it("keeps discovering new agent jobs and opens the tab only when execution start
   expect(currentLaunchedTabs()).toEqual([]);
   jobs = [job("preparing")];
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(15_000);
   });
+  expect(api.finetuningJobs.finetuningJobsList).toHaveBeenCalledTimes(2);
   expect(currentLaunchedTabs()).toEqual([]);
   jobs = [job("running")];
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
   });
   expect(currentLaunchedTabs()).toHaveLength(1);
 });

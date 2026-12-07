@@ -111,7 +111,7 @@ it("gates retry for guests without submitting a mutation", async () => {
   expect(state.retry).not.toHaveBeenCalled();
 });
 
-it("keeps import retry unavailable while the source is landing", () => {
+it("shows only a loading source cell while the source is landing", async () => {
   state.dataset = {
     ...state.dataset,
     operation: { source_import: { can_resume: false } },
@@ -119,5 +119,12 @@ it("keeps import retry unavailable while the source is landing", () => {
   };
   showNotebook();
   expect(screen.queryByRole("button", { name: "Resume import" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Stop operation" })).toBeNull();
+  expect(screen.queryByRole("navigation", { name: "Workshop controls" })).toBeNull();
+  await waitFor(() =>
+    expect(document.querySelector('.react-flow__node article[aria-label="Source"]')).toBeTruthy()
+  );
+  expect(document.querySelector('.react-flow__node [role="status"]')?.textContent).toContain(
+    "Reading source data"
+  );
 });

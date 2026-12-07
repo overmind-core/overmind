@@ -7,7 +7,9 @@ from factories import api_key_client, make_member, make_project, make_span, make
 from google.protobuf.json_format import ParseDict
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
-pytestmark = [pytest.mark.django_db, pytest.mark.covers("otlp-ingest")]
+from collector import seed_trace_rows
+
+pytestmark = [pytest.mark.usefixtures("trace_collector"), pytest.mark.covers("otlp-ingest")]
 
 
 @pytest.mark.parametrize("wire_format", ["json", "protobuf"])
@@ -77,6 +79,7 @@ def test_captured_errors_survive_ingest_and_reach_trace_list_and_detail(wire_for
         body, content_type = json.dumps(export), "application/json"
     response = client.post("/api/v1/traces", data=body, content_type=content_type)
     assert response.status_code == 200, response.content
+    seed_trace_rows(project)
     detail = client.get(f"/api/traces/{trace_id}/", {"project": str(project.pk)}).json()
     [span] = detail["spans"]
     assert span["status_message"] == "Provider request failed"
@@ -115,6 +118,7 @@ def test_errors_without_messages_use_captured_context_without_inventing_a_cause(
     trace_id = uuid.uuid4().hex
     make_span(project, trace_id=trace_id, status_code=2, attributes=attrs)
     client = api_key_client(user, project)
+    seed_trace_rows(project)
     [span] = client.get(f"/api/traces/{trace_id}/").json()["spans"]
     assert span["error_details"]["records"] == (
         []
@@ -150,6 +154,7 @@ def test_spans_without_error_status_report_no_error_despite_http_status_or_excep
         ],
     )
     client = api_key_client(user, project)
+    seed_trace_rows(project)
     [span] = client.get(f"/api/traces/{trace_id}/").json()["spans"]
     assert span["error_details"] is None
     [row] = client.get("/api/traces/", {"project": str(project.pk)}).json()["results"]

@@ -155,6 +155,7 @@ def land(
     split: dict[str, Any] | None = None,
     infer_capability: bool = True,
     attachment_request: str = "",
+    research_action: str | None = None,
 ) -> dict[str, Any]:
     """``source`` is ``{"uploads": [...]}``, ``{"upload_id", "filename"}``, ``{"rows": [...]}``,
     ``{"traces": {trace_ids | filters}}`` or ``{"llm_calls": {...}}``. With ``split``
@@ -170,6 +171,8 @@ def land(
         infer_capability=infer_capability,
         attachment_request=attachment_request,
     )
+    if research_action is not None:
+        inputs["research_action"] = research_action
     owner = (self.request.headers or {}).get(admission.HEADER)
     task_id = self.request.id
     if owner:
@@ -196,7 +199,15 @@ def land(
 
 
 def _execute_landing(
-    task, *, dataset_id, source, user_id, split, infer_capability, attachment_request
+    task,
+    *,
+    dataset_id,
+    source,
+    user_id,
+    split,
+    infer_capability,
+    attachment_request,
+    research_action=None,
 ):
 
     from overbae.models import Dataset, DatasetImport, User
@@ -214,6 +225,8 @@ def _execute_landing(
         }
         if split is not None:
             inputs["split"] = split
+        if research_action is not None:
+            inputs["research_action"] = research_action
         return imports.execute(task.request.id, inputs)
     from overbae.services.datasets import land as landing
 

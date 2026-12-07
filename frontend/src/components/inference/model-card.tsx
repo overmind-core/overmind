@@ -14,6 +14,7 @@ import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { DateTime } from "@/components/ui/datetime";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -74,27 +75,34 @@ export function InferenceModelCard({
                   </Link>
                 )}
                 <ModelProviderChip compact model={model.baseModelId} />
-                <ServingStatusIndicator live={live} status={model.status} />
-                {deployment && <DedicatedStatusBadge status={deployment.status ?? "offline"} />}
-                <Badge size="chip" variant="neutral">
-                  {loading
-                    ? "Loading deployment"
-                    : error
-                      ? "Deployment unavailable"
-                      : deployment
-                        ? "Dedicated"
-                        : "Serverless"}
-                </Badge>
+                {model.trainedAt && (
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    Trained <DateTime value={model.trainedAt} />
+                  </span>
+                )}
+                <div className="flex min-w-20 shrink-0">
+                  <ServingStatusIndicator live={live} status={model.status} />
+                </div>
+                {loading ? (
+                  <Skeleton aria-label="Loading deployment" className="h-5 w-20" />
+                ) : (
+                  <>
+                    {deployment && <DedicatedStatusBadge status={deployment.status ?? "offline"} />}
+                    <Badge size="chip" variant="neutral">
+                      {error ? "Deployment unavailable" : deployment ? "Dedicated" : "Serverless"}
+                    </Badge>
+                  </>
+                )}
               </div>
               <div
                 aria-label="Inference controls"
-                className="inline-flex shrink-0 items-center"
+                className="inline-flex min-w-48 shrink-0 items-center justify-end"
                 role="group"
               >
                 <Button
                   aria-label={deployment ? "Dedicated API snippet" : "Serverless API snippet"}
                   className="rounded-r-none"
-                  disabled={deleted && !deployment}
+                  disabled={loading || (deleted && !deployment)}
                   onClick={() =>
                     setSnippet({
                       dedicated: !!deployment,
@@ -160,29 +168,6 @@ export function InferenceModelCard({
   );
 }
 
-const QUICK_METRICS = ["Requests", "Success rate", "Latency · p50", "Generation speed"];
-
-/** Holds a card's place while the first page loads: the header row, then the four metrics. */
-export function InferenceModelCardSkeleton() {
-  return (
-    <Card aria-hidden className="overflow-hidden">
-      <div className="flex items-center gap-3 border-b border-border/70 px-4 py-2">
-        <Skeleton className="h-8 w-56" />
-        <Skeleton className="h-5 w-20" />
-        <Skeleton className="ml-auto h-8 w-32" />
-      </div>
-      <div className="grid grid-cols-2 divide-x divide-border/70 md:grid-cols-4">
-        {QUICK_METRICS.map((label) => (
-          <div className="min-w-0 px-4 py-3" key={label}>
-            <p className="text-xs text-muted-foreground">{label}</p>
-            <Skeleton className="mt-2 h-8 w-full" />
-          </div>
-        ))}
-      </div>
-    </Card>
-  );
-}
-
 const integer = (value: number) => value.toLocaleString();
 const percent = (value: number) => `${value.toFixed(1)}%`;
 const latency = (value: number) => `${Math.round(value)} ms`;
@@ -192,6 +177,7 @@ const speed = (value: number) => `${value.toFixed(1)} tok/s`;
 function QuickMetrics({ modelId }: { modelId: string }) {
   const metrics = useModelMetricsQuery(modelId, "24h", "application");
   const activity = useModelActivityQuery(modelId, "hour", "24h", "application");
+  const pending = metrics.isPending || activity.isPending;
   const data = metrics.data;
   const points =
     activity.data?.points.map((point) => ({
@@ -226,6 +212,7 @@ function QuickMetrics({ modelId }: { modelId: string }) {
   ];
   return (
     <div
+      aria-busy={pending}
       aria-label="Application traffic · last 24 hours"
       className="grid grid-cols-2 divide-x divide-border/70 md:grid-cols-4"
     >
@@ -235,53 +222,52 @@ function QuickMetrics({ modelId }: { modelId: string }) {
             <span>{item.label}</span>
             <span>24h</span>
           </div>
-          <div className="mt-2 flex items-center gap-3">
-            {metrics.isPending ? (
-              <Skeleton aria-hidden className="h-5 w-12 shrink-0" />
+          <div className="mt-2 flex h-8 items-center gap-3">
+            {pending ? (
+              <Skeleton className="h-4 w-16" />
             ) : (
-              <span className="shrink-0 text-sm tabular-nums">
-                {item.value == null ? "—" : item.format(item.value)}
-              </span>
-            )}
-            <div aria-label={`${item.label} trend`} className="h-8 min-w-0 flex-1" role="img">
-              {points.some((point) => point[item.key] != null) ? (
-                <ResponsiveContainer height="100%" width="100%">
-                  <LineChart data={points} margin={{ bottom: 3, left: 2, right: 2, top: 3 }}>
-                    <Tooltip
-                      content={({ active, payload }) => (
-                        <GraphTooltip
-                          active={active}
-                          payload={payload}
-                          valueFormatter={(value) => (value == null ? "—" : item.format(value))}
-                        />
-                      )}
-                    />
-                    <Line
-                      connectNulls={false}
-                      dataKey={item.key}
-                      dot={false}
-                      isAnimationActive={false}
-                      name={item.label}
-                      stroke="var(--chart-1)"
-                      strokeWidth={1.5}
-                      type="linear"
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              ) : activity.isPending ? (
-                <Skeleton aria-hidden className="h-full w-full" />
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  {activity.error ? "Unavailable" : "No measurements"}
+              <>
+                <span className="shrink-0 text-sm tabular-nums">
+                  {metrics.error && !data
+                    ? "Unavailable"
+                    : item.value == null
+                      ? "—"
+                      : item.format(item.value)}
                 </span>
-              )}
-            </div>
+                <div aria-label={`${item.label} trend`} className="h-8 min-w-0 flex-1" role="img">
+                  {points.some((point) => point[item.key] != null) ? (
+                    <ResponsiveContainer height="100%" width="100%">
+                      <LineChart data={points} margin={{ bottom: 3, left: 2, right: 2, top: 3 }}>
+                        <Tooltip
+                          content={({ active, payload }) => (
+                            <GraphTooltip
+                              active={active}
+                              payload={payload}
+                              valueFormatter={(value) => (value == null ? "—" : item.format(value))}
+                            />
+                          )}
+                        />
+                        <Line
+                          connectNulls={false}
+                          dataKey={item.key}
+                          dot={false}
+                          isAnimationActive={false}
+                          name={item.label}
+                          stroke="var(--chart-1)"
+                          strokeWidth={1.5}
+                          type="linear"
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {activity.error ? "Unavailable" : "No measurements"}
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
           </div>
-          {metrics.error && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {data ? "Refresh unavailable" : "Metrics unavailable"}
-            </p>
-          )}
         </div>
       ))}
     </div>

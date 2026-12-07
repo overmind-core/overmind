@@ -5,7 +5,7 @@ description: End-to-end workflow for adding or changing a backend API endpoint â
 
 # Adding or changing an API endpoint
 
-The frontend consumes the backend exclusively through the generated typescript-fetch client at `frontend/src/openapi/`. Every API change runs the full loop below.
+The frontend consumes Django REST through the generated typescript-fetch client at `frontend/src/openapi/`. Collector observability uses the generated ConnectRPC client in `frontend/src/lib/otel-rpc/gen/`, from the schemas in `api/v1/`. Regenerate the client for the surface being changed; never edit generated files by hand. The loop below covers Django REST.
 
 ## 1. Serializer and view go in the surface's own module
 

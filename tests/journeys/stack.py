@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import uvicorn
 from celery.contrib.testing.worker import start_worker
 from celery.signals import before_task_publish, task_postrun
@@ -15,6 +16,46 @@ from celery.worker.state import revoked
 from django.conf import settings
 
 RUNS = Path(__file__).parent / ".runs" / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+class CollectorEdge:
+    def __init__(self, application):
+        self.application = application
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not (
+            path.startswith("/api.v1.") or path in ("/api/v1/traces", "/v1/traces")
+        ):
+            return await self.application(scope, receive, send)
+        body = bytearray()
+        while True:
+            message = await receive()
+            body.extend(message.get("body", b""))
+            if not message.get("more_body"):
+                break
+        headers = [(key, value) for key, value in scope["headers"] if key != b"host"]
+        async with httpx.AsyncClient() as client:
+            response = await client.request(
+                scope["method"],
+                settings.OTEL_URL + path,
+                headers=headers,
+                content=bytes(body),
+                timeout=60,
+            )
+        await send(
+            {
+                "type": "http.response.start",
+                "status": response.status_code,
+                "headers": [
+                    (
+                        b"content-type",
+                        response.headers.get("content-type", "application/json").encode(),
+                    )
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": response.content})
 
 
 class LiveAPI:
@@ -26,7 +67,7 @@ class LiveAPI:
         self.url = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
         self._server = uvicorn.Server(
             uvicorn.Config(
-                application,
+                CollectorEdge(application),
                 lifespan="on",
                 log_level="warning",
                 access_log=False,
@@ -142,19 +183,22 @@ def drain(ledger: TaskLedger, timeout: float = 120) -> None:
 
 
 def drain_scoring(ledger: TaskLedger, timeout: float = 120) -> None:
-    """Drain, then run scoring admission while live scoring work waits. A dispatch that
-    finds another one admitting admits nothing and leaves the work to the periodic tick,
-    which no beat runs in journeys."""
-    from overbae.celery import app
-    from overbae.models import LiveScoringWork
+    from overbae.models import Project
+    from overbae.services import otel_collector
 
-    drain(ledger, timeout)
-    for _ in range(10):
-        if not LiveScoringWork.objects.filter(state="waiting").exists():
-            return
-        app.send_task("overbae.tasks.innermind.dispatch_live_scoring")
-        drain(ledger, timeout)
-    raise TimeoutError("Live scoring work still waits after 10 admissions")
+    def scored():
+        for project in Project.objects.all():
+            spans = list(otel_collector.iter_spans(project.pk))
+            traces = otel_collector.fetch_traces(project.pk, {span.trace_id for span in spans})
+            for items in traces.values():
+                for span in items:
+                    if not (span.eval_attributes or {}).get("metrics"):
+                        return False
+                    if span.parent_span_id is None and not span.eval_attributes.get("trajectory"):
+                        return False
+        return True
+
+    settle(ledger, scored, timeout=timeout)
 
 
 def settle(ledger: TaskLedger, condition, timeout: float = 60):

@@ -70,8 +70,8 @@ const CHART_STYLES: { value: ChartStyle; label: string }[] = [
   { label: "Bar", value: "bar" },
 ];
 
-const AXIS_TICK = { fill: "var(--foreground)", fontSize: 11 };
-const GRID_STROKE = "var(--foreground)";
+const AXIS_TICK = { fill: "var(--muted-foreground)", fontSize: 11 };
+const GRID_STROKE = "var(--border)";
 const EMPTY_CATALOG: MetricCatalogEntry[] = [];
 const EMPTY_KEYS: string[] = [];
 

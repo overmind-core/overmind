@@ -140,6 +140,7 @@ type DataTableColumnMeta = {
   /** DRF OrderingFilter field name (e.g. `"created_at"`). Enables sort UI. */
   orderingField?: string;
   noTruncate?: boolean;
+  stickyLeft?: number;
   label?: string;
 };
 
@@ -157,10 +158,8 @@ export interface DataTableProps<T> {
   /** Persist column widths in localStorage under this key. */
   storageKey?: string;
   onRowClick?: (row: T) => void;
-  /** Adds "Open in new tab" to the row menu. */
-  onRowOpenInTab?: (row: T) => void;
-  /** Actions in the row menu that right-click, Shift+F10 or the ContextMenu key opens. */
   rowActions?: (row: T) => RowAction[];
+  onRowOpenInTab?: (row: T) => void;
   onRowMouseEnter?: (row: T) => void;
   getRowId?: (row: T, index: number) => string;
   emptyState?: ReactNode;
@@ -172,6 +171,7 @@ export interface DataTableProps<T> {
   banner?: ReactNode;
   className?: string;
   hidePagination?: boolean;
+  embedded?: boolean;
   rowClassName?: (row: T) => string | undefined;
   /** Row(s) backing an open detail panel: active tint + `aria-current`. */
   isRowActive?: (row: T) => boolean;
@@ -223,6 +223,7 @@ export function DataTable<T>({
   banner,
   className,
   hidePagination,
+  embedded = false,
   rowClassName,
   isRowActive,
   getGroupKey,
@@ -257,6 +258,7 @@ export function DataTable<T>({
   const showEmpty = !unsettled && !showError && rows.length === 0;
 
   const cappedColumns = useMemo(() => capColumnDefs(columns), [columns]);
+  const keyboardRows = !!(onRowClick || onRowOpenInTab || rowActions);
 
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({});
   useEffect(() => {
@@ -323,13 +325,13 @@ export function DataTable<T>({
   // <body> holding focus, so it never steals focus from a control the user moved to.
   // Keyed on the row array, not its length: page 2 replaces every node at the same count.
   useEffect(() => {
-    if (!onRowClick || rows.length === 0) return;
+    if (!keyboardRows || rows.length === 0) return;
     setFocusedIndex(rovingIndex);
     const body = bodyRef.current;
     const active = document.activeElement;
     if (!hadFocusRef.current || !body || (active && active !== document.body)) return;
     body.querySelector<HTMLTableRowElement>(`tr[data-row-index="${rovingIndex}"]`)?.focus();
-  }, [rows, rovingIndex, onRowClick]);
+  }, [rows, rovingIndex, keyboardRows]);
 
   function rowIndexForKey(key: string, from: number): number | null {
     const last = rows.length - 1;
@@ -458,11 +460,21 @@ export function DataTable<T>({
           {errorNotice}
         </div>
       ) : showEmpty ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden",
+            !embedded && "rounded-md border border-border"
+          )}
+        >
           {emptyNode}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden",
+            !embedded && "rounded-md border border-border"
+          )}
+        >
           <Table
             aria-busy={unsettled || isLoading}
             className="table-fixed"
@@ -470,7 +482,7 @@ export function DataTable<T>({
             containerRef={scrollRef}
             // `grid` makes `aria-selected` on a row legal and promises arrow-key
             // navigation (roving tabindex above). Read-only tables stay plain tables.
-            role={onRowClick ? "grid" : undefined}
+            role={keyboardRows ? "grid" : undefined}
             style={{ minWidth: "100%", width: totalWidth }}
           >
             <TableHeader>
@@ -500,10 +512,13 @@ export function DataTable<T>({
                               : "none"
                             : undefined
                         }
-                        className="relative overflow-hidden whitespace-nowrap text-left"
+                        className={cn(
+                          "relative overflow-hidden whitespace-nowrap text-left",
+                          meta?.stickyLeft != null && "sticky z-20"
+                        )}
                         key={header.id}
                         scope="col"
-                        style={columnWidthStyle(size)}
+                        style={{ ...columnWidthStyle(size), left: meta?.stickyLeft }}
                       >
                         {header.isPlaceholder ? null : canSort ? (
                           <button
@@ -605,20 +620,30 @@ export function DataTable<T>({
                       </TableCell>
                     </TableRow>
                   ) : null;
+                const actions = [...(rowActions?.(row.original) ?? [])];
+                if (onRowOpenInTab) {
+                  actions.unshift({
+                    icon: <Icon.externalLink aria-hidden />,
+                    label: "Open in new tab",
+                    onSelect: () => onRowOpenInTab(row.original),
+                  });
+                }
                 const mainRow = (
                   <TableRow
                     aria-current={active ? "true" : undefined}
                     aria-selected={enableRowSelection ? row.getIsSelected() : undefined}
                     className={cn(
-                      onRowClick &&
-                        "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                      "group/data-row",
+                      onRowClick && "cursor-pointer",
+                      keyboardRows &&
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                       active && "bg-primary/20 hover:bg-primary/20",
                       rowClassName?.(row.original)
                     )}
-                    data-row-index={onRowClick ? rowIndex : undefined}
+                    data-row-index={keyboardRows ? rowIndex : undefined}
                     key={row.id}
                     onBlur={
-                      onRowClick
+                      keyboardRows
                         ? (e) => {
                             const to = e.relatedTarget as Node | null;
                             if (to && !bodyRef.current?.contains(to)) hadFocusRef.current = false;
@@ -640,7 +665,7 @@ export function DataTable<T>({
                         : undefined
                     }
                     onFocus={
-                      onRowClick
+                      keyboardRows
                         ? (e) => {
                             hadFocusRef.current = true;
                             if (e.target === e.currentTarget) setFocusedIndex(rowIndex);
@@ -650,10 +675,10 @@ export function DataTable<T>({
                     // Only when focus is on the row itself, so Space on a checkbox or
                     // arrows inside a cell's input keep their meaning.
                     onKeyDown={
-                      onRowClick
+                      keyboardRows
                         ? (e) => {
                             if (e.target !== e.currentTarget) return;
-                            if (e.key === "Enter" || e.key === " ") {
+                            if (onRowClick && (e.key === "Enter" || e.key === " ")) {
                               e.preventDefault();
                               onRowClick(row.original);
                               return;
@@ -669,7 +694,7 @@ export function DataTable<T>({
                     }
                     onMouseEnter={onRowMouseEnter ? () => onRowMouseEnter(row.original) : undefined}
                     role="row"
-                    tabIndex={onRowClick ? (rowIndex === rovingIndex ? 0 : -1) : undefined}
+                    tabIndex={keyboardRows ? (rowIndex === rovingIndex ? 0 : -1) : undefined}
                   >
                     {row.getVisibleCells().map((cell) => {
                       const meta = cell.column.columnDef.meta;
@@ -678,10 +703,12 @@ export function DataTable<T>({
                         <TableCell
                           className={cn(
                             "overflow-hidden text-left",
+                            meta?.stickyLeft != null &&
+                              "sticky z-1 bg-card group-hover/data-row:bg-wash-raised",
                             !meta?.noTruncate && "truncate whitespace-nowrap"
                           )}
                           key={cell.id}
-                          style={columnWidthStyle(size)}
+                          style={{ ...columnWidthStyle(size), left: meta?.stickyLeft }}
                         >
                           {flexRender(cell.column.columnDef.cell, cell.getContext())}
                         </TableCell>
@@ -690,31 +717,16 @@ export function DataTable<T>({
                     <TableCell aria-hidden className="p-0" />
                   </TableRow>
                 );
-                const actions = rowActions?.(row.original) ?? [];
-                const menuRow = (
-                  <TableRowMenu
-                    actions={
-                      onRowOpenInTab
-                        ? [
-                            {
-                              icon: <Icon.externalLink aria-hidden />,
-                              label: "Open in new tab",
-                              onSelect: () => onRowOpenInTab(row.original),
-                            },
-                            ...actions,
-                          ]
-                        : actions
-                    }
-                    key={row.id}
-                  >
+                const actionRow = (
+                  <TableRowMenu actions={actions} key={row.id}>
                     {mainRow}
                   </TableRowMenu>
                 );
-                if (!groupHeader) return menuRow;
+                if (!groupHeader) return actionRow;
                 return (
                   <Fragment key={row.id}>
                     {groupHeader}
-                    {menuRow}
+                    {actionRow}
                   </Fragment>
                 );
               })}

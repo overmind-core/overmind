@@ -1,52 +1,40 @@
 // @vitest-environment jsdom
+
 // covers: console-logic
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { whilePageVisible } from "./visible-stream";
 
-let state: DocumentVisibilityState = "visible";
-Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+afterEach(() => vi.restoreAllMocks());
 
-const show = (next: DocumentVisibilityState) => {
-  state = next;
-  document.dispatchEvent(new Event("visibilitychange"));
-};
-
-describe("whilePageVisible", () => {
-  afterEach(() => {
-    state = "visible";
+it("releases background connections, resumes once, and stops listening after unmount", () => {
+  let visibility = "hidden";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(
+    () => visibility as DocumentVisibilityState
+  );
+  const connections: AbortController[] = [];
+  const dispose = whilePageVisible(() => {
+    const connection = new AbortController();
+    connections.push(connection);
+    return () => connection.abort();
   });
-
-  it("closes the stream while the tab is hidden and opens one when it shows again", () => {
-    const stop = vi.fn();
-    const start = vi.fn(() => stop);
-    const release = whilePageVisible(start);
-    expect(start).toHaveBeenCalledTimes(1);
-
-    show("hidden");
-    expect(stop).toHaveBeenCalledTimes(1);
-    show("hidden");
-    expect(stop).toHaveBeenCalledTimes(1);
-
-    show("visible");
-    expect(start).toHaveBeenCalledTimes(2);
-    show("visible");
-    expect(start).toHaveBeenCalledTimes(2);
-
-    release();
-    expect(stop).toHaveBeenCalledTimes(2);
-    show("hidden");
-    show("visible");
-    expect(start).toHaveBeenCalledTimes(2);
-  });
-
-  it("opens nothing for a tab that starts hidden", () => {
-    state = "hidden";
-    const start = vi.fn(() => () => {});
-    const release = whilePageVisible(start);
-    expect(start).not.toHaveBeenCalled();
-    show("visible");
-    expect(start).toHaveBeenCalledTimes(1);
-    release();
-  });
+  const show = (state: string) => {
+    visibility = state;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  expect(connections).toHaveLength(0);
+  show("visible");
+  show("visible");
+  expect(connections).toHaveLength(1);
+  expect(connections[0].signal.aborted).toBe(false);
+  show("hidden");
+  expect(connections[0].signal.aborted).toBe(true);
+  show("visible");
+  expect(connections).toHaveLength(2);
+  expect(connections[1].signal.aborted).toBe(false);
+  dispose();
+  expect(connections[1].signal.aborted).toBe(true);
+  show("hidden");
+  show("visible");
+  expect(connections).toHaveLength(2);
 });

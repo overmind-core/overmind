@@ -246,7 +246,7 @@ def enforce_allowance(job_id):
     from the containers' reports, so a run stops within about two minutes of reaching it."""
     job = FinetuningJob.objects.filter(pk=job_id).first()
     bounds = limits(job) if job is not None else None
-    if bounds is None or job.is_terminal or job.cost_usd is None:
+    if bounds is None or bounds["max_cost_usd"] is None or job.is_terminal or job.cost_usd is None:
         return None
     if float(job.cost_usd) < bounds["max_cost_usd"]:
         return None

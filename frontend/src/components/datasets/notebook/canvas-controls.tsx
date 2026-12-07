@@ -15,7 +15,7 @@ export function NotebookControls({
       aria-label="Workshop controls"
       className="pointer-events-none absolute top-16 right-3 z-10"
     >
-      <ButtonGroup aria-label="Workshop canvas actions" className="pointer-events-auto">
+      <ButtonGroup aria-label="Workshop canvas actions">
         <WorkshopSwitcher iconOnly />
         {onToggleMinimap && (
           <Button
@@ -24,7 +24,6 @@ export function NotebookControls({
             className={showMinimap ? "bg-accent" : undefined}
             onClick={onToggleMinimap}
             size="icon-sm"
-            title={showMinimap ? "Hide minimap" : "Show minimap"}
             variant="ghost"
           >
             <Icon.minimap />

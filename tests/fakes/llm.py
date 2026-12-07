@@ -319,7 +319,7 @@ class FakeLLM:
         return ("".join(lines) + "data: [DONE]\n\n").encode()
 
     @contextmanager
-    def serve(self):
+    def serve(self, *, host="127.0.0.1"):
         llm = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -344,7 +344,7 @@ class FakeLLM:
             def log_message(self, *args) -> None:
                 pass
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = ThreadingHTTPServer((host, 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

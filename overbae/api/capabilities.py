@@ -24,6 +24,7 @@ from overbae.api.serializers import (
 )
 from overbae.api.sync import RepositorySnapshotSerializer
 from overbae.models import Capability, Project
+from overbae.services import otel_collector
 from overbae.services.capabilities import graph, identity
 from overbae.services.capability_prompts import sync_capability_prompts
 
@@ -160,6 +161,13 @@ class AgentGraphView(APIView):
                 "-created_at"
             )
         )
+        try:
+            for capability in current:
+                capability.trace_count = otel_collector.count_selection(
+                    project_id, filters={"capability": str(capability.id)}
+                )
+        except otel_collector.CollectorError:
+            return Response({"detail": "Trace collector is unavailable."}, status=503)
         payload = {
             "project": project_id,
             "capabilities": current,

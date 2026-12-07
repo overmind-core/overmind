@@ -30,6 +30,7 @@ from overbae.models import (
     TrainingCampaign,
 )
 from overbae.services import (
+    agent_mcp,
     context_graph,
     context_query,
     execution_mandates,
@@ -209,7 +210,7 @@ def work_evidence(assignment):
 def stop_work(assignment):
     from overbae.innermind import runs
     from overbae.models import PredictionEvaluation, PredictionSet
-    from overbae.services import (  # Native admission uses source_cell.
+    from overbae.services import (
         component_execution,
         experiment_native,
         experiment_predictions,
@@ -1135,7 +1136,9 @@ def unreviewed(assignment, request, reason):
 
 def invoke(action, *, workspace=None):
     action.refresh_from_db()
-    TOOLS[action.tool].request.model_validate(action.arguments)
+    remote = agent_mcp.binding(action.agent.assignment.project_id, action.tool)
+    if remote is None:
+        TOOLS[action.tool].request.model_validate(action.arguments)
     agent = action.agent
     agent.refresh_from_db()
     research_team.require_turn(agent)
@@ -1148,7 +1151,7 @@ def invoke(action, *, workspace=None):
     if (
         experiment_operator.is_operator(assignment)
         and action.tool not in {"supervise", "wait", "remember"}
-        and TOOLS[action.tool].execution_effect(action.arguments) != "read"
+        and (remote is not None or TOOLS[action.tool].execution_effect(action.arguments) != "read")
     ):
         experiment_operator.require_remediation(assignment)
     if family:
@@ -1177,6 +1180,8 @@ def invoke(action, *, workspace=None):
             "with experiment(operation=define) or experiment(operation=stage), then start the "
             "flow with experiment(operation=run).",
         }
+    if remote is not None:
+        return agent_mcp.call(remote, action.arguments)
     request = TOOLS[action.tool].parse(action.arguments)
     if action.tool == "experiment_decision":
         return research_science.record(action, request)

@@ -49,11 +49,14 @@ beforeEach(() => {
       const request = await requestOf(input, init);
       requests.push(request);
       if (request.url.pathname.includes("ListTraceScores")) return Response.json({ scores: [] });
-      if (request.url.pathname.includes("GetTrace"))
+      if (request.url.pathname.includes("/traces/"))
         return Response.json({
-          spanCount: 0,
+          root: null,
+          span_count: 0,
           spans: [],
-          traceId: request.body.traceId ?? "trace-1",
+          trace_id: request.url.pathname.split("/").filter(Boolean).at(-1),
+          trace_status: "completed",
+          usage: { cache_read_tokens: null, model: null, total_cost: null, total_tokens: null },
         });
       const search = typeof request.body.nameContains === "string" ? request.body.nameContains : "";
       const page = request.body.pageToken === "25" ? "2" : "1";
@@ -198,9 +201,7 @@ it("pins a selected run and toggles its highlight from the row or the closed-pic
   const fetch = globalThis.fetch;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = await requestOf(input as string | Request | URL, init);
-    return request.url.pathname.includes("GetTrace") && request.body.traceId === "trace-2"
-      ? nextTrace
-      : fetch(input, init);
+    return request.url.pathname.endsWith("/traces/trace-2/") ? nextTrace : fetch(input, init);
   });
   fireEvent.click(screen.getByRole("button", { name: "Select trajectory run: Run trace-1" }));
   await screen.findByText("trace-1");
@@ -211,7 +212,16 @@ it("pins a selected run and toggles its highlight from the row or the closed-pic
   fireEvent.click(await screen.findByText("trace-2"));
   expect(screen.getByLabelText("Run highlight state").textContent).toBe("trace-2:true");
   expect(screen.getByLabelText("Loaded run").textContent).toBe("trace-1:true");
-  finishRequest(Response.json({ spanCount: 0, spans: [], traceId: "trace-2" }));
+  finishRequest(
+    Response.json({
+      root: null,
+      span_count: 0,
+      spans: [],
+      trace_id: "trace-2",
+      trace_status: "completed",
+      usage: { cache_read_tokens: null, model: null, total_cost: null, total_tokens: null },
+    })
+  );
   await waitFor(() =>
     expect(screen.getByLabelText("Loaded run").textContent).toBe("trace-2:false")
   );

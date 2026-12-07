@@ -27,6 +27,12 @@ colors:
   cat-4: "#b29ae8"
   cat-5: "#e08abf"
   cat-6: "#a4988b"
+  cat-7: "#b5c96b"
+  cat-8: "#8290eb"
+  cat-9: "#d66dd3"
+  cat-10: "#7eac78"
+  cat-11: "#b0d9e9"
+  cat-12: "#d9a6ad"
   instrument-wall: "#0e0c09"
   instrument-panel: "#151311"
   instrument-panel-edge: "#3a3633"
@@ -94,10 +100,10 @@ typography:
     lineHeight: "1.5rem"
     letterSpacing: "normal"
 rounded:
-  DEFAULT: "4px"
-  xs: "4px"
-  sm: "4px"
-  md: "4px"
+  DEFAULT: "5px"
+  xs: "5px"
+  sm: "5px"
+  md: "5px"
 spacing:
   base: "0.25rem"
   card-padding: "28px"
@@ -194,7 +200,7 @@ cold, and pixel-sharp where SaaS consoles are usually soft.
 
 The constraints are the design. Standard shadow tokens resolve to `none`;
 depth comes from tonal layering and hairline borders. Confirmation dialogs
-alone use a subtle drop shadow. Rounded corners use 4px. Colour is rationed: the copper
+alone use a subtle drop shadow. Rounded corners use 5px. Colour is rationed: the copper
 brand mark is the only saturated element in the product, and orange anywhere
 else means warning. `check:design`, `check:contrast` and `check:controls` fail
 the build on a violation.
@@ -204,7 +210,7 @@ In short:
 - Warm neutral throughout: near-black canvas, near-white ink, muted warm borders.
 - Flat surfaces, with a subtle drop shadow reserved for confirmation dialogs.
 - Workspace navigation: section pages and their detail views share a tab by default. Navigable table rows expose an explicit Open in new tab action; these independent tabs retain their own URL and filters. Home stays pinned.
-- The Console shares the Home chat's 4px corner radius, including tab chips and active shoulders. The Home heading uses Redaction 50 Regular (400) at twice the page-title size, typing and deleting test, train, build and experiment after Ready to with a CLI cursor; the current text stays centred as its width changes.
+- The Console shares the Home chat's 5px corner radius, including tab chips and active shoulders. The Home heading uses Redaction 50 Regular (400) at twice the page-title size, typing and deleting test, train, build and experiment after Ready to with a CLI cursor; the current text stays centred as its width changes.
 - Mondwest for main page titles, Geist Pixel for other content, NeueBit for navigation.
 - Sentence case everywhere; uppercase and wide tracking are banned.
 - The copper eye carries the brand, so nothing else has to.
@@ -264,8 +270,8 @@ readout, using semantic tokens without `dark:` variants:
 
 ### Categorical
 
-Six fixed qualitative hues (`cat-1` to `cat-6`: steel blue, teal-green, cyan,
-violet, plum, warm grey) for charts that distinguish categories. They are a
+Twelve fixed qualitative hues (`cat-1` to `cat-12`: steel blue, teal-green, cyan,
+violet, plum, warm grey, olive, indigo, magenta, sage, ice blue, dusty rose) for charts that distinguish categories. They are a
 fixed set, never hash-derived per render, so a given slot is always the same
 colour across every chart.
 
@@ -571,7 +577,7 @@ bare `rounded`, larger utility names and arbitrary radius classes.
 
 ### Buttons
 
-- **Shape:** 4px corners, 150ms colour-only transition.
+- **Shape:** 5px corners, 150ms colour-only transition.
 - **Height ramp:** One shared control ramp: `xs` 24px, `sm` 28px, default 32px,
   `lg` 36px. `xs` is the notebook cell's scale: every bar in a cell is 32px.
   A row of controls stays aligned by giving them all the same `size`, never by
@@ -585,9 +591,7 @@ bare `rounded`, larger utility names and arbitrary radius classes.
   already-filled surface.
 - **Ghost:** Icon-only affordances only: a close ×, a disclosure chevron, a
   row action. A ghost button carrying a label reads as body text, so a labelled
-  button takes a filled variant. The supplied trigger editor retains its original
-  unfilled Add trigger, Add a condition and Triggers back actions; `check:controls`
-  checks these named exceptions.
+  button takes a filled variant.
 - **Focus:** 2px ring at 60% of `--ring`. No shadow, ever.
 - **Icon spacing is the primitive's job.** Every size sets its own `gap`; a call
   site must not add `mr-*` to the icon, which stacks on the gap and makes the
@@ -595,7 +599,7 @@ bare `rounded`, larger utility names and arbitrary radius classes.
 
 ### Inputs / fields
 
-- **Style:** Transparent fill with a 1px `--input` border, 4px radius, matching
+- **Style:** Transparent fill with a 1px `--input` border, 5px radius, matching
   the 28/32/36px control ramp.
 - **Focus:** Border shifts to `--ring` plus a 2px ring at 40%.
 - **Error:** `aria-invalid:border-destructive` only. No glow, no error pill by
@@ -603,7 +607,7 @@ bare `rounded`, larger utility names and arbitrary radius classes.
 
 ### Cards / containers
 
-- **Corner:** 4px. **Background:** `--card`. **Border:** `border-border/80`.
+- **Corner:** 5px. **Background:** `--card`. **Border:** `border-border/80`.
 - **Shadow:** None. See Elevation and depth.
 - **Padding:** `p-7` header, `px-7 pb-7 pt-0` content. Internal separation uses
   `divide-y divide-border/40` rather than padded blocks.
@@ -679,7 +683,7 @@ tones get away with a 1.65:1 border because their hue does the work.
   tracking. Transparent border and accent; the separation comes from background
   tone alone.
 - **Active row:** 8% foreground tint, a genuine 700 bitmap cut, foreground-tinted
-  icon, 4px radius.
+  icon, 5px radius.
 - **Sub-items:** Connected by the stepped pixel elbow described in Shapes.
 - **Breadcrumbs:** Chevron-separated, NeueBit, active crumb bold, inactive
   `text-muted-foreground hover:text-foreground`.
@@ -752,7 +756,7 @@ lineage without fixed end stubs that can double back in narrow layer gaps.
 Connector ports are centered on visible cell-frame border strokes, not the outer
 padded box. That outer spacing stays transparent so it cannot cover edge paths.
 Only connected inputs and outputs show a port.
-Condition labels use card fill, a 1px neutral outline and 4px corners.
+Condition labels use card fill, a 1px neutral outline and 5px corners.
 Cells open at full scale; zoom and Fit view are explicit camera controls, not
 changes to cell dimensions. Reset and linked-cell focus return to scale 1, while resize
 preserves the chosen zoom. The Agent trajectory's minimap treatment is available
@@ -1216,6 +1220,6 @@ Canvas chat opens from a single-line prompt bar at the bottom of the canvas. The
 
 Explicit execution mandates bound proactive Research work. Durable trigger firings retain immutable source evidence and versioned admission receipts. Each campaign has one scientific decision owner; final qualification freezes adaptive selection across an experiment.
 
-Experiment and dataset canvas chat lives in a black right sidebar matching the left navigation. It shares the canvas height and border colour, from below the tabs to the bottom bezel. The button in the canvas's top-right corner toggles chat without discarding the conversation or draft. Home and the dataset list do not show this panel.
+Experiment and dataset canvas chat lives in a black right sidebar matching the left navigation. It shares the canvas height and border colour, from below the tabs to the bottom bezel. The button in the canvas’s top-right corner toggles chat without discarding the conversation or draft. Home and the dataset list do not show this panel.
 
 The tabs span both canvas and chat. The canvas chat sidebar has no title bar, a scrolling transcript, and a bottom composer enclosing the text field and its attachment and send actions in one bordered surface. Sidebar prose and composer text are 14px with 1.45 line height, 15px headings and 13px code. Its initial width is 384px; the divider appears on hover or focus, supports keyboard resizing and resets on double-click.

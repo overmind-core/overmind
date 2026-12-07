@@ -9,9 +9,9 @@ import { CapabilityNameEditor } from "@/components/capability-detail/CapabilityN
 import { DatasetTab } from "@/components/capability-detail/DatasetTab";
 import { ModelsTab } from "@/components/capability-detail/ModelsTab";
 import { CapabilityNextStepNudge } from "@/components/capability-detail/next-step-nudge";
+import { OnlineEvaluationsTab } from "@/components/capability-detail/OnlineEvaluationsTab";
 import { CapabilityFactsBar } from "@/components/capability-overview/CapabilityFactsBar";
 import { CapabilityPromptCard } from "@/components/capability-overview/CapabilityPromptCard";
-import { EvalMatrixTable } from "@/components/evaluations/eval-matrix-table";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { useCopy } from "@/components/ui/block-actions";
@@ -31,6 +31,7 @@ import { invalidateCapabilityQueries } from "@/lib/capability-queries";
 import { featureFlags } from "@/lib/feature-flags";
 import { notify } from "@/lib/notify";
 import { PROSE, TITLE } from "@/lib/typography";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import { ResponseError } from "@/openapi";
 
 // @xyflow/react (+ its CSS) is heavy and only used on this tab — load it lazily.
@@ -48,6 +49,7 @@ const CAPABILITY_SECTIONS = ["overview", "dataset", "evaluators", "models"] as c
 
 export const Route = createFileRoute("/_auth/capabilities/$capabilityId")({
   component: CapabilityDetailPage,
+  search: { middlewares: [retainWorkspaceTab("/agent")] },
   validateSearch: z.object({
     // `_auth.tsx` hides the shared header while this is set.
     flowFull: z.boolean().optional(),
@@ -261,7 +263,7 @@ function CapabilityDetailPage() {
           <h2 className={TITLE.section} id="capability-evaluators-heading">
             Evaluations
           </h2>
-          <EvalMatrixTable
+          <OnlineEvaluationsTab
             capability={capability}
             capabilityId={capabilityId}
             projectId={projectId}

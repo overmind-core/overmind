@@ -23,6 +23,7 @@ export type DeployedModelsQueryParams = {
   /** DRF `?search=` over model id, base model id and training-job name. */
   search?: string;
   status?: DeployedModelsListStatusEnum;
+  retainPreviousPage?: boolean;
 };
 
 /** Returns the DRF page as-is — scoping is the request's job, so `count` and
@@ -36,12 +37,15 @@ export const useDeployedModelsQuery = ({
   pageSize,
   search,
   status,
+  retainPreviousPage = false,
 }: DeployedModelsQueryParams = {}) =>
   useQuery({
     enabled: !!projectId,
     // A new page, filter or sort keeps the previous page on screen until it arrives.
     placeholderData: (previous, query) =>
-      query?.queryKey[3] === (projectId || null) && query?.queryKey[4] === (capability || null)
+      retainPreviousPage &&
+      query?.queryKey[3] === (projectId || null) &&
+      query?.queryKey[4] === (capability || null)
         ? previous
         : undefined,
     queryFn: () =>
@@ -92,7 +96,6 @@ export const useModelMetricsQuery = (
 ) =>
   useQuery({
     enabled: !!id,
-    placeholderData: (previous, query) => (query?.queryKey[1] === id ? previous : undefined),
     queryFn: () =>
       apiClient.deployedModels.deployedModelsMetricsRetrieve({ id: id!, period, source }),
     queryKey: ["model-metrics", id, period, source],
@@ -107,7 +110,6 @@ export const useModelActivityQuery = (
 ) =>
   useQuery({
     enabled: !!id,
-    placeholderData: (previous, query) => (query?.queryKey[1] === id ? previous : undefined),
     queryFn: () =>
       apiClient.deployedModels.deployedModelsActivityRetrieve({
         granularity,

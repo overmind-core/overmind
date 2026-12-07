@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { TraceRow, TraceStatus, TracesListParams } from "@/hooks/use-traces";
 import { buildTracesListRequest, pickModel, spanRowFromCollector } from "@/hooks/use-traces";
-import { traceClient } from "@/lib/otel-rpc/connect";
+import { signalClient, traceClient } from "@/lib/otel-rpc/connect";
 import { structJson } from "@/lib/otel-rpc/format";
 import {
   type SpanRow as CollectorSpanRow,
@@ -44,14 +44,20 @@ export function collectorListRequest(request: TracesListRequest): ListTracesRequ
     $typeName: "api.v1.ListTracesRequest",
     allSpans: request.allSpans ?? false,
     ascending,
+    capabilityId: request.capability ?? "",
+    conversationId: request.session ?? "",
     model: request.model ?? "",
     nameContains: request.name || request.search || request.operation || "",
     orderBy: ORDER_FIELDS[field] ?? OrderField.START_TIME,
     pageSize,
     pageToken: offset > 0 ? String(offset) : "",
     serviceNames: request.serviceName ? [request.serviceName] : [],
+    signalType: "",
     spanId: request.spanId ?? "",
+    spanType: request.spanType === "llm_call" ? "" : (request.spanType ?? ""),
     traceId: request.traceId ?? "",
+    traceIds: [],
+    unboundOnly: request.unbound ?? false,
   };
   if (request.hasError != null) list.hasError = request.hasError;
   if (request.hasModel != null) list.hasModel = request.hasModel;
@@ -61,12 +67,10 @@ export function collectorListRequest(request: TracesListRequest): ListTracesRequ
   const durationLte = request.durationNsLte ?? msToNs(request.maxDurationMs);
   if (durationGte != null) list.durationNsGte = asBigInt(durationGte);
   if (durationLte != null) list.durationNsLte = asBigInt(durationLte);
-  const startTimeGte =
-    request.startTimeNsGte ??
-    (request.receivedAtGte ? request.receivedAtGte.getTime() * 1_000_000 : undefined);
-  const startTimeLte =
-    request.startTimeNsLte ??
-    (request.receivedAtLte ? request.receivedAtLte.getTime() * 1_000_000 : undefined);
+  const startTimeGte = request.startTimeNsGte;
+  const startTimeLte = request.startTimeNsLte;
+  if (request.receivedAtGte) list.receivedAtMsGte = asBigInt(request.receivedAtGte.getTime());
+  if (request.receivedAtLte) list.receivedAtMsLte = asBigInt(request.receivedAtLte.getTime());
   if (startTimeGte != null) list.startTimeNsGte = asBigInt(startTimeGte);
   if (startTimeLte != null) list.startTimeNsLte = asBigInt(startTimeLte);
   if (request.totalTokensGte != null) list.totalTokensGte = asBigInt(request.totalTokensGte);
@@ -138,9 +142,22 @@ export function useCollectorTracesList(params: TracesListParams) {
   return useQuery({
     enabled: enabled && !!project_id,
     queryFn: async () => {
-      const raw = await traceClient.listTraces(collectorListRequest(request), {
-        headers: { "X-Project-Id": project_id },
-      });
+      const options = { headers: { "X-Project-Id": project_id } };
+      const list = collectorListRequest(request);
+      if (request.signalEvent) {
+        const events = await signalClient.listSignalEvents(
+          { eventId: request.signalEvent, pageSize: 1 },
+          options
+        );
+        const event = events.events[0];
+        list.traceIds = event?.details?.traceIds.length
+          ? event.details.traceIds
+          : event?.traceId
+            ? [event.traceId]
+            : [];
+        if (!list.traceIds.length) return { count: 0, next: null, previous: null, results: [] };
+      }
+      const raw = await traceClient.listTraces(list, options);
       return {
         count: Number(raw.totalCount),
         next: raw.nextPageToken || null,

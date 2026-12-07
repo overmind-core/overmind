@@ -78,6 +78,16 @@ The unit suite runs behind the same outbound guard as the journeys: sockets reac
 
 A known product defect gets a `pytest.mark.xfail(strict=True, reason=...)` control that asserts the correct behaviour; it turns red when the fix lands, and the marker goes.
 
+## Collector and sandbox images
+
+Collector-backed tests run the real Rust service with an isolated DuckDB directory and the test Postgres database. Build it from this checkout before running them:
+
+```bash
+docker build -f collector/Dockerfile -t overmind-collector-test .
+```
+
+`COLLECTOR_TEST_IMAGE` can select another image built from the same checkout. On macOS, sandbox tests also need a matching image: the package runtime identity includes the exact Python version and `uv.lock`. Build with `--build-arg PYTHON_IMAGE=python:$(uv run python -c 'import platform; print(platform.python_version())')-slim-bookworm -t overmind-dev .`, or set `SANDBOX_TEST_IMAGE` to that image. The fixture copies sandbox source off the macOS bind mount so unprivileged child processes can read it.
+
 ## Journeys
 
 `make test-journeys` runs `tests/journeys/` against the live stack with xdist (`--dist loadfile`, one Redis DB pair per worker; DB 12 stays with the load subprocess). It needs the compose `postgres` and `redis` services. The Console builds once per run into a shared folder and each worker serves it against its own API; `uv run playwright install chromium-headless-shell` once per machine. Each journey writes a run record to `tests/journeys/.runs/<timestamp>/`; read it for the LLM requests, background task failures and the error. `make test` never collects journeys. `make test-journeys test_args="-k <name>"` runs one.

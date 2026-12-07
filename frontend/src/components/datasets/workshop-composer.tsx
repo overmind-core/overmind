@@ -101,19 +101,17 @@ export function WorkshopComposer({
   const locked = create.isPending || !!submission;
   useEffect(() => onLockedChange?.(locked), [locked, onLockedChange]);
   const uploading = upload.files.some((file) => !["ready", "error"].includes(file.status));
-  // A new dataset takes files alone: the platform does not yet combine datasets into one source.
-  const combining = datasets.length > 1 || (datasets.length > 0 && upload.files.length > 0);
   const ready =
     attachmentCount > 0 &&
-    !combining &&
+    datasets.length <= 100 &&
     datasets.every((dataset) => !!dataset.activeVersion) &&
     upload.files.every((file) => file.status === "ready" && file.reviewed === true);
   const sendDisabled = !ready || locked;
   const sendHint =
     attachmentCount === 0
       ? "Attach data before sending."
-      : combining
-        ? "Attach one dataset, or files without a dataset."
+      : datasets.length > 100
+        ? "Attach up to 100 datasets."
         : datasets.some((dataset) => !dataset.activeVersion)
           ? "Selected datasets must have published data."
           : uploading
@@ -141,17 +139,25 @@ export function WorkshopComposer({
     sending.current = true;
     setError(null);
     try {
-      const first = upload.files[0]?.file.name.replace(/\.[^.]+$/, "");
-      const dataset = upload.files.length
-        ? await create.mutateAsync({
-            brief: objective.trim(),
-            capabilityId: null,
-            intent: "pending",
-            name: upload.files.length > 1 ? `${first} +${upload.files.length - 1}` : first,
-            projectId,
-            source: { uploads: upload.files.map((file) => file.uploadId!) },
-          })
-        : datasets[0];
+      const first = upload.files.length
+        ? upload.files[0].file.name.replace(/\.[^.]+$/, "")
+        : datasetDisplayName(datasets[0]);
+      const dataset =
+        attachmentCount > 1 || upload.files.length
+          ? await create.mutateAsync({
+              brief: objective.trim(),
+              capabilityId: null,
+              intent: "pending",
+              name: attachmentCount > 1 ? `${first} +${attachmentCount - 1}` : first,
+              projectId,
+              source: {
+                ...(upload.files.length && {
+                  uploads: upload.files.map((file) => file.uploadId!),
+                }),
+                ...(datasets.length && { datasets: datasets.map((selected) => selected.id) }),
+              },
+            })
+          : datasets[0];
       setSubmission({
         dataset: dataset.id,
         objective: objective.trim(),

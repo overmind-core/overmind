@@ -17,6 +17,7 @@ from overbae.core.errors import DatasetError, InputValidationError
 from overbae.core.model_registry import openrouter_configured, openrouter_slug
 from overbae.models import BillingService, ResearchAgent, ResearchAssignment, ResearchEvent
 from overbae.services import (
+    agent_mcp,
     billing_ledger,
     model_catalog,
     model_meter,
@@ -388,9 +389,13 @@ def dispatch(identity, *, action_id, tool, arguments):
             ) from None
     with transaction.atomic():
         agent = locked_agent(identity)
-        if tool not in TOOLS:
-            raise InputValidationError("This native tool is unavailable")
-        declared = set(TOOLS[tool].schema().get("properties", {}))
+        if tool in TOOLS:
+            declared = set(TOOLS[tool].schema().get("properties", {}))
+        else:
+            remote = agent_mcp.binding(agent.assignment.project_id, tool)
+            if remote is None:
+                raise InputValidationError("This native tool is unavailable")
+            declared = agent_mcp.argument_names(remote)
         event = ResearchEvent.objects.filter(agent=agent, sdk_event_id=str(action_id)).first()
         metadata = {"summary", "security_risk"} - declared
         original = event.payload.get("arguments") if event else None

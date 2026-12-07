@@ -4,8 +4,8 @@ import { FileDiff } from "@/components/ai-components/file-diff";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import type { ChatEvalSetDefinition, ChatEvalSetDraft } from "@/openapi";
-import { CriteriaCard, type Criterion, saveBlocker } from "./criteria-card";
+import type { ChatEvalSetDefinition, ChatEvalSetDraft, EvalCriterion } from "@/openapi";
+import { CriteriaCard, saveBlocker } from "./criteria-card";
 
 export type BenchmarkReviewStatus = "pending" | "approved" | "rejected" | "cancelled";
 
@@ -13,7 +13,7 @@ type BenchmarkReviewProps = {
   draft: ChatEvalSetDraft;
   status: BenchmarkReviewStatus;
   disabled?: boolean;
-  onDecide: (approved: boolean, text: string, criteria?: Criterion[]) => Promise<void>;
+  onDecide: (approved: boolean, text: string, criteria?: EvalCriterion[]) => Promise<void>;
 };
 
 const STATUS_WORD: Record<BenchmarkReviewStatus, string> = {
@@ -28,7 +28,7 @@ const benchmarkFile = ({
   name,
   description,
   criteria,
-}: Pick<ChatEvalSetDefinition, "name" | "description"> & { criteria: Criterion[] }) =>
+}: Pick<ChatEvalSetDefinition, "name" | "description" | "criteria">) =>
   [
     `name: ${name}`,
     ...(description ? [`description: ${description}`] : []),
@@ -41,7 +41,7 @@ const benchmarkFile = ({
   ].join("\n");
 
 export const BenchmarkReview = ({ draft, status, disabled, onDecide }: BenchmarkReviewProps) => {
-  const [criteria, setCriteria] = useState<Criterion[]>(draft.criteria);
+  const [criteria, setCriteria] = useState<EvalCriterion[]>(draft.criteria);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);

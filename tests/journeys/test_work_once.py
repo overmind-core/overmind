@@ -3,64 +3,52 @@ import json
 import pytest
 
 from .conftest import GOOD_REPLY
-from .otlp import (
-    RUN_SIGNALS,
-    SWEEP_SPANS,
-    SWEEP_TRAJECTORIES,
-    SWEEP_WAIT,
-    Trace,
-    score_history,
-    trace_spans,
-)
-from .stack import drain
+from .otlp import Trace, score_history, trace_spans
+from .stack import drain, drain_scoring
 
 pytestmark = pytest.mark.covers("work-once")
 
 
 @pytest.fixture
-def project(cli, mcp_for, rest_for, sample_agent, worker, judges):
+def project(cli, mcp_for, rest_for, sample_agent, worker, judges, trace_collector):
     cli.scan(sample_agent)
     cli.sync(sample_agent)
     key = cli.project_key(sample_agent)
     return mcp_for(key), rest_for(key), key
 
 
-def test_scored_spans_trajectories_and_drift_verdicts_are_never_judged_again(
-    project, live_api, worker, fake_llm, beat, clock
-):
+def test_scored_spans_trajectories_and_signal_events_are_not_duplicated(project, live_api, worker):
     mcp, rest, key = project
     project_id = mcp.project()["id"]
-    mcp.call("set_signal_subscription", {"signal_type": "plan_drift", "enabled": True})
+    headers = {"X-Project-Id": project_id}
 
-    trace = Trace(mcp.capability("answer")["id"], GOOD_REPLY, tools=[True])
+    def signals():
+        rest.request("POST", "/api.v1.SignalService/RunSignals", headers=headers, json={})
+        return rest.request(
+            "POST",
+            "/api.v1.SignalService/ListSignalEvents",
+            headers=headers,
+            json={"signalType": "tool_errors"},
+        )["events"]
+
+    trace = Trace(mcp.capability("answer")["id"], GOOD_REPLY, tools=[True, False])
     trace.send(live_api.url, key)
-    drain(worker)
-    beat(RUN_SIGNALS)
-    tool_id = trace.tools[0][0].hex()
-    # The judges meet an expectation only on the good reply, so the tool step drifts.
-    assert trace_spans(rest, project_id, trace)[tool_id]["eval_attributes"]["drift"] == 0.0
+    drain_scoring(worker)
+    history = score_history(rest, project_id, trace)
+    [event] = signals()
+    assert event["traceId"] == trace.hex
 
-    judged = len(fake_llm.decisions)
-    clock.shift(SWEEP_WAIT)
-    beat(RUN_SIGNALS, SWEEP_SPANS, SWEEP_TRAJECTORIES)
-    assert len(fake_llm.decisions) == judged
-
+    trace.send(live_api.url, key)
     trace.add_tool(True)
     trace.send(live_api.url, key)
-    drain(worker)
-    beat(RUN_SIGNALS)
+    drain_scoring(worker)
+    later = score_history(rest, project_id, trace)
+    assert [row for row in later if row["source_id"] != trace.tools[-1][0].hex()] == history
+    assert any(row["source_id"] == trace.tools[-1][0].hex() for row in later)
     spans = trace_spans(rest, project_id, trace)
-    assert spans[trace.tools[1][0].hex()]["eval_attributes"]["drift"] == 0.0
-    assert spans[trace.root_id.hex()]["eval_attributes"]["trajectory"]["span_count"] == 2
-    trajectories = [
-        row for row in score_history(rest, project_id, trace) if row["source_type"] == "trajectory"
-    ]
-    assert len(trajectories) == 1
-
-    judged = len(fake_llm.decisions)
-    clock.shift(SWEEP_WAIT)
-    beat(RUN_SIGNALS, SWEEP_SPANS, SWEEP_TRAJECTORIES)
-    assert len(fake_llm.decisions) == judged
+    assert spans[trace.root_id.hex()]["eval_attributes"]["trajectory"]["span_count"] == 3
+    assert [row["id"] for row in signals()] == [event["id"]]
+    assert [row["id"] for row in signals()] == [event["id"]]
 
 
 def test_cli_batch_lands_once_and_mcp_retains_all_sources(

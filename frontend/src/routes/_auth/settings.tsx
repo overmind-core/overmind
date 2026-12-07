@@ -4,13 +4,16 @@ import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
 import * as z from "zod";
 
+import { AgentFeedbackSetting } from "@/components/agent-feedback";
 import { AccountBand } from "@/components/billing/account-band";
 import { BillingLedgerTable } from "@/components/billing/billing-ledger-table";
+import { Icon } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
 import { useCommercialBilling, useConfirmTopUp } from "@/hooks/use-billing-account";
 import { errorMessage } from "@/lib/notify";
 import { PROSE, TITLE } from "@/lib/typography";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 const settingsSearchSchema = z.object({
   billing: z.string().optional(),
@@ -20,6 +23,7 @@ const settingsSearchSchema = z.object({
 
 export const Route = createFileRoute("/_auth/settings")({
   component: SettingsPage,
+  search: { middlewares: [retainWorkspaceTab("/settings")] },
   validateSearch: settingsSearchSchema,
 });
 
@@ -63,7 +67,17 @@ function SettingsPage() {
   }, [settingsSearch, navigate, confirmReturn]);
 
   return (
-    <PageShell header={<PageHeader title="Settings" variant="workspace" />} variant="scroll">
+    <PageShell
+      header={
+        <PageHeader
+          description={commercial ? "Credits and usage." : "Usage across all projects."}
+          icon={<Icon.settings aria-hidden className="size-6 shrink-0" />}
+          title="Settings"
+          variant="workspace"
+        />
+      }
+      variant="scroll"
+    >
       <section aria-labelledby="account-heading" className="space-y-6">
         <div className="space-y-4">
           <div>
@@ -79,6 +93,12 @@ function SettingsPage() {
           <AccountBand />
         </div>
         <BillingLedgerTable />
+      </section>
+      <section aria-labelledby="privacy-heading" className="mt-10 space-y-4">
+        <h2 className={TITLE.section} id="privacy-heading">
+          Privacy
+        </h2>
+        <AgentFeedbackSetting />
       </section>
     </PageShell>
   );

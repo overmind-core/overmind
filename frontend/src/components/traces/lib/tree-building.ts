@@ -91,13 +91,14 @@ export function collectAllNodeIds(nodes: SpanTreeNode[]): string[] {
   return ids;
 }
 
-/** Earliest start and the elapsed time to the latest end, over every timed span. */
-export function traceWindow(spans: SpanRow[]): { elapsed: number; start: number } | null {
-  const timed = spans.filter(
-    (s) => Number.isFinite(s.startTimeUnixNano) && s.startTimeUnixNano > 0
-  );
-  if (!timed.length) return null;
-  const start = Math.min(...timed.map((s) => s.startTimeUnixNano));
-  const end = Math.max(...timed.map((s) => s.startTimeUnixNano + Math.max(0, s.durationNano)));
-  return { elapsed: end - start, start };
+export function traceWindow(spans: SpanRow[]) {
+  let start = Infinity;
+  let end = 0;
+  for (const span of spans) {
+    if (!Number.isFinite(span.startTimeUnixNano) || span.startTimeUnixNano <= 0) continue;
+    start = Math.min(start, span.startTimeUnixNano);
+    const duration = Number.isFinite(span.durationNano) ? Math.max(0, span.durationNano) : 0;
+    end = Math.max(end, span.startTimeUnixNano + duration);
+  }
+  return { elapsed: end > start ? end - start : 0, start };
 }

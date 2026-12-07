@@ -135,7 +135,7 @@ from overbae.models import (
 )
 from overbae.services import feedback as feedback_service
 from overbae.services import native_evaluation as native_evaluation_service
-from overbae.services import training_agent, training_monitoring
+from overbae.services import otel_collector, training_agent, training_monitoring
 from overbae.services.deployment import ensure_training_deployment, retry_deployment
 from overbae.services.finetuning_checkpoints import (
     CheckpointArchiveError,
@@ -499,8 +499,18 @@ class SpanViewSet(
 
     def retrieve(self, request, *args, **kwargs):
         trace_id = kwargs[self.lookup_url_kwarg]
-        spans_qs = self.get_queryset().filter(trace_id=trace_id).order_by("start_time_ns")
-        spans = list(spans_qs)
+        project_ids = list(project_ids_for(request.user, request.auth))
+        selected = request.query_params.get("project") or request.headers.get("X-Project-Id")
+        if selected:
+            project_ids = [pid for pid in project_ids if str(pid) == selected]
+        spans = []
+        try:
+            for project_id in project_ids:
+                spans = otel_collector.fetch_traces(project_id, [trace_id]).get(trace_id, [])
+                if spans:
+                    break
+        except otel_collector.CollectorError:
+            return Response({"detail": "Trace collector is unavailable."}, status=503)
         if not spans:
             return Response(
                 {"detail": f"Trace {trace_id} not found."},
@@ -514,13 +524,12 @@ class SpanViewSet(
             (s for s in spans if s.parent_span_id is None or s.parent_span_id not in local_ids),
             None,
         )
-        project_ids = project_ids_for(request.user, request.auth)
-        usage = trace_usage_totals(project_ids, [trace_id]).get(trace_id) or {
-            "total_tokens": None,
-            "total_cost": None,
-            "cache_read_tokens": None,
-            "model": None,
-        }
+        receipt = trace_receipt(spans)
+        usage = {}
+        for key in ("total_tokens", "total_cost", "cache_read_tokens"):
+            values = [call[key] for call in receipt if call[key] is not None]
+            usage[key] = sum(values) if values else None
+        usage["model"] = next((call["model"] for call in receipt if call["model"]), None)
         payload = {
             "trace_id": trace_id,
             "root": SpanSerializer(root).data if root else None,
@@ -532,7 +541,7 @@ class SpanViewSet(
                 last_received_at=max((s.received_at for s in spans if s.received_at), default=None),
             ),
             "usage": usage,
-            "receipt": trace_receipt(spans),
+            "receipt": receipt,
             "spans": SpanSerializer(spans, many=True).data,
         }
         return Response(payload)
@@ -733,8 +742,8 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
             plan = native_evaluation_service.schedule(
                 job, calibration_cell=calibration, final_cell=final
             )
-        except (ValueError, DatasetError) as exc:
-            raise drf_serializers.ValidationError(str(exc)) from exc
+        except (InputValidationError, DatasetError) as exc:
+            raise drf_serializers.ValidationError(exc.detail) from exc
         return Response(NativeEvaluationSerializer(plan).data, status=202)
 
     queryset = FinetuningJob.objects.all()
@@ -1436,8 +1445,8 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
                 split_method=data["split_method"],
                 hyperparameters=data["hyperparameters"],
             )
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except InputValidationError as exc:
+            return Response({"detail": exc.detail}, status=400)
 
         return Response(FinetuningEstimateResponseSerializer(result).data)
 
@@ -1473,8 +1482,8 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
             result = recommend_hyperparams_for_model(
                 str(data["dataset_id"]), base_model=data["base_model"]
             )
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except InputValidationError as exc:
+            return Response({"detail": exc.detail}, status=400)
 
         return Response(FinetuningExperimentSerializer(result).data)
 
@@ -1631,7 +1640,10 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             try:
                 result = get_adapter(tmp).verify()
             except Exception as exc:
-                raise drf_serializers.ValidationError({"detail": str(exc)}) from exc
+                logger.exception("Connector credential verification failed")
+                raise drf_serializers.ValidationError(
+                    {"detail": "Connector verification failed. Check the credentials and endpoint."}
+                ) from exc
             if not result.ok:
                 raise drf_serializers.ValidationError({"detail": result.detail or "Verify failed"})
         credential = serializer.save()
@@ -1739,8 +1751,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         credential = self.get_object()
         try:
             result = get_adapter(credential).verify()
-        except ValueError as exc:
-            return Response({"ok": False, "detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except ValueError:
+            logger.exception("Connector verification failed")
+            return Response(
+                {"ok": False, "detail": "Connector verification failed. Check the configuration."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if not result.ok:
             return Response(
                 {"ok": False, "detail": result.detail},
@@ -1838,8 +1854,11 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
                 window_from=data.get("backfill_from"),
                 window_to=data.get("backfill_to"),
             )
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception:
+            logger.exception("Connector record count failed")
+            return Response(
+                {"detail": "Connector record count failed."}, status=status.HTTP_502_BAD_GATEWAY
+            )
         return Response({"count": count})
 
     @extend_schema(
@@ -1910,8 +1929,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
             # Ranked shapes let the wizard offer a boundary for apps that emit
             # no CAPABILITY observations, where `candidates` finds nothing.
             shapes = profile_capability_candidates(traces, adapter.conventions)
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception:
+            logger.exception("Connector capability discovery failed")
+            return Response(
+                {"detail": "Connector capability discovery failed."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         proposals = propose_capability_assignments(
             credential.project,
             [c["value"] for c in results if c.get("value")] + [s["name"] for s in shapes[:10]],
@@ -2008,8 +2031,12 @@ class ConnectorCredentialViewSet(viewsets.ModelViewSet):
         credential = self.get_object()
         try:
             projects = get_adapter(credential).list_source_projects()
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception:
+            logger.exception("Connector project discovery failed")
+            return Response(
+                {"detail": "Connector project discovery failed."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         return Response({"projects": [{"id": p.id, "name": p.name} for p in projects]})
 
 
@@ -2254,8 +2281,12 @@ class DeployedModelViewSet(
             )
         try:
             file = get_checkpoint_download_url(instance.finetuning_job)
-        except CheckpointArchiveError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except CheckpointArchiveError:
+            logger.exception("Checkpoint download failed")
+            return Response(
+                {"detail": "Checkpoint download is unavailable."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         files = [file] if file is not None else []
         return Response(ModelCheckpointsSerializer({"files": files}).data)
 

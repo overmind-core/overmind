@@ -10,9 +10,14 @@ import {
 
 describe("schemas", () => {
   describe("tracesSearchSchema", () => {
-    it("opens old reporting and runs links in Traces", () => {
+    it("retains session links and opens old reporting links in Traces", () => {
       expect(tracesSearchSchema.parse({ view: "overview" }).view).toBe("roots");
-      expect(tracesSearchSchema.parse({ view: "sessions" }).view).toBe("roots");
+      expect(tracesSearchSchema.parse({ view: "sessions" }).view).toBe("sessions");
+    });
+
+    it("retains a collector signal event when navigating to its traces", () => {
+      const signal = "sig_0123456789abcdef01234567";
+      expect(tracesSearchSchema.parse({ signal_event: signal }).signal_event).toBe(signal);
     });
 
     it("parses DRF-style filter lookups", () => {
@@ -121,6 +126,11 @@ describe("schemas", () => {
   });
 
   describe("datasetsSearchSchema", () => {
+    it("accepts the create deep-link param", () => {
+      const result = datasetsSearchSchema.parse({ create: true, ds_capability: "capability-1" });
+      expect(result.create).toBe(true);
+      expect(result.ds_capability).toBe("capability-1");
+    });
     it("round-trips every filter a shared datasets link carries", () => {
       const result = datasetsSearchSchema.parse({
         ds_capability: "capability-1",

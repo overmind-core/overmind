@@ -222,6 +222,12 @@ COVERAGE_MAP: dict[str, Entry] = {
         "MCP schemas, manifest size, contract version, transport, prompts, resources and "
         "error shapes hold; every command handed to an agent parses.",
     ),
+    "agent-mcp": Entry(
+        S3,
+        CONTRACT,
+        "A connected MCP server's tools are offered to the agent and called with the stored "
+        "credential; sign-in returns to the project and the credential never leaves the connection.",
+    ),
     "http-api": Entry(
         S3,
         CONTRACT,

@@ -11,7 +11,7 @@ pytestmark = pytest.mark.covers("tenancy")
 
 
 @pytest.fixture
-def secrets(cli, mcp_for, sample_agent, live_api, support_desk_llm, worker):
+def secrets(cli, mcp_for, sample_agent, live_api, support_desk_llm, worker, trace_collector):
     cli.scan(sample_agent)
     cli.sync(sample_agent)
     sample_agent.run("Refund order 42 please", api_url=live_api.url, llm_url=support_desk_llm)

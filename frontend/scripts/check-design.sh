@@ -12,10 +12,10 @@ ALLOW='XXX_NO_MATCH_SENTINEL'
 fail=0
 report() {
   local name="$1" pattern="$2" extra_exclude="${3:-$ALLOW}"
-  # The supplied chat components keep their own geometry and type.
+  # Preserve the supplied components' geometry and typography.
   case "$name" in
     "arbitrary text-"*|"arbitrary tracking"*|"off-ramp radius"*|"arbitrary radius"*)
-      extra_exclude="$extra_exclude|ai-components/(commit-history|event-trigger|trigger-list).tsx" ;;
+      extra_exclude="$extra_exclude|ai-components/(commit-history|notify-when-done|file-import).tsx|otel/signal-events-panel.tsx" ;;
   esac
   local hits
   hits=$(grep -rnE "$pattern" "$SRC" "${INCLUDE[@]}" 2>/dev/null \
@@ -63,7 +63,7 @@ report "hsl() wrapping a hex token (drops the declaration)" \
 report "opaque bg-white/bg-black (use bg-foreground / bg-background)" \
   '\bbg-(white|black)[^/a-zA-Z0-9-]' \
   'lib/colors.ts'
-# Login and the supplied chat Markdown component use their own type scales.
+# Login and the supplied chat Markdown component use their specified type scales.
 report "arbitrary text-[Npx/rem/em] (use scale tokens)" \
   'text-\[[0-9.]+(px|rem|em)\]' \
   'routes/login.tsx|ai-components/markdown.tsx'
@@ -107,17 +107,12 @@ report "arbitrary tracking (use tracking-cell, one Geist Pixel grid cell)" \
 # Standard shadows are disabled; confirmations use the named shadow-confirmation token.
 report "standard shadow utilities (use flat surfaces or the confirmation token)" \
   '\bshadow-(2xs|xs|sm|md|lg|xl|2xl)\b'
-# The ramp is three steps and nothing above them:
-#   rounded-xs (1px)  things under ~8px — status dots, progress bars, switch
-#   rounded-sm (2px)  anything interactive — buttons, inputs, chips, badges
-#   rounded-md (3px)  containers only — cards, dialogs, popovers, sheets
-# `lg`/`xl`/`full` are deliberately not aliased down: an alias lets
-# `rounded-full` keep appearing while quietly meaning 3px.
+# The named corner utilities share the Console radius token.
 report "off-ramp radius (use rounded-xs/sm/md)" \
   '\brounded-(lg|xl|2xl|3xl|full)\b'
 report "arbitrary radius (use rounded-xs/sm/md)" \
   'rounded(-[trbl]{1,2})?-\[[^]]+\]'
-# Bare `rounded` resolves to Tailwind's own 0.25rem, not a styles.css token.
+# Use the named corner utilities in markup.
 report "bare rounded (untokenised; use rounded-sm)" \
   '["'"'"'\`][^"'"'"'\`]*\brounded[^-a-zA-Z0-9_]'
 # The brand copper lives in assets/overmind-eye-copper.svg and nowhere else.

@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { graphClient, signalClient, traceClient } from "@/lib/otel-rpc/connect";
-import type { ListSignalEventsResponse } from "@/lib/otel-rpc/gen/v1/signals_pb";
+import type { ListSignalEventsResponse, SignalEvent } from "@/lib/otel-rpc/gen/v1/signals_pb";
 import type {
   ListMetricsResponse,
   ListTracesResponse,
@@ -89,6 +89,8 @@ function metricsSinceNs(range: MetricsRange): bigint | undefined {
 }
 
 export type TelemetryMetricsFilters = {
+  startTimeNs?: bigint;
+  endTimeNs?: bigint;
   service?: string;
   model?: string;
   range: MetricsRange;
@@ -130,11 +132,16 @@ export function telemetryMetricsQuery(filters: TelemetryMetricsFilters) {
   return queryOptions({
     queryFn: () =>
       traceClient.getTelemetryMetrics({
+        endTimeNs: filters.endTimeNs,
         models: filters.model ? [filters.model] : [],
         serviceNames: filters.service ? [filters.service] : [],
-        startTimeNs: metricsSinceNs(filters.range),
+        startTimeNs: filters.startTimeNs ?? metricsSinceNs(filters.range),
       }),
-    queryKey: scopedKey("telemetry-metrics", filters),
+    queryKey: scopedKey("telemetry-metrics", {
+      ...filters,
+      endTimeNs: filters.endTimeNs?.toString(),
+      startTimeNs: filters.startTimeNs?.toString(),
+    }),
     structuralSharing: false,
   });
 }
@@ -225,24 +232,40 @@ export type SignalEventsFilters = {
   unseenOnly?: boolean;
   traceId?: string;
   sinceMs?: bigint;
+  untilMs?: bigint;
 };
 
 export function signalEventsQuery(filters: SignalEventsFilters) {
   return infiniteQueryOptions<ListSignalEventsResponse>({
     getNextPageParam: (page) => page.nextPageToken || undefined,
     initialPageParam: "",
-    queryFn: ({ pageParam }) =>
-      signalClient.listSignalEvents({
-        pageSize: 50,
-        pageToken: pageParam as string,
-        serviceName: filters.serviceName ?? "",
-        severity: filters.severity ?? "",
-        signalType: filters.signalType ?? "",
-        sinceMs: filters.sinceMs,
-        traceId: filters.traceId ?? "",
-        unseenOnly: filters.unseenOnly ?? false,
-      }),
-    queryKey: scopedKey("signals", "events", filters),
+    queryFn: async ({ pageParam, signal }) => {
+      let pageToken = pageParam as string;
+      while (true) {
+        const page = await signalClient.listSignalEvents(
+          {
+            pageSize: 50,
+            pageToken,
+            serviceName: filters.serviceName ?? "",
+            severity: filters.severity ?? "",
+            signalType: filters.signalType ?? "",
+            sinceMs: filters.sinceMs,
+            traceId: filters.traceId ?? "",
+            unseenOnly: filters.unseenOnly ?? false,
+          },
+          { signal }
+        );
+        if (filters.untilMs === undefined) return page;
+        const events = page.events.filter((event) => event.occurredAtMs < filters.untilMs!);
+        if (events.length || !page.nextPageToken) return { ...page, events };
+        pageToken = page.nextPageToken;
+      }
+    },
+    queryKey: scopedKey("signals", "events", {
+      ...filters,
+      sinceMs: filters.sinceMs?.toString(),
+      untilMs: filters.untilMs?.toString(),
+    }),
     structuralSharing: false,
   });
 }
@@ -255,6 +278,31 @@ export function signalInsightsQuery(days: number, serviceName?: string) {
         serviceName: serviceName ?? "",
       }),
     queryKey: scopedKey("signals", "insights", days, serviceName ?? ""),
+    structuralSharing: false,
+  });
+}
+
+export function signalDayEventsQuery(day: string, serviceName?: string, signalType?: string) {
+  return queryOptions({
+    queryFn: async (): Promise<SignalEvent[]> => {
+      const startMs = Date.parse(`${day}T00:00:00Z`);
+      const endMs = startMs + 86_400_000;
+      const events: SignalEvent[] = [];
+      let pageToken = "";
+      do {
+        const page = await signalClient.listSignalEvents({
+          pageSize: 200,
+          pageToken,
+          serviceName: serviceName ?? "",
+          signalType: signalType ?? "",
+          sinceMs: BigInt(startMs),
+        });
+        events.push(...page.events.filter((event) => Number(event.occurredAtMs) < endMs));
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+      return events;
+    },
+    queryKey: scopedKey("signals", "day", day, serviceName ?? "", signalType ?? ""),
     structuralSharing: false,
   });
 }

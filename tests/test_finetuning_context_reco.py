@@ -370,6 +370,7 @@ def test_job_create_allows_evaluation_that_may_exceed_serving_context():
     submit.assert_called_once()
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_recommendation_warns_without_excluding_models_for_evaluation_context():
     u, project, capability = _setup()
     train = _dataset(project, capability, intent="ft", trace_ids=["train"])
@@ -414,6 +415,7 @@ def test_recommend_endpoint_answers_the_same_way_twice():
     assert first.data["capability_context"]["capability_id"] == str(a.id)
 
 
+@pytest.mark.usefixtures("trace_collector")
 def test_recommend_endpoint_uses_selected_capability_then_dataset_for_none():
     u, p, capability = _setup()
     capability.description = "Generate Python code from requirements."

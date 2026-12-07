@@ -12,6 +12,20 @@ from overbae.models import APIToken, Project, ProjectMembership, User
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("authentication")]
 
 
+def test_console_can_preflight_project_scoped_trace_requests(settings):
+    settings.CORS_ALLOWED_ORIGINS = ["http://localhost:5173"]
+    response = APIClient().options(
+        "/api/traces/0123456789abcdef0123456789abcdef/",
+        HTTP_ORIGIN="http://localhost:5173",
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD="GET",
+        HTTP_ACCESS_CONTROL_REQUEST_HEADERS="authorization,x-project-id",
+    )
+    assert response.status_code == 200
+    allowed = response["Access-Control-Allow-Headers"].lower().split(", ")
+    assert {"authorization", "x-project-id"} <= set(allowed)
+    assert response["Access-Control-Allow-Origin"] in {"*", "http://localhost:5173"}
+
+
 def _jwt(user: User) -> APIClient:
     client = APIClient()
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
@@ -249,7 +263,7 @@ def test_project_key_cannot_create_in_sibling_project(route):
 
 
 @pytest.mark.covers("tenancy")
-def test_project_key_cannot_read_sibling_trace():
+def test_project_key_cannot_read_sibling_trace(trace_collector):
     user = make_user()
     own, sibling = make_project(member=user), make_project(member=user)
     span = make_span(sibling, trace_id="1" * 32)

@@ -4,7 +4,6 @@ import { FileImport } from "@/components/ai-components/file-import";
 import { Dialog, DialogBody, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { useDatasetUploads } from "@/hooks/use-uploads";
 
-/** Opens on each file that is not reviewed yet, or on the one a person picked to look at. */
 export function UploadReview({
   upload,
   busy = false,
@@ -12,23 +11,23 @@ export function UploadReview({
   upload: ReturnType<typeof useDatasetUploads>;
   busy?: boolean;
 }) {
-  // Closing hides the review until another file arrives, not until the page reloads.
   const [dismissed, setDismissed] = useState("");
   const pending = upload.files.filter((file) => !file.reviewed);
-  const waiting = pending.map((file) => file.id).join(",");
-  const picked = upload.files.find((file) => file.id === upload.previewId);
-  const entry = picked ?? pending[0];
+  const identity = pending.map((file) => file.id).join(",");
+  const selected = upload.files.find((file) => file.id === upload.previewId);
+  const entry = selected ?? pending[0];
   if (!entry) return null;
   const close = () => {
-    setDismissed(waiting);
+    setDismissed(identity);
     upload.setPreviewId(null);
   };
   return (
     <Dialog
       onOpenChange={(open) => {
-        if (!open) close();
+        setDismissed(open ? "" : identity);
+        if (!open) upload.setPreviewId(null);
       }}
-      open={!!picked || (pending.length > 0 && dismissed !== waiting)}
+      open={!!selected || (pending.length > 0 && dismissed !== identity)}
     >
       <DialogContent
         aria-describedby={undefined}
@@ -52,7 +51,9 @@ export function UploadReview({
               upload.setPreviewId(null);
             }}
             onRetry={() =>
-              entry.uploadId ? void upload.inspect(entry, entry.options ?? {}) : upload.retry(entry)
+              entry.uploadId
+                ? void upload.inspect(entry, entry.readOptions ?? {})
+                : upload.retry(entry)
             }
           />
         </DialogBody>

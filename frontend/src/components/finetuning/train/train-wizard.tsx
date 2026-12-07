@@ -173,7 +173,7 @@ function TrainWizardForm({
           )}
         </section>
 
-        {wizard.catalog.backend === "modal" && !wizard.nativeDecision && (
+        {wizard.catalog.backend === "modal" && (
           <section aria-label="Execution limits" className="grid gap-4 py-5 sm:grid-cols-2">
             <TuningField
               id="training-execution-budget"
@@ -192,12 +192,11 @@ function TrainWizardForm({
               value={wizard.executionHours}
             />
             <p className="text-xs text-muted-foreground sm:col-span-2">
-              The agent sets what you leave unset, reviews each development check and changes a run
-              within these limits. A run stops within about two minutes of its allowance.
+              The agent authors, checks and monitors each run. Compute leases are capped using
+              current rates; storage and provider adjustments are excluded.
             </p>
           </section>
         )}
-
         <CreditsRequiredAlert action="start a training run" />
 
         {wizard.launchError && (
@@ -216,17 +215,12 @@ function TrainWizardForm({
                 {selectedDrafts.length} {selectedDrafts.length === 1 ? "model" : "models"} ·
               </span>
               <span className="font-mono tabular-nums text-foreground">
-                {totals.pricedCount > 0 ? (
-                  <>
-                    Est. <CreditsAmount usd={totals.usd} />
-                  </>
+                {totals.pricedCount === selectedDrafts.length ? (
+                  <CreditsAmount usd={totals.usd} />
                 ) : (
-                  "No estimate"
+                  "No published price"
                 )}
               </span>
-              {totals.pricedCount > 0 && totals.unpriced.length > 0 && (
-                <span>· excludes {totals.unpriced.join(", ")}</span>
-              )}
               {totals.longest && <span>· ~{totals.longest}</span>}
             </>
           )}

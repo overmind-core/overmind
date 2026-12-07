@@ -1,522 +1,526 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
-import apiClient from "@/client";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { cn } from "@/lib/utils";
-import type { EvalCriterion, JudgeOption } from "@/openapi";
+import type { EvalCriterion } from "@/openapi";
+import { AnswerType, AutoHeight, RemoveCriterion } from "./criteria-motion";
+import styles from "./eval-components.module.css";
+import { PythonEditor } from "./python-editor";
 import { type RunSummary, ScoreChip } from "./run-comparison";
 
-export type Criterion = Omit<EvalCriterion, "options"> & { options?: JudgeOption[] };
-
-const YES_NO: JudgeOption[] = [
+export const yesNo = [
   { label: "Yes", score: 1 },
   { label: "No", score: 0 },
 ];
-export const NEW_CRITERION: Record<"llm" | "deterministic", Criterion> = {
-  deterministic: { name: "", source: "def evaluate(span):\n    return 1.0", type: "deterministic" },
-  llm: { name: "", options: YES_NO, output: "yes_no", source: "", type: "llm" },
-};
 
-export function criterionKind(criterion: Criterion) {
-  if (criterion.type === "deterministic") return "Python";
-  if (criterion.output === "yes_no") return "Yes or no";
-  if (criterion.output === "multiple_choice") return `${criterion.options?.length ?? 0} choices`;
-  return "Judge";
-}
-
-/** The first thing that stops a benchmark saving, or null. Mirrors the API's checks. */
-export function saveBlocker(name: string, criteria: Criterion[]): string | null {
+export function saveBlocker(name: string, criteria: EvalCriterion[]) {
   if (!name.trim()) return "Enter a benchmark name.";
   if (!criteria.length) return "Add at least one criterion.";
   const names = new Set<string>();
   for (const [index, criterion] of criteria.entries()) {
-    const label = criterion.name.trim();
-    if (!label) return `Enter a name for criterion ${index + 1}.`;
-    if (names.has(label)) return `Use a unique name for criterion ${index + 1}.`;
-    names.add(label);
-    if (!criterion.source.trim())
+    const title = criterion.name.trim();
+    if (!title) return `Enter a name for criterion ${index + 1}.`;
+    if (names.has(title)) return `Use a unique name for criterion ${index + 1}.`;
+    names.add(title);
+    if (!criterion.source.trim()) {
       return criterion.type === "deterministic"
-        ? `Enter Python code for “${label}”.`
-        : `Enter a judge question for “${label}”.`;
+        ? `Enter Python code for “${title}”.`
+        : `Enter a judge question for “${title}”.`;
+    }
     if (criterion.type === "deterministic") continue;
-    const answers = (criterion.options ?? []).map((option) => option.label.trim());
-    if (answers.length < 2 || answers.length > 20) return `Add 2 to 20 answers for “${label}”.`;
-    if (answers.some((answer) => !answer)) return `Name every answer for “${label}”.`;
-    if (new Set(answers).size !== answers.length)
-      return `Use distinct answer names for “${label}”.`;
-    if ((criterion.options ?? []).some((o) => !(o.score >= 0 && o.score <= 1)))
-      return `Enter a score from 0 to 1 for each answer to “${label}”.`;
+    if (!criterion.output) return `Choose an answer type for “${title}”.`;
+    const options = criterion.options ?? [];
+    if (options.length < 2 || options.length > 20) {
+      return `Add 2 to 20 answers for “${title}”.`;
+    }
+    const labels = options.map(({ label }) => label.trim());
+    if (labels.some((label) => !label)) return `Name every answer for “${title}”.`;
+    if (new Set(labels).size !== labels.length) {
+      return `Use distinct answer names for “${title}”.`;
+    }
+    if (
+      criterion.output === "yes_no" &&
+      (labels.length !== 2 || labels[0] !== "Yes" || labels[1] !== "No")
+    ) {
+      return `Use Yes and No as the answers for “${title}”.`;
+    }
+    if (options.some(({ score }) => !Number.isFinite(score) || score < 0 || score > 1)) {
+      return `Enter a score from 0 to 1 for each answer to “${title}”.`;
+    }
   }
   return null;
 }
 
-function PythonCheck({ source }: { source: string }) {
-  const settled = useDebouncedValue(source, 400);
-  const check = useQuery({
-    enabled: !!settled.trim(),
-    queryFn: () =>
-      apiClient.evalSets.evalSetsValidatePythonCreate({ pythonSourceRequest: { source: settled } }),
-    queryKey: ["python-check", settled],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  const text =
-    settled !== source || check.isFetching
-      ? "Checking Python…"
-      : check.error
-        ? "Check unavailable"
-        : check.data?.valid
-          ? "Python checked"
-          : check.data?.error;
-  return (
-    <p
-      className={cn(
-        "text-xs text-muted-foreground",
-        check.data?.valid === false && "text-destructive"
-      )}
-      role="status"
-    >
-      {text}
-    </p>
-  );
-}
-
-function Answers({
-  criterion,
-  onChange,
-}: {
-  criterion: Criterion;
-  onChange?: (next: Criterion) => void;
-}) {
-  const options = criterion.options ?? [];
-  const choice = criterion.output === "multiple_choice";
-  const set = (index: number, patch: Partial<JudgeOption>) =>
-    onChange?.({
-      ...criterion,
-      options: options.map((o, i) => (i === index ? { ...o, ...patch } : o)),
-    });
-  return (
-    <div className="space-y-1">
-      <div className="grid grid-cols-[1fr_5rem_1.5rem] gap-2 text-xs text-muted-foreground">
-        <span>Answer</span>
-        <span>Score</span>
-      </div>
-      {options.map((option, index) => (
-        <div className="grid grid-cols-[1fr_5rem_1.5rem] items-center gap-2" key={index}>
-          {onChange && choice ? (
-            <Input
-              aria-label={`Answer ${index + 1}`}
-              onChange={(e) => set(index, { label: e.target.value })}
-              size="xs"
-              value={option.label}
-            />
-          ) : (
-            <span className="truncate text-xs">{option.label}</span>
-          )}
-          {onChange ? (
-            <Input
-              aria-label={`Score for ${option.label || `answer ${index + 1}`}`}
-              max={1}
-              min={0}
-              onChange={(e) => set(index, { score: e.target.valueAsNumber })}
-              size="xs"
-              step={0.1}
-              type="number"
-              value={Number.isFinite(option.score) ? option.score : ""}
-            />
-          ) : (
-            <span className="text-xs tabular-nums">{option.score}</span>
-          )}
-          {onChange && choice && (
-            <Button
-              aria-label={`Remove ${option.label || `answer ${index + 1}`}`}
-              disabled={options.length <= 2}
-              onClick={() =>
-                onChange({ ...criterion, options: options.filter((_, i) => i !== index) })
-              }
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Icon.close />
-            </Button>
-          )}
-        </div>
-      ))}
-      {onChange && choice && options.length < 20 && (
-        <Button
-          onClick={() => onChange({ ...criterion, options: [...options, { label: "", score: 0 }] })}
-          size="xs"
-          variant="secondary"
-        >
-          <Icon.add />
-          Answer
-        </Button>
-      )}
-    </div>
-  );
-}
-
-function CriterionBody({
-  criterion,
-  onChange,
-}: {
-  criterion: Criterion;
-  onChange?: (next: Criterion) => void;
-}) {
-  if (criterion.type === "deterministic")
-    return onChange ? (
-      <div className="space-y-1">
-        <Textarea
-          aria-label="Python"
-          className="min-h-32 font-mono text-xs"
-          onChange={(e) => onChange({ ...criterion, source: e.target.value })}
-          spellCheck={false}
-          value={criterion.source}
-        />
-        <PythonCheck source={criterion.source} />
-      </div>
-    ) : (
-      <pre className="max-h-64 overflow-auto rounded-sm bg-muted p-2 font-mono text-xs">
-        {criterion.source}
-      </pre>
-    );
-  return (
-    <div className="space-y-3">
-      {onChange ? (
-        <Textarea
-          aria-label="Judge question"
-          onChange={(e) => onChange({ ...criterion, source: e.target.value })}
-          placeholder="What should the judge ask?"
-          value={criterion.source}
-        />
-      ) : (
-        <p className="whitespace-pre-wrap text-sm">{criterion.source || "No question"}</p>
-      )}
-      {onChange && (
-        <div
-          aria-label="Answer type"
-          className="inline-flex rounded-sm bg-muted p-0.5"
-          role="radiogroup"
-        >
-          {(["yes_no", "multiple_choice"] as const).map((output) => (
-            <button
-              aria-checked={criterion.output === output}
-              className="h-5 rounded-xs px-2.5 text-xs font-medium text-muted-foreground aria-checked:bg-control aria-checked:text-foreground"
-              key={output}
-              onClick={() =>
-                onChange({
-                  ...criterion,
-                  options:
-                    output === "yes_no"
-                      ? YES_NO
-                      : [
-                          { label: "", score: 1 },
-                          { label: "", score: 0 },
-                        ],
-                  output,
-                })
-              }
-              role="radio"
-              type="button"
-            >
-              {output === "yes_no" ? "Yes or no" : "Choice"}
-            </button>
-          ))}
-        </div>
-      )}
-      {!!criterion.options?.length && <Answers criterion={criterion} onChange={onChange} />}
-    </div>
-  );
-}
-
-// Criteria carry no ids: a row keeps its key across moves, removals and an undo.
-let lastKey = 0;
-const newKey = () => `criterion-${++lastKey}`;
-
-function Preview({ criterion }: { criterion: Criterion }) {
-  return (
-    <pre className="whitespace-pre-wrap rounded-sm bg-muted p-2 text-xs leading-relaxed">
-      {[
-        criterion.source,
-        ...(criterion.options ?? []).map((option) => `${option.label}: ${option.score}`),
-      ].join("\n")}
-    </pre>
-  );
-}
-
-/** A benchmark's criteria as an accordion; editable when `onChange` is given. */
 export function CriteriaCard({
-  actions,
-  className,
-  criteria,
-  description,
-  footer,
   name,
+  criteria,
   onChange,
-  onNameChange,
+  actions,
+  online = false,
   summary,
+  description,
+  onNameChange,
+  footer,
+  className,
 }: {
-  actions?: ReactNode;
-  className?: string;
-  criteria: Criterion[];
-  description?: ReactNode;
-  footer?: ReactNode;
   name: string;
-  onChange?: (next: Criterion[]) => void;
   onNameChange?: (name: string) => void;
+  footer?: React.ReactNode;
+  className?: string;
+  criteria: EvalCriterion[];
+  onChange?: (criteria: EvalCriterion[]) => void;
+  actions?: React.ReactNode;
+  online?: boolean;
   summary?: RunSummary;
+  description?: string;
 }) {
+  const id = useId();
   const reduce = useReducedMotion();
   const root = useRef<HTMLDivElement>(null);
-  // A change that moves focus names its target; the render after it focuses it.
   const focusNext = useRef<string | null>(null);
   useEffect(() => {
     if (!focusNext.current) return;
     root.current?.querySelector<HTMLElement>(focusNext.current)?.focus({ preventScroll: true });
     focusNext.current = null;
   });
-  const [open, setOpen] = useState<number | null>(null);
-  const [preview, setPreview] = useState(false);
+  const stashes = useRef(new Map<string, EvalCriterion["options"]>());
   const [removed, setRemoved] = useState<{
-    criterion: Criterion;
+    criterion: EvalCriterion;
     index: number;
     key: string;
   } | null>(null);
-  const [keys, setKeys] = useState(() => criteria.map(newKey));
-  // A parent that replaces the criteria (a dialog that loads a set) starts the keys again.
-  if (keys.length !== criteria.length) setKeys(criteria.map(newKey));
-
-  const expand = (index: number) => {
-    setOpen(index);
+  const [open, setOpen] = useState<number | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [keys, setKeys] = useState<string[]>(() => criteria.map(() => crypto.randomUUID()));
+  function patch(index: number, change: Partial<EvalCriterion>) {
+    onChange?.(
+      criteria.map((criterion, i) => (i === index ? { ...criterion, ...change } : criterion))
+    );
+  }
+  function move(index: number, offset: number) {
+    const next = [...criteria];
+    [next[index], next[index + offset]] = [next[index + offset], next[index]];
+    const nextKeys = [...keys];
+    [nextKeys[index], nextKeys[index + offset]] = [nextKeys[index + offset], nextKeys[index]];
+    setKeys(nextKeys);
+    onChange?.(next);
+    setOpen(index + offset);
+  }
+  function add(type: string) {
+    setKeys([...keys, crypto.randomUUID()]);
+    focusNext.current = `[data-title="${criteria.length}"]`;
+    setOpen(criteria.length);
     setPreview(false);
-    if (onChange) focusNext.current = `[data-title="${index}"]`;
-  };
-  const update = (index: number, next: Criterion) =>
-    onChange?.(criteria.map((c, i) => (i === index ? next : c)));
-  const move = (index: number, by: number) => {
-    const swap = <T,>(items: T[]) => {
-      const next = [...items];
-      [next[index], next[index + by]] = [next[index + by], next[index]];
-      return next;
-    };
-    setKeys(swap(keys));
-    onChange?.(swap(criteria));
-    setOpen(index + by);
-  };
-  const remove = (index: number) => {
-    setRemoved({ criterion: criteria[index], index, key: keys[index] });
-    setKeys(keys.filter((_, i) => i !== index));
-    onChange?.(criteria.filter((_, i) => i !== index));
-    setOpen(null);
-    focusNext.current = "[data-undo]";
-  };
-  const undo = () => {
-    if (!removed) return;
-    const at = Math.min(removed.index, criteria.length);
-    setKeys([...keys.slice(0, at), removed.key, ...keys.slice(at)]);
-    onChange?.([...criteria.slice(0, at), removed.criterion, ...criteria.slice(at)]);
-    setRemoved(null);
-    expand(at);
-  };
-  const add = (type: "llm" | "deterministic") => {
-    setKeys([...keys, newKey()]);
-    onChange?.([...criteria, NEW_CRITERION[type]]);
-    setRemoved(null);
-    expand(criteria.length);
-  };
-
+    onChange?.([
+      ...criteria,
+      {
+        name: "",
+        source: type === "deterministic" ? "def evaluate(span):\n    return 1.0" : "",
+        type: type as EvalCriterion["type"],
+        ...(type === "llm" ? { options: yesNo, output: "yes_no" as const } : {}),
+      },
+    ]);
+  }
   return (
     <Card
-      className={cn(
-        "flex min-h-0 flex-col gap-0 overflow-hidden p-0 transition-colors hover:border-muted-foreground",
-        className
-      )}
+      className={cn("flex min-h-0 flex-col gap-0 overflow-hidden p-0", styles.surface, className)}
       ref={root}
     >
-      <div className="flex min-h-8 shrink-0 items-center gap-2 p-3">
-        <span className="rounded-sm bg-muted p-1">
-          <Icon.checkbox className="size-4 text-muted-foreground" />
-        </span>
-        {onNameChange ? (
-          <Input
-            aria-label="Benchmark name"
-            onChange={(e) => onNameChange(e.target.value)}
-            placeholder="Benchmark name"
-            size="xs"
-            value={name}
-          />
-        ) : (
-          <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{name}</h3>
-        )}
-        {summary && <ScoreChip value={summary.score} />}
-        {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
+      <div className="flex min-h-8 shrink-0 items-center justify-between gap-3 p-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="rounded-sm bg-muted p-1">
+            <Icon.checkbox className="size-4 text-muted-foreground" />
+          </span>
+          {onNameChange ? (
+            <Input
+              aria-label="Benchmark name"
+              className={cn(styles.field, "font-medium")}
+              onChange={(event) => onNameChange(event.target.value)}
+              placeholder="Benchmark name"
+              size="xs"
+              value={name}
+            />
+          ) : (
+            <span className="truncate text-sm font-medium">{name}</span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {summary && <ScoreChip value={summary.score} />}
+          {actions}
+        </div>
       </div>
-      {description && <div className="px-3 pb-2 text-xs text-muted-foreground">{description}</div>}
-      <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-fade-y pb-2">
+      {description && <p className="px-2 pb-2 text-xs text-muted-foreground">{description}</p>}
+      {online && <p className="px-2 pb-2 text-xs text-muted-foreground">Online · Read only</p>}
+      <CardContent className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-fade-y p-0">
         {!criteria.length && (
-          <li className="px-3 py-1.5 text-xs text-muted-foreground">No criteria</li>
+          <div className="px-2 py-6 text-center text-sm text-muted-foreground">No criteria</div>
         )}
-        {criteria.map((criterion, index) => {
-          const expanded = open === index;
-          return (
-            <li
-              className={cn(expanded && "mx-2 rounded-sm bg-wash-subtle")}
-              key={keys[index] ?? index}
-            >
-              {expanded ? (
-                <div className="flex items-center gap-2 p-2">
-                  {onChange ? (
-                    <Input
-                      aria-label="Criterion name"
-                      data-title={index}
-                      onChange={(e) => update(index, { ...criterion, name: e.target.value })}
-                      placeholder="Criterion name"
-                      size="xs"
-                      value={criterion.name}
-                    />
-                  ) : (
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                      {criterion.name}
-                    </span>
-                  )}
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {criterionKind(criterion)}
-                  </span>
-                  <Button
-                    aria-expanded
-                    onClick={() => {
-                      setOpen(null);
-                      focusNext.current = `[data-row="${index}"]`;
-                    }}
-                    size="xs"
-                    variant="secondary"
-                  >
-                    Done
-                  </Button>
-                </div>
-              ) : (
-                <button
-                  aria-expanded={false}
-                  className="flex w-full items-center gap-3 px-3 py-1.5 text-left hover:bg-wash-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  data-row={index}
-                  onClick={() => expand(index)}
-                  type="button"
+        <ul className="flex flex-col gap-px">
+          <AnimatePresence initial={false}>
+            {criteria.map((criterion, index) => {
+              const expanded = open === index;
+              const kind =
+                criterion.type === "deterministic"
+                  ? "Python"
+                  : criterion.output === "yes_no"
+                    ? "Yes or no"
+                    : criterion.options
+                      ? `${criterion.options.length} choices`
+                      : "Judge";
+              return (
+                <motion.li
+                  animate={{ height: "auto", opacity: 1 }}
+                  className="min-w-0"
+                  exit={{ height: 0, opacity: 0 }}
+                  initial={{ height: 0, opacity: 0 }}
+                  key={keys[index] ?? index}
+                  layout="position"
+                  transition={{ duration: reduce ? 0 : 0.2, ease: [0.25, 1, 0.5, 1] }}
                 >
-                  <span className="min-w-0 flex-1">
-                    {/* A one-criterion card already shows this name as its title. */}
-                    {criterion.name !== name && (
-                      <span className="mb-0.5 block truncate text-sm font-medium">
-                        {criterion.name || "Untitled criterion"}
-                      </span>
-                    )}
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {criterion.type === "deterministic"
-                        ? "evaluate(span)"
-                        : criterion.source || "No question"}
-                    </span>
-                  </span>
-                  {summary && <ScoreChip value={summary.metrics?.[criterion.name]?.mean} />}
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {criterionKind(criterion)}
-                  </span>
-                </button>
-              )}
-              <AnimatePresence initial={false}>
-                {expanded && (
-                  <motion.div
-                    animate={{ height: "auto", opacity: 1 }}
-                    className="overflow-hidden"
-                    exit={{ height: 0, opacity: 0 }}
-                    initial={{ height: 0, opacity: 0 }}
-                    transition={{ duration: reduce ? 0 : 0.2, ease: [0.25, 1, 0.5, 1] }}
-                  >
-                    <div className="space-y-3 px-2 pb-2">
-                      <CriterionBody
-                        criterion={criterion}
-                        onChange={onChange && ((next) => update(index, next))}
-                      />
-                      {preview && <Preview criterion={criterion} />}
-                      {onChange && (
-                        <div className="flex gap-1">
-                          <Button
-                            aria-label="Move up"
-                            disabled={index === 0}
-                            onClick={() => move(index, -1)}
-                            size="icon-xs"
-                            variant="ghost"
-                          >
-                            <Icon.arrowUp />
-                          </Button>
-                          <Button
-                            aria-label="Move down"
-                            disabled={index === criteria.length - 1}
-                            onClick={() => move(index, 1)}
-                            size="icon-xs"
-                            variant="ghost"
-                          >
-                            <Icon.arrowDown />
-                          </Button>
-                          {criterion.type === "llm" && (
-                            <Button
-                              aria-expanded={preview}
-                              className="ml-auto"
-                              onClick={() => setPreview(!preview)}
+                  <AutoHeight>
+                    {!expanded ? (
+                      <button
+                        aria-controls={`${id}-${index}`}
+                        aria-expanded={false}
+                        className="flex w-full items-center gap-3 rounded-sm px-3 py-1.5 text-left transition-colors duration-150 motion-reduce:transition-none hover:bg-wash-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        data-row={index}
+                        onClick={() => {
+                          setOpen(index);
+                          setPreview(false);
+                        }}
+                        type="button"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-medium">
+                            {criterion.name || "Untitled criterion"}
+                          </span>
+                          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                            {criterion.type === "deterministic"
+                              ? "evaluate(span)"
+                              : criterion.source || "No question"}
+                          </span>
+                        </span>
+                        {summary && <ScoreChip value={summary.metrics?.[criterion.name]?.mean} />}
+                        <span className="shrink-0 text-xs text-muted-foreground">{kind}</span>
+                      </button>
+                    ) : (
+                      <div className="space-y-3 px-3 py-2" id={`${id}-${index}`}>
+                        <div className="flex items-center gap-3">
+                          {onChange ? (
+                            <Input
+                              aria-label={`Criterion ${index + 1} name`}
+                              className={cn(styles.field, "flex-1 font-medium")}
+                              data-title={index}
+                              onChange={(e) => patch(index, { name: e.target.value })}
+                              placeholder="Criterion name"
                               size="xs"
-                              variant="secondary"
-                            >
-                              Preview
-                            </Button>
+                              value={criterion.name}
+                            />
+                          ) : (
+                            <span className="flex-1 text-sm font-medium">{criterion.name}</span>
                           )}
                           <Button
-                            className={cn(
-                              "text-destructive",
-                              criterion.type !== "llm" && "ml-auto"
-                            )}
-                            onClick={() => remove(index)}
+                            aria-label={`Done with ${criterion.name || "criterion"}`}
+                            className={styles.pill}
+                            data-done={index}
+                            onClick={() => {
+                              focusNext.current = `[data-row="${index}"]`;
+                              setOpen(null);
+                            }}
                             size="xs"
                             variant="secondary"
                           >
-                            <Icon.delete />
-                            Remove
+                            Done
                           </Button>
                         </div>
-                      )}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </li>
-          );
-        })}
-      </ul>
-      {removed && onChange && (
-        <div
-          className="flex items-center justify-end gap-2 px-3 pb-2 text-xs text-muted-foreground"
-          role="status"
-        >
-          Removed {removed.criterion.name || "criterion"}
-          <Button data-undo onClick={undo} size="xs" variant="secondary">
-            Undo
-          </Button>
-        </div>
-      )}
-      {onChange && (
-        <div className="flex gap-2 border-t border-border/70 p-2">
-          {(["llm", "deterministic"] as const).map((type) => (
-            <Button key={type} onClick={() => add(type)} size="xs" variant="secondary">
-              <Icon.add />
-              {type === "llm" ? "Judge criterion" : "Python criterion"}
+                        {criterion.type === "deterministic" ? (
+                          <PythonEditor
+                            onChange={onChange ? (source) => patch(index, { source }) : undefined}
+                            source={criterion.source}
+                          />
+                        ) : (
+                          <>
+                            {onChange ? (
+                              <Textarea
+                                aria-label={`Criterion ${index + 1} question`}
+                                className={cn(styles.field, "min-h-16 resize-none text-sm")}
+                                onChange={(e) => patch(index, { source: e.target.value })}
+                                placeholder="What should the judge ask?"
+                                value={criterion.source}
+                              />
+                            ) : (
+                              <p className="whitespace-pre-wrap text-sm leading-relaxed">
+                                {criterion.source}
+                              </p>
+                            )}
+                            {onChange ? (
+                              <AnswerType
+                                id={`${id}-${keys[index]}`}
+                                onChange={(value) => {
+                                  if (value === criterion.output) return;
+                                  stashes.current.set(
+                                    `${keys[index]}-${criterion.output}`,
+                                    criterion.options
+                                  );
+                                  patch(index, {
+                                    options:
+                                      stashes.current.get(`${keys[index]}-${value}`) ??
+                                      (value === "yes_no"
+                                        ? yesNo
+                                        : [
+                                            { label: "", score: 1 },
+                                            { label: "", score: 0 },
+                                          ]),
+                                    output: value,
+                                  });
+                                }}
+                                value={criterion.output ?? "yes_no"}
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">{kind}</span>
+                            )}
+                            {!!criterion.options?.length && (
+                              <div className="space-y-1">
+                                <div className="flex justify-between text-xs text-muted-foreground">
+                                  <span>Answer</span>
+                                  <span>Score</span>
+                                </div>
+                                {criterion.options.map((option, optionIndex) => (
+                                  <div
+                                    className={cn(styles.option, "flex items-center gap-0.5")}
+                                    key={optionIndex}
+                                  >
+                                    {onChange && criterion.output === "multiple_choice" ? (
+                                      <Input
+                                        aria-label={`Answer ${optionIndex + 1}`}
+                                        className={styles.field}
+                                        onChange={(e) =>
+                                          patch(index, {
+                                            options: criterion.options?.map((o, i) =>
+                                              i === optionIndex
+                                                ? { ...o, label: e.target.value }
+                                                : o
+                                            ),
+                                          })
+                                        }
+                                        placeholder="Answer"
+                                        size="xs"
+                                        value={option.label}
+                                      />
+                                    ) : (
+                                      <span className="flex-1 py-1 text-sm">{option.label}</span>
+                                    )}
+                                    {onChange ? (
+                                      <Input
+                                        aria-label={`Answer ${optionIndex + 1} score`}
+                                        className={cn(styles.field, "w-16 text-right")}
+                                        max={1}
+                                        min={0}
+                                        onChange={(e) =>
+                                          patch(index, {
+                                            options: criterion.options?.map((o, i) =>
+                                              i === optionIndex
+                                                ? { ...o, score: e.target.valueAsNumber }
+                                                : o
+                                            ),
+                                          })
+                                        }
+                                        size="xs"
+                                        step={0.1}
+                                        type="number"
+                                        value={option.score}
+                                      />
+                                    ) : (
+                                      <span className="text-sm tabular-nums text-muted-foreground">
+                                        {option.score}
+                                      </span>
+                                    )}
+                                    {onChange && criterion.output === "multiple_choice" && (
+                                      <Button
+                                        aria-label={`Remove answer ${optionIndex + 1}`}
+                                        className={cn(styles.remove, styles.pill)}
+                                        disabled={(criterion.options?.length ?? 0) <= 2}
+                                        onClick={() =>
+                                          patch(index, {
+                                            options: criterion.options?.filter(
+                                              (_, i) => i !== optionIndex
+                                            ),
+                                          })
+                                        }
+                                        size="icon-xs"
+                                        variant="ghost"
+                                      >
+                                        <Icon.close className="size-3" />
+                                      </Button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {onChange && criterion.output === "multiple_choice" && (
+                              <Button
+                                className={cn(styles.pill, styles.quiet)}
+                                onClick={() =>
+                                  patch(index, {
+                                    options: [
+                                      ...(criterion.options ?? []),
+                                      { label: "", score: 0 },
+                                    ],
+                                  })
+                                }
+                                size="xs"
+                                variant="link"
+                              >
+                                <Icon.add className="size-3" />
+                                Answer
+                              </Button>
+                            )}
+                          </>
+                        )}
+                        {onChange && (
+                          <div className="-mx-3 flex flex-wrap items-center justify-end gap-1 border-t border-border/70 px-3 pt-2">
+                            <Button
+                              aria-expanded={preview}
+                              className={cn(styles.pill, styles.quiet)}
+                              onClick={() => setPreview(!preview)}
+                              size="xs"
+                              variant="link"
+                            >
+                              Preview
+                            </Button>
+                            <Button
+                              className={cn(styles.pill, styles.quiet)}
+                              onClick={() => {
+                                let name = `${criterion.name || "Criterion"} copy`;
+                                while (criteria.some((item) => item.name === name)) name += " copy";
+                                onChange([
+                                  ...criteria.slice(0, index + 1),
+                                  {
+                                    ...criterion,
+                                    name,
+                                    options: criterion.options?.map((option) => ({ ...option })),
+                                  },
+                                  ...criteria.slice(index + 1),
+                                ]);
+                                setKeys([
+                                  ...keys.slice(0, index + 1),
+                                  crypto.randomUUID(),
+                                  ...keys.slice(index + 1),
+                                ]);
+                                focusNext.current = `[data-title="${index + 1}"]`;
+                                setOpen(index + 1);
+                                setPreview(false);
+                              }}
+                              size="xs"
+                              variant="link"
+                            >
+                              Duplicate
+                            </Button>
+                            <RemoveCriterion
+                              onRemove={() => {
+                                setRemoved({ criterion, index, key: keys[index] });
+                                onChange(criteria.filter((_, i) => i !== index));
+                                setKeys(keys.filter((_, i) => i !== index));
+                                setOpen(null);
+                              }}
+                            />
+                            <Button
+                              aria-label={`Move ${criterion.name || "criterion"} up`}
+                              className={styles.pill}
+                              disabled={index === 0}
+                              onClick={() => move(index, -1)}
+                              size="icon-xs"
+                              variant="ghost"
+                            >
+                              <Icon.arrowUp className="size-3" />
+                            </Button>
+                            <Button
+                              aria-label={`Move ${criterion.name || "criterion"} down`}
+                              className={styles.pill}
+                              disabled={index === criteria.length - 1}
+                              onClick={() => move(index, 1)}
+                              size="icon-xs"
+                              variant="ghost"
+                            >
+                              <Icon.arrowDown className="size-3" />
+                            </Button>
+                          </div>
+                        )}
+                        {onChange && preview && (
+                          <pre className="whitespace-pre-wrap rounded-sm bg-muted p-3 text-xs leading-relaxed">
+                            {[
+                              criterion.source,
+                              ...(criterion.options?.map(
+                                (option) => `${option.label}: ${option.score}`
+                              ) ?? []),
+                            ].join("\n")}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </AutoHeight>
+                </motion.li>
+              );
+            })}
+          </AnimatePresence>
+        </ul>
+        {removed && onChange && (
+          <div
+            className="flex items-center justify-end gap-2 pt-2 text-xs text-muted-foreground"
+            role="status"
+          >
+            Removed {removed.criterion.name || "criterion"}.
+            <Button
+              className={cn(styles.pill, styles.quiet)}
+              onClick={() => {
+                const next = [...criteria];
+                next.splice(removed.index, 0, removed.criterion);
+                const nextKeys = [...keys];
+                nextKeys.splice(removed.index, 0, removed.key);
+                setKeys(nextKeys);
+                onChange(next);
+                setOpen(removed.index);
+                setRemoved(null);
+              }}
+              size="xs"
+              variant="link"
+            >
+              Undo
             </Button>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
+        {onChange && (
+          <div className={cn("px-3 py-2", criteria.length > 0 && "border-t border-border/70")}>
+            <Select onValueChange={add} value="">
+              <SelectTrigger
+                aria-label="Add criterion"
+                className="w-auto border-transparent bg-transparent text-muted-foreground"
+                size="xs"
+              >
+                <Icon.add className="size-3" />
+                <SelectValue placeholder="Add a criterion" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="llm">Judge</SelectItem>
+                <SelectItem value="deterministic">Deterministic</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </CardContent>
       {footer && (
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/70 p-3">
           {footer}

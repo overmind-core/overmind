@@ -84,16 +84,9 @@ export interface DatasetUpload {
   uploadId?: string;
   rows?: number | null;
   error?: string;
-  /** The first rows, their columns and a workbook's sheets, as the options read them. */
   inspection?: UploadInspection;
-  options?: UploadReadOptionsRequest;
-  /** A person looked at the preview and chose Continue; sending waits for it. */
   reviewed?: boolean;
-}
-
-/** A file read as rows, whose first rows and read options a person reviews before it lands. */
-export function tabular(name: string) {
-  return /\.(csv|tsv|json|jsonl|ndjson|parquet|xlsx)(\.gz)?$/i.test(name);
+  readOptions?: UploadReadOptionsRequest;
 }
 
 export function useDatasetUploads() {
@@ -135,8 +128,18 @@ export function useDatasetUploads() {
         );
         if (controller.signal.aborted) return;
         update({ status: "counting", uploadId });
-        const inspection = await inspectUpload(uploadId, entry, controller.signal);
-        update({ inspection, rows: inspection.rows, status: "ready", uploadId });
+        const inspected = await apiClient.uploads.uploadsInspectCreate(
+          {
+            id: uploadId,
+            inspectUploadRequest: {
+              options: entry.readOptions,
+              preview: true,
+              size: entry.file.size,
+            },
+          },
+          { signal: controller.signal }
+        );
+        update({ inspection: inspected, rows: inspected.rows, status: "ready", uploadId });
       } catch (err) {
         if (!controller.signal.aborted) {
           const error = await uploadError(err);
@@ -154,8 +157,7 @@ export function useDatasetUploads() {
         file,
         id: crypto.randomUUID(),
         percent: 0,
-        // Documents and images have no rows to preview or read options to choose.
-        reviewed: !tabular(file.name),
+        reviewed: false,
         status: "queued",
       }));
       setFiles((previous) => [...previous, ...entries]);
@@ -179,31 +181,36 @@ export function useDatasetUploads() {
     [enqueue]
   );
 
-  /** Read an uploaded file again with other options; it needs a fresh review. */
-  const inspect = useCallback(async (entry: DatasetUpload, options: UploadReadOptionsRequest) => {
-    const uploadId = entry.uploadId;
-    if (!uploadId) return;
-    controllers.current.get(entry.id)?.abort();
-    const controller = new AbortController();
-    controllers.current.set(entry.id, controller);
-    const update = (patch: Partial<DatasetUpload>) => {
-      if (!controller.signal.aborted)
-        setFiles((previous) =>
-          previous.map((file) => (file.id === entry.id ? { ...file, ...patch } : file))
+  const inspect = useCallback(
+    async (entry: DatasetUpload, readOptions: UploadReadOptionsRequest) => {
+      if (!entry.uploadId) return;
+      const controller = new AbortController();
+      controllers.current.get(entry.id)?.abort();
+      controllers.current.set(entry.id, controller);
+      const update = (patch: Partial<DatasetUpload>) => {
+        if (!controller.signal.aborted)
+          setFiles((previous) =>
+            previous.map((file) => (file.id === entry.id ? { ...file, ...patch } : file))
+          );
+      };
+      update({ error: undefined, readOptions, reviewed: false, status: "counting" });
+      try {
+        const inspection = await apiClient.uploads.uploadsInspectCreate(
+          {
+            id: entry.uploadId,
+            inspectUploadRequest: { options: readOptions, preview: true, size: entry.file.size },
+          },
+          { signal: controller.signal }
         );
-    };
-    update({ error: undefined, options, reviewed: false, status: "counting" });
-    try {
-      const inspection = await inspectUpload(uploadId, { ...entry, options }, controller.signal);
-      update({ inspection, rows: inspection.rows, status: "ready" });
-    } catch (err) {
-      if (!controller.signal.aborted)
-        update({ error: (await uploadError(err)).message, status: "error" });
-    } finally {
-      if (controllers.current.get(entry.id) === controller) controllers.current.delete(entry.id);
-    }
-  }, []);
-
+        update({ inspection, rows: inspection.rows, status: "ready" });
+      } catch (error) {
+        update({ error: (await uploadError(error)).message, status: "error" });
+      } finally {
+        if (controllers.current.get(entry.id) === controller) controllers.current.delete(entry.id);
+      }
+    },
+    []
+  );
   const confirm = useCallback(
     (id: string) =>
       setFiles((previous) =>
@@ -213,20 +220,5 @@ export function useDatasetUploads() {
       ),
     []
   );
-
   return { add, confirm, files, inspect, previewId, remove, reset, retry, setPreviewId };
-}
-
-function inspectUpload(
-  uploadId: string,
-  entry: DatasetUpload,
-  signal: AbortSignal
-): Promise<UploadInspection> {
-  return apiClient.uploads.uploadsInspectCreate(
-    {
-      id: uploadId,
-      inspectUploadRequest: { options: entry.options, preview: true, size: entry.file.size },
-    },
-    { signal }
-  );
 }

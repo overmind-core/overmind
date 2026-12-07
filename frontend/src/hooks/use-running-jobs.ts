@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef } from "react";
 
-import { useQueries } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 
 import apiClient from "@/client";
@@ -8,7 +8,7 @@ import { showJobCompletionToast } from "@/components/job-completion-toast";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useAllEvalRunsQuery } from "@/hooks/use-evaluations";
 import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
-import { launchJobTab, launchRecordedTab } from "@/lib/launched-tabs";
+import { launchJobTab, launchRecordedTab, runningNativeEvaluations } from "@/lib/launched-tabs";
 import {
   buildRunningJobs,
   detectCompletedJobs,
@@ -46,35 +46,26 @@ export function navigateToJob(
   });
 }
 
-const NATIVE_RUNNING = ["running", "predicting", "scoring"];
-
 export function useRunningJobs(projectId: string | undefined) {
   const { user } = useAuthContext();
   const navigate = useNavigate();
   const ftQuery = useFinetuningJobsQuery(projectId, 15_000);
   const evalQuery = useAllEvalRunsQuery(projectId, 15_000);
-  const nativeRunning = useQueries({
-    combine: (results) => results.flatMap((result) => result.data?.results ?? []),
-    queries: NATIVE_RUNNING.map((state) => ({
-      enabled: !!projectId,
-      queryFn: () =>
-        apiClient.nativeEvaluations.nativeEvaluationsList({ project: projectId, state }),
-      queryKey: ["native-evaluations-running", projectId, state],
-      refetchInterval: 5000,
-    })),
-  });
-  const ftResults = ftQuery.data?.results;
-  const evalResults = evalQuery.data?.results;
-  const running = useMemo(
-    () => buildRunningJobs({ evalRuns: evalResults, finetuning: ftResults }),
-    [evalResults, ftResults]
-  );
 
-  // Each running job opens its own workspace tab once per session.
+  const nativeQuery = useQuery({
+    enabled: !!projectId,
+    queryFn: () =>
+      apiClient.nativeEvaluations.nativeEvaluationsList({
+        ordering: "-created_at",
+        pageSize: 100,
+        project: projectId,
+      }),
+    queryKey: ["native-evaluation-launches", projectId],
+    refetchInterval: 5000,
+  });
   useEffect(() => {
-    if (!projectId || !user?.id) return;
-    for (const job of running) launchJobTab(job, projectId, user.id);
-    for (const plan of nativeRunning)
+    if (!projectId || !user?.id || !nativeQuery.data) return;
+    for (const plan of runningNativeEvaluations(nativeQuery.data.results)) {
       launchRecordedTab({
         jobKey: `native:${plan.id}`,
         path: `/evaluations/runs/${plan.id}`,
@@ -83,7 +74,25 @@ export function useRunningJobs(projectId: string | undefined) {
         title: plan.name,
         userId: user.id,
       });
-  }, [projectId, user?.id, running, nativeRunning]);
+    }
+  }, [nativeQuery.data, projectId, user?.id]);
+
+  const ftResults = ftQuery.data?.results;
+  const evalResults = evalQuery.data?.results;
+
+  useEffect(() => {
+    if (!projectId || !user?.id) return;
+    for (const job of buildRunningJobs({
+      evalRuns: evalResults,
+      finetuning: ftResults,
+    }))
+      launchJobTab(job, projectId, user.id);
+  }, [projectId, user?.id, ftResults, evalResults]);
+
+  const running = buildRunningJobs({
+    evalRuns: evalResults,
+    finetuning: ftResults,
+  });
 
   const unseenCompletions = useUnseenCompletions();
   const previouslyActive = useRef(new Map<string, RunningJobItem>());
@@ -99,8 +108,14 @@ export function useRunningJobs(projectId: string | undefined) {
     if (!projectId) return;
     if (!ftQuery.isFetched || !evalQuery.isFetched) return;
 
-    const latest = { evalRuns: evalResults, finetuning: ftResults };
-    const current = buildRunningJobs(latest);
+    const current = buildRunningJobs({
+      evalRuns: evalResults,
+      finetuning: ftResults,
+    });
+    const latest = {
+      evalRuns: evalResults,
+      finetuning: ftResults,
+    };
 
     if (hydratedForProject.current !== projectId) {
       previouslyActive.current = new Map(current.map((j) => [j.key, j]));
@@ -112,7 +127,9 @@ export function useRunningJobs(projectId: string | undefined) {
     rememberActive(previouslyActive.current, current, completed);
 
     if (completed.length === 0) return;
+
     pushUnseenCompletions(completed);
+
     showJobCompletionToast(completed, (job) => navigateToJob(navigate, job, projectId));
   }, [projectId, ftResults, evalResults, ftQuery.isFetched, evalQuery.isFetched, navigate]);
 

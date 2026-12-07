@@ -1,7 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 
 import type { RunningJobItem } from "@/lib/running-jobs";
-import { sessionStore } from "@/lib/storage";
 import { newWorkspaceTab } from "@/lib/workspace-navigation";
 
 export interface LaunchedTab {
@@ -21,7 +20,7 @@ const listeners = new Set<() => void>();
 
 function readStored(): LaunchedTab[] {
   try {
-    const value: unknown = JSON.parse(sessionStore.get(STORAGE) ?? "null");
+    const value: unknown = JSON.parse(sessionStorage.getItem(STORAGE) ?? "null");
     if (!Array.isArray(value)) return [];
     return value.flatMap((item) => {
       if (
@@ -54,7 +53,11 @@ function readStored(): LaunchedTab[] {
 }
 
 function emit() {
-  sessionStore.set(STORAGE, JSON.stringify(tabs));
+  try {
+    sessionStorage.setItem(STORAGE, JSON.stringify(tabs));
+  } catch {
+    /* Browsers can disable session storage. */
+  }
   for (const listener of listeners) listener();
 }
 
@@ -92,7 +95,11 @@ function viewedJobKey(userId: string, projectId: string, jobKey: string) {
 export function acknowledgeLaunchedTab(id: string) {
   const tab = tabs.find((tab) => tab.id === id);
   if (!tab) return;
-  sessionStore.set(viewedJobKey(tab.userId, tab.projectId, tab.jobKey), "1");
+  try {
+    sessionStorage.setItem(viewedJobKey(tab.userId, tab.projectId, tab.jobKey), "1");
+  } catch {
+    /* Browsers can disable session storage. */
+  }
   tabs = tabs.filter((tab) => tab.id !== id);
   emit();
 }
@@ -108,7 +115,11 @@ export function launchRecordedTab(input: {
 }) {
   const projectId = input.search.projectId;
   if (!input.userId || !projectId) return;
-  if (sessionStore.get(viewedJobKey(input.userId, projectId, input.jobKey))) return;
+  try {
+    if (sessionStorage.getItem(viewedJobKey(input.userId, projectId, input.jobKey))) return;
+  } catch {
+    /* Browsers can disable session storage. */
+  }
   if (
     tabs.some(
       (tab) =>
@@ -177,4 +188,8 @@ export function withLaunchedTabs<T extends { id: string }>(
       .filter((tab) => !ids.has(tab.id))
       .map((tab) => ({ href: tab.href, id: tab.id, title: tab.title }) as unknown as T),
   ];
+}
+
+export function runningNativeEvaluations<T extends { state: string }>(current: readonly T[]): T[] {
+  return current.filter((plan) => ["running", "predicting", "scoring"].includes(plan.state));
 }

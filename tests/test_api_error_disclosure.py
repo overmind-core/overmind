@@ -2,6 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 from django.utils import timezone
+from factories import make_connector, make_project, make_user
 from rest_framework.test import APIClient
 
 from overbae.core.errors import InputValidationError
@@ -90,3 +91,18 @@ def test_api_only_exposes_authored_validation_messages(
         assert PRIVATE_DIAGNOSTIC in caplog.text
     job.refresh_from_db()
     assert job.status == ("succeeded" if surface in {"deploy", "retry_deployment"} else "failed")
+
+
+def test_connector_discovery_keeps_transport_diagnostics_out_of_the_response(scripted, caplog):
+    user = make_user()
+    project = make_project(member=user)
+    credential = make_connector(
+        "langfuse", project=project, base_url="https://collector-error.test"
+    )
+    scripted(credential.base_url).fail(ValueError(PRIVATE_DIAGNOSTIC))
+    client = APIClient()
+    client.force_authenticate(user)
+    response = client.get(f"/api/connector-credentials/{credential.id}/source-projects/")
+    assert response.status_code == 502
+    assert PRIVATE_DIAGNOSTIC not in response.content.decode()
+    assert PRIVATE_DIAGNOSTIC in caplog.text

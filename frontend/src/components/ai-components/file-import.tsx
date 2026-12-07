@@ -1,4 +1,4 @@
-import { Fragment, type KeyboardEvent, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
@@ -18,29 +18,25 @@ import { Switch } from "@/components/ui/switch";
 import type { DatasetUpload } from "@/hooks/use-uploads";
 import { formatBytes } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
-import type { DelimiterEnum, EncodingEnum, UploadReadOptionsRequest } from "@/openapi";
+import type { UploadReadOptionsRequest } from "@/openapi";
 
 export const IMPORT_ACCEPT =
   ".csv,.tsv,.json,.jsonl,.ndjson,.parquet,.xlsx,.gz,.pdf,.docx,.md,.txt,.png,.jpg,.jpeg,.webp";
-
-const SEPARATORS: { value: DelimiterEnum; label: string; mark: string }[] = [
+const separators = [
   { label: "Comma", mark: ",", value: "comma" },
   { label: "Tab", mark: "Tab", value: "tab" },
   { label: "Semicolon", mark: ";", value: "semicolon" },
   { label: "Pipe", mark: "|", value: "pipe" },
-];
-const ENCODINGS: { value: EncodingEnum; label: string }[] = [
+] as const;
+const encodings = [
   { label: "UTF-8", value: "utf-8-sig" },
   { label: "UTF-16", value: "utf-16" },
   { label: "Windows-1252", value: "windows-1252" },
-];
-// Radix Select needs a non-empty value for the choice that sends no sheet.
-const EVERY_SHEET = "*";
+] as const;
 
-/** One file's review: its first rows as the options read them, how it is read, and Continue. */
 export function FileImport({
   entry,
-  busy = false,
+  busy,
   onRemove,
   onClose,
   onRetry,
@@ -56,49 +52,38 @@ export function FileImport({
   onRead: (options: UploadReadOptionsRequest) => void;
 }) {
   const reduce = useReducedMotion();
-  const inspection = entry.inspection;
-  const options = entry.options ?? inspection?.options ?? {};
-  const delimited = /\.(csv|tsv)(\.gz)?$/i.test(entry.file.name);
-  const workbook = /\.xlsx$/i.test(entry.file.name);
-  const working =
-    entry.status === "queued" || entry.status === "uploading" || entry.status === "counting";
-  const locked = busy || working;
-  const columns = inspection?.columns ?? [];
-  const rows = (inspection?.preview ?? []).slice(0, 5);
-  const sheets = inspection?.sheets ?? [];
-  const separator = SEPARATORS.find((item) => item.value === (options.delimiter ?? "comma"));
-  const encoding = ENCODINGS.find((item) => item.value === (options.encoding ?? "utf-8-sig"));
-  const reading = workbook
-    ? (options.sheet ?? (sheets.length > 1 ? "All sheets" : (sheets[0] ?? "Excel")))
-    : `${separator?.label ?? "Comma"} · ${encoding?.label ?? "UTF-8"}`;
-  const read = (patch: UploadReadOptionsRequest) => onRead({ ...options, ...patch });
-
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const info = entry.inspection;
+  const options = entry.readOptions ?? info?.options ?? {};
+  const csv = /\.(csv|tsv)(\.gz)?$/i.test(entry.file.name);
+  const excel = /\.xlsx$/i.test(entry.file.name);
+  const working = ["queued", "uploading", "counting"].includes(entry.status);
+  const change = (patch: UploadReadOptionsRequest) => onRead({ ...options, ...patch });
+  const columns = info?.columns ?? [];
+  const rows = (info?.preview ?? []).slice(0, 5);
+  const readingLabel = excel
+    ? (options.sheet ?? info?.sheets?.[0] ?? "Excel")
+    : `${separators.find((item) => item.value === (options.delimiter ?? "comma"))?.label ?? "Comma"} · ${encodings.find((item) => item.value === (options.encoding ?? "utf-8-sig"))?.label ?? "UTF-8"}`;
   return (
     <section
       aria-busy={working}
       aria-label={`Import ${entry.file.name}`}
       className="flex min-w-0 flex-col gap-3 text-foreground"
+      data-slot="file-import"
     >
-      <header className="flex min-w-0 items-start gap-2">
+      <div className="flex min-w-0 items-start gap-2">
         <span className="inline-flex size-6 flex-none items-center justify-center rounded-md bg-info/10 text-info">
           <FileTypeIcon className="size-3.5" filename={entry.file.name} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5 pt-1">
-          <p className="truncate text-sm leading-4 font-medium">{entry.file.name}</p>
-          <p className="truncate text-xs leading-4 text-muted-foreground tabular-nums">
-            {[
-              entry.rows != null && `${entry.rows.toLocaleString()} rows`,
-              columns.length > 0 && `${columns.length.toLocaleString()} columns shown`,
-              formatBytes(entry.file.size),
-            ]
-              .filter(Boolean)
-              .map((fact, index) => (
-                <Fragment key={String(fact)}>
-                  {index > 0 && ", "}
-                  <span>{fact}</span>
-                </Fragment>
-              ))}
-          </p>
+          <div className="truncate text-[13px] leading-4 font-medium tracking-[-0.01em]">
+            {entry.file.name}
+          </div>
+          <div className="truncate text-xs leading-4 text-muted-foreground tabular-nums">
+            {entry.rows != null && `${entry.rows.toLocaleString()} rows, `}
+            {columns.length > 0 && `${columns.length.toLocaleString()} columns shown, `}
+            {formatBytes(entry.file.size)}
+          </div>
         </div>
         <Button
           aria-label={onClose ? "Close" : `Remove ${entry.file.name}`}
@@ -111,7 +96,7 @@ export function FileImport({
         >
           <Icon.close className="size-3.5" />
         </Button>
-      </header>
+      </div>
       <AnimatePresence initial={false} mode="wait">
         {columns.length > 0 ? (
           <motion.div
@@ -159,22 +144,17 @@ export function FileImport({
             </div>
           </motion.div>
         ) : working ? (
-          <motion.div
-            animate={{ opacity: 1 }}
-            className="flex min-h-36 items-center justify-center gap-2 rounded-sm bg-background text-sm text-muted-foreground"
-            initial={{ opacity: 0 }}
-            key="working"
-          >
+          <div className="flex min-h-36 items-center justify-center gap-2 rounded-sm bg-background text-[13px] text-muted-foreground">
             <Spinner size="sm" />
             {entry.status === "uploading"
               ? `Uploading ${entry.percent}%`
               : entry.status === "queued"
                 ? "Queued"
                 : "Reading file"}
-          </motion.div>
-        ) : entry.status === "error" ? null : (
-          <p className="m-0 text-xs text-muted-foreground" key="later">
-            Preview available after extraction.
+          </div>
+        ) : (
+          <p className="m-0 text-xs text-muted-foreground">
+            {entry.status === "error" ? null : "Preview available after extraction."}
           </p>
         )}
       </AnimatePresence>
@@ -183,16 +163,16 @@ export function FileImport({
           {entry.error}
         </p>
       )}
-      <footer className="-mt-0.5 flex min-h-6 min-w-0 items-center justify-between gap-2">
-        {(delimited || workbook) && entry.uploadId ? (
-          <Popover>
+      <div className="-mt-0.5 flex min-h-6 min-w-0 items-center justify-between gap-2">
+        {(csv || excel) && entry.uploadId ? (
+          <Popover onOpenChange={setSettingsOpen} open={settingsOpen}>
             <PopoverTrigger asChild>
               <button
-                aria-label={`How the file is read: ${reading}`}
+                aria-label={`How the file is read: ${readingLabel}`}
                 className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-sm pr-1.5 pl-2 text-xs font-medium text-muted-foreground hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 type="button"
               >
-                <span className="truncate">{reading}</span>
+                <span className="truncate">{readingLabel}</span>
                 <Icon.chevronDown className="size-3 shrink-0" />
               </button>
             </PopoverTrigger>
@@ -200,167 +180,144 @@ export function FileImport({
               align="start"
               aria-label="File settings"
               className="flex w-72 flex-col gap-2.5 p-3"
+              data-blur-background="false"
               sideOffset={6}
             >
-              {delimited && (
+              {csv && (
                 <>
-                  <Setting label="Separator">
-                    <SeparatorPicker
-                      disabled={locked}
-                      onChange={(delimiter) => read({ delimiter })}
-                      value={options.delimiter ?? "comma"}
-                    />
-                  </Setting>
-                  <Setting label="Encoding">
+                  <div className="flex items-center gap-2">
+                    <span className="w-20 flex-none text-xs text-muted-foreground">Separator</span>
+                    <div
+                      aria-label="Separator"
+                      className="relative grid h-6 flex-1 grid-cols-4 rounded-sm bg-foreground/6 p-0.5"
+                      role="radiogroup"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-0.5 left-0.5 w-[calc(25%-1px)] rounded-sm bg-card transition-transform duration-200 motion-reduce:transition-none"
+                        style={{
+                          transform: `translateX(${
+                            Math.max(
+                              0,
+                              separators.findIndex(
+                                (item) => item.value === (options.delimiter ?? "comma")
+                              )
+                            ) * 100
+                          }%)`,
+                        }}
+                      />
+                      {separators.map((item, index) => (
+                        <button
+                          aria-checked={(options.delimiter ?? "comma") === item.value}
+                          aria-label={item.label}
+                          className={cn(
+                            "relative rounded-sm leading-none font-medium focus-visible:ring-2 focus-visible:ring-ring",
+                            item.value === "tab" ? "text-[11px]" : "font-mono text-[13px]",
+                            (options.delimiter ?? "comma") === item.value
+                              ? "text-foreground"
+                              : "text-muted-foreground"
+                          )}
+                          disabled={busy || working}
+                          key={item.value}
+                          onClick={() => change({ delimiter: item.value })}
+                          onKeyDown={(event) => {
+                            if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+                            event.preventDefault();
+                            const next = (index + (event.key === "ArrowRight" ? 1 : 3)) % 4;
+                            change({ delimiter: separators[next].value });
+                            event.currentTarget.parentElement
+                              ?.querySelectorAll<HTMLElement>("[role=radio]")
+                              [next]?.focus();
+                          }}
+                          role="radio"
+                          tabIndex={(options.delimiter ?? "comma") === item.value ? 0 : -1}
+                          type="button"
+                        >
+                          {item.mark}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-20 text-xs text-muted-foreground">Encoding</span>
                     <Select
-                      disabled={locked}
-                      onValueChange={(value) => read({ encoding: value as EncodingEnum })}
+                      disabled={busy || working}
+                      onValueChange={(value) =>
+                        change({ encoding: value as UploadReadOptionsRequest["encoding"] })
+                      }
                       value={options.encoding ?? "utf-8-sig"}
                     >
                       <SelectTrigger aria-label="Encoding" size="xs">
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent>
-                        {ENCODINGS.map((item) => (
+                      <SelectContent data-blur-background="false">
+                        {encodings.map((item) => (
                           <SelectItem key={item.value} value={item.value}>
                             {item.label}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                  </Setting>
+                  </div>
                 </>
               )}
-              {workbook && sheets.length > 1 && (
-                <Setting label="Sheet">
+              {excel && (info?.sheets?.length ?? 0) > 1 && (
+                <div className="flex items-center gap-2">
+                  <span className="w-20 text-xs text-muted-foreground">Sheet</span>
                   <Select
-                    disabled={locked}
-                    onValueChange={(value) => {
-                      const { sheet: _, ...rest } = options;
-                      onRead(value === EVERY_SHEET ? rest : { ...rest, sheet: value });
-                    }}
-                    value={options.sheet ?? EVERY_SHEET}
+                    disabled={busy || working}
+                    onValueChange={(sheet) => change({ sheet })}
+                    value={options.sheet}
                   >
                     <SelectTrigger aria-label="Sheet" size="xs">
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={EVERY_SHEET}>All sheets</SelectItem>
-                      {sheets.map((sheet) => (
+                    <SelectContent data-blur-background="false">
+                      {info?.sheets?.map((sheet) => (
                         <SelectItem key={sheet} value={sheet}>
                           {sheet}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                </Setting>
+                </div>
               )}
-              <Setting label="Headers">
+              <div className="flex items-center gap-2">
+                <span className="w-20 text-xs text-muted-foreground">Headers</span>
                 <span className="flex flex-1 items-center justify-between text-xs">
                   First row
                   <Switch
                     aria-label="First row is headers"
                     checked={options.header ?? true}
-                    disabled={locked}
-                    onCheckedChange={(header) => read({ header })}
+                    disabled={busy || working}
+                    onCheckedChange={(header) => change({ header })}
                     size="sm"
                   />
                 </span>
-              </Setting>
+              </div>
             </PopoverContent>
           </Popover>
         ) : (
           <span />
         )}
-        {entry.status === "error" ? (
+        {entry.status === "error" && (
           <Button disabled={busy} onClick={onRetry} size="xs" type="button">
             Retry
           </Button>
-        ) : entry.reviewed ? (
-          <span className="text-xs text-success">Ready</span>
-        ) : (
-          <Button disabled={locked} onClick={onContinue} size="xs" type="button">
-            {working && <Spinner size="sm" />}
-            Continue
+        )}
+        {entry.status !== "error" && !entry.reviewed && (
+          <Button disabled={busy || working} onClick={onContinue} size="xs" type="button">
+            {working && <Spinner size="sm" />}Continue
           </Button>
         )}
-      </footer>
+        {entry.reviewed && <span className="text-xs text-success">Ready</span>}
+      </div>
     </section>
   );
 }
 
-function Setting({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="w-20 flex-none text-xs text-muted-foreground">{label}</span>
-      {children}
-    </div>
-  );
-}
-
-/** A four-way segmented control; arrow keys move the choice like a radio group. */
-function SeparatorPicker({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: DelimiterEnum;
-  disabled: boolean;
-  onChange: (value: DelimiterEnum) => void;
-}) {
-  const index = Math.max(
-    0,
-    SEPARATORS.findIndex((item) => item.value === value)
-  );
-  const step = (event: KeyboardEvent<HTMLButtonElement>) => {
-    const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (!move) return;
-    event.preventDefault();
-    const next = (index + move + SEPARATORS.length) % SEPARATORS.length;
-    onChange(SEPARATORS[next].value);
-    event.currentTarget.parentElement?.querySelectorAll<HTMLElement>("[role=radio]")[next]?.focus();
-  };
-  return (
-    <div
-      aria-label="Separator"
-      className="relative grid h-6 flex-1 grid-cols-4 rounded-sm bg-foreground/6 p-0.5"
-      role="radiogroup"
-    >
-      <span
-        aria-hidden
-        className="absolute inset-y-0.5 left-0.5 w-[calc(25%-1px)] rounded-sm bg-card transition-transform duration-200 motion-reduce:transition-none"
-        style={{ transform: `translateX(${index * 100}%)` }}
-      />
-      {SEPARATORS.map((item) => {
-        const checked = item.value === value;
-        return (
-          <button
-            aria-checked={checked}
-            aria-label={item.label}
-            className={cn(
-              "relative rounded-sm leading-none font-medium focus-visible:ring-2 focus-visible:ring-ring",
-              item.value === "tab" ? "text-xs" : "font-mono text-sm",
-              checked ? "text-foreground" : "text-muted-foreground"
-            )}
-            disabled={disabled}
-            key={item.value}
-            onClick={() => onChange(item.value)}
-            onKeyDown={step}
-            role="radio"
-            tabIndex={checked ? 0 : -1}
-            type="button"
-          >
-            {item.mark}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/** The empty state: drop files, choose them, or paste cells as a table. */
 export function FileImportPicker({
-  disabled = false,
+  disabled,
   onFiles,
   onError,
 }: {
@@ -369,22 +326,23 @@ export function FileImportPicker({
   onError: (message: string) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  // dragenter and dragleave fire for every child, so the hover state counts them.
   const depth = useRef(0);
   const [dragging, setDragging] = useState(false);
   return (
     <section
       aria-label="Import"
       className="flex min-w-0 flex-col gap-3"
+      data-slot="file-import"
       onDragEnter={(event) => {
         event.preventDefault();
-        if (disabled) return;
-        depth.current += 1;
-        setDragging(true);
+        if (!disabled) {
+          depth.current++;
+          setDragging(true);
+        }
       }}
       onDragLeave={() => {
         depth.current = Math.max(0, depth.current - 1);
-        if (depth.current === 0) setDragging(false);
+        if (!depth.current) setDragging(false);
       }}
       onDragOver={(event) => {
         event.preventDefault();
@@ -396,11 +354,15 @@ export function FileImportPicker({
         depth.current = 0;
         setDragging(false);
         if (disabled) return;
-        const folder = Array.from(event.dataTransfer.items).some(
-          (item) => item.webkitGetAsEntry?.()?.isDirectory
-        );
-        if (folder) onError("Drop files, not folders.");
-        else onFiles(Array.from(event.dataTransfer.files));
+        if (
+          Array.from(event.dataTransfer.items).some(
+            (item) => item.webkitGetAsEntry?.()?.isDirectory
+          )
+        ) {
+          onError("Drop files, not folders.");
+          return;
+        }
+        onFiles(Array.from(event.dataTransfer.files));
       }}
       onPaste={(event) => {
         if (
@@ -412,15 +374,18 @@ export function FileImportPicker({
         const text = event.clipboardData.getData("text/plain");
         if (!text.trim()) return;
         event.preventDefault();
-        const name = text.includes("\t") ? "Pasted cells.tsv" : "Pasted cells.csv";
-        onFiles([new File([text], name, { type: "text/plain" })]);
+        onFiles([
+          new File([text], text.includes("\t") ? "Pasted cells.tsv" : "Pasted cells.csv", {
+            type: "text/plain",
+          }),
+        ]);
       }}
     >
       <div className="flex items-center gap-2">
         <span className="inline-flex size-6 items-center justify-center rounded-md bg-info/10 text-info">
           <Icon.upload className="size-3.5" />
         </span>
-        <span className="text-sm font-medium">Import</span>
+        <span className="text-[13px] font-medium">Import</span>
       </div>
       <input
         accept={IMPORT_ACCEPT}
@@ -447,7 +412,7 @@ export function FileImportPicker({
         <span className="mb-2 inline-flex size-8 items-center justify-center rounded-sm border border-border bg-card text-muted-foreground">
           <Icon.upload className="size-4" />
         </span>
-        <span className="text-sm font-medium">
+        <span className="text-[13px] font-medium">
           {dragging ? (
             "Drop to import"
           ) : (

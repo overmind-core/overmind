@@ -271,7 +271,7 @@ export function VariantsEditor({
                     value={config.inputs?.[name] ?? ""}
                   >
                     <option value="">Candidate parameter</option>
-                    {["data", "development", "model", "suite"].map((port) => (
+                    {["data", "development", "model", "program", "suite"].map((port) => (
                       <option key={port} value={port}>
                         {port}
                       </option>

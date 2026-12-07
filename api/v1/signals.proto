@@ -78,6 +78,7 @@ message ListSignalEventsRequest {
   bool unseen_only = 6;
   string trace_id = 7;
   optional int64 since_ms = 8;
+  string event_id = 9;
 }
 
 message ListSignalEventsResponse {

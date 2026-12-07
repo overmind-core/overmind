@@ -118,10 +118,10 @@ export function domainStatus(state: string | null | undefined): StatusTone {
 }
 
 /**
- * The AA-tuned `--cat-1..6` scale in styles.css, which `--chart-1..5` aliases.
+ * The AA-tuned `--cat-1..12` scale in styles.css, which `--chart-1..5` aliases.
  * There is no orange slot by design: orange means "warning" in this product.
  */
-export const CATEGORICAL_SLOT_COUNT = 6;
+export const CATEGORICAL_SLOT_COUNT = 12;
 
 export const seriesColor = (index: number): string =>
   `var(--cat-${(Math.abs(index) % CATEGORICAL_SLOT_COUNT) + 1})`;

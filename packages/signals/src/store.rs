@@ -10,9 +10,7 @@ use duckdb::{Connection, OptionalExt, Row, params, params_from_iter, types::Valu
 use serde_json::{Value, json};
 
 use crate::{
-    custom::{
-        CustomSignalDef, CustomSignalError, CustomSignalSpec, validate_custom_signal,
-    },
+    custom::{CustomSignalDef, CustomSignalError, CustomSignalSpec, validate_custom_signal},
     model::{
         DailyCount, SignalCatalogItem, SignalDetails, SignalEvent, SignalInsight, SignalSeverity,
         SignalSubscription,
@@ -71,6 +69,7 @@ const INSIGHTS_EVENT_LIMIT: i64 = 10_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct ListEventsFilter {
+    pub event_id: Option<String>,
     pub service_name: Option<String>,
     pub signal_type: Option<String>,
     pub severity: Option<SignalSeverity>,
@@ -161,7 +160,12 @@ impl SignalStore {
             let tmp_dir = trace_types::temp_dir_for_db(path);
             let escaped = trace_types::escape_sql_string(&tmp_dir.to_string_lossy());
             conn.execute_batch(&format!("SET temp_directory = '{escaped}';"))
-                .with_context(|| format!("setting signals duckdb temp_directory = {}", tmp_dir.display()))?;
+                .with_context(|| {
+                    format!(
+                        "setting signals duckdb temp_directory = {}",
+                        tmp_dir.display()
+                    )
+                })?;
             tracing::info!(temp_directory = %tmp_dir.display(), "configured signals duckdb temp_directory");
         }
         if let Some(ref limit) = cfg.memory_limit {
@@ -452,6 +456,10 @@ impl SignalStore {
     ) -> Result<SignalEventPage> {
         let mut clauses = vec!["TRUE".to_string()];
         let mut args = Vec::new();
+        if let Some(id) = filter.event_id.as_deref().filter(|s| !s.is_empty()) {
+            clauses.push("id = ?".into());
+            args.push(SqlValue::Text(id.to_string()));
+        }
         if let Some(service) = filter.service_name.as_deref().filter(|s| !s.is_empty()) {
             clauses.push("service_name = ?".into());
             args.push(SqlValue::Text(service.to_string()));
@@ -546,7 +554,10 @@ impl SignalStore {
         Ok(updated as i64)
     }
 
-    pub fn list_subscriptions(&self, service_name: Option<&str>) -> Result<Vec<SignalSubscription>> {
+    pub fn list_subscriptions(
+        &self,
+        service_name: Option<&str>,
+    ) -> Result<Vec<SignalSubscription>> {
         let conn = self.reader()?;
         let mut subs = Vec::new();
         if let Some(service) = service_name {
@@ -639,7 +650,8 @@ impl SignalStore {
             .query_map(params_from_iter(args.iter()), read_event)?
             .collect::<duckdb::Result<Vec<_>>>()?;
 
-        let mut custom_stmt = conn.prepare(&format!("SELECT {CUSTOM_SELECT} FROM custom_signals"))?;
+        let mut custom_stmt =
+            conn.prepare(&format!("SELECT {CUSTOM_SELECT} FROM custom_signals"))?;
         let custom_defs = custom_stmt
             .query_map([], read_custom_signal)?
             .collect::<duckdb::Result<Vec<_>>>()?;

@@ -97,7 +97,7 @@ function PromptDialog({
           )}
         >
           {sections.length > 1 && (
-            <div className="flex shrink-0 flex-col gap-0.5 overflow-y-auto border-b border-border/70 p-2 md:border-b-0 md:border-r">
+            <div className="flex shrink-0 flex-col gap-0.5 overflow-y-auto scroll-fade-y border-b border-border/70 p-2 md:border-b-0 md:border-r">
               {sections.map((section) => (
                 <button
                   className={cn(
@@ -125,7 +125,7 @@ function PromptDialog({
               <p className="truncate text-xs text-foreground">{active?.label}</p>
               {active && <CopyButton text={active.text} />}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div className="min-h-0 flex-1 overflow-y-auto scroll-fade-y p-4">
               <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground">
                 {active?.text}
               </pre>

@@ -569,6 +569,19 @@ def action_state(action):
     return experiment_execution.observe(action)["state"]
 
 
+def table_references(experiment):
+    revision = max(experiment.revisions.all(), key=lambda item: item.number, default=None)
+    datasets, models = set(), set()
+    for node in revision.document.get("nodes", []) if revision else []:
+        config = node.get("config", {})
+        if node.get("kind") == "data" and config.get("dataset"):
+            datasets.add(config["dataset"])
+        selection = config if node.get("kind") == "model" else config.get("model", {})
+        if isinstance(selection, dict) and isinstance(selection.get("model"), str):
+            models.add(selection["model"])
+    return {"datasets": sorted(datasets), "models": sorted(models)}
+
+
 def describe(experiment):
     revisions = list(experiment.revisions.order_by("-number"))
     source_ids = {

@@ -19,8 +19,6 @@ import { displayJobStatus, type RunningJobItem } from "@/lib/running-jobs";
 import type { Activity } from "@/openapi";
 
 const linkedTasks = new Set(["dataset_run", "finetune_job", "eval_run"]);
-const rowButton =
-  "block max-w-full truncate text-left font-medium text-foreground outline-none after:absolute after:inset-0";
 
 function dayLabel(date: Date) {
   if (isToday(date)) return "Today";
@@ -125,7 +123,11 @@ function ActivityNotification({
               projectId={event.project}
             />
           ) : (
-            <button className={rowButton} onClick={onRead} type="button">
+            <button
+              className="block max-w-full truncate text-left font-medium text-foreground outline-none after:absolute after:inset-0"
+              onClick={onRead}
+              type="button"
+            >
               {event.action}
             </button>
           )
@@ -145,7 +147,11 @@ function JobNotification({ job, onSelect }: { job: RunningJobItem; onSelect: () 
         detail={displayJobStatus(job.status).replaceAll("_", " ")}
         mark={<Glyph className="size-4" />}
         title={
-          <button className={rowButton} onClick={onSelect} type="button">
+          <button
+            className="block max-w-full truncate text-left font-medium text-foreground outline-none after:absolute after:inset-0"
+            onClick={onSelect}
+            type="button"
+          >
             {job.title}
           </button>
         }
@@ -198,7 +204,8 @@ export function RunningJobsButton() {
           {unread > 0 && (
             <span
               aria-hidden
-              className="pointer-events-none ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-sm bg-foreground px-0.5 text-xs font-semibold leading-none text-background tabular-nums group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:-top-1.5 group-data-[collapsible=icon]:-right-1 group-data-[collapsible=icon]:h-3"
+              className="pointer-events-none ml-auto inline-flex h-4 min-w-4 items-center justify-center bg-foreground px-0.5 text-xs font-semibold leading-none text-background tabular-nums group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:-top-1.5 group-data-[collapsible=icon]:-right-1 group-data-[collapsible=icon]:h-3"
+              style={{ borderRadius: 999 }}
             >
               {unread > 9 ? "9+" : unread}
             </span>

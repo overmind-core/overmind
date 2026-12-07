@@ -12,10 +12,10 @@ import { cn } from "@/lib/utils";
 export interface MarkdownContentProps {
   children: string;
   compact?: boolean;
-  dividers?: boolean;
-  /** Chat replies: the larger chat type scale (styles.css `.chat-prose`) and copyable code. */
   chat?: boolean;
+  dividers?: boolean;
   className?: string;
+  renderCodeBlock?: (source: string, language?: string) => ReactNode;
 }
 
 function textOf(node: ReactNode): string {
@@ -49,9 +49,10 @@ function CopyableBlock({ children }: { children: ReactNode }) {
 export default function MarkdownContentImpl({
   children,
   compact = false,
-  dividers = true,
   chat = false,
+  dividers = true,
   className,
+  renderCodeBlock,
 }: MarkdownContentProps) {
   return (
     <div
@@ -82,16 +83,6 @@ export default function MarkdownContentImpl({
           ),
           code: ({ children, className }) => {
             const isBlock = className?.includes("language-");
-            if (chat)
-              return (
-                <code
-                  className={
-                    isBlock ? undefined : "rounded-sm bg-foreground/6 px-1 py-px font-mono"
-                  }
-                >
-                  {children}
-                </code>
-              );
             return isBlock ? (
               <code className="block overflow-x-auto rounded-sm bg-muted px-3 py-2 font-mono text-xs">
                 {children}
@@ -141,24 +132,34 @@ export default function MarkdownContentImpl({
             <ol className="mb-3 list-decimal pl-5 last:mb-0 space-y-0.5">{children}</ol>
           ),
           p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
-          pre: ({ children }) =>
-            chat ? (
-              <CopyableBlock>{children}</CopyableBlock>
-            ) : (
+          pre: ({ children, node }) => {
+            if (chat && !renderCodeBlock) return <CopyableBlock>{children}</CopyableBlock>;
+            const code = node?.children[0];
+            if (renderCodeBlock && code?.type === "element" && code.tagName === "code") {
+              const source = code.children
+                .map((child) => (child.type === "text" ? child.value : ""))
+                .join("")
+                .replace(/\n$/, "");
+              const classes = code.properties.className;
+              const language = Array.isArray(classes)
+                ? classes
+                    .map(String)
+                    .find((value) => value.startsWith("language-"))
+                    ?.slice(9)
+                : undefined;
+              return <div className="mb-2 last:mb-0">{renderCodeBlock(source, language)}</div>;
+            }
+            return (
               <pre className="mb-2 overflow-x-auto rounded-md bg-wash-raised px-3 py-2 last:mb-0">
                 {children}
               </pre>
-            ),
+            );
+          },
           strong: ({ children }) => (
             <strong className="font-semibold text-foreground">{children}</strong>
           ),
           table: ({ children }) => (
-            <div
-              className={cn(
-                "mb-2 overflow-x-auto last:mb-0",
-                chat && "rounded-sm border border-border"
-              )}
-            >
+            <div className="mb-2 overflow-x-auto last:mb-0">
               <table className="w-full border-collapse text-xs">{children}</table>
             </div>
           ),

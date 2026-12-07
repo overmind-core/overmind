@@ -4,10 +4,12 @@ import uuid
 from datetime import timedelta
 
 import pytest
+import time_machine
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from collector import seed_trace_rows
 from overbae.models import (
     Project,
     ProjectMembership,
@@ -112,26 +114,28 @@ def _statuses_on_every_read_path(client, project, trace_id) -> set[str]:
     return statuses
 
 
-def test_rooted_trace_reads_completed_on_every_path():
+def test_rooted_trace_reads_completed_on_every_path(trace_collector):
     client, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
     root = _span(project, trace_id=trace_id, start_ns=1)
     _span(project, trace_id=trace_id, parent=root.span_id, start_ns=2)
     _span(project, trace_id=trace_id, parent=root.span_id, start_ns=3)
 
+    seed_trace_rows(project)
     assert _statuses_on_every_read_path(client, project, trace_id) == {"completed"}
 
 
-def test_rootless_fresh_trace_reads_live_on_every_path():
+def test_rootless_fresh_trace_reads_live_on_every_path(trace_collector):
     client, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
     _span(project, trace_id=trace_id, parent="a" * 16, start_ns=1)
     _span(project, trace_id=trace_id, parent="a" * 16, start_ns=2)
 
+    seed_trace_rows(project)
     assert _statuses_on_every_read_path(client, project, trace_id) == {"live"}
 
 
-def test_rootless_stale_trace_reads_interrupted_on_every_path(settings):
+def test_rootless_stale_trace_reads_interrupted_on_every_path(settings, trace_collector):
     settings.TRACE_SETTLE_SECONDS = 60
     client, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
@@ -141,7 +145,9 @@ def test_rootless_stale_trace_reads_interrupted_on_every_path(settings):
     ):
         _age(span, minutes=5)
 
-    assert _statuses_on_every_read_path(client, project, trace_id) == {"interrupted"}
+    seed_trace_rows(project)
+    with time_machine.travel(timezone.now() + timedelta(minutes=5), tick=True):
+        assert _statuses_on_every_read_path(client, project, trace_id) == {"interrupted"}
 
 
 def test_list_page_batches_status_into_one_query(django_assert_num_queries):
@@ -186,15 +192,17 @@ def test_has_model_filter_matches_rootless_trace():
     assert [r["trace_id"] for r in rows] == [trace_id]
 
 
-def test_trace_detail_reports_status():
+def test_trace_detail_reports_status(trace_collector):
     client, project = _client_and_project()
     trace_id = uuid.uuid4().hex[:32]
     _span(project, trace_id=trace_id, parent="a" * 16)
 
+    seed_trace_rows(project)
     response = client.get(f"{TRACES_URL}{trace_id}/")
     assert response.status_code == 200
     assert response.data["trace_status"] == "live"
 
     _span(project, trace_id=trace_id)
+    seed_trace_rows(project)
     response = client.get(f"{TRACES_URL}{trace_id}/")
     assert response.data["trace_status"] == "completed"

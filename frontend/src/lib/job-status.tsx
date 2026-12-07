@@ -32,11 +32,6 @@ const STATUS_FACE: Record<string, { icon: React.ReactNode; label: string; spinni
   awaiting_output: { icon: <Icon.job className="size-3.5" />, label: "Awaiting output" },
   blocked: { icon: <Icon.warning className="size-3.5" />, label: "Blocked" },
   cancelled: { icon: <Icon.failed className="size-3.5" />, label: "Cancelled" },
-  cancelling: {
-    icon: <Spinner className="text-current" size="sm" />,
-    label: "Cancelling",
-    spinning: true,
-  },
   completed: { icon: <Icon.success className="size-3.5" />, label: "Completed" },
   deploying: {
     icon: <Spinner className="text-current" size="sm" />,

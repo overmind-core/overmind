@@ -229,7 +229,8 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
     assert list_body["nameContains"] == "agent"
     assert list_body["orderBy"] == "ORDER_FIELD_DURATION"
     assert list_body["ascending"] is True
-    assert int(list_body["startTimeNsGte"]) > 0
+    assert int(list_body["receivedAtMsGte"]) > 0
+    assert "startTimeNsGte" not in list_body
 
     assert list(source.iter_trace_ids(project.id)) == [t1, t3]
 
@@ -247,7 +248,7 @@ def test_filter_selection_translates_filters_exclusions_limit_and_pagination(scr
 
 
 @override_settings(OTEL_URL=COLLECTOR)
-def test_falls_back_to_postgres_when_project_has_no_collector_traces(scripted):
+def test_postgres_rows_do_not_resurrect_traces_absent_from_the_collector(scripted):
     project = make_project()
     trace = uuid.uuid4().hex
     Span.objects.create(
@@ -271,13 +272,12 @@ def test_falls_back_to_postgres_when_project_has_no_collector_traces(scripted):
     )
 
     source = selection.TraceSource.parse({"filters": {"project": str(project.id)}})
-    assert source.count(project.id) == 1
-    assert list(source.iter_trace_ids(project.id)) == [trace]
+    assert source.count(project.id) == 0
+    assert list(source.iter_trace_ids(project.id)) == []
 
     dataset = Dataset.objects.create(project=project, name="legacy")
-    land.land_traces(dataset, {"trace_ids": [trace]})
-    df = read_table(paths.cell_path(dataset.id, dataset.source.id))
-    assert df["trace_id"].tolist() == [trace]
+    with pytest.raises(land.LandError):
+        land.land_traces(dataset, {"trace_ids": [trace]})
 
 
 @override_settings(OTEL_URL=COLLECTOR)

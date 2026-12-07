@@ -8,6 +8,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable
 from urllib.parse import parse_qs, quote, unquote, urlparse
+from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -55,7 +56,9 @@ from overbae.services import (
     inference_requests,
     model_workflows,
     operational_progress,
+    otel_collector,
     research_triggers,
+    slack,
     training_monitoring,
 )
 from overbae.services.codebase.flow import build_capability_flow
@@ -707,13 +710,13 @@ def _capability_resource(project, value: str, uri: str) -> dict:
 
 
 def _trace_resource(project, value: str, uri: str) -> dict:
-    queryset = (
-        Span.objects.filter(project=project, trace_id=value)
-        .select_related("capability", "conversation")
-        .order_by("start_time_ns")
-    )
-    span_count = queryset.count()
-    spans = list(queryset[:MAX_INSTRUMENTATION_SPANS])
+    try:
+        traces = otel_collector.fetch_traces(project.id, [value])
+    except otel_collector.CollectorError as exc:
+        raise MCPError("collector_unavailable", "Trace collector is unavailable.") from exc
+    all_spans = traces.get(value, [])
+    span_count = len(all_spans)
+    spans = all_spans[:MAX_INSTRUMENTATION_SPANS]
     if not spans:
         raise _not_found("trace", value)
     root = next((span for span in spans if span.parent_span_id is None), spans[0])
@@ -1491,6 +1494,26 @@ def _read_resource_sync(project, raw_uri: str) -> dict:
             "revision_total": total,
             "next_offset": offset + limit if offset + limit < total else None,
         }
+    if host == "slack" and not segments:
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        notification = {}
+        if "run" in params:
+            try:
+                if len(params["run"]) != 1:
+                    raise ValueError
+                run_id = UUID(params["run"][0])
+            except ValueError:
+                raise MCPError("invalid_input", "Supply one experiment run UUID.") from None
+            notification = {
+                "run": str(run_id),
+                "notification": slack.run_notification(project, run_id),
+            }
+        return {
+            **notification,
+            **slack.connection_status(project),
+            "setup_url": f"{settings.FRONTEND_URL.rstrip('/')}/integrations?projectId={project.pk}",
+            "setup_action": "Connect Slack in the Console and approve the destination channel.",
+        }
     if host == "activity" and not segments:
         params = parse_qs(parsed.query, keep_blank_values=True)
         try:
@@ -1721,6 +1744,13 @@ def resource_list() -> list[types.Resource]:
             title="Signal events",
             uri="overmind://signal-events",
             description="The project's newest signal events and its unseen count. Account connections must add ?project_id=ID.",
+            mimeType=JSON_MIME,
+        ),
+        types.Resource(
+            name="slack",
+            title="Slack notification connection",
+            uri="overmind://slack",
+            description="Project Slack connection, channel and delivery health. Optional run=UUID reads that experiment run notification. Account connections add project_id. OAuth consent and notification opt-in are controlled in the Console.",
             mimeType=JSON_MIME,
         ),
         types.Resource(

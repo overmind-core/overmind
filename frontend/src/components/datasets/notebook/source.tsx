@@ -1,5 +1,7 @@
 import { type ReactNode, useState } from "react";
 
+import { Link } from "@tanstack/react-router";
+
 import apiClient from "@/client";
 import { SOURCE_KIND_LABEL } from "@/components/datasets/badges";
 import { DatasetFileUpload } from "@/components/datasets/dataset-file-upload";
@@ -51,18 +53,22 @@ export function extractionStatus(spec: unknown): string | undefined {
 export function SourceDetails({
   datasetId,
   kind,
+  projectId,
   spec,
 }: {
   datasetId: string;
   kind: Dataset["sourceKind"];
+  projectId: string;
   spec: unknown;
 }) {
   const sourceSpec = spec as {
     sources?: SourceArtifact[];
+    combined_from?: { dataset: string; name: string; rows: number }[];
     filename?: string;
     derived_from?: { version?: string };
   } | null;
   const sources = sourceSpec?.sources ?? [];
+  const combined = sourceSpec?.combined_from ?? [];
   const [error, setError] = useState("");
   const [downloading, setDownloading] = useState<string | null>(null);
   const download = async (source: SourceArtifact) => {
@@ -94,6 +100,22 @@ export function SourceDetails({
   return (
     <div aria-label="Dataset sources" className="border-b border-border/70 px-2.5 py-2">
       <div className="flex flex-wrap gap-2">
+        {combined.map((member) => (
+          <Link
+            className="min-w-0 max-w-full rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            key={member.dataset}
+            params={{ datasetId: member.dataset }}
+            search={{ projectId }}
+            title={member.name}
+            to="/datasets/$datasetId"
+          >
+            <Badge className="h-7 max-w-full gap-2 bg-card" size="chip" variant="outline">
+              <Icon.dataset className="size-3" />
+              <span className="min-w-0 max-w-sm truncate">{member.name}</span>
+              <span className="text-muted-foreground">{member.rows.toLocaleString()} rows</span>
+            </Badge>
+          </Link>
+        ))}
         {sources.length ? (
           sources.map((source) => (
             <Badge
@@ -116,7 +138,7 @@ export function SourceDetails({
               </Button>
             </Badge>
           ))
-        ) : (
+        ) : combined.length ? null : (
           <Badge className="max-w-full gap-2 bg-card" size="chip" title={label} variant="outline">
             {kind === "file" && !sourceSpec?.derived_from ? (
               <FileTypeIcon className="size-3" filename={String(label)} />
@@ -157,6 +179,22 @@ export function SourceLanding({
   const ready =
     upload.files.length > 0 &&
     upload.files.every((file) => file.status === "ready" && file.reviewed === true);
+  if (landing) {
+    return (
+      <article aria-label="Source" className="relative w-full px-3 py-3">
+        <div className="relative z-10 inline-flex h-6 items-center gap-1.5 rounded-sm border border-border bg-card px-2 text-xs">
+          <Icon.file className="size-3" />
+          Source
+        </div>
+        <div className="-mt-3 rounded-md border border-border bg-card px-3 pt-7 pb-4">
+          <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+            <Spinner className="size-3" />
+            <span className="status-shimmer">{landingStatus || "Reading source data"}</span>
+          </p>
+        </div>
+      </article>
+    );
+  }
   return (
     <article aria-label="Source" className="m-3 rounded-sm border border-border">
       <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2 text-xs">
@@ -168,27 +206,18 @@ export function SourceLanding({
         {brief && (
           <p className="max-w-prose whitespace-pre-wrap text-sm leading-relaxed">{brief}</p>
         )}
-        {landing ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Spinner className="size-3" />
-            {landingStatus || "Reading source data"}
-          </p>
-        ) : (
-          <>
-            <DatasetFileUpload busy={busy || attach.isPending} onError={setError} upload={upload} />
-            {upload.files.length > 0 && (
-              <Button
-                disabled={busy || !ready || attach.isPending}
-                onClick={() =>
-                  attach.mutate({ uploads: upload.files.map((file) => file.uploadId!) })
-                }
-                size="sm"
-              >
-                {attach.isPending && <Spinner className="size-3" />}Read source
-              </Button>
-            )}
-          </>
-        )}
+        <DatasetFileUpload busy={busy || attach.isPending} onError={setError} upload={upload} />
+        <div className="flex gap-2">
+          {upload.files.length > 0 && (
+            <Button
+              disabled={busy || !ready || attach.isPending}
+              onClick={() => attach.mutate({ uploads: upload.files.map((file) => file.uploadId!) })}
+              size="sm"
+            >
+              {attach.isPending && <Spinner className="size-3" />}Read source
+            </Button>
+          )}
+        </div>
         {error && (
           <p className="text-xs text-muted-foreground" role="alert">
             {error}

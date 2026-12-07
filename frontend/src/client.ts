@@ -50,6 +50,7 @@ import {
   FeedbackApi,
   FinetuningJobsApi,
   InferenceRequestsApi,
+  McpConnectionsApi,
   McpOauthApi,
   ModelsApi,
   NativeEvaluationsApi,
@@ -59,8 +60,7 @@ import {
   ResearchExperimentsApi,
   ResponseError,
   SessionsApi,
-  SignalEventsApi,
-  SignalSubscriptionsApi,
+  SlackIntegrationsApi,
   TracesApi,
   TrainingCampaignsApi,
   TrainingExperimentsApi,
@@ -425,6 +425,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export class API {
+  mcpConnections: McpConnectionsApi;
+  slackIntegrations: SlackIntegrationsApi;
   mcpOauth: McpOauthApi;
   agent: AgentApi;
   projectSetup: ProjectSetupApi;
@@ -470,14 +472,14 @@ export class API {
   evalRuns: EvalRunsApi;
   evalRunRows: EvalRunRowsApi;
   evalScores: EvalScoresApi;
-  signalEvents: SignalEventsApi;
-  signalSubscriptions: SignalSubscriptionsApi;
   activity: ActivityApi;
   assistantThreads: AssistantThreadsApi;
 
   constructor(private cfg: Configuration) {
     this.activity = new ActivityApi(this.cfg);
     this.assistantThreads = new AssistantThreadsApi(this.cfg);
+    this.mcpConnections = new McpConnectionsApi(this.cfg);
+    this.slackIntegrations = new SlackIntegrationsApi(this.cfg);
     this.mcpOauth = new McpOauthApi(this.cfg);
     this.agent = new AgentApi(this.cfg);
     this.projectSetup = new ProjectSetupApi(this.cfg);
@@ -519,8 +521,6 @@ export class API {
     this.evalRuns = new EvalRunsApi(this.cfg);
     this.evalRunRows = new EvalRunRowsApi(this.cfg);
     this.evalScores = new EvalScoresApi(this.cfg);
-    this.signalEvents = new SignalEventsApi(this.cfg);
-    this.signalSubscriptions = new SignalSubscriptionsApi(this.cfg);
   }
 }
 

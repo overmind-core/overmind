@@ -18,9 +18,11 @@ import { useOnboardingStatus } from "@/hooks/use-query";
 import { parseDrfOrdering } from "@/lib/drf-ordering";
 import type { ProjectsSearch } from "@/lib/schemas";
 import { projectsSearchSchema } from "@/lib/schemas";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 
 export const Route = createFileRoute("/_auth/projects/")({
   component: ProjectsPage,
+  search: { middlewares: [retainWorkspaceTab("/projects")] },
   validateSearch: projectsSearchSchema,
 });
 
@@ -85,14 +87,6 @@ const columns: ColumnDef<ProjectRow, unknown>[] = [
 
 function ProjectsPage() {
   const navigate = Route.useNavigate();
-  const openProject = (projectId: string, section?: "members") => {
-    selectProject(projectId);
-    navigate({
-      params: { projectId },
-      search: (prev) => ({ ...prev, projectId, section }),
-      to: "/projects/$projectId",
-    });
-  };
   const searchParams = Route.useSearch();
   const { sortBy, sortDirection } = searchParams;
   const { data, isLoading, error } = useProjectsList();
@@ -148,7 +142,20 @@ function ProjectsPage() {
     });
   }, [data, sortBy, sortDirection]);
 
-  const header = <PageHeader title="Projects" variant="workspace" />;
+  const header = (
+    <PageHeader
+      actions={
+        <Button onClick={() => setCreateOpen(true)} type="button">
+          <Icon.projectAdd />
+          New project
+        </Button>
+      }
+      description="Create and manage workspace projects."
+      icon={<Icon.project aria-hidden className="size-6 shrink-0 [image-rendering:pixelated]" />}
+      title="Projects"
+      variant="workspace"
+    />
+  );
 
   return (
     <PageShell header={header} variant="full">
@@ -165,7 +172,14 @@ function ProjectsPage() {
         onOrderingChange={handleOrderingChange}
         onPageChange={() => {}}
         onPageSizeChange={() => {}}
-        onRowClick={(project) => openProject(project.projectId)}
+        onRowClick={(project) => {
+          selectProject(project.projectId);
+          navigate({
+            params: { projectId: project.projectId },
+            search: (prev) => ({ ...prev, projectId: project.projectId }),
+            to: "/projects/$projectId",
+          });
+        }}
         ordering={ordering}
         page={1}
         pageSize={8}
@@ -173,16 +187,17 @@ function ProjectsPage() {
           {
             icon: <Icon.addUser aria-hidden />,
             label: "Add member",
-            onSelect: () => openProject(project.projectId, "members"),
+            onSelect: () => {
+              selectProject(project.projectId);
+              void navigate({
+                params: { projectId: project.projectId },
+                search: { projectId: project.projectId, section: "members" },
+                to: "/projects/$projectId",
+              });
+            },
           },
         ]}
         storageKey="projects:table-cols"
-        toolbar={
-          <Button className="ml-auto" onClick={() => setCreateOpen(true)} type="button">
-            <Icon.projectAdd />
-            New project
-          </Button>
-        }
       />
     </PageShell>
   );

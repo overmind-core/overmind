@@ -15,8 +15,10 @@ from overbae.models import (
     ProjectMembership,
 )
 from overbae.services.activity import actor
+from overbae.services.datasets import land
 from overbae.services.mcp.context import bind_context
 from overbae.services.mcp.resources import read_resource
+from tests.workshop_script_fixtures import identity_script, retained_package
 
 pytestmark = [pytest.mark.django_db, pytest.mark.covers("live-console")]
 
@@ -59,6 +61,36 @@ def test_feed_never_copies_tool_arguments_and_failed_calls_record_nothing():
     rejected = call_tool("create_eval_matrix_row", {"name": "Invalid"}, context)
     assert rejected.isError
     assert read_activity(context)["count"] == after["count"]
+
+
+def test_pipeline_started_over_mcp_appears_in_the_activity_feed():
+    context = mcp_context(permission=["read", "write"])
+    dataset = Dataset.objects.create(project=context.project, name="Preparation")
+    land.land_rows(dataset, [{"value": 1}])
+    dataset.refresh_from_db()
+    pipeline = call(
+        context,
+        "save_dataset_pipeline",
+        name="Copy",
+        request_key="copy",
+        package=retained_package(context.project, context.user, [identity_script()]),
+    )["pipeline"]
+    call(
+        context,
+        "run_dataset_pipeline",
+        dataset=str(dataset.pk),
+        pipeline=pipeline["id"],
+        source_cell=str(dataset.active_cell.pk),
+        source_fingerprint=dataset.active_cell.fingerprint,
+        request_key="run-copy",
+    )
+    [event] = [
+        item
+        for item in read_activity(context)["results"]
+        if item["task_kind"] == "dataset_preparation" and item["task_id"] == str(dataset.pk)
+    ]
+    assert event["status"] == "running"
+    assert event["assets"][0]["id"] == str(dataset.pk)
 
 
 @pytest.mark.covers("tenancy")

@@ -2,53 +2,37 @@ import { Link } from "@tanstack/react-router";
 
 import type { ActivityAsset } from "@/openapi";
 
-const className =
+const rowLinkClass =
   "block truncate font-medium text-foreground outline-none after:absolute after:inset-0";
-
-interface LinkProps {
-  id: string;
-  projectId: string;
-  onClick?: () => void;
-}
-
-const toTraining = ({ id, projectId, onClick }: LinkProps, label: string) => (
-  <Link
-    className={className}
-    onClick={onClick}
-    search={{ groupId: id, jobId: id, projectId }}
-    to="/training"
-  >
-    {label}
-  </Link>
-);
-
-const toDataset = ({ id, projectId, onClick }: LinkProps, label: string) => (
-  <Link
-    className={className}
-    onClick={onClick}
-    params={{ datasetId: id }}
-    search={{ projectId }}
-    to="/datasets/$datasetId"
-  >
-    {label}
-  </Link>
-);
 
 export function ActivityAssetLink({
   asset,
-  ...props
-}: Omit<LinkProps, "id"> & { asset: ActivityAsset }) {
-  const link = { ...props, id: asset.id };
-  if (asset.kind === "training_job") return toTraining(link, asset.label);
-  if (asset.kind === "dataset") return toDataset(link, asset.label);
-  if (asset.kind === "experiment")
+  projectId,
+  onClick,
+}: {
+  asset: ActivityAsset;
+  projectId: string;
+  onClick?: () => void;
+}) {
+  if (asset.kind === "training_job")
     return (
       <Link
-        className={className}
-        onClick={props.onClick}
-        params={{ experimentId: asset.id }}
-        search={{ projectId: props.projectId }}
-        to="/experiments/$experimentId"
+        className={rowLinkClass}
+        onClick={onClick}
+        search={{ groupId: asset.id, jobId: asset.id, projectId }}
+        to="/training"
+      >
+        {asset.label}
+      </Link>
+    );
+  if (asset.kind === "dataset")
+    return (
+      <Link
+        className={rowLinkClass}
+        onClick={onClick}
+        params={{ datasetId: asset.id }}
+        search={{ projectId }}
+        to="/datasets/$datasetId"
       >
         {asset.label}
       </Link>
@@ -56,10 +40,10 @@ export function ActivityAssetLink({
   if (asset.kind === "capability")
     return (
       <Link
-        className={className}
-        onClick={props.onClick}
+        className={rowLinkClass}
+        onClick={onClick}
         params={{ capabilityId: asset.id }}
-        search={{ projectId: props.projectId }}
+        search={{ projectId }}
         to="/capabilities/$capabilityId"
       >
         {asset.label}
@@ -67,9 +51,9 @@ export function ActivityAssetLink({
     );
   return (
     <Link
-      className={className}
-      onClick={props.onClick}
-      search={{ projectId: props.projectId, view: "online" }}
+      className={rowLinkClass}
+      onClick={onClick}
+      search={{ projectId, view: "sets" }}
       to="/evaluations"
     >
       {asset.label}
@@ -77,19 +61,51 @@ export function ActivityAssetLink({
   );
 }
 
-export function ActivityTaskLink({ kind, ...props }: LinkProps & { kind: string }) {
-  if (kind === "dataset_run") return toDataset(props, "Source import");
-  if (kind === "finetune_job") return toTraining(props, "Training task");
-  if (kind !== "eval_run") return null;
-  return (
-    <Link
-      className={className}
-      onClick={props.onClick}
-      params={{ runId: props.id }}
-      search={{ projectId: props.projectId }}
-      to="/evaluations/runs/$runId"
-    >
-      Evaluation task
-    </Link>
-  );
+export function ActivityTaskLink({
+  kind,
+  id,
+  projectId,
+  onClick,
+}: {
+  kind: string;
+  id: string;
+  projectId: string;
+  onClick?: () => void;
+}) {
+  if (kind === "dataset_run")
+    return (
+      <Link
+        className={rowLinkClass}
+        onClick={onClick}
+        params={{ datasetId: id }}
+        search={{ projectId }}
+        to="/datasets/$datasetId"
+      >
+        Source import
+      </Link>
+    );
+  if (kind === "finetune_job")
+    return (
+      <Link
+        className={rowLinkClass}
+        onClick={onClick}
+        search={{ groupId: id, jobId: id, projectId }}
+        to="/training"
+      >
+        Training task
+      </Link>
+    );
+  if (kind === "eval_run")
+    return (
+      <Link
+        className={rowLinkClass}
+        onClick={onClick}
+        params={{ runId: id }}
+        search={{ projectId }}
+        to="/evaluations/runs/$runId"
+      >
+        Evaluation task
+      </Link>
+    );
+  return null;
 }

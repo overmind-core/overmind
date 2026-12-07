@@ -485,6 +485,7 @@ class AskUser(Contract):
 class RequestAccess(Contract):
     purpose: str = Field(min_length=1, max_length=500)
     hosts: list[str] = Field(min_length=1, max_length=10)
+    credentials: list[Literal["huggingface"]] = Field(default_factory=list, max_length=1)
 
     @model_validator(mode="after")
     def named_hosts(self):

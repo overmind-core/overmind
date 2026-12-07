@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 
 import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
+import { motion, useReducedMotion } from "motion/react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -17,16 +18,31 @@ import { SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useGuestGate } from "@/hooks/use-guest-gate";
-import { selectProject } from "@/hooks/use-project-search-sync";
+import { projectSwitchPath, selectProject } from "@/hooks/use-project-search-sync";
 import { useProjectsList } from "@/hooks/use-projects";
 import { notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
-import { workspaceSection } from "@/lib/workspace-navigation";
 
-const markTones = [1, 2, 3, 4, 5, 6].map((n) => `bg-cat-${n}/15 text-cat-${n}`);
+const markTones = [
+  "bg-cat-1/15 text-cat-1",
+  "bg-cat-2/15 text-cat-2",
+  "bg-cat-3/15 text-cat-3",
+  "bg-cat-4/15 text-cat-4",
+  "bg-cat-5/15 text-cat-5",
+  "bg-cat-6/15 text-cat-6",
+];
 
-function ProjectMark({ id, name, compact }: { id: string; name: string; compact?: boolean }) {
-  const tone = [...id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % markTones.length;
+function ProjectMark({
+  id,
+  name,
+  compact = false,
+}: {
+  id: string;
+  name: string;
+  compact?: boolean;
+}) {
+  const tone =
+    Array.from(id).reduce((sum, character) => sum + character.charCodeAt(0), 0) % markTones.length;
   return (
     <span
       aria-hidden="true"
@@ -53,6 +69,7 @@ export function ProjectSelector({ compact = false }: { compact?: boolean }) {
   const [pendingId, setPendingId] = useState<string>();
   const commandRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const reduceMotion = useReducedMotion();
   const projects = projectsQuery.data?.projects ?? [];
   const current = projects.find((project) => project.projectId === (pendingId ?? projectId));
   const name = current?.name ?? "Select project";
@@ -65,7 +82,7 @@ export function ProjectSelector({ compact = false }: { compact?: boolean }) {
     setPendingId(id);
     try {
       selectProject(id);
-      await navigate({ search: { projectId: id }, to: workspaceSection(pathname) });
+      await navigate({ search: { projectId: id }, to: projectSwitchPath(pathname) });
       if (isMobile) setOpenMobile(false);
     } catch (error) {
       selectProject(projectId);
@@ -90,9 +107,12 @@ export function ProjectSelector({ compact = false }: { compact?: boolean }) {
           size="lg"
           tooltip={name}
         >
-          <span
-            className="flex min-w-0 flex-1 animate-in fade-in-0 slide-in-from-bottom-[3px] items-center gap-2 duration-200 group-data-[collapsible=icon]:justify-center motion-reduce:animate-none"
+          <motion.span
+            animate={{ opacity: 1, y: 0 }}
+            className="flex min-w-0 flex-1 items-center gap-2 group-data-[collapsible=icon]:justify-center"
+            initial={{ opacity: 0, y: reduceMotion ? 0 : 3 }}
             key={current?.projectId ?? "empty"}
+            transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
           >
             <ProjectMark
               compact={compact}
@@ -109,7 +129,7 @@ export function ProjectSelector({ compact = false }: { compact?: boolean }) {
                 </span>
               </span>
             )}
-          </span>
+          </motion.span>
           {!compact &&
             (pendingId ? (
               <Spinner size="sm" />
@@ -191,25 +211,28 @@ export function ProjectSelector({ compact = false }: { compact?: boolean }) {
           </Button>
         )}
         <div className="mt-1 space-y-0.5">
-          {(
-            [
-              [Icon.add, "New project", "new"],
-              [Icon.settings, "Manage projects", undefined],
-            ] as const
-          ).map(([Glyph, label, createProject]) => (
-            <Button
-              className="w-full justify-start"
-              key={label}
-              onClick={guard(() => {
-                close();
-                void navigate({ search: { createProject, projectId }, to: "/projects" });
-              })}
-              size="sm"
-              variant="secondary"
-            >
-              <Glyph /> {label}
-            </Button>
-          ))}
+          <Button
+            className="w-full justify-start"
+            onClick={guard(() => {
+              close();
+              void navigate({ search: { createProject: "new", projectId }, to: "/projects" });
+            })}
+            size="sm"
+            variant="secondary"
+          >
+            <Icon.add /> New project
+          </Button>
+          <Button
+            className="w-full justify-start"
+            onClick={guard(() => {
+              close();
+              void navigate({ search: { projectId }, to: "/projects" });
+            })}
+            size="sm"
+            variant="secondary"
+          >
+            <Icon.settings /> Manage projects
+          </Button>
         </div>
       </PopoverContent>
     </Popover>

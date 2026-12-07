@@ -283,7 +283,7 @@ async fn resolve_project_id(
 }
 
 fn project_id_from_otlp_json(body: &[u8]) -> Option<String> {
-    let value: Value = serde_json::from_slice(body).ok()?;
+    let value: Value = otel::codec::decode_json(body).ok()?;
     for key in ["resourceSpans", "resourceMetrics", "resourceLogs"] {
         let Some(resources) = value.get(key).and_then(Value::as_array) else {
             continue;
@@ -344,6 +344,13 @@ async fn ingest_traces(
             Err(err) => return http_error(err),
         };
     ctx.mark_ingested();
+    // Connector cursors advance only after the imported rows are durably queryable.
+    if headers
+        .get("x-overmind-ingest-sync")
+        .is_some_and(|value| value == "true")
+    {
+        return otel::ingest::traces(State(ctx.trace_store.clone()), headers, body).await;
+    }
     match ctx.ingest_queue.clone() {
         Some(queue) => otel::ingest::traces_buffered(State(queue), headers, body).await,
         None => otel::ingest::traces(State(ctx.trace_store.clone()), headers, body).await,

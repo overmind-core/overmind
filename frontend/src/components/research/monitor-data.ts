@@ -43,32 +43,34 @@ export function campaignBindings(run?: ExperimentRun): CampaignBinding[] {
 }
 
 export function operatorWorkers(agents: ExperimentMonitorAgent[]): MonitorWorker[] {
-  return agents
-    .filter((agent) => agent.active)
-    .map((agent) => {
-      const activity = record(agent.activity);
-      const state: MonitorWorker["state"] = ["failed", "blocked"].includes(agent.state)
-        ? "failed"
+  return agents.map((agent) => {
+    const activity = record(agent.activity);
+    const state: MonitorWorker["state"] = ["failed", "blocked"].includes(agent.state)
+      ? "failed"
+      : !agent.active || agent.state === "completed"
+        ? "done"
         : agent.state === "running"
           ? "working"
           : agent.state === "waiting"
             ? "waiting"
             : "idle";
-      return {
-        activity:
-          state === "waiting"
-            ? "Waiting for a run event"
-            : state === "idle"
-              ? "Ready for the next event"
+    return {
+      activity:
+        state === "waiting"
+          ? "Waiting for a run event"
+          : state === "idle"
+            ? "Ready for the next event"
+            : state === "done"
+              ? text(activity.summary) || "Experiment complete"
               : text(activity.summary) || "Inspecting the experiment",
-        detail: text(activity.reason) || text(activity.summary),
-        historyActor: agent.assignment,
-        id: agent.id,
-        name: agent.role === "operator" ? "Experiment operator" : `${agent.role} agent`,
-        role: "Flow supervision",
-        state,
-      };
-    });
+      detail: text(activity.reason) || text(activity.summary),
+      historyActor: agent.assignment,
+      id: agent.id,
+      name: agent.role === "operator" ? "Experiment operator" : `${agent.role} agent`,
+      role: "Flow supervision",
+      state,
+    };
+  });
 }
 
 export function campaignWorker(

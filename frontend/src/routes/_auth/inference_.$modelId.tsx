@@ -46,10 +46,12 @@ import { notify } from "@/lib/notify";
 import { inferenceSearchSchema } from "@/lib/schemas";
 import { PROSE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
+import { retainWorkspaceTab } from "@/lib/workspace-navigation";
 import type { DeployedModel } from "@/openapi";
 
 export const Route = createFileRoute("/_auth/inference_/$modelId")({
   component: ModelDetailPage,
+  search: { middlewares: [retainWorkspaceTab("/inference")] },
   // The list's schema, not the bare project one: zod strips undeclared keys, so
   // the filters and page must be declared here to survive the round trip out.
   validateSearch: inferenceSearchSchema,
@@ -63,10 +65,12 @@ function ModelDetailPage() {
   const { data: model, isLoading, error, refetch } = useDeployedModelQuery(modelId);
   const [weightsOpen, setWeightsOpen] = useState(false);
   const checkpoints = useModelCheckpointsQuery(modelId, weightsOpen);
-  const { data: live } = useModelLiveQuery(modelId, true);
+  const { data: live } = useModelLiveQuery(modelId, model?.status === "ready");
 
   // The copy-prompt path operates on the originating finetuning job.
-  const { data: ftJobs } = useFinetuningJobsQuery(projectId);
+  const { data: ftJobs } = useFinetuningJobsQuery(
+    weightsOpen && model?.inferenceContract !== "decision" ? projectId : undefined
+  );
   const jobs = ftJobs?.results?.filter((j) => j.id === model?.finetuningJobId) ?? [];
 
   const header = (
@@ -91,9 +95,16 @@ function ModelDetailPage() {
     />
   );
 
+  if (isLoading) {
+    return (
+      <PageShell header={<PageHeader title="Model" variant="workspace" />} variant="full">
+        <LoadingState fullPage label="Loading model" />
+      </PageShell>
+    );
+  }
+
   return (
     <PageShell header={header} variant="scroll">
-      {isLoading && <LoadingState fullPage label="Loading model" />}
       {error && (
         <DetailErrorState
           action={
@@ -164,6 +175,9 @@ function ModelDetailPage() {
                   {model.inferenceContract === "decision" ? "Decision probabilities" : "Chat"}
                 </LineageField>
                 <LineageField label="Precision">{model.quantization || "—"}</LineageField>
+                <LineageField label="Trained">
+                  <DateTime value={model.trainedAt} />
+                </LineageField>
                 <LineageField label="Deployed">
                   <DateTime value={model.deployedAt ?? model.createdAt} />
                 </LineageField>

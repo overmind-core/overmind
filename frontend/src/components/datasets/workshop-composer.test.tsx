@@ -222,13 +222,20 @@ it("waits for all files and landed source, then retries the same agent request w
   expect(calls.create).toHaveBeenCalledTimes(1);
 });
 
-it("keeps table selections across filters, synchronizes chip removal, and holds two datasets back", async () => {
-  setup(true);
+it("keeps table selections across filters, synchronizes chip removal, and sends the selection as sources", async () => {
+  const started = setup(true);
+  calls.retrieve.mockResolvedValue({
+    cells: [{ fingerprint: "hash", id: "cell", state: "ok" }],
+    id: "dataset",
+    sourceSpec: { separate_sources: [{ dataset: "separate", name: "Ports" }] },
+    state: "idle",
+  });
+  calls.start.mockResolvedValue({ id: "task" });
   const send = screen.getByRole("button", { hidden: true, name: "Send" }) as HTMLButtonElement;
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Passengers to chat" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Ports to chat" }));
   expect(calls.navigate).not.toHaveBeenCalled();
-  expect(send.disabled).toBe(true);
+  expect(send.disabled).toBe(false);
   fireEvent.change(screen.getByRole("searchbox", { name: "Search datasets" }), {
     target: { value: "Ports" },
   });
@@ -244,10 +251,18 @@ it("keeps table selections across filters, synchronizes chip removal, and holds 
     target: { value: "" },
   });
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Passengers to chat" }));
-  expect(send.disabled).toBe(false);
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Ports to chat" }));
-  expect(send.disabled).toBe(true);
-  expect(calls.create).not.toHaveBeenCalled();
+  fireEvent.click(send);
+  await waitFor(() => expect(started).toHaveBeenCalledWith("dataset"));
+  expect(calls.create.mock.calls[0][0].datasetCreateRequest).toMatchObject({
+    name: "Passengers +1",
+    source: { datasets: ["existing-0", "existing-1"] },
+  });
+  expect(calls.start.mock.calls[0][0].workshopStartRequest).toMatchObject({
+    contextDatasets: ["separate"],
+    dataset: "dataset",
+    objective: "Prepare a decision dataset",
+  });
 });
 
 it("starts on the selected dataset when it is the only attachment", async () => {
@@ -269,8 +284,14 @@ it("starts on the selected dataset when it is the only attachment", async () => 
   });
 });
 
-it("holds a selected dataset with uploaded files back from sending", async () => {
-  setup(true);
+it("sends selected datasets and uploaded files as one selection", async () => {
+  const started = setup(true);
+  calls.retrieve.mockResolvedValue({
+    cells: [{ fingerprint: "hash", id: "cell", state: "ok" }],
+    id: "dataset",
+    state: "idle",
+  });
+  calls.start.mockResolvedValue({ id: "task" });
   fireEvent.click(screen.getByRole("checkbox", { name: "Attach Ports to chat" }));
   fireEvent.change(screen.getByLabelText("Attach dataset files"), {
     target: { files: [new File(["a,b\n1,2"], "data.csv")] },
@@ -278,13 +299,17 @@ it("holds a selected dataset with uploaded files back from sending", async () =>
   const send = screen.getByRole("button", { hidden: true, name: "Send" }) as HTMLButtonElement;
   await screen.findByRole("table", { name: "The first 1 rows of data.csv" });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("table", { name: "The first 1 rows of data.csv" })).toBeNull()
-  );
-  expect(send.disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Remove Ports from chat" }));
   await waitFor(() => expect(send.disabled).toBe(false));
-  expect(calls.create).not.toHaveBeenCalled();
+  fireEvent.click(send);
+  await waitFor(() => expect(started).toHaveBeenCalledWith("dataset"));
+  expect(calls.create.mock.calls[0][0].datasetCreateRequest.source).toEqual({
+    datasets: ["existing-1"],
+    uploads: ["data.csv"],
+  });
+  expect(calls.start.mock.calls[0][0].workshopStartRequest).toMatchObject({
+    contextDatasets: [],
+    dataset: "dataset",
+  });
 });
 
 it("retains an errored source for inspection and never sends it to the agent", async () => {

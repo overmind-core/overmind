@@ -145,7 +145,7 @@ def rest_for(live_api):
 
 @pytest.fixture
 def llm_url(fake_llm):
-    with fake_llm.serve() as url:
+    with fake_llm.serve(host="0.0.0.0") as url:
         yield url
 
 
@@ -304,22 +304,36 @@ def browser():
 
 
 @pytest.fixture
-def console(browser, console_url, account, settings, request) -> Console:
+def console(browser, console_url, account, settings, request, trace_collector) -> Console:
     settings.CORS_ALLOW_ALL_ORIGINS = True
     user, _key = account
     console = browser.page(console_url)
-    console.goto("/login")
-    console.fill("#local-email", user.email)
-    console.fill("#local-password", PASSWORD)
-    console.press("Continue")
-    console.wait_until("() => !!localStorage.getItem('jwt_access')")
-    console.goto("/onboarding")
-    console._browser.call(
-        lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
-    )
-    yield console
+    ready = False
     try:
-        console.save_evidence(re.sub(r"[^\w.-]+", "_", request.node.nodeid))
+        console.goto("/login?next=%2Fonboarding")
+        console.fill("#local-email", user.email)
+        console.fill("#local-password", PASSWORD)
+        console.press("Continue")
+        console._browser.call(
+            lambda: console._page.get_by_role("heading", name="Agent", exact=True).wait_for()
+        )
+        ready = True
+        yield console
         console.healthy()
     finally:
-        console.close()
+        try:
+            facts = console.save_evidence(re.sub(r"[^\w.-]+", "_", request.node.nodeid))
+            report = getattr(request.node, "journey_report", None)
+            if not ready or (report and report.failed):
+                print("Console failure state:", json.dumps(facts))
+        finally:
+            console.close()
+
+
+@pytest.fixture
+def trace_collector(transactional_db, settings, llm_url):
+    from collector import collector_server
+
+    with collector_server(llm_url=llm_url) as url:
+        settings.OTEL_URL = url
+        yield url

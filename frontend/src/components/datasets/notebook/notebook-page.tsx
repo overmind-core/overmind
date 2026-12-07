@@ -7,6 +7,7 @@ import { NotebookControls } from "@/components/datasets/notebook/canvas-controls
 import { NotebookCell, type UsePurpose } from "@/components/datasets/notebook/cell";
 import { CellFlow } from "@/components/datasets/notebook/cell-flow";
 import { useCellMotion } from "@/components/datasets/notebook/cell-motion";
+import { outputNodes, partitionLabels } from "@/components/datasets/notebook/output";
 import { ContaminationReport } from "@/components/datasets/notebook/preparation";
 import { PreparationActions } from "@/components/datasets/notebook/preparation-actions";
 import {
@@ -18,7 +19,7 @@ import { WorkshopAgent } from "@/components/datasets/workshop-agent";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import { LoadingState, Spinner } from "@/components/ui/spinner";
+import { LoadingState } from "@/components/ui/spinner";
 import { WorkspaceChatPanel } from "@/components/workspace/workspace-chat-panel";
 import {
   activeCellOf,
@@ -28,7 +29,7 @@ import {
   intentOf,
   invalidateDataset,
   isBusy,
-  SPLIT_LABEL,
+  rankOf,
   useCancelDatasetMutation,
   useDatasetEvents,
   useDatasetPreparationQuery,
@@ -36,8 +37,8 @@ import {
   useDatasetWorkbenchQuery,
   usePatchDatasetMutation,
   useResumeDatasetImportMutation,
-  workText,
 } from "@/hooks/use-datasets";
+import { useProjectCapabilitiesQuery } from "@/hooks/use-evaluations";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { notify } from "@/lib/notify";
@@ -63,6 +64,8 @@ export function DatasetNotebook({
     cellParam,
     dataset?.updatedAt?.getTime()
   );
+  const capabilitiesQuery = useProjectCapabilitiesQuery(projectId);
+  const capabilities = capabilitiesQuery.data?.results ?? [];
 
   const patch = usePatchDatasetMutation(datasetId);
   const cancel = useCancelDatasetMutation(datasetId);
@@ -70,7 +73,7 @@ export function DatasetNotebook({
 
   const [showMinimap, setShowMinimap] = usePersistedState("workshopFlow:showMinimap", false);
   const [selectedId, setSelectedId] = useState<string | null>(cellParam ?? null);
-  const [focus, setFocus] = useState<{ id: string; request: number } | null>(
+  const [focus, setFocus] = useState<{ id: string; request: number; offset?: number } | null>(
     cellParam ? { id: cellParam, request: 0 } : null
   );
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -90,62 +93,56 @@ export function DatasetNotebook({
     }, 250);
   }, [qc, datasetId]);
 
-  const [stamp, setStamp] = useState<number | null>(null);
-  const read = dataset?.updatedAt?.getTime();
-  useEffect(() => {
-    if (stamp === null || read === undefined) return;
-    setStamp(null);
-    if (stamp !== read) refresh();
-  }, [stamp, read, refresh]);
-
-  useDatasetEvents(datasetId, (event: DatasetEvent) => {
-    if (event.type === "connected") {
-      // A dropped connection may have missed dataset changes; a first one only those made
-      // after the page read the dataset, compared once that read has arrived.
-      if (event.again) {
-        refresh();
-      } else {
-        setStamp(event.updated_at ? new Date(event.updated_at).getTime() : Number.NaN);
-      }
-      return;
-    }
-    // Detail polling picks up landing counters while the dataset is busy.
-    if (event.type !== "land_progress") refresh();
+  useDatasetEvents(datasetId, (event: DatasetEvent, meta) => {
+    // Detail polling picks up landing counters; immutable cells do not change per page.
+    if (event.type === "land_progress") return;
+    if (meta.live || event.type === "replay.done") refresh();
   });
 
   const nodes = preparationQuery.data?.nodes;
   const cells = useMemo(() => nodes?.map((node) => node.cell) ?? [], [nodes]);
   const active = activeCellOf(dataset);
+  const outputs = outputNodes(nodes ?? [], active?.id);
   const edges = useMemo(
     () =>
       (preparationQuery.data?.edges ?? []).map((edge) => ({
-        data: { kind: edge.kind, value: edge.value },
+        ...edge,
         id: `${edge.source}:${edge.target}`,
-        source: edge.source,
         style: { stroke: "var(--muted-foreground)", strokeWidth: 1.5 },
-        target: edge.target,
         type: "cell",
       })),
     [preparationQuery.data]
   );
   const visibleIds = useMemo(() => new Set(cells.map((cell) => cell.id)), [cells]);
   const { motions, complete } = useCellMotion(nodes ? cells : undefined, visibleIds);
-  const busy = isBusy(dataset);
-  // A first landing shows its stage in the source cell; added files show it here.
-  const busyText =
-    dataset?.state === "landing"
-      ? ((cells.some((cell) => cell.state === "ok")
-          ? extractionStatus(dataset.sourceSpec)
-          : undefined) ?? "Importing")
-      : dataset?.work
-        ? workText(dataset.work)
-        : "Running";
+  const canResumeImport = dataset?.operation?.source_import?.can_resume === true;
+  const busy = isBusy(dataset) && !canResumeImport;
+  const loadingSource = dataset?.state === "landing" && !canResumeImport && cells.length === 0;
+  const loadingCell = useMemo(
+    () =>
+      loadingSource
+        ? {
+            content: (
+              <SourceLanding
+                brief=""
+                busy
+                datasetId={datasetId}
+                landing
+                landingStatus={extractionStatus(dataset?.sourceSpec)}
+              />
+            ),
+            id: `source-loading:${datasetId}`,
+            title: "Source",
+          }
+        : undefined,
+    [loadingSource, datasetId, dataset?.sourceSpec]
+  );
   const editable = !!dataset && !busy;
   const intent = intentOf(dataset);
 
-  const scrollTo = useCallback((id: string) => {
+  const scrollTo = useCallback((id: string, offset = 0) => {
     setSelectedId(id);
-    setFocus((previous) => ({ id, request: (previous?.request ?? 0) + 1 }));
+    setFocus((previous) => ({ id, offset, request: (previous?.request ?? 0) + 1 }));
   }, []);
   useEffect(() => {
     const id = cellParam;
@@ -153,21 +150,21 @@ export function DatasetNotebook({
   }, [cellParam, scrollTo]);
 
   const handOff = useCallback(
-    (purpose: UsePurpose) => {
+    (purpose: UsePurpose, owner: string) => {
       const capabilityId = dataset?.capability ?? undefined;
       if (purpose === "train") {
         void navigate({
-          search: { capabilityId, datasetId, projectId, train: true },
+          search: { capabilityId, datasetId: owner, projectId, train: true },
           to: "/training",
         });
       } else {
         void navigate({
-          search: { capabilityId, evalDatasetId: datasetId, projectId, train: true },
+          search: { capabilityId, evalDatasetId: owner, projectId, train: true },
           to: "/training",
         });
       }
     },
-    [dataset?.capability, datasetId, navigate, projectId]
+    [dataset?.capability, navigate, projectId]
   );
 
   const chatPanel = (
@@ -186,7 +183,7 @@ export function DatasetNotebook({
 
   if (datasetQuery.isPending) {
     return (
-      <div className="flex h-full items-center justify-center">
+      <div className="relative flex h-full min-h-0 flex-col">
         {chatPanel}
         <LoadingState fullPage label="Loading dataset" />
       </div>
@@ -210,6 +207,12 @@ export function DatasetNotebook({
       </div>
     );
   }
+
+  const rank = rankOf(dataset);
+  const capabilityChoices = [
+    ...rank.map((r) => ({ id: r.capability_id, name: r.name, score: r.score })),
+    ...capabilities.map((c) => ({ id: c.id, name: c.name })),
+  ].filter((c, i, all) => all.findIndex((o) => o.id === c.id) === i);
 
   const latestRun = workbenchQuery.data?.runs[0];
   const repairSource = latestRun?.state === "failed" ? latestRun.sourceCell : undefined;
@@ -238,9 +241,16 @@ export function DatasetNotebook({
     const local = owner === datasetId;
     return (
       <div>
+        {node && (node.role || !local) && (
+          <div className="mb-2 text-sm text-muted-foreground">
+            <Link params={{ datasetId: owner }} search={{ projectId }} to="/datasets/$datasetId">
+              {partitionLabels[node.role] || node.role || node.datasetName}
+            </Link>
+          </div>
+        )}
         <NotebookCell
           actions={{
-            onCapability: guard((capability: string | null) => patch.mutate({ capability })),
+            onCapability: guard((id: string | null) => patch.mutate({ capability: id })),
             onExport: (fmt) =>
               void downloadExport(
                 owner,
@@ -248,45 +258,31 @@ export function DatasetNotebook({
                 fmt,
                 `${datasetDisplayName(dataset)}-${cell.version || "source"}`
               ).catch((e) => notify.error(e, "Export failed")),
-            onIntent: guard((next: "train" | "eval", format?: "sft" | "decision") =>
-              patch.mutate({ intent: next, trainFormat: format ?? "" })
-            ),
-            onUse: guard(handOff),
+            onIntent: guard((next: "train" | "eval") => patch.mutate({ intent: next })),
+            onUse: guard((purpose) => handOff(purpose, owner)),
           }}
-          active={cell.id === active?.id}
-          capabilities={Array.isArray(dataset.capabilityRank) ? dataset.capabilityRank : []}
-          capabilityId={dataset.capability ?? null}
+          active={outputs.some((output) => output.cell.id === cell.id)}
+          capabilities={capabilityChoices}
           capabilityName={dataset.capabilityName ?? ""}
           cell={cell}
           datasetId={owner}
           editable={editable && local}
           intent={node?.intent ?? intent}
-          // The server locks intent on the edited dataset's own used versions.
-          intentLocked={
-            nodes?.some(
-              (other) => other.cell.frozen && (other.dataset ?? datasetId) === datasetId
-            ) ?? false
-          }
           key={cell.id}
-          member={
-            node && !local
-              ? { datasetId: owner, label: SPLIT_LABEL[node.role] || node.role || node.datasetName }
-              : undefined
-          }
           onSelect={() => setSelectedId(cell.id)}
           preparationActions={cell.id === actionCellId ? preparationControls(cell) : undefined}
+          roleLabel={partitionLabels[node?.role ?? ""] || node?.role}
           selected={cell.id === selectedId}
           sourceDetails={
             local ? (
               <SourceDetails
                 datasetId={datasetId}
                 kind={dataset.sourceKind}
+                projectId={projectId}
                 spec={dataset.sourceSpec}
               />
             ) : undefined
           }
-          splitReport={local ? <ContaminationReport spec={dataset.sourceSpec} /> : undefined}
-          trainFormat={node ? node.trainFormat : (dataset.trainFormat ?? "")}
         />
       </div>
     );
@@ -295,28 +291,22 @@ export function DatasetNotebook({
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       {chatPanel}
-      <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-h-48 w-[min(48rem,calc(100%-1.5rem))] -translate-x-1/2 overflow-y-auto">
+      <div className="pointer-events-none absolute right-12 bottom-18 left-3 z-10 max-h-48 max-w-xl overflow-y-auto">
         <div className="pointer-events-auto space-y-2 rounded-sm bg-card">
-          {/* Mounted while idle too, so the first status is announced. */}
-          <span className="sr-only" role="status">
-            {busy ? busyText : ""}
-          </span>
-          {busy && (
+          {busy && !loadingSource && (
             <div className="flex items-center justify-between gap-3 rounded-sm border border-border px-3 py-2 text-xs">
-              <span className="flex min-w-0 items-center gap-2">
-                <Spinner size="sm" />
-                <span className="truncate tabular-nums">{busyText}</span>
-              </span>
+              <span>Workshop operation running</span>
               <Button
                 disabled={cancel.isPending}
                 onClick={() => cancel.mutate()}
                 size="sm"
                 variant="secondary"
               >
-                Stop
+                Stop operation
               </Button>
             </div>
           )}
+          <ContaminationReport spec={dataset.sourceSpec} />
           {workbenchQuery.isError && (
             <Alert variant="destructive">
               <div className="flex flex-wrap items-center gap-2">
@@ -339,11 +329,25 @@ export function DatasetNotebook({
         </div>
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <NotebookControls
-          onToggleMinimap={cells.length ? () => setShowMinimap(!showMinimap) : undefined}
-          showMinimap={showMinimap}
-        />
-        {preparationQuery.isPending ? (
+        {!loadingSource && (
+          <NotebookControls
+            onToggleMinimap={cells.length ? () => setShowMinimap(!showMinimap) : undefined}
+            showMinimap={showMinimap}
+          />
+        )}
+        {loadingSource && loadingCell ? (
+          <CellFlow
+            cells={[]}
+            edges={[]}
+            focus={null}
+            motions={motions}
+            onMotionComplete={complete}
+            placeholder={loadingCell}
+            renderCell={renderCell}
+            showMinimap={false}
+            storageKey={`workshop-flow:loading:${projectId}:${datasetId}`}
+          />
+        ) : preparationQuery.isPending ? (
           <LoadingState fullPage label="Loading preparation" />
         ) : preparationQuery.isError && !preparationQuery.data ? (
           <EmptyState
@@ -361,7 +365,7 @@ export function DatasetNotebook({
               brief={dataset.brief ?? ""}
               busy={busy}
               datasetId={datasetId}
-              landing={dataset.state === "landing"}
+              landing={dataset.state === "landing" && !canResumeImport}
               landingStatus={extractionStatus(dataset.sourceSpec)}
             />
           </div>
@@ -370,11 +374,11 @@ export function DatasetNotebook({
             cells={cells}
             edges={edges}
             focus={focus}
-            key={datasetId}
             motions={motions}
             onMotionComplete={complete}
             renderCell={renderCell}
             showMinimap={showMinimap}
+            storageKey={`workshop-flow:layers:${projectId}:${datasetId}`}
           />
         )}
       </div>

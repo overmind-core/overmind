@@ -1,0 +1,237 @@
+name: overmind-research-home
+
+x-source: &source
+  - ./overbae:/code/overbae:ro
+  - ./modal_shared:/code/modal_shared:ro
+  - ./sandbox:/code/sandbox:ro
+  - ./workshop_runtime:/code/workshop_runtime:ro
+  - ./workflows:/code/workflows:ro
+  - ./agent_runtime:/code/agent_runtime:ro
+  - ./docker/workshop:/code/docker/workshop:ro
+  - ./manage.py:/code/manage.py:ro
+  - research_data:/data
+  - ${HOME}/.aws:/data/tmp/.aws:ro
+
+x-environment: &environment
+  DJANGO_SETTINGS_MODULE: overbae.settings
+  DJANGO_DEBUG: "True"
+  DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,api,overmind-research-home-api-1
+  POSTGRES_DB: overbae_research_home
+  POSTGRES_HOST: overmind-oss-postgres-1
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: overbae
+  POSTGRES_PASSWORD: overbae
+  CELERY_BROKER_URL: redis://overmind-oss-redis-1:6379/14
+  CELERY_RESULT_BACKEND: redis://overmind-oss-redis-1:6379/14
+  CACHE_URL: redis://overmind-oss-redis-1:6379/15
+  SANDBOX_URL: http://sandbox:8080
+  SANDBOX_TOKEN: ${SANDBOX_TOKEN:-change-me-in-production}
+  DATA_ROOT: /data
+  MEDIA_ROOT: /data/media
+  TMPDIR: /data/tmp
+  HOME: /data/tmp
+  AWS_SHARED_CREDENTIALS_FILE: /data/tmp/.aws/credentials
+  AWS_CONFIG_FILE: /data/tmp/.aws/config
+  AWS_PROFILE: ${AWS_PROFILE:-administrator}
+  AWS_STORAGE_BUCKET_NAME: ""
+  RUN_DB_BOOTSTRAP: "0"
+  FRONTEND_URL: http://localhost:5173
+  LLM_PROVIDER: openai
+  TEMPORAL_ADDRESS: temporal:7233
+  TEMPORAL_NAMESPACE: tabbed-workspace
+  RESEARCH_TELEMETRY_CAPTURE_PAYLOADS: "1"
+
+x-backend: &backend
+  image: overmind-local:latest
+  build:
+    context: .
+    dockerfile: Dockerfile
+  env_file:
+    - .env.runtime.local
+    - .env.compose.local
+  environment: *environment
+  volumes: *source
+  networks: [default, sandbox_net]
+  restart: unless-stopped
+
+services:
+  slack-notifications:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- python manage.py slack_notification_dispatcher
+
+  api:
+    <<: *backend
+    command: uvicorn overbae.asgi:application --host 0.0.0.0 --port 8000 --reload --timeout-graceful-shutdown 5
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: [CMD-SHELL, "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
+
+  workshop-agent:
+    <<: *backend
+    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --directory=/code/workshop_runtime --pattern=*.py --recursive --signal SIGTERM -- python manage.py workshop_agent_worker
+
+  celery-beat:
+    <<: *backend
+    profiles: [scheduler]
+    command: celery -A overbae beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+
+  research-agent:
+    <<: *backend
+    environment:
+      <<: *environment
+      RESEARCH_SDK_NETWORK: overmind-oss_default
+      RESEARCH_SDK_API_URL: http://api:8000/api/internal/research
+    volumes:
+      - ./overbae:/code/overbae:ro
+      - ./modal_shared:/code/modal_shared:ro
+      - ./sandbox:/code/sandbox:ro
+      - ./workshop_runtime:/code/workshop_runtime:ro
+      - ./workflows:/code/workflows:ro
+      - ./agent_runtime:/code/agent_runtime:ro
+      - ./docker/workshop:/code/docker/workshop:ro
+      - ./manage.py:/code/manage.py:ro
+      - research_data:/data
+      - ${HOME}/.aws:/data/tmp/.aws:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: watchmedo auto-restart --directory=/code/overbae --directory=/code/agent_runtime --pattern=*.py --recursive --signal SIGTERM -- python manage.py research_agent_worker
+
+  celery-control-worker:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 -Q control
+
+  celery-interactive-worker:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=interactive@%h -Q interactive
+
+  celery-io-worker:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=8 --prefetch-multiplier=1 --disable-prefetch --hostname=io@%h -Q io
+
+  celery-landing-worker:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=landing@%h -Q landing
+
+  celery-assistant-worker:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=threads --concurrency=2 --prefetch-multiplier=1 --disable-prefetch --hostname=assistant@%h -Q assistant
+
+  celery-traces-worker:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=io_traces@%h -Q io_traces
+
+  celery-batch-worker:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    command: watchmedo auto-restart --directory=/code/overbae --pattern=*.py --recursive --signal SIGTERM -- celery -A overbae worker -l info --pool=prefork --concurrency=1 --max-memory-per-child=450000 --prefetch-multiplier=1 --disable-prefetch --hostname=batch@%h -Q batch
+
+  sandbox:
+    <<: *backend
+    entrypoint: [/usr/local/bin/worker-entrypoint.sh]
+    # Landlock grants do not survive spawned imports from Docker Desktop shared mounts.
+    command: sh -c 'rm -rf /code/sandbox && cp -R /source/sandbox /code/sandbox && exec python -m sandbox'
+    init: true
+    env_file: [.env.sandbox.local]
+    volumes:
+      - ./overbae:/code/overbae:ro
+      - ./modal_shared:/code/modal_shared:ro
+      - ./sandbox:/source/sandbox:ro
+      - ./workshop_runtime:/code/workshop_runtime:ro
+      - ./workflows:/code/workflows:ro
+      - ./agent_runtime:/code/agent_runtime:ro
+      - ./docker/workshop:/code/docker/workshop:ro
+      - ./manage.py:/code/manage.py:ro
+    networks: [sandbox_net]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID, SYS_PTRACE]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:size=8g]
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:-change-me-in-production}
+    healthcheck:
+      test: [CMD-SHELL, "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  collector:
+    image: overmind-local-collector:latest
+    build:
+      context: .
+      dockerfile: collector/Dockerfile
+    env_file:
+      - .env.runtime.local
+      - .env.compose.local
+    environment:
+      DATABASE_URL: postgresql://overbae:overbae@overmind-oss-postgres-1:5432/overbae_research_home
+      OTEL_LISTEN_ADDR: 0.0.0.0:4318
+      DATA_DIR: /data
+      AUTH_REQUIRED: "true"
+      EVALS_ENABLED: "false"
+      OPENROUTER_API_KEY: ""
+      CLERK_API_SECRET_KEY: ""
+      CORS_ALLOWED_ORIGINS: http://localhost:5173
+    ports: ["127.0.0.1:4318:4318"]
+    volumes:
+      - collector_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:4318/healthz]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  frontend:
+    image: oven/bun:1.3.13
+    working_dir: /app
+    command: bun run dev --host 0.0.0.0 --port 5173
+    restart: unless-stopped
+    ports: ["127.0.0.1:5173:5173"]
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+    environment:
+      CHOKIDAR_USEPOLLING: "true"
+      CHOKIDAR_INTERVAL: "1000"
+      RAYON_NUM_THREADS: "2"
+      VITE_SELF_HOSTED: "true"
+      VITE_CLERK_PUBLISHABLE_KEY: ""
+      VITE_API_BASE_URL: http://localhost:8000
+      OTEL_URL: http://collector:4318
+    depends_on:
+      collector:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD-SHELL, "bun -e \"fetch('http://127.0.0.1:5173').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+networks:
+  default:
+    external: true
+    name: overmind-oss_default
+  sandbox_net:
+    internal: true
+
+volumes:
+  collector_data:
+  research_data:
+    external: true
+    name: overmind-research-home_data
+  frontend_node_modules:
+    external: true
+    name: overmind-research-home_frontend_node_modules

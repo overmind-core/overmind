@@ -8,10 +8,10 @@ import { CostComparison } from "./cost-comparison";
 afterEach(cleanup);
 
 it.each([
-  [undefined, undefined, "Estimate unavailable"],
-  [0, 0, "Estimate 0 credits (no change)"],
-  [100, 25, "Estimate 100 credits (+25 credits)"],
-  [100, -25, "Estimate 100 credits (−25 credits)"],
+  [undefined, undefined, "Cost unavailable"],
+  [0, 0, "$0 (no change)"],
+  [1, 0.25, "$1.00 (+$0.250)"],
+  [1, -0.25, "$1.00 (−$0.250)"],
 ])("shows the estimate and signed difference", (cost, delta, expected) => {
   const { container } = render(<CostComparison cost={cost} delta={delta} />);
   expect(container.textContent).toBe(expected);
