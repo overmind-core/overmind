@@ -201,7 +201,9 @@ def test_recovering_a_launch_does_not_require_budget_for_another_job(monkeypatch
     assert len(dispatched) == 1
 
 
-def test_console_recovers_an_existing_job_after_credits_are_exhausted(monkeypatch):
+def test_console_recovers_an_existing_job_after_credits_are_exhausted(
+    monkeypatch, django_capture_on_commit_callbacks
+):
     context = _context()
     _, train, _, _ = training_setup(context)
     monkeypatch.setattr("overbae.api.credit_gate.require_credits", lambda _: None)
@@ -227,7 +229,8 @@ def test_console_recovers_an_existing_job_after_credits_are_exhausted(monkeypatc
         "request_key": "console-recovery",
     }
     url = reverse("finetuningjob-list")
-    first = client.post(url, recipe, format="json")
+    with django_capture_on_commit_callbacks(execute=True):
+        first = client.post(url, recipe, format="json")
     assert first.status_code == 201, first.data
 
     def exhausted(_user):

@@ -339,7 +339,9 @@ def test_job_create_rejects_non_eval_intent_eval_dataset():
     mock_apply.assert_not_called()
 
 
-def test_job_create_allows_evaluation_that_may_exceed_serving_context():
+def test_job_create_allows_evaluation_that_may_exceed_serving_context(
+    django_capture_on_commit_callbacks,
+):
     u, project, capability = _setup()
     train = _dataset(project, capability, intent="ft", trace_ids=["train"])
     eval_set = EvalSet.objects.create(project=project, capability=capability, name="Evaluation")
@@ -350,7 +352,7 @@ def test_job_create_allows_evaluation_that_may_exceed_serving_context():
         capability=capability,
         contract="eval",
     )
-    with patch(CELERY_PATH) as submit:
+    with patch(CELERY_PATH) as submit, django_capture_on_commit_callbacks(execute=True):
         submit.return_value.id = "context-warning-task"
         response = auth_client(u).post(
             reverse("finetuningjob-list"),

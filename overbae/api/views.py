@@ -795,16 +795,20 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
         job = serializer.save(triggered_by=self.request.user)
         if getattr(job, "launch_reused", False):
             return
-        try:
-            result = run_finetuning.apply_async(kwargs={"job_id": str(job.id)})
-        except Exception:  # noqa: BLE001 — broker hiccup shouldn't 500 post-create
-            logger.exception("finetuning job %s dispatch failed", job.id)
-            FinetuningJob.objects.filter(pk=job.pk).update(
-                status=FinetuningJob.Status.FAILED,
-                error_message="Could not queue the job. Retry it.",
-            )
-            return
-        FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
+
+        def dispatch():
+            try:
+                result = run_finetuning.apply_async(kwargs={"job_id": str(job.id)})
+            except Exception:  # noqa: BLE001 — broker hiccup shouldn't 500 post-create
+                logger.exception("finetuning job %s dispatch failed", job.id)
+                FinetuningJob.objects.filter(pk=job.pk).update(
+                    status=FinetuningJob.Status.FAILED,
+                    error_message="Could not queue the job. Retry it.",
+                )
+                return
+            FinetuningJob.objects.filter(pk=job.pk).update(celery_task_id=result.id)
+
+        transaction.on_commit(dispatch)
 
     @transaction.atomic
     def perform_destroy(self, instance):
