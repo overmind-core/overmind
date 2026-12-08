@@ -2747,6 +2747,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signals",
+ "sqlx",
  "tokio",
  "tower",
  "tower-http",

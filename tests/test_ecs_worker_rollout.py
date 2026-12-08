@@ -196,14 +196,32 @@ def test_document_parser_runs_the_reviewed_sandbox_command(definition):
     assert rendered["containerDefinitions"][0]["command"] == ["python", "-m", "sandbox"]
 
 
-def test_collector_release_moves_both_images_and_keeps_terraform_commands(definition):
+def test_collector_release_moves_the_collector_image_and_keeps_terraform_commands(definition):
     definition["family"] = "overmind-staging-collector"
     definition["containerDefinitions"] = [
         {
             "name": "collector",
             "image": "repo:old",
             "command": ["/usr/local/bin/server"],
-            "environment": [{"name": "OTEL_LISTEN_ADDR", "value": "127.0.0.1:4318"}],
+            "environment": [{"name": "OTEL_LISTEN_ADDR", "value": "0.0.0.0:4318"}],
+            "essential": True,
+        },
+    ]
+    rendered = render_task_definition(definition, service="collector", image="repo:new")
+    [collector] = rendered["containerDefinitions"]
+    assert collector["image"] == "repo:new"
+    assert collector["command"] == ["/usr/local/bin/server"]
+    assert collector["environment"] == [{"name": "OTEL_LISTEN_ADDR", "value": "0.0.0.0:4318"}]
+    assert "entryPoint" not in collector
+
+
+def test_collector_release_moves_a_sidecar_still_on_the_task(definition):
+    definition["family"] = "collector"
+    definition["containerDefinitions"] = [
+        {
+            "name": "collector",
+            "image": "repo:old",
+            "command": ["/usr/local/bin/server"],
             "essential": True,
         },
         {
@@ -217,18 +235,37 @@ def test_collector_release_moves_both_images_and_keeps_terraform_commands(defini
                 "--adapter",
                 "caddyfile",
             ],
-            "environment": [{"name": "PORT", "value": "8080"}],
             "essential": True,
         },
     ]
     rendered = render_task_definition(definition, service="collector", image="repo:new")
     images = {item["name"]: item["image"] for item in rendered["containerDefinitions"]}
     assert images == {"collector": "repo:new", "caddy": "repo:new"}
-    collector, caddy = rendered["containerDefinitions"]
-    assert collector["command"] == ["/usr/local/bin/server"]
-    assert collector["environment"] == [{"name": "OTEL_LISTEN_ADDR", "value": "127.0.0.1:4318"}]
-    assert caddy["command"][0] == "caddy"
-    assert "entryPoint" not in collector
+    assert rendered["containerDefinitions"][1]["command"][0] == "caddy"
+
+
+def test_edge_release_moves_the_image_and_keeps_the_caddy_command(definition):
+    definition["family"] = "edge"
+    definition["containerDefinitions"] = [
+        {
+            "name": "edge",
+            "image": "repo:old",
+            "command": [
+                "caddy",
+                "run",
+                "--config",
+                "/etc/caddy/Caddyfile",
+                "--adapter",
+                "caddyfile",
+            ],
+            "essential": True,
+        }
+    ]
+    rendered = render_task_definition(definition, service="edge", image="repo:new")
+    [edge] = rendered["containerDefinitions"]
+    assert edge["image"] == "repo:new"
+    assert edge["command"][0] == "caddy"
+    assert "entryPoint" not in edge
 
 
 def test_dedicated_workshop_controller_has_no_deployable_command(definition):

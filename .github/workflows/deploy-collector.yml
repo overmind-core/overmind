@@ -93,8 +93,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # A published release deploys production. That service exists only after
-  # enable_collector_edge is applied in the production workspace.
+  # A published release deploys production. The edge service exists only after
+  # the cloud-platform cutover; until then the collector deploy still moves the
+  # sidecar image. Apply the edge before raising the collector's maximum percent.
   deploy:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
     runs-on: ubuntu-latest
@@ -107,6 +108,18 @@ jobs:
           role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: github-${{ github.run_id }}-collector
+      - name: Deploy the edge
+        env:
+          IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
+        run: |
+          set -euo pipefail
+          active=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services edge \
+            --query 'length(services[?status==`ACTIVE`])' --output text)
+          if [[ "$active" == "1" ]]; then
+            SERVICE=edge python scripts/deploy_ecs.py deploy
+          else
+            echo "Edge service is not applied yet."
+          fi
       - name: Deploy the collector
         env:
           IMAGE_URI: ${{ needs.build-and-push.outputs.image_uri }}
