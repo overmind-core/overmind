@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 
 import { motion, useReducedMotion } from "motion/react";
 
@@ -19,11 +19,6 @@ export function QualityTrend({
 }) {
   const id = useId();
   const reduce = useReducedMotion();
-  const [drawn, setDrawn] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setDrawn(true), 220);
-    return () => clearTimeout(timer);
-  }, []);
   const [picked, setPicked] = useState<number | null>(null);
   if (!points.length) return null;
   const first = points[0];
@@ -117,21 +112,24 @@ export function QualityTrend({
           ))}
           <motion.polyline
             animate={{
-              pathLength: drawn ? 1 : 0,
+              opacity: 1,
               points: points.map((p) => `${x(p.step)},${y(p.value)}`).join(" "),
             }}
             fill="none"
-            initial={{ pathLength: reduce ? 1 : 0 }}
+            initial={{ opacity: reduce ? 1 : 0 }}
             stroke={color}
             strokeWidth="1.75"
-            transition={{ duration: reduce ? 0 : 0.7, ease: [0.19, 1, 0.22, 1] }}
+            transition={{ duration: reduce ? 0 : 0.35 }}
             vectorEffect="non-scaling-stroke"
           />
           {first.trend != null && last.trend != null && (
-            <line
+            <motion.line
+              animate={{ opacity: 1 }}
+              initial={{ opacity: reduce ? 1 : 0 }}
               stroke="var(--foreground)"
               strokeDasharray="4 5"
               strokeWidth="1"
+              transition={{ duration: reduce ? 0 : 0.35 }}
               x1={x(first.step)}
               x2={x(last.step)}
               y1={y(first.trend)}
@@ -148,13 +146,13 @@ export function QualityTrend({
             />
           )}
           <motion.circle
-            animate={{ cx: x(shown.step), cy: y(shown.value) }}
+            animate={{ cx: x(shown.step), cy: y(shown.value), opacity: 1 }}
             fill={color}
-            initial={false}
+            initial={{ opacity: reduce ? 1 : 0 }}
             r="3"
             stroke="var(--card)"
             strokeWidth="1.5"
-            transition={{ duration: reduce ? 0 : 0.18 }}
+            transition={{ duration: reduce ? 0 : 0.35 }}
           />
           {points.map((point, index) => {
             const start = index ? (x(points[index - 1].step) + x(point.step)) / 2 : 0;

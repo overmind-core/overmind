@@ -101,6 +101,7 @@ export function FineTunedModelIdentity({
   capabilityName,
   modelId,
   size = "sm",
+  showIcon = true,
 }: {
   baseModelId: string;
   displayName?: string | null;
@@ -108,6 +109,7 @@ export function FineTunedModelIdentity({
   modelId?: string | null;
   /** `lg` only where this model is the surface's whole subject. */
   size?: "sm" | "lg";
+  showIcon?: boolean;
 }) {
   const stripped = primaryNameWithoutBase(displayName, baseModelId, undefined, capabilityName);
   const clean = stripped && stripped !== "Fine-tuned model" ? stripped : "";
@@ -118,7 +120,7 @@ export function FineTunedModelIdentity({
 
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <Icon.overmind aria-hidden className="size-4 shrink-0" />
+      {showIcon && <Icon.overmind aria-hidden className="size-4 shrink-0" />}
       <span
         className={cn(
           "min-w-0 truncate",

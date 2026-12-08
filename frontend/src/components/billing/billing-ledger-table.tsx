@@ -2,7 +2,6 @@ import { type ReactNode, useMemo, useState } from "react";
 
 import type { ColumnDef } from "@tanstack/react-table";
 
-import { CreditsAmount } from "@/components/ui/credits";
 import { DataTable } from "@/components/ui/data-table";
 import { DateTime } from "@/components/ui/datetime";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -11,16 +10,17 @@ import { useBillingLedgerQuery, useCommercialBilling } from "@/hooks/use-billing
 import { PROSE, TITLE } from "@/lib/typography";
 import { cn } from "@/lib/utils";
 import type { BillingTelemetry } from "@/openapi";
+import { BillingAmount } from "./billing-amount";
 
 const PAGE_SIZE = 10;
 
-function amountCell(amount: string): { node: ReactNode; className: string } {
+function amountCell(amount: string, service: string): { node: ReactNode; className: string } {
   const n = Number(amount);
   if (!Number.isFinite(n)) return { className: "text-foreground", node: amount };
   const value = (
     <>
       {n > 0 ? "+" : n < 0 ? "−" : ""}
-      <CreditsAmount usd={Math.abs(n)} />
+      <BillingAmount service={service} usd={Math.abs(n)} />
     </>
   );
   if (n > 0) return { className: "text-success", node: value };
@@ -64,7 +64,7 @@ const columns: ColumnDef<BillingTelemetry>[] = [
   {
     accessorKey: "amount",
     cell: ({ row }) => {
-      const amount = amountCell(row.original.amount);
+      const amount = amountCell(row.original.amount, row.original.service);
       return (
         <span className={cn("font-medium tabular-nums", amount.className)}>{amount.node}</span>
       );
