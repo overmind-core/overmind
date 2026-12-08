@@ -1,10 +1,12 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
+use axum::{Router, routing::get};
 use controlplane::{AuthRegistry, ClerkAuthExtension, PgControlPlaneStore};
 use server::{
     ProjectPoolConfig, ProjectStorePool,
     eval_worker::{self, EvalWorkerConfig, PgEvalMatrixProvider},
+    lease::WriterLease,
     migrate::{self, CliAction},
 };
 
@@ -37,7 +39,9 @@ async fn main() -> anyhow::Result<()> {
                 println!("Usage: server [migrate-from-postgres | run-evals [OPTIONS]]");
                 println!();
                 println!("Run without arguments to start the HTTP/ConnectRPC collector server.");
-                println!("Set MIGRATE_FROM_POSTGRES=1 to run the idempotent Postgres -> DuckDB migration on startup.");
+                println!(
+                    "Set MIGRATE_FROM_POSTGRES=1 to run the idempotent Postgres -> DuckDB migration on startup."
+                );
                 return Ok(());
             }
             other => anyhow::bail!(
@@ -46,12 +50,29 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    let pool_config = ProjectPoolConfig::from_env();
+    let database_url = database_url_from_env()?;
+    // /live is healthy while this process waits for the writer lease, so ECS can
+    // start the waiter before stopping the holder. The data port stays closed
+    // until the lease is held.
+    let live_addr = env_trimmed("OTEL_LIVE_ADDR").unwrap_or_else(|| "0.0.0.0:4317".into());
+    let live_listener = tokio::net::TcpListener::bind(&live_addr)
+        .await
+        .with_context(|| format!("binding {live_addr}"))?;
+    tokio::spawn(async move {
+        let live = Router::new().route("/live", get(|| async { "ok" }));
+        if let Err(err) = axum::serve(live_listener, live).await {
+            tracing::error!(?err, "liveness server stopped");
+        }
+    });
+    tracing::info!("waiting for the collector writer lease");
+    let lease = WriterLease::acquire(&database_url).await?;
+    tracing::info!("collector writer lease acquired");
+
     if let Some(migrate_cfg) = migrate::MigrateConfig::from_env_if_enabled()? {
         migrate::run(migrate_cfg).await?;
     }
 
-    let pool_config = ProjectPoolConfig::from_env();
-    let database_url = database_url_from_env()?;
     let auth_required = std::env::var("AUTH_REQUIRED")
         .ok()
         .map(|v| {
@@ -116,12 +137,7 @@ async fn main() -> anyhow::Result<()> {
     let auth = AuthRegistry::new(controlplane.clone(), django_secret.into_bytes(), clerk)
         .context("building auth registry")?;
 
-    let app = server::multi_project_router(
-        controlplane,
-        auth,
-        Arc::clone(&pool),
-        auth_required,
-    );
+    let app = server::multi_project_router(controlplane, auth, Arc::clone(&pool), auth_required);
 
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -151,6 +167,8 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("shutdown signal received; stopping background workers and draining projects");
     worker_handle.abort();
     pool.shutdown_all().await;
+    // Unlock only after the project files are closed so the waiter cannot open them early.
+    lease.release().await?;
     Ok(())
 }
 
@@ -163,24 +181,25 @@ fn spawn_unified_worker(
     signals_interval: Duration,
     graph_interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
-    let eval_state = EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_backend(&cfg) {
-        Ok((backend, spend)) => {
-            let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
-                Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
-            tracing::info!(
-                decision_model = %cfg.jev.decision_model,
-                jev_configured = cfg.jev.is_configured(),
-                interval_secs = cfg.interval.as_secs(),
-                max_spans_per_tick = cfg.max_spans_per_tick,
-                "starting unified multi-project rust eval worker"
-            );
-            Some((matrix_provider, backend, cfg, spend))
-        }
-        Err(error) => {
-            tracing::error!(?error, "failed to build eval backend");
-            None
-        }
-    });
+    let eval_state =
+        EvalWorkerConfig::from_env().and_then(|cfg| match eval_worker::build_backend(&cfg) {
+            Ok((backend, spend)) => {
+                let matrix_provider: Arc<dyn evals::EvalMatrixProvider> =
+                    Arc::new(PgEvalMatrixProvider::new(controlplane.clone()));
+                tracing::info!(
+                    decision_model = %cfg.jev.decision_model,
+                    jev_configured = cfg.jev.is_configured(),
+                    interval_secs = cfg.interval.as_secs(),
+                    max_spans_per_tick = cfg.max_spans_per_tick,
+                    "starting unified multi-project rust eval worker"
+                );
+                Some((matrix_provider, backend, cfg, spend))
+            }
+            Err(error) => {
+                tracing::error!(?error, "failed to build eval backend");
+                None
+            }
+        });
     if eval_state.is_none() {
         tracing::info!("async rust eval worker disabled (EVALS_ENABLED=0)");
     }
