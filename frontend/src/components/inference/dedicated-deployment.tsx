@@ -68,7 +68,7 @@ const MAX_IDLE_SECONDS = 24 * 60 * 60;
 export function DedicatedStatusBadge({ status }: { status: string }) {
   return (
     <Badge
-      className="gap-1.5"
+      className="gap-1.5 border-transparent font-normal"
       size="chip"
       variant={STATUS_TONE[status as keyof typeof STATUS_TONE] ?? "neutral"}
     >

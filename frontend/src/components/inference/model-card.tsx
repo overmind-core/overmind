@@ -9,7 +9,7 @@ import {
   DedicatedStatusBadge,
 } from "@/components/inference/dedicated-deployment";
 import { FineTunedModelIdentity } from "@/components/inference/model-identity";
-import { ServingStatusIndicator } from "@/components/inference/serving-status";
+import { ServingStatusBadge } from "@/components/inference/serving-status";
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,6 +48,7 @@ export function InferenceModelCard({
       capabilityName={model.capabilityName}
       displayName={model.finetuningJobName}
       modelId={model.modelId}
+      showIcon={false}
     />
   );
   return (
@@ -60,13 +61,13 @@ export function InferenceModelCard({
             aria-label={model.modelId}
             className={cn("overflow-hidden", deleted && "opacity-60")}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-2 lg:flex-nowrap">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 lg:flex-nowrap">
                 {deleted ? (
                   identity
                 ) : (
                   <Link
-                    className="min-w-0 hover:underline"
+                    className="min-w-0 rounded-sm px-1.5 py-1 transition-colors hover:bg-wash-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                     params={{ modelId: model.id }}
                     search={(prev) => ({ ...prev, projectId })}
                     to="/inference/$modelId"
@@ -74,21 +75,19 @@ export function InferenceModelCard({
                     {identity}
                   </Link>
                 )}
-                <ModelProviderChip compact model={model.baseModelId} />
+                <ModelProviderChip className="shrink-0" compact model={model.baseModelId} />
                 {model.trainedAt && (
                   <span className="shrink-0 text-xs text-muted-foreground">
                     Trained <DateTime value={model.trainedAt} />
                   </span>
                 )}
-                <div className="flex min-w-20 shrink-0">
-                  <ServingStatusIndicator live={live} status={model.status} />
-                </div>
+                <ServingStatusBadge compact live={live} status={model.status} />
                 {loading ? (
                   <Skeleton aria-label="Loading deployment" className="h-5 w-20" />
                 ) : (
                   <>
                     {deployment && <DedicatedStatusBadge status={deployment.status ?? "offline"} />}
-                    <Badge size="chip" variant="neutral">
+                    <Badge className="border-transparent font-normal" size="chip" variant="neutral">
                       {error ? "Deployment unavailable" : deployment ? "Dedicated" : "Serverless"}
                     </Badge>
                   </>
