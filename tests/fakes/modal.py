@@ -75,7 +75,10 @@ class FakeCall:
                 raise self.unreachable
             return self.log_entries[-entries:]
 
-        return SimpleNamespace(tail=_IteratorMethod(tail))
+        return SimpleNamespace(
+            tail=_IteratorMethod(tail),
+            stream=_IteratorMethod(lambda timeout=None: tail(len(self.log_entries))),
+        )
 
     def run(self) -> None:
         try:

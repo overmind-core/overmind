@@ -137,3 +137,68 @@ it("compares the saved checkpoint to baseline while retaining later observations
   expect(trainingRunSummary(checks, "succeeded").assessment?.label).toBe("Insufficient evidence");
   expect(trainingRunSummary(checks, "succeeded").metrics?.[0].current).toBe("—");
 });
+
+it("uses standard-training evidence and warns when the positive generalisation gap widens", () => {
+  const checks = evidence([1, 0.8, 0.6, 0.5, 0.4]);
+  checks.forEach((check, i) => {
+    check.metrics = {
+      development_gap: 0.01 + i * 0.04,
+      eval_loss: check.metrics!.eval_loss,
+      eval_mean_token_accuracy: 0.6 + i * 0.05,
+      generation: { accuracy: 1, expected: 83, pass_rate: 1, scored: 83 },
+    };
+  });
+  const summary = trainingRunSummary(checks, "running");
+  expect(summary.assessment?.label).toBe("Mixed performance");
+  expect(summary.metrics?.map((metric) => metric.id)).toEqual([
+    "eval_mean_token_accuracy",
+    "development_gap",
+    "eval_loss",
+  ]);
+  expect(summary.metrics?.find((metric) => metric.id === "development_gap")?.tone).toBe("error");
+});
+
+it("does not claim a quality gain from a shrinking gap or increasingly negative gap", () => {
+  for (const gaps of [
+    [0.4, 0.3, 0.2, 0.1, 0],
+    [0, -0.1, -0.2, -0.3, -0.4],
+  ]) {
+    const checks = evidence([0.5, 0.5, 0.5, 0.5, 0.5]);
+    checks.forEach((check, i) => {
+      check.metrics = { development_gap: gaps[i], eval_loss: 0.5, eval_mean_token_accuracy: 0.8 };
+    });
+    expect(trainingRunSummary(checks, "running").assessment?.label).toBe("No measured gain");
+  }
+});
+
+it("retains worsening accuracy when a mixed-target run improves its score estimates", () => {
+  const checks = evidence([1, 0.8, 0.6, 0.4, 0.2]).map((check, i) => ({
+    ...check,
+    metrics: {
+      ...check.metrics,
+      brier: 0.5 - i * 0.05,
+      distribution_decisions: 40,
+      expected_score_mae: 1 - i * 0.1,
+      hard_label_accuracy: 0.9 - i * 0.1,
+      hard_label_decisions: 40,
+      mean_decisions: 43,
+    },
+  }));
+  const result = trainingRunSummary(checks, "running", "decision_supervised");
+  expect(result.assessment?.label).toBe("Mixed performance");
+  expect(result.metrics?.find((metric) => metric.id === "hard_label_accuracy")?.tone).toBe("error");
+  expect(result.metrics?.find((metric) => metric.id === "expected_score_mae")?.tone).toBe(
+    "success"
+  );
+  const meanOnly = checks.map((check) => ({
+    ...check,
+    metrics: {
+      eval_loss: check.metrics.eval_loss,
+      expected_score_mae: check.metrics.expected_score_mae,
+      mean_decisions: 83,
+    },
+  }));
+  expect(trainingRunSummary(meanOnly, "running", "decision_supervised").judgement).toContain(
+    "predicted scores"
+  );
+});

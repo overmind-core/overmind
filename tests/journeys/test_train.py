@@ -218,7 +218,11 @@ def test_train(
     console.goto(f"/training?projectId={project}&groupId={group}&jobId={job}")
     console.sees("Live model")
     console._browser.call(
-        lambda: console._page.get_by_role("link", name="Inference", exact=True).click()
+        lambda: (
+            console._page.get_by_role("tabpanel")
+            .get_by_role("link", name="Inference", exact=True)
+            .click()
+        )
     )
     console._browser.call(
         console._page.wait_for_url, re.compile(rf"/inference/{deployment}(?:\?|$)")

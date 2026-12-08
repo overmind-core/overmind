@@ -82,6 +82,7 @@ import {
 } from "@/hooks/use-finetuning";
 import { useDeployedModelsQuery } from "@/hooks/use-inference";
 import { useTableSort } from "@/hooks/use-table-sort";
+import { useTrainingSteps } from "@/hooks/use-training-steps";
 import { ApiError } from "@/lib/api-error";
 import { groupCostUsd, jobCostUsd } from "@/lib/finetuning-cost";
 import {
@@ -734,13 +735,39 @@ function ExperimentRunCard({
   replaying?: boolean;
 }) {
   const job = snapshot.job;
-  const { progress, percent, terminal } = snapshot;
+  const liveStep = useTrainingSteps(job.id, !replaying && job.status === "running");
+  const currentStep = snapshot.progress.trained_steps;
+  const hasNewStep = liveStep != null && (currentStep == null || liveStep.step > currentStep);
+  const progress = hasNewStep
+    ? { ...snapshot.progress, total_steps: liveStep.total, trained_steps: liveStep.step }
+    : snapshot.progress;
+  const percent = hasNewStep ? (100 * liveStep.step) / liveStep.total : snapshot.percent;
+  const displaySnapshot = hasNewStep
+    ? {
+        ...snapshot,
+        liveProgress: {
+          ...snapshot.liveProgress,
+          diagnostics: {
+            ...snapshot.liveProgress?.diagnostics,
+            completed: liveStep.step,
+            stage: "training",
+            total: liveStep.total,
+            unit: "steps",
+          },
+          phase: "training",
+          stage: "training",
+        },
+        percent,
+        progress,
+      }
+    : snapshot;
+  const terminal = snapshot.terminal;
   const stepsLabel = stepsLabelFor(progress);
   const percentLabel =
     percent != null ? `${percent.toFixed(0)}%` : job.status === "succeeded" ? "100%" : "—";
   const timeLabel = replaying ? null : experimentTimeLabel(snapshot);
   const native = isNativeJob(job);
-  const setupStage = trainingSetupStage(snapshot.liveProgress, job.status);
+  const setupStage = trainingSetupStage(displaySnapshot.liveProgress, job.status);
 
   return (
     <Card className="flex h-full flex-col p-4">
@@ -824,7 +851,7 @@ function ExperimentRunCard({
         </div>
       )}
 
-      <RunActivity projectId={projectId} replaying={replaying} snapshot={snapshot} />
+      <RunActivity projectId={projectId} replaying={replaying} snapshot={displaySnapshot} />
     </Card>
   );
 }

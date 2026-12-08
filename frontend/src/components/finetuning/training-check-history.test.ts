@@ -65,7 +65,7 @@ it("reports conflicting task metrics as mixed instead of averaging them into a g
     "decision_cross_entropy"
   );
   expect(entries[4].assessment?.label).toBe("Mixed performance · Mixed trends");
-  expect(entries[4].reason).toContain("not a clear overall improvement");
+  expect(entries[4].reason).toContain("no clear overall improvement");
 });
 
 it("retains measured values at baseline and only compares compatible measurements", () => {
@@ -75,15 +75,15 @@ it("retains measured values at baseline and only compares compatible measurement
     check(40, 0.2, { sampleFingerprint: "different" }),
   ]);
   expect(entries.map((entry) => entry.metrics?.[0])).toEqual([
-    { current: "0.5000", id: "eval_loss", label: "Development loss", previous: undefined },
+    { current: "0.5000", id: "eval_loss", label: "Prediction error", previous: undefined },
     {
       current: "0.3000",
       id: "eval_loss",
-      label: "Development loss",
+      label: "Prediction error",
       previous: "0.5000",
       tone: "success",
     },
-    { current: "0.2000", id: "eval_loss", label: "Development loss", previous: undefined },
+    { current: "0.2000", id: "eval_loss", label: "Prediction error", previous: undefined },
   ]);
 });
 

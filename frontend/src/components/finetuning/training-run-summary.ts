@@ -1,7 +1,13 @@
 import type { MonitorEvent } from "@/components/research/monitor-data";
 import type { TrainingCheck } from "@/openapi";
 import { runTrend } from "./loss-chart";
-import { DECISION_METRICS, developmentPoints, GENERATION_METRICS, LOSS } from "./training-checks";
+import {
+  assessmentValue,
+  DECISION_METRICS,
+  developmentPoints,
+  LOSS,
+  STANDARD_METRICS,
+} from "./training-checks";
 
 export function trainingRunSummary(
   checks: TrainingCheck[],
@@ -10,7 +16,7 @@ export function trainingRunSummary(
   finalCheck?: TrainingCheck
 ): MonitorEvent & { outcome: string; explanation: string; judgement: string; trendLabel: string } {
   const decision = objective === "decision_cross_entropy" || objective === "decision_supervised";
-  const candidates = [...(decision ? DECISION_METRICS : GENERATION_METRICS), LOSS];
+  const candidates = [...(decision ? DECISION_METRICS : STANDARD_METRICS), LOSS];
   const attempt = Math.max(...checks.map((check) => check.attempt));
   const history = checks
     .filter((check) => check.attempt === attempt && check.stream === "development")
@@ -44,14 +50,28 @@ export function trainingRunSummary(
       (outcomeCheck === baseline || (pair.length === 2 && pair[1].comparableToPrevious));
     const delta = comparable
       ? Number(
-          ((current - points[0].value) * (metric.better === "higher" ? 1 : -1)).toFixed(
-            metric.percent ? 3 : 4
-          )
+          (
+            (assessmentValue(metric, current) - assessmentValue(metric, points[0].value)) *
+            (metric.better === "higher" ? 1 : -1)
+          ).toFixed(metric.percent ? 3 : 4)
         )
       : null;
-    return [{ current, delta, metric, points, trend: runTrend(points, metric.better) }];
+    return [
+      {
+        current,
+        delta,
+        metric,
+        points,
+        trend: runTrend(
+          points.map((point) => ({ ...point, value: assessmentValue(metric, point.value) })),
+          metric.better
+        ),
+      },
+    ];
   });
-  const improving = measured.filter(({ delta }) => delta != null && delta > 0);
+  const improving = measured.filter(
+    ({ delta, metric }) => delta != null && delta > 0 && metric.id !== "development_gap"
+  );
   const worsening = measured.filter(({ delta }) => delta != null && delta < 0);
   const incomplete = !measured.length || measured.some(({ delta }) => delta == null);
   const label = incomplete
@@ -63,7 +83,9 @@ export function trainingRunSummary(
         : improving.length
           ? "Above starting performance"
           : "No measured gain";
-  const upward = measured.some(({ trend }) => trend?.direction === "improving");
+  const upward = measured.some(
+    ({ trend, metric }) => trend?.direction === "improving" && metric.id !== "development_gap"
+  );
   const downward = measured.some(({ trend }) => trend?.direction === "worsening");
   const trendLabel =
     !measured.length || measured.some(({ trend }) => !trend)
@@ -87,30 +109,44 @@ export function trainingRunSummary(
           : status === "running"
             ? "Training is in progress."
             : "Training has not finished.";
-  const taskImproved = improving.some(({ metric }) => metric.id !== LOSS.id);
+  const accuracyImproved = improving.some(({ metric }) =>
+    ["hard_label_accuracy", "eval_mean_token_accuracy"].includes(metric.id)
+  );
+  const meanImproved = improving.some(({ metric }) => metric.id === "expected_score_mae");
+  const gapWidened = worsening.some(({ metric }) => metric.id === "development_gap");
   const judgement = incomplete
-    ? "Not enough comparable evidence against the starting model."
-    : improving.length && worsening.length
-      ? "Performance is mixed against the starting model, not a clear overall improvement."
-      : worsening.length
-        ? "The model remains below its starting performance on development data."
-        : taskImproved
-          ? "The model performs better than the starting model on measured development tasks."
-          : improving.length
-            ? "Development fit is better than at the start; better task performance is unproven."
-            : "Training has not produced a measured gain over the starting model.";
+    ? "There are not enough matching checks to tell whether training has improved the model."
+    : improving.length && gapWidened
+      ? `${accuracyImproved ? "Prediction accuracy has improved" : "Prediction error has fallen"}, but results on new examples are falling further behind training results. The model may be relying too much on the examples it trained on.`
+      : improving.length && worsening.length
+        ? "Training has improved some results and made others worse. There is no clear overall improvement yet."
+        : worsening.length
+          ? gapWidened
+            ? "Results on new examples are falling further behind training results, without a measured improvement in prediction quality."
+            : "The model is performing worse than before training on the examples used to check it."
+          : accuracyImproved
+            ? decision
+              ? "The model makes more correct decisions than before training on the examples used to check it."
+              : "The model predicts the next part of a response more accurately than before training. This does not yet tell us whether its complete answers are better."
+            : improving.length
+              ? decision
+                ? meanImproved
+                  ? "The model’s predicted scores are closer to the target scores than before training."
+                  : "The model makes smaller prediction errors than before training on the examples used to check it."
+                : "The model makes smaller prediction errors on examples it has not trained on. This does not yet tell us whether its complete answers are better."
+              : "Training has not yet produced a clear improvement over the starting model.";
   const evidence =
     trendLabel === "Recovering"
-      ? "Metrics are recovering across the run, but have not regained starting performance."
+      ? "Results are recovering after getting worse, but are still below where they started."
       : trendLabel === "Improving"
-        ? "The run-wide trend is improving. Development results still need confirmation on a separate evaluation."
+        ? "Results are improving across the run."
         : trendLabel === "Worsening"
-          ? "The run-wide trend is worsening."
+          ? "Results are getting worse across the run."
           : trendLabel === "Mixed trends"
-            ? "The measured metrics are trending in different directions."
+            ? "Some measures are improving while others are getting worse."
             : trendLabel === "Assessing trend"
-              ? "At least five complete, comparable checkpoints are needed to judge the trend."
-              : "There is no clear run-wide trend.";
+              ? "More checks on the same examples are needed to see a reliable trend."
+              : "Results do not show a clear direction across the run.";
   const explanation = `${outcome} ${evidence}`;
   return {
     actor: "Training monitor",
@@ -136,7 +172,7 @@ export function trainingRunSummary(
         count: points.length,
         current: current == null ? "—" : format(current),
         id: metric.id,
-        label: metric.title,
+        label: metric.summaryLabel,
         previous: delta != null ? format(points[0].value) : undefined,
         range:
           delta != null

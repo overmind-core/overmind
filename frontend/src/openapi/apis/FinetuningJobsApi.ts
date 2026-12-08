@@ -177,6 +177,10 @@ export interface FinetuningJobsListRequest {
     status?: FinetuningJobsListStatusEnum;
 }
 
+export interface FinetuningJobsLiveProgressRetrieveRequest {
+    id: string;
+}
+
 export interface FinetuningJobsLossCurvesRetrieveRequest {
     id: string;
 }
@@ -983,6 +987,63 @@ export class FinetuningJobsApi extends runtime.BaseAPI {
      */
     async finetuningJobsList(requestParameters: FinetuningJobsListRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedFinetuningJobListList> {
         const response = await this.finetuningJobsListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Stream completed training steps
+     */
+    async finetuningJobsLiveProgressRetrieveRaw(requestParameters: FinetuningJobsLiveProgressRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Blob>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling finetuningJobsLiveProgressRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/finetuning-jobs/{id}/live-progress/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.BlobApiResponse(response);
+    }
+
+    /**
+     * Stream completed training steps
+     */
+    async finetuningJobsLiveProgressRetrieve(requestParameters: FinetuningJobsLiveProgressRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Blob> {
+        const response = await this.finetuningJobsLiveProgressRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

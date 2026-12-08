@@ -148,6 +148,8 @@ export function DedicatedDeploymentSection({
   const deployment = useDedicatedDeploymentQuery(model.id, true);
   const gpus = useDedicatedGpusQuery(model.id, ready && (open || confirmStart));
   const row = deployment.data ?? null;
+  const canConfigure =
+    ready && deployment.isFetched && !!gpus.data?.length && row?.status !== "shutting_down";
   const startRate = gpus.data?.find((gpu) => gpu.gpuType === row?.gpuType)?.creditsPerGpuHour;
   const active = row != null && ACTIVE.has(row.status ?? "");
   const stopping = row?.status === "shutting_down";
@@ -322,7 +324,7 @@ export function DedicatedDeploymentSection({
             {gpus.error ? (
               <p className="text-sm text-muted-foreground">GPU options could not load</p>
             ) : null}
-            {ready && deployment.isFetched && gpus.data && row?.status !== "shutting_down" ? (
+            {canConfigure && gpus.data ? (
               <GpuMenu
                 decision={model.inferenceContract === "decision"}
                 gpus={gpus.data}
@@ -332,6 +334,18 @@ export function DedicatedDeploymentSection({
                 row={row}
               />
             ) : null}
+            {!canConfigure && (
+              <>
+                {gpus.data?.length === 0 && (
+                  <p className="text-sm text-muted-foreground">No GPU fits this model.</p>
+                )}
+                <div className="flex justify-end">
+                  <Button onClick={() => setOpen(false)} size="sm" variant="secondary">
+                    Cancel
+                  </Button>
+                </div>
+              </>
+            )}
           </DialogBody>
         </DialogContent>
       </Dialog>
@@ -473,10 +487,6 @@ function GpuMenu({
     if (active) update.mutate(body, options);
     else start.mutate(body, options);
   };
-
-  if (gpus.length === 0) {
-    return <p className="text-sm text-muted-foreground">No GPU fits this model.</p>;
-  }
 
   return (
     <div className="space-y-5">

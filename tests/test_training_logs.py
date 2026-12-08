@@ -93,3 +93,36 @@ def test_execution_log_stream_delivers_terminal_snapshot(run):
     body = async_to_sync(consume)()
     assert '"type": "log"' in body and "Saved checkpoint" in body
     assert '"status": "succeeded"' in body
+
+
+def test_live_steps_accept_only_complete_worker_records_and_recheck_access(run):
+    job, call, client = run
+    call.log_entries = [
+        SimpleNamespace(
+            message='Step 99/100\n\r 7%|██| 7/100 [00:01, 3.2it/s]BT_PROGRESS {"step":'
+        ),
+        SimpleNamespace(message='7,"total_steps":100}\nBT_PROGRESS {"step":8,"total_steps":100}\n'),
+        SimpleNamespace(message='BT_PROGRESS {"step":101,"total_steps":100}\n'),
+        SimpleNamespace(message='BT_PROGRESS {"step":true,"total_steps":100}\n'),
+        SimpleNamespace(message="BT_PROGRESS {bad json}\nBT_PROGRESS []\n"),
+        SimpleNamespace(message='BT_PROGRESS {"step":9,"total_steps":100}'),
+    ]
+    response = client.get(f"/api/finetuning-jobs/{job.pk}/live-progress/")
+
+    async def consume():
+        return b"".join([chunk async for chunk in response.streaming_content]).decode()
+
+    body = async_to_sync(consume)()
+    assert '"step": 7' in body and '"step": 8' in body
+    assert '"step": 9' not in body and '"step": 101' not in body
+    assert body.count('"type": "step"') == 2
+    job.refresh_from_db()
+    assert not job.progress
+
+    response = client.get(f"/api/finetuning-jobs/{job.pk}/live-progress/")
+    job.status = "cancelled"
+    job.save(update_fields=["status"])
+    assert '"type": "step"' not in async_to_sync(consume)()
+
+    client.force_authenticate(make_user())
+    assert client.get(f"/api/finetuning-jobs/{job.pk}/live-progress/").status_code == 404

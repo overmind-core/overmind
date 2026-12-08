@@ -52,7 +52,7 @@ it.each([
       <TrainingQuality jobId="job" status="succeeded" terminal />
     </QueryClientProvider>
   );
-  const result = await screen.findByRole("listitem", { name: /Development loss:/ });
+  const result = await screen.findByRole("listitem", { name: /Prediction error:/ });
   expect(result.getAttribute("aria-label")).toContain(
     selection === "verified" ? "1.0000 starting model, 0.5000 saved model" : "— saved model"
   );

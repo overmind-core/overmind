@@ -84,6 +84,7 @@ vi.mock("@/hooks/use-finetuning", () => ({
 vi.mock("@/client", () => ({
   default: {
     finetuningJobs: {
+      finetuningJobsLiveProgressRetrieveRaw: vi.fn(),
       finetuningJobsLossCurvesRetrieve: vi.fn().mockResolvedValue({}),
       finetuningJobsMonitoringRetrieve: mocks.monitoring,
       finetuningJobsTrainingAgentRetrieve: vi
@@ -917,4 +918,29 @@ it("identifies upload counts as acknowledged bytes rather than live network prog
   expect(stageDetailLine(progress)).toContain("1 KiB / 2 KiB acknowledged");
   expect(stageDetailLine(progress)).toContain("1 / 2 files");
   expect(stageLabel(progress)).toBe("Transferring data");
+});
+
+it("shows live completed steps while the stored snapshot still reports setup", async () => {
+  vi.mocked(apiClient.finetuningJobs.finetuningJobsLiveProgressRetrieveRaw).mockResolvedValue({
+    raw: new Response('data: {"type":"step","attempt":"call","step":7,"total_steps":100}\n\n'),
+  } as never);
+  const running = {
+    ...job,
+    progress: { stage: "loading_model", trained_steps: null },
+    status: "running",
+  } as unknown as FinetuningJobList;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TrainingMonitorPanel
+        focusJobId="job-a"
+        groupJobs={[running]}
+        onFocusJob={vi.fn()}
+        projectId={PROJECT_ID}
+      />
+    </QueryClientProvider>
+  );
+  expect(await screen.findByText("Step 7 / 100")).toBeTruthy();
+  expect(
+    screen.getByRole("progressbar", { name: "Training progress" }).getAttribute("aria-valuenow")
+  ).toBe("7");
 });
