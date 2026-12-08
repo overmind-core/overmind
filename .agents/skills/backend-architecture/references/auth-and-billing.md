@@ -41,8 +41,8 @@ The app lives in `sales-dashboard/` because the deployment workflow and Pages pr
 
 ## Console account controls
 
-`GET /api/billing/usage/` aggregates negative ledger entries into UTC daily service buckets for 7, 30 or 90 days. Project credentials see only their permitted projects. `GET/PUT /api/billing/budget/` requires account credentials and stores a nullable monthly USD amount plus distinct increasing percentage thresholds in `BillingBudget`. It reports current-calendar-month recorded charges; reads never create settings. These are in-app indicators on the billing page, not email delivery, a spending gate or automatic credit reload.
+`GET /api/billing/usage/` aggregates negative ledger entries into UTC daily service buckets for 7, 30 or 90 days. Project credentials see only their permitted projects. `GET/PUT /api/billing/budget/` requires account credentials and stores a nullable monthly USD amount plus distinct increasing percentage thresholds in `BillingBudget`. It reports current-calendar-month recorded charges; reads never create settings. The stored budget settings have no Console control or alert display. They do not send email, gate spending or reload credits.
 
-Non-owner members may delete their own membership to leave a project; the owner remains protected. The Console clears the selected project after leaving. Invitations retain the existing member/create and unknown-email invitation services.
+Non-owner members may delete their own membership to leave a project; the owner remains protected. The Console clears the selected project after leaving. The Invite button opens the email-entry dialog. Invitations retain the existing member/create and unknown-email invitation services.
 
-MCP impact: billing charts and personal budget display settings are frontend-only controls; existing credit reporting retains the underlying usage facts for agents. Leaving a project remains outside the public MCP surface as an access-removing operation.
+MCP impact: billing charts and the invitation dialog are frontend-only controls; existing credit reporting retains the underlying usage facts for agents. Leaving a project remains outside the public MCP surface as an access-removing operation.
