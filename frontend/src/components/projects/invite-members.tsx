@@ -74,7 +74,6 @@ export function InviteMembers({
         void submit();
       }}
     >
-      <h2 className="text-base">Invite people</h2>
       <div className="flex min-h-24 flex-wrap content-start gap-1.5 rounded-md border border-border bg-background p-2 focus-within:ring-1 focus-within:ring-ring">
         <AnimatePresence initial={false}>
           {emails.map((email) => (

@@ -11,6 +11,14 @@ import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DateTime } from "@/components/ui/datetime";
 import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -127,115 +135,123 @@ export function ProjectMembers({ projectId }: { projectId: string }) {
   const owner = project?.owner === me?.id;
   return (
     <div className="space-y-4">
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]">
-        <div className="min-w-0 space-y-4">
-          <Card className="min-w-0 p-4">
-            <header className="mb-3 flex flex-wrap items-center gap-3">
-              <h2 className="mr-auto text-base" id="members-heading">
-                Members <span className="text-muted-foreground">{members.data?.count}</span>
-              </h2>
-              <Input
-                aria-label="Search members"
-                className="w-44"
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search members"
-                size="sm"
-                value={search}
-              />
-              <Button onClick={() => document.getElementById("add-user-email")?.focus()} size="sm">
-                Invite
-              </Button>
-            </header>
-            {members.isLoading || invites.isLoading ? (
-              <LoadingState label="Loading members" />
-            ) : members.error || invites.error ? (
-              <Alert variant="destructive">
-                Could not load project access.{" "}
-                <Button onClick={() => void refresh()} variant="secondary">
-                  Retry
-                </Button>
-              </Alert>
-            ) : (
-              <ul className="divide-y divide-border/60">
-                {shown.map((row) => (
-                  <motion.li className="flex items-center gap-3 py-3" key={row.id} layout={!reduce}>
-                    <span
-                      aria-hidden
-                      className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-sm"
-                    >
-                      {row.kind === "invite" ? (
-                        <Icon.addUser className="size-4" />
-                      ) : (
-                        row.email.slice(0, 2).toUpperCase()
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm">
-                        {row.email}{" "}
-                        {row.self && <span className="text-muted-foreground">· You</span>}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {row.kind === "invite" ? "Awaiting sign-in" : "Joined"} ·{" "}
-                        <DateTime value={row.date} />
-                      </p>
-                    </div>
-                    {row.owner ? (
-                      <span className="px-2 text-sm text-muted-foreground">Owner</span>
-                    ) : (
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button size="sm" variant="secondary">
-                            {row.kind === "invite" ? "Invited" : "Member"}
-                            <Icon.chevronDown />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setTarget({ ...row, kind: row.self ? "self" : row.kind })
-                            }
-                            variant="destructive"
-                          >
-                            {row.self
-                              ? "Leave project"
-                              : row.kind === "invite"
-                                ? "Revoke invitation"
-                                : "Remove member"}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    )}
-                  </motion.li>
-                ))}
-              </ul>
-            )}
-            {!members.isLoading && !members.error && !shown.length && (
-              <p className="py-6 text-center text-sm text-muted-foreground">
-                No matching members or invitations.
-              </p>
-            )}
-          </Card>
-          <Card className="flex flex-wrap items-center gap-4 p-4">
-            <div className="min-w-0 flex-1">
-              <p className="text-sm">Leave {project?.name}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {owner
-                  ? "You own and fund this project. Owners cannot leave."
-                  : "You will lose access to its datasets, models and runs. Other members keep access."}
-              </p>
-            </div>
-            <Button
-              disabled={owner || !self}
-              onClick={() => self && setTarget({ ...self, kind: "self" })}
+      <div className="min-w-0 space-y-4">
+        <Card className="min-w-0 p-4">
+          <header className="mb-3 flex flex-wrap items-center gap-3">
+            <h2 className="mr-auto text-base" id="members-heading">
+              Members <span className="text-muted-foreground">{members.data?.count}</span>
+            </h2>
+            <Input
+              aria-label="Search members"
+              className="w-44"
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search members"
               size="sm"
-              variant="secondary"
-            >
-              Leave project
-            </Button>
-          </Card>
-        </div>
-        <Card className="p-4">
-          <InviteMembers existing={rows.map((row) => row.email)} onInvite={invite} />
+              value={search}
+            />
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button size="sm">Invite</Button>
+              </DialogTrigger>
+              <DialogContent
+                aria-describedby={undefined}
+                onOpenAutoFocus={(event) => {
+                  event.preventDefault();
+                  document.getElementById("add-user-email")?.focus();
+                }}
+              >
+                <DialogHeader>
+                  <DialogTitle>Invite people</DialogTitle>
+                </DialogHeader>
+                <DialogBody>
+                  <InviteMembers existing={rows.map((row) => row.email)} onInvite={invite} />
+                </DialogBody>
+              </DialogContent>
+            </Dialog>
+          </header>
+          {members.isLoading || invites.isLoading ? (
+            <LoadingState label="Loading members" />
+          ) : members.error || invites.error ? (
+            <Alert variant="destructive">
+              Could not load project access.{" "}
+              <Button onClick={() => void refresh()} variant="secondary">
+                Retry
+              </Button>
+            </Alert>
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {shown.map((row) => (
+                <motion.li className="flex items-center gap-3 py-3" key={row.id} layout={!reduce}>
+                  <span
+                    aria-hidden
+                    className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-sm"
+                  >
+                    {row.kind === "invite" ? (
+                      <Icon.addUser className="size-4" />
+                    ) : (
+                      row.email.slice(0, 2).toUpperCase()
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm">
+                      {row.email} {row.self && <span className="text-muted-foreground">· You</span>}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {row.kind === "invite" ? "Awaiting sign-in" : "Joined"} ·{" "}
+                      <DateTime value={row.date} />
+                    </p>
+                  </div>
+                  {row.owner ? (
+                    <span className="px-2 text-sm text-muted-foreground">Owner</span>
+                  ) : (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button size="sm" variant="secondary">
+                          {row.kind === "invite" ? "Invited" : "Member"}
+                          <Icon.chevronDown />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={() => setTarget({ ...row, kind: row.self ? "self" : row.kind })}
+                          variant="destructive"
+                        >
+                          {row.self
+                            ? "Leave project"
+                            : row.kind === "invite"
+                              ? "Revoke invitation"
+                              : "Remove member"}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </motion.li>
+              ))}
+            </ul>
+          )}
+          {!members.isLoading && !members.error && !shown.length && (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No matching members or invitations.
+            </p>
+          )}
+        </Card>
+        <Card className="flex flex-wrap items-center gap-4 p-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm">Leave {project?.name}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {owner
+                ? "You own and fund this project. Owners cannot leave."
+                : "You will lose access to its datasets, models and runs. Other members keep access."}
+            </p>
+          </div>
+          <Button
+            disabled={owner || !self}
+            onClick={() => self && setTarget({ ...self, kind: "self" })}
+            size="sm"
+            variant="secondary"
+          >
+            Leave project
+          </Button>
         </Card>
       </div>
       {target && (
