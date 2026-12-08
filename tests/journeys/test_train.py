@@ -215,16 +215,12 @@ def test_train(
     assert model_id in pinned["prompt"]
     project = workshop.project()["id"]
     group = rest.request("GET", f"/api/finetuning-jobs/{job}/")["group_id"]
-    console._browser.call(
-        console._page.context.grant_permissions, ["clipboard-read", "clipboard-write"]
-    )
     console.goto(f"/training?projectId={project}&groupId={group}&jobId={job}")
     console.sees("Live model")
     console._browser.call(
-        lambda: console._page.get_by_role(
-            "button", name=re.compile("^Copy a prompt switching to ")
-        ).click()
+        lambda: console._page.get_by_role("link", name="Inference", exact=True).click()
     )
-    console.sees("Prompt copied")
-    copied = console._browser.call(console._page.evaluate, "navigator.clipboard.readText()")
-    assert alias in copied
+    console._browser.call(
+        console._page.wait_for_url, re.compile(rf"/inference/{deployment}(?:\?|$)")
+    )
+    console.sees(model_id)
