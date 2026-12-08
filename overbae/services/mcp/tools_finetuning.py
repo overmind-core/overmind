@@ -1251,7 +1251,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "list_decision_training_models",
             "List decision training models",
-            "List decision model availability and reasons; only available models can start a DecisionJob.",
+            "List decision models and launch availability.",
             DecisionModelsInput,
             DecisionModelsOutput,
             list_decision_models_sync,
@@ -1264,7 +1264,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "inspect_training_progress",
             "Inspect training progress",
-            "Read retained checks, coverage, failures and verified checkpoints. Page per-question metrics via field JSON Pointer; pass check for examples. include_logs reads the provider execution-log tail without starting compute; omitted by default.",
+            "Read retained checks, coverage and checkpoints. Page metrics via field JSON Pointer; check selects examples. include_logs adds provider output without starting compute.",
             InspectTrainingProgressInput,
             InspectTrainingProgressOutput,
             inspect_training_progress_sync,
@@ -1277,7 +1277,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "control_training",
             "Change a running training job",
-            "Change a running Modal job within limits: peak learning rate, clip norm, save/reload checkpoint, finish best, or stop. Applies at step boundaries; verify via inspect_training_progress. Same request_key retries return the same change.",
+            "Change Modal training at step boundaries: learning rate, clip norm, save/reload, finish best or stop. Verify via inspect_training_progress. request_key deduplicates retries.",
             ControlTrainingInput,
             ControlTrainingOutput,
             control_training_sync,
@@ -1290,7 +1290,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "set_training_supervision",
             "Set training supervision",
-            "Toggle new agent reviews/actions on bounded running jobs. Keeps history/spend limits; pending actions may finish.",
+            "Toggle new agent reviews/actions within existing limits; pending actions may finish.",
             SetTrainingSupervisionInput,
             SetTrainingSupervisionOutput,
             set_training_supervision_sync,

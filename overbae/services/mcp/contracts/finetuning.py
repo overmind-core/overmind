@@ -38,7 +38,7 @@ class InspectTrainingProgressInput(MCPModel):
     job: UUID
     include_logs: bool = Field(
         default=False,
-        description="Include the latest execution-log tail; reads the provider log API without starting compute.",
+        description="Read provider log output without starting compute.",
     )
     probe: Literal["development", "training_reference", "generation"] | None = None
     check: UUID | None = Field(
