@@ -589,3 +589,12 @@ def test_modal_real_max_context_length() -> None:
             assert block["context_length"] <= real, (
                 f"{entry['id']} {kind}.context_length {block['context_length']} > real_max {real}"
             )
+
+
+def test_trainable_decision_choice_limit_matches_the_server() -> None:
+    data = json.loads(_MODELS_JSON.read_text())
+    for entry in data["models"]:
+        decision = entry.get("decision") or {}
+        if decision.get("family") not in {"clef", "kev"}:
+            continue
+        assert decision["limits"]["options"] == 255, entry["id"]

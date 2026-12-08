@@ -38,7 +38,7 @@ MCP `run_inference` and REST `POST /api/deployed-models/{id}/inference/` (chat o
 
 ## Native decision serving
 
-`DeployedModel.inference_contract` separates chat from typed probability serving. Native deployments pin the serving release, recorded training GPU and context, and the verified artifact identity. READY requires a real probability prediction. There is no chat-gateway registration or implicit activation. Output keeps the original option order.
+`DeployedModel.inference_contract` separates chat from typed probability serving. Native deployments pin the serving release, recorded training GPU and context, and the verified artifact identity. READY requires a real probability prediction. There is no chat-gateway registration or implicit activation. Output keeps the original option order. A Clef fine-tune serves its merged folder on SGLang 0.5.23, including a dedicated deployment. The adapter artifact stays for reload verification. Kev serves its pointer-head checkpoint on the same image.
 
 ## Operational receipts
 

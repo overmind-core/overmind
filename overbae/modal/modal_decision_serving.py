@@ -14,18 +14,15 @@ import modal
 from modal_shared import container_meter
 from modal_shared.decision_artifact import read_artifact
 from modal_shared.decisions import decision_request
-from modal_shared.images.serve import dedicated_sglang_kev_image, dedicated_vllm_image
+from modal_shared.images.serve import dedicated_sglang_kev_image
 from modal_shared.images.train import TRAIN_IMAGES
 from modal_shared.operational_events import STORE, Journal
 from modal_shared.serving.artifacts import read_base_manifest
 from modal_shared.serving.decision_http import (
-    decision_base_vllm_command,
     decision_sglang_command,
-    decision_vllm_command,
     probabilities_for,
     systemone_body,
 )
-from modal_shared.serving.stage import stage_base
 from modal_shared.stacks import TRAIN_DECISION
 from modal_shared.training_release import serving_identity
 
@@ -47,6 +44,12 @@ def artifact_path(identity):
     if not re.fullmatch(r"[0-9a-f]{64}", identity):
         raise ValueError("Invalid artifact identity")
     return Path("/weights/.decisions") / identity
+
+
+def merged_path(identity):
+    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+        raise ValueError("Invalid artifact identity")
+    return Path("/weights/.decision-serving") / identity
 
 
 @app.function(image=image, timeout=1800, volumes={"/data": training, "/weights": weights})
@@ -79,6 +82,22 @@ def publish(remote_id, artifact_identity):
     base = Path(artifact["training"]["model_config"]["BASE_MODEL_PATH"])
     if read_base_manifest(base)["identity"] != artifact["training"]["base_identity"]:
         raise ValueError("Serving base differs from the trained base")
+    renderer = json.loads((destination / "decision.json").read_text()).get("renderer")
+    if renderer == "unsloth_clef":
+        merged_source = Path("/data/runs") / run / "merged"
+        if not (merged_source / "joint_head.safetensors").is_file():
+            raise ValueError("Training run is missing its merged serving checkpoint")
+        serving = merged_path(artifact_identity)
+        if not serving.exists():
+            serving.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=serving.parent) as temporary:
+                staged = Path(temporary) / "merged"
+                shutil.copytree(merged_source, staged)
+                try:
+                    staged.rename(serving)
+                except OSError:
+                    if not serving.exists():
+                        raise
     weights.commit()
     return {"weights_path": str(destination), "artifact_identity": artifact_identity}
 
@@ -92,14 +111,14 @@ def _wait_until_healthy(process: subprocess.Popen, log_path: Path) -> None:
     while time.monotonic() < deadline:
         if process.poll() is not None:
             tail = log_path.read_text(errors="replace")[-2000:] if log_path.is_file() else ""
-            raise RuntimeError(f"vLLM exited before becoming healthy: {tail}")
+            raise RuntimeError(f"Decision server exited before becoming healthy: {tail}")
         try:
             with urllib.request.urlopen(url, timeout=2) as response:
                 if response.status == 200:
                     return
         except (urllib.error.URLError, TimeoutError):
             time.sleep(1)
-    raise RuntimeError("vLLM did not become healthy")
+    raise RuntimeError("Decision server did not become healthy")
 
 
 def _decision_worker(cls_name, *, engine="vllm"):
@@ -142,9 +161,8 @@ def _decision_worker(cls_name, *, engine="vllm"):
                     )
                 self.served_name = self.base_repo
                 self.identity = self.base_repo
-                command = decision_base_vllm_command(
+                command = decision_sglang_command(
                     model_path=self.base_repo,
-                    served_name=self.served_name,
                     max_model_len=self.max_model_len,
                     port=VLLM_PORT,
                 )
@@ -163,28 +181,13 @@ def _decision_worker(cls_name, *, engine="vllm"):
                     raise ValueError("Serving base identity differs")
                 if config["UNSLOTH_IMAGE"] != TRAIN_DECISION:
                     raise ValueError("Decision artifact requires another runtime")
-                if not (checkpoint / "joint_head.safetensors").is_file():
-                    raise ValueError("Decision artifact is missing its trained head")
-                staged = stage_base(base_path, checkpoint, self.work / "serve")
-                for name in (
-                    "joint_head.safetensors",
-                    "joint_head_config.json",
-                    "unsloth_decision_config.json",
-                ):
-                    src = checkpoint / name
-                    if not src.is_file():
-                        continue
-                    dest = staged / name
-                    if dest.is_symlink() or dest.exists():
-                        dest.unlink()
-                    dest.symlink_to(src)
-                self.served_name = "decision"
+                merged = merged_path(self.artifact_identity)
+                if not (merged / "joint_head.safetensors").is_file():
+                    raise ValueError("Decision serving checkpoint is missing its merged weights")
+                self.served_name = str(merged)
                 self.identity = self.artifact_identity
-                command = decision_vllm_command(
-                    model_path=str(staged),
-                    served_name=self.served_name,
-                    adapter_path=str(checkpoint),
-                    max_lora_rank=0,
+                command = decision_sglang_command(
+                    model_path=str(merged),
                     max_model_len=self.max_model_len,
                     port=VLLM_PORT,
                 )
@@ -209,7 +212,7 @@ def _decision_worker(cls_name, *, engine="vllm"):
                     payload = json.loads(response.read())
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode(errors="replace")[:500]
-                raise ValueError(detail or "vLLM rejected the decision") from exc
+                raise ValueError(detail or "Decision server rejected the request") from exc
             answer = (payload.get("answers") or {}).get("0") or {}
             return probabilities_for(request, answer), payload.get("usage") or {}
 
@@ -273,7 +276,7 @@ def _decision_worker(cls_name, *, engine="vllm"):
 def register_decision_endpoint(modal_app, cls_name, *, max_containers=1, engine="vllm"):
     # The serving-release secret is what lets a container import build this app object.
     return modal_app.cls(
-        image=dedicated_sglang_kev_image if engine == "sglang_kev" else dedicated_vllm_image,
+        image=dedicated_sglang_kev_image,
         gpu="H100",
         timeout=1800,
         scaledown_window=120,

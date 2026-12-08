@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import shutil
 import socketserver
 import tempfile
 import time
@@ -648,6 +649,20 @@ def verify_checkpoint(model, tokenizer):
         map(json.loads, result.read_text().splitlines()),
     )
     atomic_json(run / "decision-reload-verification.json", report)
+    write_merged(model, tokenizer)
+
+
+def write_merged(model, tokenizer):
+    # SGLang serves a Clef folder, not a runtime LoRA. The adapter artifact stays for reload.
+    dest = Path(RUN_DIR) / "merged"
+    if dest.exists():
+        shutil.rmtree(dest)
+    try:
+        model.save_pretrained_merged(str(dest), tokenizer)
+    except TypeError:
+        model.save_pretrained_merged(str(dest))
+    if not (dest / "joint_head.safetensors").is_file():
+        raise ValueError("Merged decision checkpoint is missing its joint head")
 
 
 def prediction_identity():

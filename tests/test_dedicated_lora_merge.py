@@ -57,7 +57,7 @@ def test_dedicated_lora_uses_the_plain_worker_and_no_runtime_adapter():
         base_model_id="cloudflare/clef-flash",
     )
     assert worker_class_name(kev, "L4") == "L4_sglang_kev_dedicated"
-    assert worker_class_name(clef, "L4") == "L4_vllm_dedicated"
+    assert worker_class_name(clef, "L4") == "L4_sglang_kev_dedicated"
     assert parameters(deployment) == {
         "model_path": ".base_models/Qwen--Qwen2.5-0.5B-Instruct",
         "model_name": "dedicated/ft-9be76bc2",
@@ -186,18 +186,34 @@ def test_dedicated_decision_binds_its_own_class(monkeypatch):
     monkeypatch.setattr(dedicated_runtime.modal.Cls, "from_name", from_name)
     monkeypatch.setattr(dedicated_runtime, "chat_sequence_cap", lambda deployment: None)
     dedicated_runtime.bind(_decision(), minimum=1, maximum=2, idle_seconds=900)
-    assert seen["lookup"] == ("overmind-dedicated", "A10080GB_vllm_dedicated", "overmind-dev")
+    assert seen["lookup"] == ("overmind-dedicated", "A10080GB_sglang_kev_dedicated", "overmind-dev")
     assert seen["params"] == {
-        "model_path": ".base_models/Cloudflare--clef",
+        "model_path": ".decision-serving/abc",
         "model_name": "dedicated/dep-1",
         "max_model_len": 4096,
-        "enable_lora": True,
+        "enable_lora": False,
         "max_lora_rank": 0,
-        "adapter_path": ".decisions/abc",
+        "adapter_path": "",
         "snapshot_engine": False,
     }
     assert "gpu" not in seen["options"]
     assert seen["scale"]["min_containers"] == 1
+
+
+def test_kev_dedicated_keeps_the_pointer_checkpoint():
+    deployment = _decision()
+    deployment.deployed_model.base_model_id = "jaredpalmer/kev-0.8b"
+    deployment.deployed_model.weights_path = "/weights/.decisions/kevhash"
+    assert worker_class_name(deployment.deployed_model, "H100") == "H100_sglang_kev_dedicated"
+    assert parameters(deployment) == {
+        "model_path": ".base_models/jaredpalmer--kev-0.8b",
+        "model_name": "dedicated/dep-1",
+        "max_model_len": 4096,
+        "enable_lora": True,
+        "max_lora_rank": 0,
+        "adapter_path": ".decisions/kevhash",
+        "snapshot_engine": False,
+    }
 
 
 def test_dedicated_chat_disables_thinking_and_keeps_parallel_tools():

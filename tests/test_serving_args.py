@@ -16,7 +16,7 @@ from modal_shared.serving.args import (
 )
 from modal_shared.serving.decision_http import (
     decision_base_vllm_command,
-    decision_vllm_command,
+    decision_sglang_command,
     probabilities_for,
     systemone_body,
 )
@@ -413,21 +413,12 @@ def test_chat_template_read_from_adapter_dir(tmp_path: Path) -> None:
     assert cmd[cmd.index("--chat-template") + 1].startswith(str(adapter))
 
 
-def test_decision_vllm_command_serves_one_adapter(tmp_path: Path) -> None:
-    adapter = tmp_path / "adapter"
-    adapter.mkdir()
-    (adapter / "adapter_config.json").write_text(json.dumps({"r": 8}))
-    cmd = decision_vllm_command(
-        model_path="/tmp/serve",
-        served_name="decision",
-        adapter_path=str(adapter),
-        max_lora_rank=0,
-        max_model_len=4096,
-    )
-    assert cmd[cmd.index("--max-loras") + 1] == "1"
-    assert cmd[cmd.index("--max-lora-rank") + 1] == "8"
-    assert cmd[cmd.index("--lora-modules") + 1] == f"decision={adapter}"
-    assert "--load-format" not in cmd
+def test_decision_sglang_command_serves_the_checkpoint_without_a_lora() -> None:
+    cmd = decision_sglang_command(model_path="/weights/merged", max_model_len=4096, port=8000)
+    assert cmd[cmd.index("--model-path") + 1] == "/weights/merged"
+    assert cmd[cmd.index("--context-length") + 1] == "4096"
+    assert "--enable-lora" not in cmd
+    assert "--lora-modules" not in cmd
     base = decision_base_vllm_command(
         model_path="vllm-sr/d3-nano", served_name="vllm-sr/d3-nano", max_model_len=4096
     )
