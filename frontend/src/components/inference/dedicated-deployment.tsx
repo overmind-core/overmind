@@ -1,19 +1,17 @@
 import { type ReactNode, useState } from "react";
 
 import { ApiSnippetDialog } from "@/components/inference/api-snippet-dialog";
+import { ModelProviderChip } from "@/components/model-provider-chip";
 import { DedicatedStartupProgress } from "@/components/inference/dedicated-startup";
 import { EndpointStatus } from "@/components/inference/serving-status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
-  DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
@@ -28,7 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Switch } from "@/components/ui/switch";
 import { useCommercialBilling, useCredits } from "@/hooks/use-billing-account";
 import {
   useDedicatedDeploymentQuery,
@@ -88,10 +86,11 @@ function speed(gpu: DedicatedGpu, decision: boolean): string {
   return `${first} ms to first token, ${rate} tokens/sec`;
 }
 
+const dollars = (credits: number) =>
+  new Intl.NumberFormat("en-US", { currency: "USD", style: "currency" }).format(credits / 100);
+
 function price(credits: string | null | undefined): string {
-  return credits == null
-    ? "Price unavailable"
-    : `${Number(credits).toLocaleString(undefined, { maximumFractionDigits: 2 })} credits/hour per GPU`;
+  return credits == null ? "Price unavailable" : `${dollars(Number(credits))}/hour per GPU`;
 }
 
 function digits(raw: string): string {
@@ -122,28 +121,7 @@ function configProblem(
 }
 
 function hourShortfall(balance: number, floor: number): string {
-  const owned = balance.toLocaleString("en-US");
-  const rate = floor.toLocaleString("en-US");
-  return `${owned} credits is less than one hour at this minimum (${rate} credits/hour).`;
-}
-
-function Hint({ label, text }: { label: string; text: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          aria-label={`About ${label.toLowerCase()}`}
-          className="inline-flex rounded-sm text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
-          type="button"
-        >
-          <Icon.info className="size-3.5" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-64" side="bottom">
-        {text}
-      </TooltipContent>
-    </Tooltip>
-  );
+  return `${dollars(balance)} available is less than one hour at this minimum (${dollars(floor)}/hour).`;
 }
 
 export function DedicatedDeploymentSection({
@@ -335,11 +313,8 @@ export function DedicatedDeploymentSection({
             </div>
           </Card>
         )}
-        <DialogContent size="md">
-          <DialogHeader>
-            <DialogTitle>Dedicated GPU</DialogTitle>
-            <DialogDescription>{model.modelId}</DialogDescription>
-          </DialogHeader>
+        <DialogContent showCloseButton={false} size="md">
+          <DialogTitle className="sr-only">Configure GPU for {model.modelId}</DialogTitle>
           <DialogBody className="space-y-5">
             {gpus.isLoading || deployment.isLoading ? (
               <p className="text-sm text-muted-foreground">Loading GPUs</p>
@@ -352,6 +327,7 @@ export function DedicatedDeploymentSection({
                 decision={model.inferenceContract === "decision"}
                 gpus={gpus.data}
                 model={model}
+                onCancel={() => setOpen(false)}
                 onDone={() => setOpen(false)}
                 row={row}
               />
@@ -426,12 +402,14 @@ function GpuMenu({
   decision,
   gpus,
   model,
+  onCancel,
   onDone,
   row,
 }: {
   decision: boolean;
   gpus: DedicatedGpu[];
   model: DeployedModel;
+  onCancel: () => void;
   onDone: () => void;
   row: DedicatedDeployment | null;
 }) {
@@ -502,100 +480,119 @@ function GpuMenu({
 
   return (
     <div className="space-y-5">
-      <div className="space-y-2">
-        <label className="text-xs text-muted-foreground" htmlFor="dedicated-gpu">
-          GPU
-        </label>
-        <Select onValueChange={setGpuType} value={gpuType}>
-          <SelectTrigger aria-label="GPU" className="w-full" id="dedicated-gpu">
-            <SelectValue>{gpuType}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {gpus.map((gpu) => (
-              <SelectItem key={gpu.gpuType} value={gpu.gpuType}>
-                {gpu.gpuType} · {price(gpu.creditsPerGpuHour)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {selected && speed(selected, decision) !== "Unmeasured" ? (
-          <p className="text-xs text-muted-foreground">{speed(selected, decision)}</p>
-        ) : null}
-      </div>
-      <TooltipProvider delayDuration={150}>
-        <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <label htmlFor="dedicated-min-replicas">Min replicas</label>
-              <Hint
-                label="Min replicas"
-                text="GPUs that stay running. The hourly floor is this count times the per-GPU rate. At most 8."
-              />
-            </div>
-            <Input
-              disabled={scaleToZero}
-              id="dedicated-min-replicas"
-              inputMode="numeric"
-              onChange={(event) => setMinReplicas(digits(event.target.value))}
-              value={scaleToZero ? "0" : minReplicas}
-            />
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <label htmlFor="dedicated-max-replicas">Max replicas</label>
-              <Hint
-                label="Max replicas"
-                text="Most GPUs this deployment can start. Extra replicas add capacity. At most 8."
-              />
-            </div>
-            <Input
-              id="dedicated-max-replicas"
-              inputMode="numeric"
-              onChange={(event) => setMaxReplicas(digits(event.target.value))}
-              value={maxReplicas}
-            />
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <label htmlFor="dedicated-idle-seconds">Idle timeout (seconds)</label>
-              <Hint
-                label="Idle timeout"
-                text="Replicas above the minimum shut down after this many seconds with no requests. The minimum stays running. A value above 3600 seconds still waits 1 hour."
-              />
-            </div>
-            <Input
-              id="dedicated-idle-seconds"
-              inputMode="numeric"
-              onChange={(event) => setIdleSeconds(digits(event.target.value))}
-              value={idleSeconds}
-            />
-          </div>
-          <div className="flex h-8 items-center gap-2 self-end text-sm ">
-            <label className="flex items-center gap-2">
-              <Checkbox
-                checked={scaleToZero}
-                onCheckedChange={(checked) => setScaleToZero(checked === true)}
-              />
-              Scale to zero
+      <div className="space-y-4">
+        <div className="grid grid-cols-[minmax(0,1fr)_8rem] items-center gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+          <div className="min-w-0">
+            <label className="text-sm" htmlFor="dedicated-gpu">
+              GPU
             </label>
-            <Hint
-              label="Scale to zero"
-              text="On sets the minimum to 0, so an idle deployment costs nothing. Off keeps at least 1 replica running."
-            />
+            {selected && speed(selected, decision) !== "Unmeasured" ? (
+              <p className="text-xs text-muted-foreground">{speed(selected, decision)}</p>
+            ) : null}
           </div>
+          <Select onValueChange={setGpuType} value={gpuType}>
+            <SelectTrigger aria-label="GPU" className="w-full border-0 bg-muted" id="dedicated-gpu">
+              <SelectValue>{gpuType}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {gpus.map((gpu) => (
+                <SelectItem key={gpu.gpuType} value={gpu.gpuType}>
+                  {gpu.gpuType} · {price(gpu.creditsPerGpuHour)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-      </TooltipProvider>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4">
-        <span className={problem ? "text-sm text-warning" : "text-sm tabular-nums"}>
-          {problem ??
-            (credits != null && minimum != null && maxCount != null
-              ? `${(minimum * credits).toLocaleString(undefined, { maximumFractionDigits: 2 })}${minimum !== maxCount ? `–${(maxCount * credits).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : ""} credits/hour`
-              : "Price unavailable")}
-        </span>
-        <Button disabled={invalid || pending} onClick={submit} size="sm">
-          <Icon.play />
-          {pending ? "Saving" : active ? "Update" : "Deploy"}
-        </Button>
+        <div className="grid grid-cols-[minmax(0,1fr)_8rem] items-center gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+          <div className="min-w-0 text-sm">
+            <label htmlFor="dedicated-min-replicas">Min replicas</label>
+            <p className="text-xs text-muted-foreground">GPUs kept running.</p>
+          </div>
+          <Input
+            className="w-full border-0 bg-muted text-right"
+            disabled={scaleToZero}
+            id="dedicated-min-replicas"
+            inputMode="numeric"
+            onChange={(event) => setMinReplicas(digits(event.target.value))}
+            value={scaleToZero ? "0" : minReplicas}
+          />
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)_8rem] items-center gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+          <div className="min-w-0 text-sm">
+            <label htmlFor="dedicated-max-replicas">Max replicas</label>
+            <p className="text-xs text-muted-foreground">Most GPUs this deployment can start.</p>
+          </div>
+          <Input
+            className="w-full border-0 bg-muted text-right"
+            id="dedicated-max-replicas"
+            inputMode="numeric"
+            onChange={(event) => setMaxReplicas(digits(event.target.value))}
+            value={maxReplicas}
+          />
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)_8rem] items-center gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+          <div className="min-w-0 text-sm">
+            <label htmlFor="dedicated-idle-seconds">Idle timeout (seconds)</label>
+            <p className="text-xs text-muted-foreground">Extra GPUs stop after no requests.</p>
+          </div>
+          <Input
+            className="w-full border-0 bg-muted text-right"
+            id="dedicated-idle-seconds"
+            inputMode="numeric"
+            onChange={(event) => setIdleSeconds(digits(event.target.value))}
+            value={idleSeconds}
+          />
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)_8rem] items-center gap-4 text-sm sm:grid-cols-[minmax(0,1fr)_12rem]">
+          <div className="min-w-0">
+            <label htmlFor="dedicated-scale-zero">Scale to zero</label>
+            <p className="text-xs text-muted-foreground">Stop all GPUs when idle.</p>
+          </div>
+          <Switch
+            checked={scaleToZero}
+            className="justify-self-end"
+            id="dedicated-scale-zero"
+            onCheckedChange={(checked) => setScaleToZero(checked === true)}
+          />
+        </div>
+      </div>
+      <div className="flex min-w-0 items-center justify-between gap-3 pt-2">
+        {problem ? (
+          <p className="text-sm text-warning">{problem}</p>
+        ) : credits != null && minimum != null && maxCount != null ? (
+          <div className="flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap text-sm">
+            <ModelProviderChip
+              className="max-w-40 shrink-0"
+              compact
+              model={model.baseModelId || model.modelId}
+              showProviderName={false}
+            />
+            <span className="shrink-0 text-muted-foreground">+</span>
+            <Badge
+              className="shrink-0 border-border bg-wash-raised font-normal text-foreground"
+              size="chip"
+              variant="outline"
+            >
+              {gpuType} × {minimum === maxCount ? minimum : `${minimum}–${maxCount}`}
+            </Badge>
+            <span className="shrink-0 text-muted-foreground">=</span>
+            <span className="shrink-0 tabular-nums">
+              {dollars(minimum * credits)}
+              {minimum !== maxCount ? `–${dollars(maxCount * credits)}` : ""}/hour
+            </span>
+          </div>
+        ) : (
+          <p className="text-sm">Price unavailable</p>
+        )}
+        <div className="flex shrink-0 items-center gap-2">
+          <Button disabled={pending} onClick={onCancel} size="sm" variant="secondary">
+            Cancel
+          </Button>
+          <Button disabled={invalid || pending} onClick={submit} size="sm">
+            <Icon.play />
+            {pending ? "Saving" : active ? "Update" : "Deploy"}
+          </Button>
+        </div>
       </div>
       {hourWarning ? <p className="text-sm text-warning">{hourWarning}</p> : null}
     </div>

@@ -7,9 +7,9 @@ import api from "@/client";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { CreditsAmount } from "@/components/ui/credits";
 import { LoadingState } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { BillingAmount, formatBillingAmount, isGpuService } from "./billing-amount";
 
 export function useBillingUsage(days: 7 | 30 | 90 = 30) {
   return useQuery({
@@ -95,6 +95,12 @@ export function SpendBreakdown() {
   const column = active === null ? undefined : buckets[active];
   const amount = (id: string, value: number) => (column ? (column.values[id] ?? 0) : value);
   const figure = focus ? amount(focus.id, focus.total) : (column?.total ?? total);
+  const gpuSpend = groups
+    .filter((group) => isGpuService(group.id))
+    .reduce((sum, group) => sum + amount(group.id, group.total), 0);
+  const otherSpend = groups
+    .filter((group) => !isGpuService(group.id))
+    .reduce((sum, group) => sum + amount(group.id, group.total), 0);
   const peak = Math.max(0, ...buckets.map((b) => (focus ? b.values[focus.id] : b.total))) || 1;
   return (
     <Card aria-label="Spend by service" className="min-w-0 p-5">
@@ -132,9 +138,30 @@ export function SpendBreakdown() {
       ) : (
         <>
           <div className="mb-5 flex flex-wrap items-baseline gap-3">
-            <span className="text-3xl tabular-nums">
-              <CreditsAmount usd={figure} />
-            </span>
+            {focus ? (
+              <span className="text-3xl tabular-nums">
+                <BillingAmount service={focus.id} usd={figure} />
+              </span>
+            ) : (
+              <>
+                {groups.some((group) => isGpuService(group.id)) && (
+                  <span className="flex items-baseline gap-2">
+                    <span className="text-3xl tabular-nums">
+                      <BillingAmount service="finetuning-job" usd={gpuSpend} />
+                    </span>
+                    <span className="text-sm text-muted-foreground">GPU</span>
+                  </span>
+                )}
+                {(groups.some((group) => !isGpuService(group.id)) || !groups.length) && (
+                  <span className="flex items-baseline gap-2">
+                    <span className="text-3xl tabular-nums">
+                      <BillingAmount service="" usd={otherSpend} />
+                    </span>
+                    <span className="text-sm text-muted-foreground">Other services</span>
+                  </span>
+                )}
+              </>
+            )}
             <span className="text-sm text-muted-foreground">
               {focus?.label ?? "All services"} ·{" "}
               {column ? dayLabel(column.day) : `Last ${days} days`}
@@ -146,7 +173,13 @@ export function SpendBreakdown() {
           >
             {buckets.map((bucket, index) => (
               <button
-                aria-label={`${dayLabel(bucket.day)}: ${(bucket.total * 100).toLocaleString()} credits`}
+                aria-label={`${dayLabel(bucket.day)}: ${groups
+                  .filter((group) => !focus || group.id === focus.id)
+                  .map(
+                    (group) =>
+                      `${group.label} ${formatBillingAmount(group.id, bucket.values[group.id] ?? 0)}`
+                  )
+                  .join(", ")}`}
                 className={cn(
                   "flex h-full min-w-0 flex-1 flex-col justify-end rounded-t-sm outline-none focus-visible:ring-1 focus-visible:ring-ring",
                   active === index && "bg-wash-raised"
@@ -216,7 +249,7 @@ export function SpendBreakdown() {
                     {formatShare(amount(group.id, group.total), column?.total ?? total)}
                   </span>
                   <span className="w-24 text-right tabular-nums">
-                    <CreditsAmount usd={amount(group.id, group.total)} />
+                    <BillingAmount service={group.id} usd={amount(group.id, group.total)} />
                   </span>
                 </button>
               </li>
