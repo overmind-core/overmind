@@ -51,7 +51,10 @@ vi.mock("@/hooks/use-query", async (importOriginal) => ({
   useOnboardingStatus: () => ({ data: undefined, isLoading: auth.billingPending }),
 }));
 // The shell is out of scope here; only the auth gate and the login route run.
-vi.mock("@/components/app-sidebar", () => ({ AppSidebar: () => null }));
+vi.mock("@/components/app-sidebar", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  AppSidebar: () => null,
+}));
 vi.mock("@/components/command-palette", () => ({ CommandPalette: () => null }));
 vi.mock("@/components/datasets/workshop-sidebar", () => ({ WorkshopSidebar: () => null }));
 

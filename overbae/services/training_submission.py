@@ -1,3 +1,4 @@
+import math
 import time
 import uuid
 
@@ -5,12 +6,81 @@ import modal
 from django.db import transaction
 from django.utils import timezone
 
-from overbae.models import FinetuningJob
+from overbae.models import FinetuningJob, FinetuningJobEvent
 from overbae.services import operational_progress, training_release
 
 
 class SubmissionUnresolvedError(ValueError):
     pass
+
+
+def record_measured_stage_progress(
+    job,
+    progress,
+    *,
+    stage,
+    label,
+    completed,
+    total,
+    unit,
+    previous=None,
+    measurement=None,
+    reused_rows=None,
+    committed_shards=None,
+    emit_event=True,
+):
+    if (
+        type(completed) not in (int, float)
+        or not math.isfinite(completed)
+        or completed < 0
+        or type(total) not in (int, float)
+        or not math.isfinite(total)
+        or total <= 0
+        or not unit
+    ):
+        return False
+    previous = previous or {}
+    details = {
+        key: value
+        for key, value in (("reused_rows", reused_rows), ("committed_shards", committed_shards))
+        if type(value) is int and value >= 0
+    }
+    if (
+        previous.get("stage") == stage
+        and previous.get("completed") == completed
+        and previous.get("total") == total
+        and previous.get("unit") == unit
+        and all(previous.get(key) == value for key, value in details.items())
+    ):
+        return False
+    count = f"{completed:,} / {total:,} {unit}"
+    if "committed_shards" in details:
+        count += f" · {details['committed_shards']:,} shards committed"
+    if "reused_rows" in details:
+        count += f" · {details['reused_rows']:,} rows reused"
+    entry = {
+        "ts": int(time.time() * 1000),
+        "kind": "progress",
+        "stage": stage,
+        "message": f"{label} · {count}",
+    }
+    activity = list(progress.get("activity") or [])
+    if activity and activity[-1].get("kind") == "progress" and activity[-1].get("stage") == stage:
+        activity[-1] = entry
+    else:
+        activity.append(entry)
+    progress["activity"] = activity[-50:]
+    if emit_event:
+        data = {"stage": stage, "completed": completed, "total": total, "unit": unit, **details}
+        if measurement:
+            data["measurement"] = measurement
+        FinetuningJobEvent.objects.create(
+            job=job,
+            event_type=FinetuningJobEvent.EventType.PROGRESS,
+            message=entry["message"],
+            data=data,
+        )
+    return True
 
 
 @transaction.atomic
@@ -58,6 +128,7 @@ def record_preparation_stage(job, stage, message, *, completed=None, total=None,
     ):
         raise SubmissionUnresolvedError("The job is no longer preparing local training data.")
     progress = dict(locked.progress or {})
+    previous = {"stage": progress.get("stage"), **(progress.get("diagnostics") or {})}
     activity = list(progress.get("activity") or [])
     if progress.get("stage") != stage:
         activity.append({"ts": int(time.time() * 1000), "kind": "stage", "message": message})
@@ -70,6 +141,16 @@ def record_preparation_stage(job, stage, message, *, completed=None, total=None,
         diagnostics["unit"] = unit
     progress.update(
         phase="preparing", stage=stage, diagnostics=diagnostics, activity=activity[-50:]
+    )
+    record_measured_stage_progress(
+        job,
+        progress,
+        stage=stage,
+        label=message,
+        completed=completed,
+        total=total,
+        unit=unit,
+        previous=previous,
     )
     FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
     job.progress = progress
@@ -111,6 +192,28 @@ def record_pre_dispatch_stage(job, stage, message, *, diagnostics=None, expected
         stage=stage,
         diagnostics=detail,
         activity=activity[-50:],
+    )
+    if detail.get("measurement") == "provider_acknowledged_files":
+        completed, total, unit = detail.get("files_completed"), detail.get("files_total"), "files"
+        prior = {
+            "stage": previous.get("stage") or progress.get("stage"),
+            "completed": previous.get("files_completed"),
+            "total": previous.get("files_total"),
+            "unit": "files",
+        }
+    else:
+        completed, total, unit = detail.get("completed"), detail.get("total"), detail.get("unit")
+        prior = {"stage": previous.get("stage") or progress.get("stage"), **previous}
+    record_measured_stage_progress(
+        job,
+        progress,
+        stage=detail.get("stage") or stage,
+        label=message,
+        completed=completed,
+        total=total,
+        unit=unit,
+        previous=prior,
+        measurement=detail.get("measurement"),
     )
     FinetuningJob.objects.filter(pk=job.pk).update(progress=progress)
     job.progress = progress

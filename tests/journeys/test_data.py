@@ -100,7 +100,13 @@ def hand_uploaded_data_to_the_coding_agent(console, tmp_path):
     )
     assert dataset.capability_id is None
     console.wait_until(f"() => location.pathname.includes('/datasets/{dataset.id}')")
-    console.press("Copy prompt")
+    console._browser.call(
+        lambda: (
+            console._page.get_by_role("dialog")
+            .get_by_role("button", name="Copy prompt", exact=True)
+            .click()
+        )
+    )
     console.wait_until(f"() => window.copiedOnboardingPrompt.includes('{dataset.id}')")
     prompt = console._browser.call(lambda: console._page.evaluate("window.copiedOnboardingPrompt"))
     assert prompt.startswith(

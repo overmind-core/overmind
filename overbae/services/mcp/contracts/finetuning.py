@@ -36,6 +36,10 @@ class FinetuneSelectionInput(MCPModel):
 
 class InspectTrainingProgressInput(MCPModel):
     job: UUID
+    include_logs: bool = Field(
+        default=False,
+        description="Read provider log output without starting compute.",
+    )
     probe: Literal["development", "training_reference", "generation"] | None = None
     check: UUID | None = Field(
         default=None, description="Optional check ID for retained example evidence"
@@ -88,6 +92,16 @@ class ControlTrainingInput(MCPModel):
 class ControlTrainingOutput(MCPModel):
     summary: str
     control: dict[str, Any]
+    resource: ResourceLinkContract
+
+
+class SetTrainingSupervisionInput(MCPModel):
+    job: UUID
+    enabled: bool
+
+
+class SetTrainingSupervisionOutput(MCPModel):
+    agent: dict[str, Any]
     resource: ResourceLinkContract
 
 

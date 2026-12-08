@@ -66,7 +66,7 @@ const activeTool = (steps: readonly ThinkingStep[]): string | undefined =>
 const HeaderMark = ({ blinking, tool }: { blinking: boolean; tool?: string }) =>
   tool ? <ToolMark className="size-4" name={tool} /> : <ThinkingEye blinking={blinking} />;
 
-const ThinkingEye = ({ blinking }: { blinking: boolean }) => (
+export const ThinkingEye = ({ blinking }: { blinking: boolean }) => (
   <img
     alt=""
     className="thinking-eye size-4 object-contain"

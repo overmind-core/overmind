@@ -14,7 +14,6 @@ const JOB_ID = "job-a";
 
 const mocks = vi.hoisted(() => ({
   capabilitiesPartialUpdate: vi.fn(),
-  swapPromptProps: vi.fn(),
   useCapabilityDetailQuery: vi.fn(),
   useDeployedModelQuery: vi.fn(),
   useDeployedModelsQuery: vi.fn(),
@@ -27,14 +26,6 @@ vi.mock("@/hooks/use-inference", () => ({
 }));
 vi.mock("@/client", () => ({
   default: { capabilities: { capabilitiesPartialUpdate: mocks.capabilitiesPartialUpdate } },
-}));
-
-// The copy-prompt button has its own tests; here it only reports the props it is given.
-vi.mock("@/components/finetuning/copy-model-swap-prompt-button", () => ({
-  CopyModelSwapPromptButton: (props: Record<string, unknown>) => {
-    mocks.swapPromptProps(props);
-    return <button type="button">Copy prompt</button>;
-  },
 }));
 
 // TooltipContent must render: a blocked control's reason is asserted from it.
@@ -118,38 +109,39 @@ const renderAction = ({
 
 const skeleton = () => document.querySelector("[data-slot='skeleton']");
 
-describe("ModelLiveAction — the swap-prompt state", () => {
-  it("offers the copy prompt on both mounts while the capability is unmigrated", () => {
+describe("ModelLiveAction — the model action state", () => {
+  it("offers model activation on both mounts", () => {
     renderAction({ capability: capabilityState() });
-    expect(screen.getByText("Copy prompt")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Make live — ft:dm-1" })).toBeTruthy();
+    expect(screen.queryByText("Copy prompt")).toBeNull();
 
     cleanup();
     renderAction({ capability: capabilityState(), model: deployment("dm-1") });
-    expect(screen.getByText("Copy prompt")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Make live — ft:dm-1" })).toBeTruthy();
+    expect(screen.queryByText("Copy prompt")).toBeNull();
   });
 
-  it("falls back to the copy prompt for a job with no capability to name", () => {
+  it("has no activation action when the job has no capability", () => {
     renderAction({ capability: undefined, capabilityId: null });
 
-    expect(screen.getByText("Copy prompt")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Make live/ })).toBeNull();
+    expect(screen.queryByText("Copy prompt")).toBeNull();
   });
 
-  it("waits on a skeleton instead of offering a prompt while the capability loads", () => {
+  it("waits on a skeleton while the capability loads", () => {
     renderAction({ capability: undefined });
 
-    expect(screen.queryByText("Copy prompt")).toBeNull();
     expect(skeleton()).not.toBeNull();
   });
 });
 
 describe("ModelLiveAction — the retarget state", () => {
-  it("retargets from the run card while still offering the copy prompt", async () => {
+  it("retargets from the run card", async () => {
     mocks.capabilitiesPartialUpdate.mockResolvedValue({});
     renderAction({
       capability: capabilityState({ activeModel: "dm-other" }),
     });
 
-    expect(screen.getByText("Copy prompt")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Make live — ft:dm-1"));
 
     await waitFor(() =>
@@ -247,7 +239,6 @@ describe("ModelLiveAction — the live state", () => {
     expect(badge.getAttribute("data-slot")).toBe("badge");
     // Keyboard-reachable, so its tooltip is too.
     expect(badge.getAttribute("tabindex")).toBe("0");
-    expect(screen.getByText("Copy prompt")).toBeTruthy();
     expect(document.querySelector("[disabled]")).toBeNull();
   });
 });

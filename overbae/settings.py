@@ -445,6 +445,7 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.training_agent.send_controls": {"queue": "io"},
     "overbae.tasks.training_agent.review_check": {"queue": "interactive"},
     "overbae.tasks.training_campaigns.reconcile": {"queue": "io"},
+    "overbae.tasks.finetuning_reconciler.reconcile_finetuning_jobs": {"queue": "io"},
     "overbae.tasks.training_campaigns.advance": {"queue": "batch"},
     "overbae.tasks.data_exploration.run": {"queue": "batch"},
     "overbae.tasks.data_partitions.build_plan": {"queue": "batch"},
@@ -470,6 +471,7 @@ CELERY_TASK_ROUTES = {
     "overbae.tasks.research.advance": {"queue": "control"},
     "overbae.tasks.research.advance_flow": {"queue": "interactive"},
     "overbae.tasks.research.qualify": {"queue": "batch"},
+    "overbae.tasks.research.reconcile": {"queue": "batch"},
     "overbae.tasks.research.predict_row": {"queue": "batch"},
     "overbae.tasks.research.execute_component": {"queue": "batch"},
     "overbae.tasks.innermind.generate_row": {"queue": "batch"},
@@ -616,6 +618,7 @@ CELERY_BEAT_SCHEDULE = {
     "research-assignments": {
         "task": "overbae.tasks.research.reconcile",
         "schedule": 5.0,
+        "options": {"expire_seconds": 5},
     },
     "research-triggers": {
         "task": "overbae.tasks.research.fire_triggers",

@@ -35,10 +35,12 @@ import type {
   PaginatedFinetuningJobListList,
   PaginatedFinetuningJobRunList,
   PatchedFinetuningJobRequest,
+  PatchedTrainingSupervisionRequestRequest,
   TrainingAgent,
   TrainingControl,
   TrainingControlRequestRequest,
   TrainingEvidence,
+  TrainingExecutionLog,
   TrainingMonitoring,
 } from '../models/index';
 import {
@@ -82,6 +84,8 @@ import {
     PaginatedFinetuningJobRunListToJSON,
     PatchedFinetuningJobRequestFromJSON,
     PatchedFinetuningJobRequestToJSON,
+    PatchedTrainingSupervisionRequestRequestFromJSON,
+    PatchedTrainingSupervisionRequestRequestToJSON,
     TrainingAgentFromJSON,
     TrainingAgentToJSON,
     TrainingControlFromJSON,
@@ -90,6 +94,8 @@ import {
     TrainingControlRequestRequestToJSON,
     TrainingEvidenceFromJSON,
     TrainingEvidenceToJSON,
+    TrainingExecutionLogFromJSON,
+    TrainingExecutionLogToJSON,
     TrainingMonitoringFromJSON,
     TrainingMonitoringToJSON,
 } from '../models/index';
@@ -148,6 +154,11 @@ export interface FinetuningJobsEventsListRequest {
     provider?: FinetuningJobsEventsListProviderEnum;
     search?: string;
     status?: FinetuningJobsEventsListStatusEnum;
+}
+
+export interface FinetuningJobsExecutionLogRetrieveRequest {
+    id: string;
+    stream?: boolean;
 }
 
 export interface FinetuningJobsListRequest {
@@ -237,6 +248,11 @@ export interface FinetuningJobsRunsListRequest {
     provider?: FinetuningJobsRunsListProviderEnum;
     search?: string;
     status?: FinetuningJobsRunsListStatusEnum;
+}
+
+export interface FinetuningJobsTrainingAgentPartialUpdateRequest {
+    id: string;
+    patchedTrainingSupervisionRequestRequest?: PatchedTrainingSupervisionRequestRequest;
 }
 
 export interface FinetuningJobsTrainingAgentRetrieveRequest {
@@ -805,6 +821,67 @@ export class FinetuningJobsApi extends runtime.BaseAPI {
      */
     async finetuningJobsEventsList(requestParameters: FinetuningJobsEventsListRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedFinetuningJobEventList> {
         const response = await this.finetuningJobsEventsListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Read or stream the training execution log
+     */
+    async finetuningJobsExecutionLogRetrieveRaw(requestParameters: FinetuningJobsExecutionLogRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<TrainingExecutionLog>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling finetuningJobsExecutionLogRetrieve().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['stream'] != null) {
+            queryParameters['stream'] = requestParameters['stream'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/finetuning-jobs/{id}/execution-log/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => TrainingExecutionLogFromJSON(jsonValue));
+    }
+
+    /**
+     * Read or stream the training execution log
+     */
+    async finetuningJobsExecutionLogRetrieve(requestParameters: FinetuningJobsExecutionLogRetrieveRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<TrainingExecutionLog> {
+        const response = await this.finetuningJobsExecutionLogRetrieveRaw(requestParameters, initOverrides);
         return await response.value();
     }
 
@@ -1695,6 +1772,64 @@ export class FinetuningJobsApi extends runtime.BaseAPI {
      */
     async finetuningJobsRunsList(requestParameters: FinetuningJobsRunsListRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<PaginatedFinetuningJobRunList> {
         const response = await this.finetuningJobsRunsListRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async finetuningJobsTrainingAgentPartialUpdateRaw(requestParameters: FinetuningJobsTrainingAgentPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<TrainingAgent>> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling finetuningJobsTrainingAgentPartialUpdate().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("ClerkBearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["X-Api-Key"] = await this.configuration.apiKey("X-Api-Key"); // ApiKeyAuth authentication
+        }
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("BearerAuth", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/api/finetuning-jobs/{id}/training-agent/`;
+        urlPath = urlPath.replace(`{${"id"}}`, encodeURIComponent(String(requestParameters['id'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'PATCH',
+            headers: headerParameters,
+            query: queryParameters,
+            body: PatchedTrainingSupervisionRequestRequestToJSON(requestParameters['patchedTrainingSupervisionRequestRequest']),
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => TrainingAgentFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async finetuningJobsTrainingAgentPartialUpdate(requestParameters: FinetuningJobsTrainingAgentPartialUpdateRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<TrainingAgent> {
+        const response = await this.finetuningJobsTrainingAgentPartialUpdateRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

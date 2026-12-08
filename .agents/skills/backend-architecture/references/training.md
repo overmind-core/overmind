@@ -25,6 +25,8 @@ UI "Training" is backend `finetuning`. All training runs on Modal with Unsloth; 
 
 ## Progress and stall detection
 
+The execution-log disclosure reuses `ai-components/terminal-result`. `GET /api/finetuning-jobs/{id}/execution-log/` reads retained platform events and the run's exact Modal FunctionCall log tail; `stream=true` sends authenticated SSE snapshots independently of Celery. Reads are bounded to 200 provider entries and 64 KiB, preserve ANSI colours, and mark omitted output and provider unavailability explicitly. MCP `inspect_training_progress(include_logs=true)` reads the same tail; ordinary monitoring remains provider-free. Logs never determine training success or metric progress.
+
 Startup records runtime imports, weight loading, adapter setup, tokenizer verification, dataset construction and trainer startup as separate stages. Console and MCP expose stage start, source observation, worker heartbeat and last forward progress as separate clocks. A committer heartbeat does not count as progress. Opaque library weight loading has no percentage. Transfer counters count acknowledged files, not live network bytes.
 
 The no-progress observer compares native stage, completed work, attempt and checkpoint counters as well as optimizer metrics. Native timing shows elapsed time and a remaining-time range, never a single countdown or finish timestamp; it resets on a new attempt.
@@ -34,12 +36,20 @@ The no-progress observer compares native stage, completed work, attempt and chec
 `hyperparameters.monitoring` is one strict policy, accepted by readiness, preparation, estimates and launch, and frozen across them. `modal_shared/training_monitoring.py` resolves it, samples whole groups and schedules checks; `services/training_monitoring.py` stores the manifest that Modal freezes before GPU dispatch.
 
 - `TrainingValidationRun` and `TrainingCheckpoint` keep failures, sample and artifact fingerprints, reload verification and evidence from cancelled runs.
+
 - Status observation ingests metrics without downloading examples. The per-job IO collector reads each sealed artifact once with checksum verification; reads (MCP `inspect_training_progress`, REST monitoring evidence) never invoke a worker. MCP evidence over 128 KiB fails explicitly; `field` JSON Pointers page exact values.
+
 - Generation checks need agent-declared labels, exact matching, a JSON Schema, `json_fields` pointers or `tool_calls`. `tool_calls` generates the first supervised turn that calls a tool and passes on the reference tool name with object arguments; a row whose reference call does not parse (Hermes, Llama or Mistral JSON, Qwen XML) is unscorable. `json_fields` compares declared JSON Pointers with type- and precision-preserving equality and ordered arrays; per-field coverage and whole-example pass rates are separate. Missing references are unscorable; invalid or missing predictions fail. Generation never executes tools. Metered judges, challenge suites and declared-strata sampling are rejected as unsupported.
+
 - Development-loss selection, generation selection (best probe pass rate, probed at every check) and early stopping are explicit opt-ins. Classification `facts.assessment` compares the same scored subset with its majority-label baseline during collection, never on reads, and triggers no training action. Compact MCP summaries keep the latest generation check even when newer checks have loss only.
+
 - Optional PostHog events (`training_result_available`, `training_check_finished`, `training_checkpoint_available`) fire after commit and carry counts and timings, never examples, labels or paths. Analytics failure cannot fail training.
+
 - Live changes (`services/training_agent.py`, `TrainingControl`): the platform writes the run's whole change list to the `overmind-training-controls` Modal Dict; a worker thread copies it into a local file that `training_monitor.py` reads at each step and acknowledges in `monitoring.json`. Only releases whose identity carries `controls` take changes; older pinned runs take only Stop, which is the ordinary cancel. `execution_limits` gives the run to the training agent: a setup call fills unset learning rate and clip norm, each completed development check queues one review, and `container_meter` stops a run once its recorded spend reaches `max_cost_usd`. `TrainingCampaign` starts each run through `start_finetune` and plans the next after the newest ends (beat `reconcile-training-campaigns`).
+
 - `cancel_finetune` and REST record cancellation intent before provider requests. Cancel also stops the job's preparation and its Modal call when no other live job waits on it, and a deployment still publishing the model; both end `cancelled`. A later request for the same preparation queues it again.
+
+- `FinetuningJob.supervision_enabled` gates new reviews and agent interventions. REST PATCH `training-agent` and MCP `set_training_supervision` share the setter; only supported running jobs with execution limits can change it. Disabling retains history and spend enforcement; already requested changes may complete.
 
 ## Native decision training
 

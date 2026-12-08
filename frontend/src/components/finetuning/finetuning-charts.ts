@@ -14,6 +14,14 @@ export const MetricSeriesChart = lazyChart(
   { minHeight: 160 }
 );
 
+export const DirectionalMetricSeriesChart = lazyChart(
+  () =>
+    import("@/components/finetuning/loss-chart").then((m) => ({
+      default: m.DirectionalMetricSeriesChart,
+    })),
+  { minHeight: 160 }
+);
+
 export const MultiSeriesChart = lazyChart(
   () => import("@/components/finetuning/loss-chart").then((m) => ({ default: m.MultiSeriesChart })),
   { minHeight: 160 }

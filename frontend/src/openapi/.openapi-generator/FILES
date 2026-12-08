@@ -76,7 +76,11 @@ models/AuthorityEnum.ts
 models/BackendEnum.ts
 models/BeginUploadRequest.ts
 models/BillingAccount.ts
+models/BillingBudget.ts
+models/BillingBudgetRequestRequest.ts
 models/BillingTelemetry.ts
+models/BillingUsage.ts
+models/BillingUsageRecord.ts
 models/Binding.ts
 models/BindingStateRequest.ts
 models/BlankEnum.ts
@@ -418,6 +422,7 @@ models/PatchedFinetuningJobRequest.ts
 models/PatchedProjectRequest.ts
 models/PatchedSlackPreferencesRequest.ts
 models/PatchedSlackRunNotificationRequest.ts
+models/PatchedTrainingSupervisionRequestRequest.ts
 models/PatchedUserOnboardingRequest.ts
 models/PatchedUserPreferencesRequest.ts
 models/PerformanceRequestRequest.ts
@@ -514,6 +519,7 @@ models/TrainingControl.ts
 models/TrainingControlRequestRequest.ts
 models/TrainingControlStateEnum.ts
 models/TrainingEvidence.ts
+models/TrainingExecutionLog.ts
 models/TrainingExperiment.ts
 models/TrainingLimits.ts
 models/TrainingMonitoring.ts

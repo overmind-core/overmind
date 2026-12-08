@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-
+import { StageBlocks } from "@/components/ui/stage-blocks";
 import type { DedicatedDeployment } from "@/openapi";
 
 // The cold and snapshot paths share these milestones; provider events within a
@@ -26,17 +25,6 @@ const STARTUP_MILESTONES = [
 ];
 
 export function DedicatedStartupProgress({ row }: { row: DedicatedDeployment }) {
-  const track = useRef<HTMLDivElement>(null);
-  const [blockCount, setBlockCount] = useState(1);
-  useEffect(() => {
-    const element = track.current;
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) => {
-      setBlockCount(Math.max(1, Math.floor((entry.contentRect.width + 3) / 15)));
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
   const startup = row.startup;
   const label = startup?.label ?? "Starting";
   const reached = Math.max(
@@ -46,7 +34,6 @@ export function DedicatedStartupProgress({ row }: { row: DedicatedDeployment }) 
         STARTUP_MILESTONES.findIndex((milestone) => stage != null && milestone.includes(stage))
     )
   );
-  const total = STARTUP_MILESTONES.length - 1;
   return (
     <div className="flex min-h-7 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-sm border border-border p-0.5">
       <span
@@ -56,24 +43,12 @@ export function DedicatedStartupProgress({ row }: { row: DedicatedDeployment }) 
         {label}
       </span>
       <div className="min-w-0 flex-1 pr-1">
-        <div
-          aria-label="Startup stages"
-          aria-valuemax={total}
-          aria-valuemin={0}
-          aria-valuenow={reached}
-          aria-valuetext={`${label} · startup milestone ${reached + 1} of ${STARTUP_MILESTONES.length}`}
-          className="flex h-3 w-full gap-[3px]"
-          ref={track}
-          role="progressbar"
-        >
-          {Array.from({ length: blockCount }, (_, index) => (
-            <span
-              aria-hidden="true"
-              className={`min-w-0 flex-1 ${index < Math.floor((reached / total) * blockCount) ? "bg-primary" : "bg-muted"}`}
-              key={index}
-            />
-          ))}
-        </div>
+        <StageBlocks
+          current={reached + 1}
+          label="Startup stages"
+          total={STARTUP_MILESTONES.length}
+          valueText={`${label} · startup milestone ${reached + 1} of ${STARTUP_MILESTONES.length}`}
+        />
       </div>
     </div>
   );

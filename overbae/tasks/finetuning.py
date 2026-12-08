@@ -220,6 +220,7 @@ def _remote_id(job) -> str:
 def _progress_fingerprint(progress):
     metrics = progress.get("metrics") or {}
     diagnostics = progress.get("diagnostics") or {}
+    download = progress.get("download") or {}
     # The committer heartbeat proves liveness, not forward progress of the training process.
     return (
         progress.get("trained_steps"),
@@ -230,8 +231,9 @@ def _progress_fingerprint(progress):
         progress.get("stage") or "",
         *(
             diagnostics.get(key)
-            for key in ("attempt", "completed", "checkpoint_step", "restored_step")
+            for key in ("attempt", "completed", "total", "unit", "checkpoint_step", "restored_step")
         ),
+        *(download.get(key) for key in ("pct", "downloaded_gb", "total_gb")),
     )
 
 
@@ -294,16 +296,16 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
             progress["phase"] = prev.get("phase") or progress.get("phase")
             progress["diagnostics"] = prev.get("diagnostics") or {}
         stage = progress.get("stage")
+        messages = {
+            **STARTUP_LABELS,
+            "loading_model": "Loading base model onto GPU",
+            "initial_validation": "Evaluating base model before training",
+            "training": "Training started",
+            "validation": "Validating model checkpoint",
+            "checkpointing": "Saving model checkpoint",
+            "verifying_checkpoint": "Verifying saved checkpoint",
+        }
         if stage and stage != prev.get("stage"):
-            messages = {
-                **STARTUP_LABELS,
-                "loading_model": "Loading base model onto GPU",
-                "initial_validation": "Evaluating base model before training",
-                "training": "Training started",
-                "validation": "Validating model checkpoint",
-                "checkpointing": "Saving model checkpoint",
-                "verifying_checkpoint": "Verifying saved checkpoint",
-            }
             message = messages.get(stage, stage.replace("_", " ").capitalize())
             started = (progress.get("diagnostics") or {}).get("stage_started_at")
             activity.append(
@@ -314,6 +316,22 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
                 }
             )
         progress["activity"] = activity[-50:]
+        detail = progress.get("diagnostics") or {}
+        if stage and not progress.get("trained_steps"):
+            training_submission.record_measured_stage_progress(
+                job,
+                progress,
+                stage=detail.get("stage") or stage,
+                label=messages.get(stage, stage.replace("_", " ").capitalize()),
+                completed=detail.get("completed"),
+                total=detail.get("total"),
+                unit=detail.get("unit"),
+                previous={
+                    "stage": (prev.get("diagnostics") or {}).get("stage") or prev.get("stage"),
+                    **(prev.get("diagnostics") or {}),
+                },
+                emit_event=False,
+            )
 
     metrics = progress.get("metrics") or {}
     moved = _progress_fingerprint(progress) != _progress_fingerprint(prev) and (
@@ -350,14 +368,25 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
             logger.exception("In-training eval tick failed for job %s", job.pk)
 
     if moved:
+        detail = progress.get("diagnostics") or {}
+        download = progress.get("download") or {}
+        stage = detail.get("stage") or progress.get("stage")
+        trained_steps = progress.get("trained_steps")
+        training_step = trained_steps is not None and (trained_steps > 0 or stage == "training")
+        event_message = f"step {trained_steps}" if training_step else "progress update"
+        if not training_step and stage:
+            label = STARTUP_LABELS.get(stage, stage.replace("_", " ").capitalize())
+            if detail.get("completed") is not None and detail.get("total"):
+                event_message = (
+                    f"{label} · {detail['completed']:,} / {detail['total']:,} "
+                    f"{detail.get('unit') or ''}"
+                ).rstrip()
+            elif stage == "downloading_base_model" and download.get("pct") is not None:
+                event_message = f"Downloading base model · {download['pct']}%"
         _record_event(
             job,
             "progress",
-            message=(
-                f"step {progress.get('trained_steps')}"
-                if progress.get("trained_steps") is not None
-                else "progress update"
-            ),
+            message=event_message,
             data={
                 "step": progress.get("trained_steps"),
                 "train_loss": progress.get("latest_train_loss"),
@@ -366,6 +395,11 @@ def _persist_snapshot_progress(job, snap, *, tick_evals: bool) -> None:
                 "eta_seconds": progress.get("eta_seconds"),
                 "n_loss_points": len(metrics.get("loss") or []),
                 "n_checkpoints": len(progress.get("checkpoints") or []),
+                "stage": progress.get("stage"),
+                "completed": (progress.get("diagnostics") or {}).get("completed"),
+                "total": (progress.get("diagnostics") or {}).get("total"),
+                "unit": (progress.get("diagnostics") or {}).get("unit"),
+                "download": progress.get("download"),
             },
         )
 
@@ -518,15 +552,57 @@ def _drive_submission(job_id: str) -> dict[str, Any]:
                 preparation = for_job(job)
                 if preparation.state in {"failed", "incompatible"}:
                     raise ValueError(preparation_error(preparation))
+                previous_preparation = (job.progress or {}).get("preparation") or {}
+                observed_preparation = {
+                    "id": str(preparation.id),
+                    "state": preparation.state,
+                    "report": preparation.report,
+                    **(preparation.report.get("progress") or {}),
+                }
                 job.progress = {
                     **(job.progress or {}),
-                    "preparation": {
-                        "id": str(preparation.id),
-                        "state": preparation.state,
-                        "report": preparation.report,
-                        **(preparation.report.get("progress") or {}),
-                    },
+                    "preparation": observed_preparation,
                 }
+                preparation_stage = observed_preparation.get("stage")
+                if preparation_stage in {"exporting", "tokenizing", "uploading"}:
+                    uploading = preparation_stage == "uploading"
+                    training_submission.record_measured_stage_progress(
+                        job,
+                        job.progress,
+                        stage=preparation_stage,
+                        label=(
+                            "Uploading training data"
+                            if uploading
+                            else "Exporting rows"
+                            if preparation_stage == "exporting"
+                            else "Tokenizing"
+                        ),
+                        completed=observed_preparation.get(
+                            "files_completed" if uploading else "completed_rows"
+                        ),
+                        total=observed_preparation.get(
+                            "files_total" if uploading else "total_rows"
+                        ),
+                        unit="files" if uploading else "rows",
+                        reused_rows=observed_preparation.get("reused_rows")
+                        if preparation_stage == "tokenizing"
+                        else None,
+                        committed_shards=observed_preparation.get("committed_shards")
+                        if preparation_stage == "tokenizing"
+                        else None,
+                        previous={
+                            "stage": previous_preparation.get("stage"),
+                            "completed": previous_preparation.get(
+                                "files_completed" if uploading else "completed_rows"
+                            ),
+                            "total": previous_preparation.get(
+                                "files_total" if uploading else "total_rows"
+                            ),
+                            "unit": "files" if uploading else "rows",
+                            "reused_rows": previous_preparation.get("reused_rows"),
+                            "committed_shards": previous_preparation.get("committed_shards"),
+                        },
+                    )
                 FinetuningJob.objects.filter(pk=job.pk).update(progress=job.progress)
                 if preparation.state != "ready":
                     if preparation.state == "queued":

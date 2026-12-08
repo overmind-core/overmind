@@ -1336,7 +1336,11 @@ def reconcile(assignment):
         research_science.experiment_for(assignment, lock=True)
         current = ResearchAssignment.objects.select_for_update().get(pk=assignment.pk)
         if current.state in research.TERMINAL | {"stopping"}:
-            _reconcile_current(current)
+            if current.cleanup_completed_at is not None:
+                return
+            if _reconcile_current(current):
+                current.cleanup_completed_at = timezone.now()
+                current.save(update_fields=["cleanup_completed_at"])
 
 
 def _reconcile_current(assignment):
@@ -1348,6 +1352,7 @@ def _reconcile_current(assignment):
         experiment_predictions,
         experiment_research,
         experiment_scoring,
+        research_effects,
         research_qualification,
     )
 
@@ -1404,6 +1409,9 @@ def _reconcile_current(assignment):
             assignment.completed_at = timezone.now()
             assignment.save(update_fields=["state", "completed_at"])
             experiment_engine.settle_stop(assignment)
+        return stopped and not research_effects.pending(
+            ResearchAssignment.objects.filter(pk=assignment.pk)
+        )
 
 
 def settle_stop(identifier):

@@ -10,7 +10,7 @@ import {
 
 import { GraphTooltip } from "@/components/ui/graph-tooltip";
 
-export type GraphSeries = { id: string; name: string; color: string };
+export type GraphSeries = { id: string; name: string; color: string; dash?: string };
 
 export function SeriesChart({
   data,
@@ -23,6 +23,7 @@ export function SeriesChart({
   xTicks,
   height = 180,
   connectNulls = false,
+  tooltipSeriesIds,
 }: {
   data: Record<string, number | null>[];
   series: GraphSeries[];
@@ -34,6 +35,7 @@ export function SeriesChart({
   xTicks?: number[];
   height?: number;
   connectNulls?: boolean;
+  tooltipSeriesIds?: string[];
 }) {
   const rows = data.filter((row) => typeof row[xKey] === "number" && Number.isFinite(row[xKey]));
   const drawn = series
@@ -83,7 +85,11 @@ export function SeriesChart({
               <GraphTooltip
                 active={active}
                 label={tooltipLabelFormatter(Number(label))}
-                payload={payload}
+                payload={
+                  tooltipSeriesIds
+                    ? payload?.filter((item) => tooltipSeriesIds.includes(String(item.dataKey)))
+                    : payload
+                }
                 valueFormatter={valueFormatter}
               />
             )}
@@ -97,6 +103,7 @@ export function SeriesChart({
               key={item.id}
               name={item.name}
               stroke={item.color}
+              strokeDasharray={item.dash}
               strokeWidth={1.5}
               type="linear"
             />

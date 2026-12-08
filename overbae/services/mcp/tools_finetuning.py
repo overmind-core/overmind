@@ -7,7 +7,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import Q
@@ -35,6 +35,7 @@ from overbae.services import (
     native_evaluation,
     training_agent,
     training_campaigns,
+    training_logs,
     training_monitoring,
 )
 from overbae.services.capabilities import identity
@@ -89,6 +90,8 @@ from overbae.services.mcp.contracts.finetuning import (
     SetActiveModelOutput,
     SetBenchmarkModelInput,
     SetBenchmarkModelOutput,
+    SetTrainingSupervisionInput,
+    SetTrainingSupervisionOutput,
     StartDecisionJobOutput,
     StartFinetuneInput,
     StartFinetuneOutput,
@@ -1138,6 +1141,8 @@ def inspect_training_progress_sync(payload, context):
         raise MCPError(
             "training_evidence_unavailable", "The requested training evidence is unavailable"
         ) from exc
+    if payload.include_logs:
+        detail["execution_log"] = async_to_sync(training_logs.snapshot)(training_logs.context(job))
     encoded = json.dumps(detail, cls=DjangoJSONEncoder, allow_nan=False)
     if len(encoded.encode()) > 128 * 1024:
         raise MCPError(
@@ -1159,6 +1164,18 @@ def cancel_finetune_sync(payload, context):
         id=job.id,
         status=job.status,
         warning=job.error_message or "",
+        resource=resource_link("finetunes", str(job.id), "Training run"),
+    )
+
+
+def set_training_supervision_sync(payload, context):
+    job = _resolve_finetune(context, str(payload.job))
+    try:
+        detail = training_agent.set_supervision(job, enabled=payload.enabled)
+    except InputValidationError as exc:
+        raise MCPError("training_supervision_refused", exc.detail) from exc
+    return SetTrainingSupervisionOutput(
+        agent=json.loads(json.dumps(TrainingAgentSerializer(detail).data, cls=DjangoJSONEncoder)),
         resource=resource_link("finetunes", str(job.id), "Training run"),
     )
 
@@ -1234,7 +1251,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "list_decision_training_models",
             "List decision training models",
-            "List explicit Clef, Kev, D3 and D1 families with training availability and reasons. Only available models can start a DecisionJob.",
+            "List decision models and launch availability.",
             DecisionModelsInput,
             DecisionModelsOutput,
             list_decision_models_sync,
@@ -1247,7 +1264,7 @@ def register_finetuning_tools(catalog) -> None:
         (
             "inspect_training_progress",
             "Inspect training progress",
-            "Read development checks, coverage, failures and verified checkpoints. Page per-question metrics with a field JSON Pointer. Pass check for examples. Never invokes a provider.",
+            "Read retained checks, coverage and checkpoints. Page metrics via field JSON Pointer; check selects examples. include_logs adds provider output without starting compute.",
             InspectTrainingProgressInput,
             InspectTrainingProgressOutput,
             inspect_training_progress_sync,
@@ -1260,13 +1277,26 @@ def register_finetuning_tools(catalog) -> None:
         (
             "control_training",
             "Change a running training job",
-            "Change a running Modal training job within its limits: set the peak learning rate or clip norm, save a checkpoint, reload a retained checkpoint's weights, finish with the best checkpoint, or stop. Applied at the next step boundary; read the applied step back with inspect_training_progress. A retry with the same request_key returns the same change.",
+            "Change Modal training at step boundaries: learning rate, clip norm, save/reload, finish best or stop. Verify via inspect_training_progress. request_key deduplicates retries.",
             ControlTrainingInput,
             ControlTrainingOutput,
             control_training_sync,
             False,
             True,
             "gpu",
+            "sync",
+            {"overmind:train"},
+        ),
+        (
+            "set_training_supervision",
+            "Set training supervision",
+            "Toggle new agent reviews/actions within existing limits; pending actions may finish.",
+            SetTrainingSupervisionInput,
+            SetTrainingSupervisionOutput,
+            set_training_supervision_sync,
+            False,
+            True,
+            "free",
             "sync",
             {"overmind:train"},
         ),

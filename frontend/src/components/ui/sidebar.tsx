@@ -1,4 +1,6 @@
-"use client";
+import { isCommand, isTypingTarget } from "@/lib/keyboard-shortcuts";
+
+("use client");
 
 import * as React from "react";
 
@@ -96,7 +98,7 @@ function SidebarProvider({
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
+      if (isCommand(event, SIDEBAR_KEYBOARD_SHORTCUT) && !isTypingTarget(event.target)) {
         event.preventDefault();
         toggleSidebar();
       }

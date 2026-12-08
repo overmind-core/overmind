@@ -66,6 +66,16 @@ class FakeCall:
     unreachable: BaseException | None = None
     cancel_deferred: bool = False
     graph_truncated: bool = False
+    log_entries: list = field(default_factory=list)
+
+    @property
+    def logs(self):
+        def tail(entries=100):
+            if self.unreachable is not None:
+                raise self.unreachable
+            return self.log_entries[-entries:]
+
+        return SimpleNamespace(tail=_IteratorMethod(tail))
 
     def run(self) -> None:
         try:

@@ -21,11 +21,140 @@ import {
 } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icons";
 import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { Spinner } from "@/components/ui/spinner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 interface CloseGuard {
   dirty: boolean;
   launching: boolean;
+}
+
+export function TrainingSetupStatus({ wizard }: { wizard: ReturnType<typeof useTrainWizard> }) {
+  const checks: Array<{ label: string; state: "busy" | "done" | "warning" }> = [];
+  if (wizard.datasetsQuery.isLoading || wizard.capabilitiesQuery.isLoading) {
+    checks.push({ label: "Loading project training inputs", state: "busy" });
+  }
+  if (wizard.datasetId) {
+    const trainRows = wizard.validation?.stats.trainExamples;
+    const validationRows = wizard.validation?.stats.valExamples;
+    checks.push({
+      label:
+        wizard.validating || !wizard.validation
+          ? "Checking dataset format and validation split"
+          : wizard.validation?.valid
+            ? trainRows != null && validationRows != null
+              ? `Dataset checked · ${trainRows.toLocaleString()} training rows · ${validationRows.toLocaleString()} validation rows`
+              : "Dataset checked"
+            : "Dataset needs attention",
+      state:
+        wizard.validating || !wizard.validation
+          ? "busy"
+          : wizard.validation.valid
+            ? "done"
+            : "warning",
+    });
+  }
+  if (wizard.dataReady) {
+    checks.push({
+      label:
+        wizard.recommendQuery.isFetching || (!wizard.rec && !wizard.recommendQuery.isError)
+          ? "Checking model compatibility and recommendations"
+          : wizard.recommendQuery.isError
+            ? "Model recommendations unavailable"
+            : `${wizard.candidates.length.toLocaleString()} compatible models found`,
+      state:
+        wizard.recommendQuery.isFetching || (!wizard.rec && !wizard.recommendQuery.isError)
+          ? "busy"
+          : wizard.recommendQuery.isError
+            ? "warning"
+            : "done",
+    });
+  }
+  if (wizard.selectedDrafts.length > 0) {
+    checks.push({
+      label:
+        wizard.estimatePendingCount > 0
+          ? `Estimating cost and time for ${wizard.estimatePendingCount} ${wizard.estimatePendingCount === 1 ? "model" : "models"}`
+          : wizard.totals.pricedCount === wizard.selectedDrafts.length
+            ? `Cost estimates ready for ${wizard.selectedDrafts.length} ${wizard.selectedDrafts.length === 1 ? "model" : "models"}`
+            : "Cost estimate unavailable for some models",
+      state:
+        wizard.estimatePendingCount > 0
+          ? "busy"
+          : wizard.totals.pricedCount === wizard.selectedDrafts.length
+            ? "done"
+            : "warning",
+    });
+  }
+  if (
+    wizard.evaluationEnabled &&
+    !wizard.nativeDecision &&
+    wizard.selectedDrafts.length > 0 &&
+    wizard.evalDatasetId &&
+    wizard.evalSetId
+  ) {
+    checks.push({
+      label: wizard.contextQuery.isFetching
+        ? "Checking evaluation context against selected models"
+        : wizard.contextQuery.isError
+          ? "Evaluation context check unavailable"
+          : wizard.contextQuery.data
+            ? "Evaluation context checked"
+            : "Evaluation context check pending",
+      state: wizard.contextQuery.isFetching
+        ? "busy"
+        : wizard.contextQuery.isError
+          ? "warning"
+          : wizard.contextQuery.data
+            ? "done"
+            : "busy",
+    });
+  }
+  if (wizard.launching) {
+    checks.push({
+      label: `${wizard.launchCreated} / ${wizard.selectedDrafts.length} training ${wizard.selectedDrafts.length === 1 ? "run" : "runs"} created`,
+      state: "busy",
+    });
+  }
+  if (wizard.launchError && wizard.launchCreated > 0) {
+    checks.push({
+      label: `${wizard.launchCreated} training ${wizard.launchCreated === 1 ? "run was" : "runs were"} created before submission stopped`,
+      state: "warning",
+    });
+  }
+  if (checks.length === 0) return null;
+  const busy = checks.some((check) => check.state === "busy");
+
+  return (
+    <div aria-live="polite" className="space-y-2 border-t border-border/70 py-4 text-xs">
+      <p className="font-medium text-foreground">Setup status</p>
+      {busy && (
+        <Progress
+          label={wizard.launching ? "Creating training runs" : "Checking training setup"}
+          percent={
+            wizard.launching && wizard.selectedDrafts.length > 0
+              ? (100 * wizard.launchCreated) / wizard.selectedDrafts.length
+              : null
+          }
+        />
+      )}
+      <ul className="space-y-1.5">
+        {checks.map((check) => (
+          <li className="flex items-center gap-2 text-muted-foreground" key={check.label}>
+            {check.state === "busy" ? (
+              <Spinner size="sm" />
+            ) : check.state === "done" ? (
+              <Icon.success className="size-3.5 text-success" />
+            ) : (
+              <Icon.warning className="size-3.5 text-warning" />
+            )}
+            <span>{check.label}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 export interface TrainWizardProps {
@@ -126,6 +255,7 @@ function TrainWizardForm({
         <section aria-label="Training data" className="pb-3 pt-5">
           <SetupPanel projectId={projectId} section="data" wizard={wizard} />
         </section>
+        <TrainingSetupStatus wizard={wizard} />
 
         <section aria-labelledby="training-model-heading" className="space-y-3 pb-5 pt-0">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">

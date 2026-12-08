@@ -4,7 +4,13 @@ from .assistant import (
     AssistantInput,
     AssistantThread,
 )
-from .billing import BillingService, BillingTelemetry, MeteredContainer, WorkspaceSandbox
+from .billing import (
+    BillingBudget,
+    BillingService,
+    BillingTelemetry,
+    MeteredContainer,
+    WorkspaceSandbox,
+)
 from .capabilities import Capability, IdentityAlias, Prompt
 from .connectors import ConnectorCredential, ConnectorSyncConfig, ConnectorSyncRun
 from .context_graph import ContextEdge, ContextGraph, ContextNode, ContextSnapshot
@@ -172,6 +178,7 @@ __all__ = [
     "APIToken",
     "Capability",
     "IdentityAlias",
+    "BillingBudget",
     "BillingService",
     "BillingTelemetry",
     "MeteredContainer",

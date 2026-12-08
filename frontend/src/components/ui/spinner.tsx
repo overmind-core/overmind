@@ -1,3 +1,5 @@
+import type { ComponentProps } from "react";
+
 import { Icon } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 
@@ -10,19 +12,18 @@ const sizeMap = {
 function Spinner({
   size = "default",
   className,
-}: {
+  ...props
+}: ComponentProps<"svg"> & {
   size?: keyof typeof sizeMap;
   className?: string;
 }) {
   return (
     <Icon.loader
-      aria-hidden="true"
-      className={cn(
-        "animate-spin text-muted-foreground motion-reduce:animate-none",
-        sizeMap[size],
-        className
-      )}
+      aria-hidden={props["aria-label"] ? undefined : true}
+      className={cn("animate-spin motion-reduce:animate-none", sizeMap[size], className)}
       data-slot="spinner"
+      role={props["aria-label"] ? "status" : undefined}
+      {...props}
     />
   );
 }
@@ -48,7 +49,7 @@ function LoadingState({
       data-slot="loading-state"
       role="status"
     >
-      <Spinner size={fullPage ? "lg" : "default"} />
+      <Spinner aria-hidden="true" size={fullPage ? "lg" : "default"} />
       <span>{label ?? "Loading content"}</span>
     </div>
   );

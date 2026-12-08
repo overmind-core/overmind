@@ -107,7 +107,9 @@ from overbae.api.training_agent import (
     TrainingAgentSerializer,
     TrainingControlRequestSerializer,
     TrainingControlSerializer,
+    TrainingSupervisionRequestSerializer,
 )
+from overbae.api.training_logs import TrainingLogsMixin
 from overbae.api.training_monitoring import (
     TrainingEvidenceSerializer,
     TrainingMonitoringQuerySerializer,
@@ -273,10 +275,6 @@ class ProjectMembershipViewSet(
         )
 
     def perform_destroy(self, instance):
-        if instance.user_id == self.request.user.pk:
-            raise PermissionDenied(
-                "You cannot remove yourself from a project. Delete the project instead."
-            )
         if instance.user_id == instance.project.owner_id:
             raise PermissionDenied("The project's owner cannot be removed.")
         instance.delete()
@@ -723,7 +721,7 @@ _FINETUNING_FACET_PARAMETERS = [
     partial_update=extend_schema(summary="Update finetuning job metadata"),
     destroy=extend_schema(summary="Delete finetuning job"),
 )
-class FinetuningJobViewSet(viewsets.ModelViewSet):
+class FinetuningJobViewSet(TrainingLogsMixin, viewsets.ModelViewSet):
     @extend_schema(
         request=NativeEvaluationRequestSerializer, responses={202: NativeEvaluationSerializer}
     )
@@ -1002,6 +1000,17 @@ class FinetuningJobViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="training-agent")
     def training_agent(self, request, id=None):
         return Response(TrainingAgentSerializer(training_agent.detail(self.get_object())).data)
+
+    @extend_schema(request=TrainingSupervisionRequestSerializer, responses=TrainingAgentSerializer)
+    @training_agent.mapping.patch
+    def set_training_supervision(self, request, id=None):
+        body = TrainingSupervisionRequestSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        try:
+            detail = training_agent.set_supervision(self.get_object(), **body.validated_data)
+        except InputValidationError as exc:
+            raise drf_serializers.ValidationError(exc.detail) from exc
+        return Response(TrainingAgentSerializer(detail).data)
 
     @extend_schema(
         summary="Change a running training job",

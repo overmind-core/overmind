@@ -17,7 +17,9 @@ from overbae.api.auth_registration import LocalSessionView, OnboardingView, User
 from overbae.api.auth_token_views import PublicTokenObtainPairView, PublicTokenRefreshView
 from overbae.api.billing import (
     BillingAccountView,
+    BillingBudgetView,
     BillingLedgerView,
+    BillingUsageView,
     CreditTopUpConfirmView,
     CreditTopUpView,
     StripeWebhookView,
@@ -292,6 +294,8 @@ urlpatterns += [
     path("api/auth/onboarding/", OnboardingView.as_view(), name="user-onboarding"),
     path("api/auth/token/", PublicTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/auth/token/refresh/", PublicTokenRefreshView.as_view(), name="token_refresh"),
+    path("api/billing/usage/", BillingUsageView.as_view(), name="billing-usage"),
+    path("api/billing/budget/", BillingBudgetView.as_view(), name="billing-budget"),
     path("api/billing/account/", BillingAccountView.as_view(), name="billing-account"),
     path("api/billing/ledger/", BillingLedgerView.as_view(), name="billing-ledger"),
     path("api/billing/topup/", CreditTopUpView.as_view(), name="billing-topup"),

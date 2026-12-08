@@ -582,11 +582,6 @@ code {
   --instrument-cat-12: #d9a6ad;
 }
 
-@keyframes workshop-working {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @keyframes workshop-finished {
   0% {
     transform: scale(0.7);
@@ -600,14 +595,10 @@ code {
     transform: scale(1);
   }
 }
-.workshop-working {
-  animation: workshop-working 1.2s steps(8, end) infinite;
-}
 .workshop-finished {
   animation: workshop-finished 400ms ease-out both;
 }
 @media (prefers-reduced-motion: reduce) {
-  .workshop-working,
   .workshop-finished {
     animation: none;
   }

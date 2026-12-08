@@ -127,6 +127,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {addr}"))?;
 
+    let addr = listener.local_addr()?;
     let cfg = pool.config();
     tracing::info!(
         %addr,

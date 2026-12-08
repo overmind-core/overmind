@@ -6,6 +6,7 @@ import {
   Navigate,
   Outlet,
   redirect,
+  useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -34,8 +35,9 @@ import { emitGuestUpgrade, getGuestProjectId, isGuestAllowedPath } from "@/lib/g
 import { sentenceCase } from "@/lib/label-case";
 import { projectIdSearchSchema } from "@/lib/schemas";
 import { clearStaleWorkspaceTab } from "@/lib/workspace-navigation";
-import { AppSidebar } from "../components/app-sidebar";
+import { AppSidebar, navLinks } from "../components/app-sidebar";
 import { CommandPalette } from "../components/command-palette";
+import { KeyboardShortcuts } from "../components/keyboard-shortcuts";
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
 import { useCommandPalette } from "../hooks/use-command-palette";
 import { useProjectSearchSync } from "../hooks/use-project-search-sync";
@@ -241,6 +243,8 @@ function useBreadcrumbs(): BreadcrumbInfo {
 }
 
 function RootLayout() {
+  const navigate = useNavigate();
+  const { isGuest } = useAuthContext();
   useProjectSearchSync();
   const { open: cmdOpen, setOpen: setCmdOpen } = useCommandPalette();
   const pathname = useRouterState({
@@ -332,7 +336,13 @@ function RootLayout() {
       }}
     >
       <WorkspaceChatPanelContext.Provider value={chatHost}>
-        <SidebarProvider>
+        <SidebarProvider defaultOpen={false}>
+          <KeyboardShortcuts
+            onNavigate={(to) => {
+              void navigate({ search: { projectId }, to });
+            }}
+            pages={navLinks.filter((page) => !isGuest || isGuestAllowedPath(page.to))}
+          />
           <AppSidebar collapsible="icon" onSearchOpen={() => setCmdOpen(true)} />
           <CommandPalette onOpenChange={setCmdOpen} open={cmdOpen} />
           <SidebarInset className="min-w-0 bg-sidebar">

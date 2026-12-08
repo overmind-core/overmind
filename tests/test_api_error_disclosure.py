@@ -93,7 +93,7 @@ def test_api_only_exposes_authored_validation_messages(
     assert job.status == ("succeeded" if surface in {"deploy", "retry_deployment"} else "failed")
 
 
-def test_connector_discovery_keeps_transport_diagnostics_out_of_the_response(scripted, caplog):
+def test_connector_discovery_keeps_transport_diagnostics_out_of_the_response(db, scripted, caplog):
     user = make_user()
     project = make_project(member=user)
     credential = make_connector(

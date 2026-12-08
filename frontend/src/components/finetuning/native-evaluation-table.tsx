@@ -342,7 +342,7 @@ export function NativeEvaluationTable({
       >
         <div className="flex flex-wrap items-center gap-2">
           <Icon.successDouble className="size-4 text-muted-foreground" />
-          <h3 className="text-xs">Evals</h3>
+          <h3 className="text-sm">Final evaluation</h3>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {hasCalibrated && (
               <Tabs
@@ -387,8 +387,8 @@ export function NativeEvaluationTable({
           !error && (
             <EmptyState
               className="items-start px-0 pt-0 pb-4 text-left"
-              size="section"
-              title="No evaluations pinned to this run"
+              size="compact"
+              title="No final evaluation recorded"
               titleClassName="mb-0 text-sm font-normal text-muted-foreground"
             />
           )

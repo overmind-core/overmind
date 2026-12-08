@@ -86,6 +86,18 @@ def test_docker_compose_drains_every_routed_queue():
     )
 
 
+@pytest.mark.django_db
+def test_database_scheduler_expires_obsolete_research_ticks():
+    from django_celery_beat.schedulers import ModelEntry
+
+    from overbae.celery import app
+
+    entry = ModelEntry.from_entry(
+        "research-assignments", app=app, **settings.CELERY_BEAT_SCHEDULE["research-assignments"]
+    )
+    assert 0 < entry.options["expires"] <= entry.schedule.run_every.total_seconds()
+
+
 def test_packages_use_independently_scalable_interactive_capacity():
     from overbae.tasks.datasets import execute_pipeline
 

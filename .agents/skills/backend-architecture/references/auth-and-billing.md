@@ -38,3 +38,11 @@ Overwatch is the internal user-insights dashboard. Its dashboard endpoints under
 - Slack Q&A runs as a separate profile in the Overlord repository; this backend has no Slack or model adapter, routes or Celery tasks for it. That profile needs its own app credentials, an explicit user-ID allowlist and a linked unrestricted internal employee (HR admins do not bypass it). Customer reports stay in private replies and never return records to the model. Overwatch must not use Overlord HR tools, conversation storage, extraction or training traces. Direct Anthropic use is off by default and needs an approved data and retention policy.
 
 The app lives in `sales-dashboard/` because the deployment workflow and Pages project use that path. It reuses the Console's `styles.css` (relative `@import`), `public/` (`publicDir`) and `components/ui` (the `@` alias), so keep those primitives free of app-level imports. It keeps the admin token in sessionStorage for 30 minutes and clears legacy localStorage tokens. `bun run dev` proxies `/api` to `SALES_API_PROXY` (default `http://localhost:8000`).
+
+## Console account controls
+
+`GET /api/billing/usage/` aggregates negative ledger entries into UTC daily service buckets for 7, 30 or 90 days. Project credentials see only their permitted projects. `GET/PUT /api/billing/budget/` requires account credentials and stores a nullable monthly USD amount plus distinct increasing percentage thresholds in `BillingBudget`. It reports current-calendar-month recorded charges; reads never create settings. These are in-app indicators on the billing page, not email delivery, a spending gate or automatic credit reload.
+
+Non-owner members may delete their own membership to leave a project; the owner remains protected. The Console clears the selected project after leaving. Invitations retain the existing member/create and unknown-email invitation services.
+
+MCP impact: billing charts and personal budget display settings are frontend-only controls; existing credit reporting retains the underlying usage facts for agents. Leaving a project remains outside the public MCP surface as an access-removing operation.

@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import { CopyModelSwapPromptButton } from "@/components/finetuning/copy-model-swap-prompt-button";
 import {
   activationPending,
   ModelActivationStatus,
@@ -52,44 +51,25 @@ export function ModelLiveAction({
   const isLive = !!candidate && capability?.activeModel === candidate.id;
 
   const control = (() => {
-    if (!capabilityId) {
-      return <CopyModelSwapPromptButton jobs={jobs} />;
-    }
+    if (!capabilityId) return null;
     if (!capability && capabilityQuery.isPending)
       return <Skeleton className="h-7 w-28 rounded-sm" />;
 
-    const prompt = <CopyModelSwapPromptButton jobs={jobs} />;
-
-    if (!candidate && deployedQuery.isPending) {
-      return (
-        <span className="inline-flex items-center gap-2">
-          {prompt}
-          <Skeleton className="h-7 w-24 rounded-sm" />
-        </span>
-      );
-    }
-    if (isLive) {
-      return (
-        <span className="inline-flex items-center gap-2">
-          {prompt}
-          <LiveModelBadge />
-        </span>
-      );
-    }
+    if (!candidate && deployedQuery.isPending) return <Skeleton className="h-7 w-24 rounded-sm" />;
+    if (isLive) return <LiveModelBadge />;
 
     return (
-      <span className="inline-flex items-center gap-2">
-        {prompt}
-        <SetActiveModelButton
-          activating={activationPending(capability) || (!!capability?.activeModel && !incumbent)}
-          candidate={candidate}
-          capabilityId={capabilityId}
-          incumbent={incumbent}
-          promote={promote && !incumbent}
-        />
-      </span>
+      <SetActiveModelButton
+        activating={activationPending(capability) || (!!capability?.activeModel && !incumbent)}
+        candidate={candidate}
+        capabilityId={capabilityId}
+        incumbent={incumbent}
+        promote={promote && !incumbent}
+      />
     );
   })();
+
+  if (!children && !control && !capability) return null;
 
   return (
     <div className="ml-auto flex w-fit min-w-0 max-w-full flex-col gap-3">

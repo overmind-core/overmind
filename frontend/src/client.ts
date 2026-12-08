@@ -19,7 +19,6 @@ import {
 } from "./lib/guest";
 import { dismissSessionRecovery, requireSessionRecovery } from "./lib/session-recovery";
 import { localStore } from "./lib/storage";
-import type { ModelSwapPrompt } from "./openapi";
 import {
   ActivityApi,
   AgentApi,
@@ -526,13 +525,3 @@ export class API {
 
 export const api = new API(config);
 export default api;
-
-export function modelSwapPrompt({
-  id,
-  pin,
-}: {
-  id: string;
-  pin: boolean;
-}): Promise<ModelSwapPrompt> {
-  return api.finetuningJobs.finetuningJobsModelSwapPromptRetrieve({ id, pin });
-}
