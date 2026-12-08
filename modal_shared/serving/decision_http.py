@@ -1,60 +1,12 @@
-"""vLLM /v1/systemone argv and the predict envelope DecisionEndpoint returns."""
+"""Decision serving argv and the predict envelope DecisionEndpoint returns."""
 
 from __future__ import annotations
 
-import json
 import math
-from pathlib import Path
-
-from modal_shared.serving.args import snap_lora_rank
-
-
-def decision_vllm_command(
-    *,
-    model_path: str,
-    served_name: str,
-    adapter_path: str,
-    max_lora_rank: int,
-    max_model_len: int,
-    port: int = 8000,
-) -> list[str]:
-    """One joint head overlaid on the base, then that artifact's LoRA."""
-    rank = int(max_lora_rank or 0)
-    config = Path(adapter_path) / "adapter_config.json"
-    if config.is_file():
-        stored = int(json.loads(config.read_text()).get("r") or 0)
-        rank = max(rank, stored)
-    rank = snap_lora_rank(rank or 16)
-    return [
-        "vllm",
-        "serve",
-        model_path,
-        "--served-model-name",
-        f"{served_name}--base",
-        "--enable-lora",
-        "--max-loras",
-        "1",
-        "--max-lora-rank",
-        str(rank),
-        "--lora-modules",
-        f"{served_name}={adapter_path}",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        str(port),
-        "--max-model-len",
-        str(max_model_len),
-        "--gpu-memory-utilization",
-        "0.90",
-        "--enforce-eager",
-        "--trust-remote-code",
-        "--dtype",
-        "bfloat16",
-    ]
 
 
 def decision_sglang_command(*, model_path: str, max_model_len: int, port: int = 8000) -> list[str]:
-    """SGLang 0.5.23 loads a Kev pointer head from head.pt plus the adapter."""
+    """SGLang 0.5.23. Kev reads head.pt. A merged Clef folder reads joint_head.safetensors."""
     return [
         "sglang",
         "serve",

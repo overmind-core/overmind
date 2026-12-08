@@ -2655,7 +2655,7 @@
       "decision": {
         "family": "clef",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },
@@ -2701,7 +2701,7 @@
       "decision": {
         "family": "kev",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },
@@ -2751,7 +2751,7 @@
       "decision": {
         "family": "kev",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },
@@ -2801,7 +2801,7 @@
       "decision": {
         "family": "kev",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },
@@ -2851,7 +2851,7 @@
       "decision": {
         "family": "kev",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },
@@ -2898,7 +2898,7 @@
       "decision": {
         "family": "clef",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },
@@ -2941,7 +2941,7 @@
       "decision": {
         "family": "clef",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },
@@ -2984,7 +2984,7 @@
       "decision": {
         "family": "clef",
         "limits": {
-          "options": 26,
+          "options": 255,
           "score_levels": 10,
           "questions": 64
         },

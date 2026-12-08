@@ -142,19 +142,6 @@ inference_secret = modal.Secret.from_name("overmind-inference")
 _volume_mounts = {WEIGHTS_MOUNT: weights_vol}
 
 
-def _decision_serve_args(worker, model_path: str) -> list[str]:
-    from modal_shared.serving.decision_http import decision_vllm_command
-
-    return decision_vllm_command(
-        model_path=model_path,
-        served_name=worker.model_name,
-        adapter_path=worker._decision_lora,
-        max_lora_rank=int(worker.max_lora_rank or 0),
-        max_model_len=worker.max_model_len,
-        port=VLLM_PORT,
-    )
-
-
 def _vllm_control(path: str):
     request = urllib.request.Request(
         f"http://127.0.0.1:{VLLM_PORT}{path}",
@@ -484,37 +471,18 @@ class _BaseVLLMWorker:
                 full_path = str(folded)
                 print(f"[serve] folded {adapter_dir} into {folded}")
             else:
+                if (adapter_dir / "joint_head.safetensors").is_file():
+                    raise RuntimeError("A Clef fine-tune serves its merged checkpoint on SGLang")
                 from modal_shared.serving.stage import stage_base
 
                 staged = stage_base(base_path, adapter_dir, Path("/tmp/overmind-serve"))
-                head = adapter_dir / "joint_head.safetensors"
-                if head.is_file():
-                    for name in (
-                        "joint_head.safetensors",
-                        "joint_head_config.json",
-                        "unsloth_decision_config.json",
-                    ):
-                        src = adapter_dir / name
-                        if not src.is_file():
-                            continue
-                        dest = staged / name
-                        if dest.is_symlink() or dest.exists():
-                            dest.unlink()
-                        dest.symlink_to(src)
-                    self._decision_lora = str(adapter_dir)
-                    print(f"[vLLM] decision head {adapter_dir} on {base_path}")
-                else:
-                    _os.environ["OVERMIND_FOLD_ADAPTER"] = str(adapter_dir)
-                    print(f"[vLLM] folding {adapter_dir} while reading {base_path}")
+                _os.environ["OVERMIND_FOLD_ADAPTER"] = str(adapter_dir)
+                print(f"[vLLM] folding {adapter_dir} while reading {base_path}")
                 full_path = str(staged)
 
         # Runtime adapter load is what lets a new deployment join an already-warm base pool
         # instead of booting its own container.
-        if (
-            self.enable_lora
-            and not getattr(self, "_decision_lora", "")
-            and not getattr(self, "_kev_checkpoint", "")
-        ):
+        if self.enable_lora and not getattr(self, "_kev_checkpoint", ""):
             _os.environ["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "1"
             base_model = read_base_manifest(Path(full_path))["repo"]
 
@@ -598,27 +566,23 @@ class _BaseVLLMWorker:
                 max_running_requests=max_num_seqs,
             )
         else:
-            cmd = (
-                _decision_serve_args(self, full_path)
-                if getattr(self, "_decision_lora", "")
-                else build_vllm_args(
-                    VllmServeContext(
-                        model_path=full_path,
-                        model_name=self.model_name,
-                        max_model_len=self.max_model_len,
-                        port=VLLM_PORT,
-                        max_num_seqs=max_num_seqs,
-                        quantization=quantization,
-                        base_model=base_model,
-                        enable_lora=self.enable_lora,
-                        max_lora_rank=self.max_lora_rank,
-                        gpu_type=getattr(self, "gpu_type", ""),
-                        draft_model=draft_model,
-                        draft_tokens=draft_tokens,
-                        mtp_tokens=VLLM_MTP_TOKENS if mtp else 0,
-                    ),
-                    spec,
-                )
+            cmd = build_vllm_args(
+                VllmServeContext(
+                    model_path=full_path,
+                    model_name=self.model_name,
+                    max_model_len=self.max_model_len,
+                    port=VLLM_PORT,
+                    max_num_seqs=max_num_seqs,
+                    quantization=quantization,
+                    base_model=base_model,
+                    enable_lora=self.enable_lora,
+                    max_lora_rank=self.max_lora_rank,
+                    gpu_type=getattr(self, "gpu_type", ""),
+                    draft_model=draft_model,
+                    draft_tokens=draft_tokens,
+                    mtp_tokens=VLLM_MTP_TOKENS if mtp else 0,
+                ),
+                spec,
             )
             if self.snapshot_weights:
                 if not self.enable_lora:

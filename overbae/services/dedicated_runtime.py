@@ -54,8 +54,9 @@ def worker_class_name(deployed, gpu_type: str) -> str:
     token = gpu_type.replace("-", "")
     base = getattr(deployed, "base_model_id", "") or ""
     if getattr(deployed, "inference_contract", "") == "decision":
-        # Class suffix is the family's serve image. Clef stays on vLLM.
-        image = resolve(base).serve_image
+        spec = resolve(base)
+        # A merged Clef folder serves on the same SGLang 0.5.23 image as Kev.
+        image = "sglang_kev" if spec.key == "clef" else spec.serve_image
         engine = image if image not in ("", "vllm") else "vllm"
     else:
         engine = "vllm"
@@ -68,7 +69,20 @@ def worker_class_name(deployed, gpu_type: str) -> str:
 def parameters(deployment) -> dict:
     deployed = deployment.deployed_model
     if deployed.inference_contract == "decision":
+        from modal_shared.modelfam import resolve
+
         base = (deployed.base_model_id or "").replace("/", "--")
+        if resolve(deployed.base_model_id or "").key == "clef":
+            identity = rel_weights_path(deployed.weights_path).rsplit("/", 1)[-1]
+            return {
+                "model_path": f".decision-serving/{identity}",
+                "model_name": deployment.served_model_id,
+                "max_model_len": deployed.max_model_len,
+                "enable_lora": False,
+                "max_lora_rank": int(deployed.lora_rank or 0),
+                "adapter_path": "",
+                "snapshot_engine": False,
+            }
         return {
             "model_path": f".base_models/{base}",
             "model_name": deployment.served_model_id,
