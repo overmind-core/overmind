@@ -373,14 +373,7 @@ export function ExperimentsTable({ projectId, active }: { projectId: string; act
           count: filtered.length,
           results: filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize),
         }}
-        emptyState={
-          <EmptyState
-            className="min-h-0 flex-1"
-            icon={Icon.history}
-            size="section"
-            title="No experiments yet"
-          />
-        }
+        emptyState={<EmptyState icon={Icon.history} title="No experiments yet" />}
         error={query.error}
         getRowId={(row) => row.id}
         hasActiveFilters={hasFilters}

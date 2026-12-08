@@ -149,10 +149,10 @@ export function WorkspaceTabs({
     <div className="flex min-w-0 items-end gap-2">
       <Button
         aria-label="Open sidebar"
-        className="mb-1 shrink-0 md:hidden"
+        className="mb-2 size-[34px] shrink-0 md:hidden"
         onClick={toggleSidebar}
-        size="icon-sm"
-        variant="ghost"
+        size="icon"
+        variant="secondary"
       >
         <Icon.sidebar />
       </Button>
