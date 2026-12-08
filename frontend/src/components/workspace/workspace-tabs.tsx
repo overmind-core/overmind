@@ -146,7 +146,7 @@ export function WorkspaceTabs({
     if (target) void navigate(workspaceTabDestination(target.href));
   };
   return (
-    <div className="flex min-w-0 items-end">
+    <div className="flex min-w-0 items-end gap-2">
       <Button
         aria-label="Open sidebar"
         className="mb-1 shrink-0 md:hidden"

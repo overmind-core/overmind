@@ -31,6 +31,26 @@ def assignment():
     )
 
 
+@pytest.mark.covers("recovery")
+def test_finished_cleanup_leaves_the_scan_and_resuming_reopens_it():
+    run = assignment()
+    with patch("overbae.tasks.research.settle_stop.delay"):
+        research.stop(run)
+    research_agent.reconcile(run)
+    run.refresh_from_db()
+    assert run.state == "cancelled" and run.cleanup_completed_at is not None
+    completed = run.cleanup_completed_at
+    research_agent.reconcile(run)
+    run.refresh_from_db()
+    assert run.cleanup_completed_at == completed
+
+    resumed = research.resume(run, request_key="continue-cleaned-run", instructions="Continue")
+    assert resumed.state == "running" and resumed.cleanup_completed_at is None
+    with patch("overbae.tasks.research.advance.delay") as sent:
+        reconcile()
+    assert sent.called
+
+
 def test_benchmark_progress_waits_for_a_result_or_failure():
     benchmark = {
         "id": "retained",
@@ -227,6 +247,7 @@ def test_workspace_lookup_failure_does_not_starve_unrelated_recovery(fake_modal,
             stopped.refresh_from_db()
             lead.refresh_from_db()
             assert stopped.state == "stopping"
+            assert stopped.cleanup_completed_at is None
             assert lead.workspace == original
             assert len(fake_modal.sandboxes) == 1 and sandbox.exit_code is None
         failures = [
@@ -245,6 +266,7 @@ def test_workspace_lookup_failure_does_not_starve_unrelated_recovery(fake_modal,
             stopped.refresh_from_db()
             lead.refresh_from_db()
             assert stopped.state == "cancelled"
+            assert stopped.cleanup_completed_at is not None
             assert lead.workspace["sandbox"] == sandbox.object_id
             assert lead.workspace["stopped_at"] and sandbox.exit_code == 137
             assert {

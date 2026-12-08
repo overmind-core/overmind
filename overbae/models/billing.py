@@ -135,3 +135,9 @@ class MeteredContainer(models.Model):
     charged = models.JSONField(default=dict)
     last_ref = models.CharField(max_length=255, blank=True, default="")
     finished = models.BooleanField(default=False, db_index=True)
+
+
+class BillingBudget(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    amount_usd = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    thresholds = models.JSONField(default=list)

@@ -13,7 +13,7 @@ export interface StreamEvent {
  *  An event names what changed; the page reads it again. A hidden tab holds no connection,
  *  and the next one says it replaces a dropped one. */
 export function useEventStream<T extends StreamEvent>(
-  path: string | undefined | false,
+  path: string | ((signal: AbortSignal) => Promise<Response>) | undefined | false,
   onEvent: (event: T) => void
 ) {
   const onEventRef = useRef(onEvent);
@@ -47,7 +47,10 @@ export function useEventStream<T extends StreamEvent>(
         controller = new AbortController();
         let buffer = "";
         try {
-          const res = await fetchWithAuth(path, { signal: controller.signal });
+          const res =
+            typeof path === "function"
+              ? await path(controller.signal)
+              : await fetchWithAuth(path, { signal: controller.signal });
           if (!res.ok || !res.body) throw new Error(`events ${res.status}`);
           const reader = res.body.getReader();
           const decoder = new TextDecoder();

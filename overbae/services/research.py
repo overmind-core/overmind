@@ -717,7 +717,8 @@ def stop(assignment):
         or research_serving.pending(assignment)
     ):
         assignment.state = "stopping"
-        assignment.save(update_fields=["state"])
+        assignment.cleanup_completed_at = None
+        assignment.save(update_fields=["state", "cleanup_completed_at"])
         assignment.agents.update(lease=None, lease_expires_at=None)
         event(assignment, "stop_requested", {})
         # Settled now, not at the next periodic pass.
@@ -865,11 +866,21 @@ def resume(assignment, *, request_key, instructions, max_model_calls=None, renew
     )
     assignment.state = "running"
     assignment.completed_at = None
+    assignment.cleanup_completed_at = None
     assignment.result = {
         key: value
         for key, value in assignment.result.items()
         if key
         in {"selection_locked", "scientific_lock", "selected_trials", "qualification_artifact"}
     }
-    assignment.save(update_fields=["state", "completed_at", "result", "specification", "deadline"])
+    assignment.save(
+        update_fields=[
+            "state",
+            "completed_at",
+            "cleanup_completed_at",
+            "result",
+            "specification",
+            "deadline",
+        ]
+    )
     return assignment

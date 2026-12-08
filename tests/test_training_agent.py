@@ -3,7 +3,10 @@ import time
 from unittest.mock import patch
 
 import pytest
+from django.urls import reverse
 from factories import make_user
+from mcp_fixtures import call_tool, mcp_context
+from rest_framework.test import APIClient
 
 from modal_shared import training_control
 from modal_shared.container_meter import STORE as METER_STORE
@@ -199,6 +202,46 @@ def review_reply(**answer):
 
 
 @pytest.mark.django_db
+def test_disabled_supervision_blocks_reviews_and_stale_agent_interventions(job):
+    with patch("overbae.tasks.training_agent.review_check.delay"):
+        training_monitoring.ingest(job, {"checks": [check(20, 1.6)]})
+    stale_job = FinetuningJob.objects.get(pk=job.pk)
+    detail = training_agent.set_supervision(job, enabled=False)
+    assert detail["supervision_enabled"] is False
+    assert training_agent.review_check(job.validation_runs.get(step=20).pk) is None
+    assert not job.training_reviews.exists()
+    with pytest.raises(InputValidationError, match="supervision is disabled"):
+        change(stale_job, "set_learning_rate", {"value": 1e-4}, author=TrainingControl.Author.AGENT)
+    assert training_agent.set_supervision(job, enabled=True)["supervision_enabled"] is True
+    assert (
+        change(
+            stale_job, "set_learning_rate", {"value": 1e-4}, author=TrainingControl.Author.AGENT
+        ).state
+        == "requested"
+    )
+
+
+@pytest.mark.django_db
+def test_disabling_supervision_preserves_human_controls_and_spend_limits(job):
+    job.hyperparameters["execution_limits"]["max_cost_usd"] = 1
+    job.cost_usd = 2
+    job.save(update_fields=["hyperparameters", "cost_usd"])
+    training_agent.set_supervision(job, enabled=False)
+    assert change(job, "set_learning_rate", {"value": 1e-4}).author == "person"
+    control = training_agent.enforce_allowance(job.pk)
+    assert control.operation == "stop"
+    assert control.request_key == "allowance"
+
+
+@pytest.mark.django_db
+def test_terminal_job_cannot_enable_supervision(job):
+    job.status = FinetuningJob.Status.SUCCEEDED
+    job.save(update_fields=["status"])
+    with pytest.raises(InputValidationError, match="ended"):
+        training_agent.set_supervision(job, enabled=True)
+
+
+@pytest.mark.django_db
 def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
     with patch("overbae.tasks.training_agent.review_check.delay"):
         training_monitoring.ingest(job, {"checks": [check(10, 1.4), check(20, 1.6)]})
@@ -321,3 +364,20 @@ def test_the_trainer_takes_each_change_once(tmp_path):
     training_control.write_inbox(inbox, [first, second])
     assert reader.take() == [second]
     assert reader.take() == []
+
+
+@pytest.mark.django_db
+def test_console_and_mcp_share_the_saved_supervision_setting(job):
+    context = mcp_context(["read", "write"])
+    job.project = context.project
+    job.save(update_fields=["project"])
+    client = APIClient()
+    client.force_authenticate(context.user)
+    url = reverse("finetuningjob-training-agent", kwargs={"id": job.pk})
+    response = client.patch(url, {"enabled": False}, format="json")
+    assert response.status_code == 200, response.data
+    assert response.data["supervision_enabled"] is False
+    result = call_tool("set_training_supervision", {"job": str(job.pk), "enabled": True}, context)
+    assert not result.isError, result.structuredContent
+    assert result.structuredContent["agent"]["supervision_enabled"] is True
+    assert client.get(url).data["supervision_enabled"] is True

@@ -51,7 +51,7 @@ Ratings, message branches and model switching are omitted because this conversat
 
 - https://www.aisdkagents.com/ai-components/line-items — authenticated source inspected on 2026-11-24; compact editable variant rows and 200ms height/opacity insertion/removal, with keyboard focus retained across row changes. No invoice semantics.
 
-- https://www.aisdkagents.com/ai-components/terminal-result — source supplied by the project owner on 2026-11-30. Workspace runs and retained training events adapt the disclosure header, status and time, ANSI colours, redrawn progress lines, the folded tail with its earlier-lines bar, pinned scrolling and output copying. AI SDK tool-part mapping and Run again are omitted; time shows only from a recorded start or duration; surfaces use Overmind tokens and a border in place of the shadow.
+- https://www.aisdkagents.com/ai-components/terminal-result — source supplied by the project owner on 2026-11-30. Workspace runs and retained training events adapt the disclosure header, status and time, ANSI colours, redrawn progress lines, the folded tail with its earlier-lines bar, pinned scrolling and output copying. Training uses the existing Execution log button with the shared ANSI output renderer, continuous scrolling and spaced lines instead of a nested header or fold controls. AI SDK tool-part mapping and Run again are omitted; time shows only from a recorded start or duration; surfaces use Overmind tokens and a border in place of the shadow.
 
 - https://www.aisdkagents.com/ai-components/test-run-result — authenticated source inspected on 2026-11-24; 24px disclosure headers, 300ms entry, 150ms chevrons and recorded failure disclosure. Only observed checks are rendered.
 
@@ -82,3 +82,25 @@ Ratings, message branches and model switching are omitted because this conversat
 - https://www.aisdkagents.com/ai-components/commit-history — source supplied by the project owner on 2026-12-02. Retains the original SVG rail geometry, row composition, chips, selection and expansion animations. Experiment revisions supply the entries and version selector. Hover tooltips, example records and Git tool parsers are removed. Colours use Console tokens and icons use the shared glyphs. The design check allows this source component’s supplied typography and radii.
 
 - Reporting Signals: Developer catalogue sources inspected in the owner's Chrome session on 2026-12-06. Run log supplies the compact event list, selected side panel, previous/next/close and keyboard navigation. Trace viewer supplies selectable evidence, 28px rows, stacked 11px/13px facts, pill payload controls and the focused call panel. Failed calls open on Error; recorded Output remains available, and payload selection persists across calls. Run receipt supplies comparative duration meters because evidence has no shared-clock timestamps. Schema fields supplies flat named measurement rows and folded structured values. Only recorded evidence is shown; no generated examples, inferred prices, recommended actions or API execution controls. Console tokens, icons and flat borders replace source theme/shadows.
+
+Training page adaptations, source inspected 2026-12-08:
+
+- https://www.aisdkagents.com/ai-components/research-job — compact identity, progress and state-dependent action composition; recorded training stages retain hollow progress squares instead of inferred phase fills.
+
+- https://www.aisdkagents.com/ai-components/quality-trend — SVG segment presentation, latest marker, pointer inspection and arrow-key navigation; training steps replace time buckets and a whole-run fit replaces production targets.
+
+- https://www.aisdkagents.com/ai-components/change-impact — before/after markers, delayed marker movement and compact measurement rows; no confidence band is drawn without recorded uncertainty.
+
+- https://www.aisdkagents.com/ai-components/eval-scorecard — inspected summary, case strip and failure-first disclosure source. The training view retains its typed evaluation table; missing final evaluation is shown explicitly rather than inventing pass thresholds.
+
+- https://www.aisdkagents.com/ai-components/run-recovery — inspected recorded failure focus, error disclosure and state-dependent retry source; training keeps its existing retry mutation and does not offer unsupported checkpoint resume.
+
+- https://www.aisdkagents.com/ai-components/invite-members and https://www.aisdkagents.com/ai-components/members-table — authenticated source inspected 2026-12-08. Project access adapts email chips, paste/deduplication, editable invalid addresses, per-address failures, searchable member/invitation rows and trailing access menus. Roles are limited to the platform's owner/member model; no invented seats, last-active dates or share links.
+
+- https://www.aisdkagents.com/ai-components/leave-workspace — authenticated source inspected 2026-12-08. Project leaving uses a compact consequence row and explicit confirmation. Owners cannot leave; account deletion and ownership transfer are not exposed.
+
+- https://www.aisdkagents.com/ai-components/spend-breakdown — authenticated source inspected 2026-12-08. Daily stacked columns, day inspection, ranked selectable rows and eased isolation use actual platform service charges aggregated server-side; grants and purchases are excluded.
+
+- https://www.aisdkagents.com/ai-components/budget-alerts — authenticated source inspected 2026-12-08. The measured spend track, adjustable thresholds and threshold rows are adapted for saved monthly account budgets. Alerts appear in billing, not email; reaching a budget does not stop or slow work.
+
+- https://www.aisdkagents.com/ai-components/credit-top-up — authenticated source inspected 2026-12-08. Balance/addition track, animated preset selection and custom amounts share one component across Settings and the top-up dialog. Purchases use explicit Stripe Checkout, without saved-card auto-reload. Estimated runway is labelled and uses the selected account's recorded 30-day usage. All adaptations use Console tokens, radii, glyphs and reduced-motion behaviour.

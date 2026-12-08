@@ -178,6 +178,7 @@ export function RunConfiguration({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState("");
+  const [advanced, setAdvanced] = useState(false);
   const contentId = useId();
   const tableContainer = useRef<HTMLDivElement>(null);
   const sections = configurationSections(job);
@@ -194,7 +195,19 @@ export function RunConfiguration({
         );
         return matchingRows.length ? [{ ...section, rows: matchingRows }] : [];
       })
-    : sections;
+    : advanced
+      ? sections
+      : sections
+          .filter(
+            (section) =>
+              !["Worker release", "Launch receipt", "Training contract", "Run"].includes(
+                section.title
+              )
+          )
+          .map((section) => ({
+            ...section,
+            rows: section.rows.filter((row) => row.path[0] !== "release"),
+          }));
   const { sort, onSort, sortRows } = useTableSort<"setting" | "value">();
   const updateSearch = (value: string) => {
     setSearch(value);
@@ -221,7 +234,7 @@ export function RunConfiguration({
       </button>
       {expanded && (
         <div className="border-t border-border/70" id={contentId}>
-          <div className="px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             <SearchInput
               className="w-full sm:max-w-sm"
               label="Search run configuration"
@@ -230,6 +243,14 @@ export function RunConfiguration({
               placeholder="Search settings and values…"
               value={search}
             />
+            <button
+              aria-pressed={advanced}
+              className="text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => setAdvanced((value) => !value)}
+              type="button"
+            >
+              {advanced ? "Hide advanced settings" : "Advanced settings"}
+            </button>
           </div>
           <Table
             aria-label="Run configuration"

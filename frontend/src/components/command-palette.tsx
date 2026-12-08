@@ -15,11 +15,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icons";
-import { Kbd } from "@/components/ui/kbd";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { useAuthContext } from "@/contexts/auth-context";
 import { useProjectsList } from "@/hooks/use-projects";
 import { type RecentItem, useRecentItems } from "@/hooks/use-recent-items";
 import { isGuestAllowedPath } from "@/lib/guest";
+import { navigationKeys } from "@/lib/keyboard-shortcuts";
 import { isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
@@ -519,7 +520,13 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                       value={r.id}
                     >
                       <ResourceIcon className="size-[15px] shrink-0 text-muted-foreground" />
-                      <span>{r.label}</span>
+                      <span className="flex-1">{r.label}</span>
+                      {navigationKeys[r.to] && (
+                        <KbdGroup>
+                          <Kbd>{isMac ? "⌘" : "Ctrl"}</Kbd>
+                          <Kbd>{navigationKeys[r.to].toUpperCase()}</Kbd>
+                        </KbdGroup>
+                      )}
                     </CommandItem>
                   );
                 })}

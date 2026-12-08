@@ -12,7 +12,7 @@ vi.mock("@/client", () => ({
   default: { finetuningJobs: { finetuningJobsMonitoringRetrieve: mocks.summary } },
 }));
 vi.mock("./finetuning-charts", () => ({
-  MetricSeriesChart: ({ data }: { data: { step: number; value: number }[] }) => (
+  DirectionalMetricSeriesChart: ({ data }: { data: { step: number; value: number }[] }) => (
     <output aria-label="Validation points">{JSON.stringify(data)}</output>
   ),
 }));
@@ -21,7 +21,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function show() {
+function show(objective?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
@@ -30,6 +30,7 @@ function show() {
           color="var(--chart-1)"
           jobId="job"
           modelName="Qwen3 0.6B"
+          objective={objective}
           status="cancelled"
         />
       </TooltipProvider>
@@ -59,8 +60,8 @@ it("loads later checks without mixing final-population loss or invalid measureme
   show();
   expect((await screen.findByLabelText("Validation points")).textContent).toBe(
     JSON.stringify([
-      { step: 0, value: 0.7 },
-      { step: 10, value: 0.4 },
+      { comparableToPrevious: false, step: 0, value: 0.7 },
+      { comparableToPrevious: false, step: 10, value: 0.4 },
     ])
   );
   expect(mocks.summary).toHaveBeenNthCalledWith(
@@ -70,6 +71,47 @@ it("loads later checks without mixing final-population loss or invalid measureme
   );
 });
 
+it("shows only measured decision metrics and explains comparable changes", async () => {
+  mocks.summary.mockResolvedValue({
+    checks: [
+      {
+        metrics: {
+          brier: 0.3,
+          distribution_decisions: 40,
+          eval_loss: 0.8,
+          hard_label_accuracy: 0.5,
+          hard_label_decisions: 20,
+        },
+        policyFingerprint: "policy",
+        sampleFingerprint: "sample",
+        state: "completed",
+        step: 0,
+        stream: "development",
+      },
+      {
+        metrics: {
+          brier: 0.2,
+          distribution_decisions: 40,
+          eval_loss: 0.6,
+          hard_label_accuracy: 0.7,
+          hard_label_decisions: 20,
+        },
+        policyFingerprint: "policy",
+        sampleFingerprint: "sample",
+        state: "completed",
+        step: 10,
+        stream: "development",
+      },
+    ],
+    nextOffset: null,
+  });
+  show("decision_cross_entropy");
+  expect(await screen.findByText("Decision accuracy")).toBeTruthy();
+  expect(screen.getByText("Probability error · Brier")).toBeTruthy();
+  expect(screen.queryByText("Mean score error")).toBeNull();
+  expect(await screen.findAllByLabelText("Validation points")).toHaveLength(3);
+});
+
 it("renders a single recorded measurement including zero loss", async () => {
   mocks.summary.mockResolvedValue({
     checks: [{ metrics: { eval_loss: 0 }, state: "completed", step: 0, stream: "development" }],
@@ -77,7 +119,7 @@ it("renders a single recorded measurement including zero loss", async () => {
   });
   show();
   expect((await screen.findByLabelText("Validation points")).textContent).toBe(
-    JSON.stringify([{ step: 0, value: 0 }])
+    JSON.stringify([{ comparableToPrevious: false, step: 0, value: 0 }])
   );
 });
 

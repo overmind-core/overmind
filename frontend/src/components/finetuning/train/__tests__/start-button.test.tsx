@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { TrainingStartButton } from "../start-button";
+import { TrainingSetupStatus } from "../train-wizard";
 import type { TrainWizard } from "../use-train-wizard";
 
 afterEach(cleanup);
@@ -146,4 +147,29 @@ it("treats unverified judge compatibility consistently with the dropdown", () =>
   expect(screen.getByRole("button", { name: "Start training" }).getAttribute("data-variant")).toBe(
     "default"
   );
+});
+
+it("reports setup checks without inventing progress and counts created runs", () => {
+  const model = wizard({
+    candidates: [{ model: "training-model" }],
+    capabilitiesQuery: { isLoading: false },
+    dataReady: true,
+    datasetId: "data",
+    datasetsQuery: { isLoading: false },
+    estimatePendingCount: 1,
+    rec: { candidates: [{ model: "training-model" }] },
+    recommendQuery: { isError: false, isFetching: false },
+    selectedDrafts: [{ model: "training-model" }, { model: "other-model" }],
+    totals: { pricedCount: 0 },
+    validating: false,
+    validation: { stats: {}, valid: true },
+  });
+  const { rerender } = render(<TrainingSetupStatus wizard={model} />);
+  expect(screen.getByText("Dataset checked")).toBeTruthy();
+  expect(screen.getByText("Estimating cost and time for 1 model")).toBeTruthy();
+  expect(screen.getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false);
+
+  rerender(<TrainingSetupStatus wizard={{ ...model, launchCreated: 1, launching: true }} />);
+  expect(screen.getByText("1 / 2 training runs created")).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("50");
 });

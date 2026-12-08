@@ -5,6 +5,8 @@ export type FinetuningProgress = {
     stage?: string;
     completed_rows?: number;
     total_rows?: number;
+    files_completed?: number;
+    files_total?: number;
     reused_rows?: number;
     committed_shards?: number;
     updated_at?: number;
@@ -102,10 +104,124 @@ const STARTUP_LABELS: Record<string, string> = {
   verifying_training_tokenizer: "Verifying training tokenizer",
 };
 
-export function hasStageProgress(progress: FinetuningProgress | null | undefined): boolean {
-  if (!progress) return false;
-  const stage = progress.diagnostics?.stage || progress.stage;
-  return progress.stage === "transferring" || (stage != null && stage in STARTUP_LABELS);
+const SETUP_MILESTONES = [
+  [
+    "checking_training_configuration",
+    "exporting",
+    "tokenizing",
+    "uploading",
+    "materializing",
+    "indexing_prepared_rows",
+  ],
+  ["exporting_training_rows", "validating_training_files", "verifying_prepared_data"],
+  [
+    "building_selections",
+    "selecting_prepared_rows",
+    "uploading_selections",
+    "waiting_for_materialization",
+    "transferring",
+    "committing_training_data",
+    "training_data_ready",
+  ],
+  ["submitting_training_job", "preparing_base_model", "starting_training_worker", "resuming"],
+  ["staging_training_files", "initializing_training_runtime", "downloading_base_model"],
+  ["loading_model", "model_loaded"],
+  ["configuring_adapters", "verifying_training_tokenizer"],
+  ["loading_training_dataset", "building_training_dataset", "building_validation_dataset"],
+  ["initializing_trainer", "initial_validation"],
+  ["starting_optimizer"],
+] as const;
+
+export function trainingSetupMeasurement(
+  progress: FinetuningProgress | null | undefined
+): { completed: number; total: number; unit: string; text: string } | null {
+  const prep = progress?.preparation;
+  const detail = progress?.diagnostics;
+  const stage = detail?.stage || progress?.stage;
+  let completed: number | null | undefined;
+  let total: number | null | undefined;
+  let unit: string;
+  if (prep && ["queued", "starting", "running"].includes(prep.state ?? "")) {
+    if (prep.stage === "uploading") {
+      completed = prep.files_completed;
+      total = prep.files_total;
+      unit = "files";
+    } else {
+      if (prep.stage && !["exporting", "tokenizing"].includes(prep.stage)) return null;
+      completed = prep.completed_rows;
+      total = prep.total_rows;
+      unit = "rows";
+    }
+  } else if (stage === "downloading_base_model" && progress?.download) {
+    completed = progress.download.downloaded_gb;
+    total = progress.download.total_gb;
+    unit = "GB";
+    if (completed == null || total == null) {
+      completed = progress.download.pct;
+      total = 100;
+      unit = "%";
+    }
+  } else if (detail?.measurement === "provider_acknowledged_files") {
+    completed = detail.files_completed;
+    total = detail.files_total;
+    unit = "files";
+  } else {
+    completed = detail?.completed;
+    total = detail?.total;
+    unit = detail?.unit ?? "";
+  }
+  if (
+    typeof completed !== "number" ||
+    !Number.isFinite(completed) ||
+    completed < 0 ||
+    typeof total !== "number" ||
+    !Number.isFinite(total) ||
+    total <= 0
+  )
+    return null;
+  const count =
+    unit === "bytes"
+      ? transferBytes(completed)
+      : unit === "GB"
+        ? completed.toFixed(1)
+        : completed.toLocaleString();
+  const limit =
+    unit === "bytes"
+      ? transferBytes(total)
+      : unit === "GB"
+        ? total.toFixed(1)
+        : total.toLocaleString();
+  const text =
+    unit === "%" ? `${Math.round(completed)}%` : `${count} / ${limit}${unit ? ` ${unit}` : ""}`;
+  return { completed, text, total, unit };
+}
+
+export function trainingSetupStage(
+  progress: FinetuningProgress | null | undefined,
+  status: string
+): { current: number; total: number; fraction: number | null } | null {
+  if (["failed", "cancelled", "succeeded", "deploying", "awaiting_launch"].includes(status))
+    return null;
+  if (progress?.trained_steps != null && progress.trained_steps > 0) return null;
+  const stage = progress?.diagnostics?.stage || progress?.stage;
+  const index = SETUP_MILESTONES.findIndex((milestone) =>
+    stage != null ? milestone.some((value) => value === stage) : false
+  );
+  if (index >= 0) {
+    const measured = trainingSetupMeasurement(progress);
+    const fraction = measured ? Math.min(1, measured.completed / measured.total) : null;
+    return { current: index + 1, fraction, total: SETUP_MILESTONES.length };
+  }
+  if (stage != null) return null;
+  if (
+    ["queued", "starting", "running"].includes(progress?.preparation?.state ?? "") ||
+    ["preprocessing", "preparing"].includes(status)
+  ) {
+    const measured = trainingSetupMeasurement(progress);
+    const fraction = measured ? Math.min(1, measured.completed / measured.total) : null;
+    return { current: 1, fraction, total: SETUP_MILESTONES.length };
+  }
+  return null;
 }
 
 const PHASE_LABELS: Record<string, string> = {
@@ -223,13 +339,16 @@ const STAGE_LABELS: Record<string, string> = {
   checking_training_configuration: "Preparing training data",
   checkpointing: "Saving checkpoint",
   downloading_base_model: "Loading model",
+  exporting: "Exporting rows",
   exporting_training_rows: "Preparing training data",
   initial_validation: "Validating base model",
   loading_model: "Loading model",
   preparing_base_model: "Preparing model",
   starting_training_worker: "Starting training",
   submitting_training_job: "Starting training",
+  tokenizing: "Tokenizing",
   training: "Training",
+  uploading: "Uploading data",
   validating_training_files: "Validating files",
   validation: "Validating checkpoint",
   verifying_checkpoint: "Verifying checkpoint",
@@ -238,7 +357,13 @@ const STAGE_LABELS: Record<string, string> = {
 export function stageLabel(progress: FinetuningProgress | null | undefined): string | null {
   const preparation = progress?.preparation;
   if (preparation && ["queued", "starting", "running"].includes(preparation.state ?? "")) {
-    return "Preparing training data";
+    return preparation.stage === "exporting"
+      ? "Exporting rows"
+      : preparation.stage === "tokenizing"
+        ? "Tokenizing"
+        : preparation.stage === "uploading"
+          ? "Uploading data"
+          : "Preparing training data";
   }
   if (progress?.stage === "transferring") return "Transferring data";
   const stage = progress?.diagnostics?.stage || progress?.stage;

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from modal_shared.training_telemetry import read_telemetry, record_heartbeat, record_stage
-from overbae.models import Dataset, FinetuningJob, Project
+from overbae.models import Dataset, FinetuningJob, FinetuningJobEvent, Project
 from overbae.services import training_submission
 from overbae.services.finetuning_runner import ModalRunner, PollSnapshot, progress_from_snapshot
 from overbae.tasks.finetuning import _persist_snapshot_progress
@@ -127,6 +127,38 @@ def test_modal_preparation_and_gpu_stages_remain_visible_after_polling():
 
 
 @pytest.mark.django_db
+def test_modal_dataset_counts_reach_activity_and_recorded_events():
+    project = Project.objects.create(name="Dataset count", slug="dataset-count")
+    dataset = Dataset.objects.create(project=project)
+    job = FinetuningJob.objects.create(project=project, dataset=dataset, base_model="fixture")
+    snap = PollSnapshot(
+        state="running",
+        phase="training",
+        stage="building_training_dataset",
+        step=0,
+        total_steps=200,
+        diagnostics={
+            "stage": "building_training_dataset",
+            "completed": 25,
+            "total": 100,
+            "unit": "rows",
+        },
+        raw={"run_id": "fixture"},
+    )
+    _persist_snapshot_progress(job, snap, tick_evals=False)
+    job.refresh_from_db()
+    assert job.progress["activity"][-1]["message"] == "Building training dataset · 25 / 100 rows"
+    event = FinetuningJobEvent.objects.filter(job=job, event_type="progress").latest("created_at")
+    assert event.message == "Building training dataset · 25 / 100 rows"
+    assert {key: event.data[key] for key in ("stage", "completed", "total", "unit")} == {
+        "stage": "building_training_dataset",
+        "completed": 25,
+        "total": 100,
+        "unit": "rows",
+    }
+
+
+@pytest.mark.django_db
 def test_modal_poll_without_stage_keeps_pre_dispatch_step():
     project = Project.objects.create(name="Stage visibility", slug="stage-visibility-empty")
     dataset = Dataset.objects.create(project=project)
@@ -170,7 +202,8 @@ def test_transfer_observations_keep_counts_freshness_and_ownership_separate():
     assert job.progress["diagnostics"]["last_progress_at"] == 100
     assert job.progress["diagnostics"]["stage_started_at"] == 100
     assert job.progress["diagnostics"]["source_at"] == 110
-    assert len(job.progress["activity"]) == 1
+    assert [line["kind"] for line in job.progress["activity"]] == ["stage", "progress"]
+    assert FinetuningJobEvent.objects.filter(job=job, event_type="progress").count() == 1
     training_submission.record_pre_dispatch_stage(
         job,
         "transferring",
@@ -178,6 +211,7 @@ def test_transfer_observations_keep_counts_freshness_and_ownership_separate():
         diagnostics={**first, "completed": 320, "source_at": 120},
     )
     assert job.progress["diagnostics"]["last_progress_at"] == 120
+    assert FinetuningJobEvent.objects.filter(job=job, event_type="progress").count() == 2
     training_submission.record_pre_dispatch_stage(
         job, "transferring", "Uploading row selections", diagnostics=first
     )

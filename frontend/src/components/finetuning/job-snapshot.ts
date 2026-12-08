@@ -74,11 +74,15 @@ export function buildExperimentSnapshot(
   const live = curves?.progress;
   const jobLiveProgress = parseFinetuningProgress(job.progress);
   const liveProgress = parseFinetuningProgress(live);
+  const reportedElapsed =
+    live?.elapsed_seconds ?? (progressFromJob.elapsed_seconds as number | null | undefined) ?? null;
+  const runningElapsed =
+    !isTerminalStatus(job.status as string) && job.startedAt ? jobElapsedSeconds(job) : null;
   const progress: ExperimentProgress = {
     elapsed_seconds:
-      live?.elapsed_seconds ??
-      (progressFromJob.elapsed_seconds as number | null | undefined) ??
-      jobElapsedSeconds(job),
+      runningElapsed != null
+        ? Math.max(runningElapsed, reportedElapsed ?? 0)
+        : (reportedElapsed ?? jobElapsedSeconds(job)),
     eta_range_seconds: live
       ? (live.eta_range_seconds ?? null)
       : ((progressFromJob.eta_range_seconds as [number, number] | null | undefined) ?? null),

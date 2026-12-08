@@ -114,6 +114,24 @@ def unavailable(job):
     return None
 
 
+def supervision_unavailable(job):
+    if job.is_terminal:
+        return "The run has ended"
+    if limits(job) is None:
+        return "This run has no agent execution limits"
+    return unavailable(job)
+
+
+def set_supervision(job, *, enabled):
+    with transaction.atomic():
+        job = FinetuningJob.objects.select_for_update().get(pk=job.pk)
+        if why := supervision_unavailable(job):
+            raise InputValidationError(why)
+        job.supervision_enabled = enabled
+        job.save(update_fields=["supervision_enabled", "updated_at"])
+    return detail(job)
+
+
 def _fingerprint(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -140,6 +158,9 @@ def request(
             if prior.fingerprint != fingerprint:
                 raise InputValidationError("This request key belongs to a different change.")
             return prior
+        # Spending limits still stop the run while discretionary supervision is disabled.
+        if author == Author.AGENT and not job.supervision_enabled and request_key != "allowance":
+            raise InputValidationError("Training supervision is disabled")
         if operation != "stop" and (why := unavailable(job)):
             raise InputValidationError(why)
         if operation == "stop" and job.is_terminal:
@@ -375,7 +396,7 @@ def review_check(check_id):
     check = TrainingValidationRun.objects.select_related("job").get(pk=check_id)
     job = check.job
     bounds = limits(job)
-    if bounds is None or unavailable(job):
+    if bounds is None or not job.supervision_enabled or unavailable(job):
         return None
     # Checks often arrive together; only the newest one is reviewed.
     if job.validation_runs.filter(
@@ -442,6 +463,8 @@ def setup(job, plan):
     """Choose the settings the person left to the agent, before the run is submitted. The
     person's own learning rate and clip norm are kept as they set them."""
     bounds = limits(job)
+    if not job.supervision_enabled:
+        return {}
     hp = job.hyperparameters or {}
     mine = [
         name
@@ -501,6 +524,8 @@ def detail(job):
     """What the Training agent card shows."""
     return {
         "limits": limits(job),
+        "supervision_enabled": job.supervision_enabled and limits(job) is not None,
+        "supervision_unavailable": supervision_unavailable(job),
         "unavailable": unavailable(job),
         "learning_rate": _current(job, "learning_rate", None),
         "clip_norm": _current(job, "max_grad_norm", 1.0),

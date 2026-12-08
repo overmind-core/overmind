@@ -140,11 +140,10 @@ report "lucide-react import (use @/components/ui/icons)" \
 report "raw glyph import (use @/components/ui/icons)" \
   'from "(\./|@/components/ui/icons/)(glyph|glyphs|page-title)"' \
   'ui/icons/index\.ts|ui/icons/glyph\.tsx'
-# Allowlisted: the Spinner primitive itself and `spinning ?` refresh buttons
-# whose onAnimationIteration handler resets state (Spinner can't forward it).
+# Only the shared Spinner owns the loading animation.
 report "animate-spin (use Spinner)" \
   '\banimate-spin\b' \
-  'ui/spinner.tsx|spinning \?'
+  'ui/spinner.tsx'
 # A route that early-returns an empty state instead of its PageShell renders a
 # page with no title, and a required `PageShell.header` cannot catch it — there
 # is no PageShell on that path. components/ never early-returns at route level.

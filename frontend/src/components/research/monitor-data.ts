@@ -7,6 +7,7 @@ import { record, trainingHistory } from "./training-history-data";
 export const text = (value: unknown) => (typeof value === "string" ? value : "");
 export const objects = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);
 export interface MonitorEvent {
+  assessment?: { label: string; tone: "done" | "neutral" | "warn" | "error" };
   id: string;
   title: string;
   at: string | Date;
@@ -14,6 +15,14 @@ export interface MonitorEvent {
   state?: string;
   reason?: string;
   details?: string[];
+  comparisonLabel?: string;
+  metrics?: {
+    id: string;
+    label: string;
+    current: string;
+    previous?: string;
+    tone?: "success" | "error" | "neutral";
+  }[];
   evidence?: string[];
   node?: string;
   run?: string;

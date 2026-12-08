@@ -538,7 +538,7 @@ export function DataTable<T>({
                                 <Icon.chevronDown className="size-4 shrink-0 text-foreground" />
                               )
                             ) : (
-                              <Icon.chevronDown className="size-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-40 group-focus-visible:opacity-40" />
+                              <Icon.sort className="size-4 shrink-0 text-muted-foreground" />
                             )}
                           </button>
                         ) : (

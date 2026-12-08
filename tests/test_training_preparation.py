@@ -203,9 +203,12 @@ def test_preparation_reports_exported_rows_before_upload(cell, monkeypatch):
         {
             "stage": "uploading",
             "completed_rows": cell.rows,
+            "files_completed": 0,
+            "files_total": 1,
             "total_rows": cell.rows,
         }
     ]
+    assert prep.report["progress"]["files_completed"] == 1
 
 
 class _LayerBatch:

@@ -232,7 +232,11 @@ separate.
 Use `inspect_training_progress(job=..., check=..., offset=..., limit=...)` for
 retained examples or `probe=development|training_reference|generation` for sample
 identities. With neither selector, it pages checks and reports checkpoints and
-current schedule. Reads never invoke the provider. Missing/failed measurements,
+current schedule. These retained reads do not invoke the provider. Pass
+`include_logs=true` to also read the provider execution-log tail without starting
+compute. `set_training_supervision(job=..., enabled=...)` enables or disables new
+agent reviews and actions within the run's existing limits; history remains and
+already pending actions may finish. Missing/failed measurements,
 unrepresented labels and generation truncation are not zero-quality scores.
 Paired intervals describe development evidence, not final generalisation.
 The compact `get_job` summary retains `latest_generation_check` separately from

@@ -7,6 +7,8 @@ import * as z from "zod";
 import { AgentFeedbackSetting } from "@/components/agent-feedback";
 import { AccountBand } from "@/components/billing/account-band";
 import { BillingLedgerTable } from "@/components/billing/billing-ledger-table";
+import { BudgetAlerts } from "@/components/billing/budget-alerts";
+import { SpendBreakdown } from "@/components/billing/spend-breakdown";
 import { Icon } from "@/components/ui/icons";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageShell } from "@/components/ui/page-shell";
@@ -90,7 +92,13 @@ function SettingsPage() {
                 : "Shared across all projects."}
             </p>
           </div>
-          <AccountBand />
+          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(300px,1fr)]">
+            <SpendBreakdown />
+            <div className="space-y-4">
+              <AccountBand />
+              <BudgetAlerts />
+            </div>
+          </div>
         </div>
         <BillingLedgerTable />
       </section>

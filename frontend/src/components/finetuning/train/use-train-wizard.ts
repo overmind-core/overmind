@@ -125,6 +125,7 @@ export function useTrainWizard({
   const [runNameDirty, setRunNameDirty] = useState(false);
   const [seededFor, setSeededFor] = useState("");
   const [launching, setLaunching] = useState(false);
+  const [launchCreated, setLaunchCreated] = useState(0);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [executionBudget, setExecutionBudget] = useState("25");
   const [executionHours, setExecutionHours] = useState("24");
@@ -481,6 +482,12 @@ export function useTrainWizard({
     return map;
   }, [drafts, estimateQueries]);
 
+  const estimatePendingCount = selectedDrafts.filter((draft) => {
+    if (!draft.model || (draft.hyperparams.n_epochs ?? 0) < 1) return false;
+    const query = estimateQueries[drafts.findIndex((row) => row.id === draft.id)];
+    return query?.isFetching || (query?.isPending && !query?.isError);
+  }).length;
+
   const totals = useMemo(() => {
     const rows = selectedDrafts.map((d) => estimates.get(d.id));
     const priced = rows.filter((e) => e?.costEstimate != null);
@@ -610,11 +617,14 @@ export function useTrainWizard({
   })();
   const canLaunch = !launchBlocker;
 
-  const createMutation = useCreateFinetuningJobsMutation(projectId);
+  const createMutation = useCreateFinetuningJobsMutation(projectId, (created) =>
+    setLaunchCreated(created)
+  );
 
   const launch = useCallback(async () => {
     if (!canLaunch) return;
     setLaunching(true);
+    setLaunchCreated(0);
     setLaunchError(null);
     try {
       const payloads: FinetuningJobRequest[] = selectedDrafts.map((draft) => {
@@ -746,6 +756,7 @@ export function useTrainWizard({
     decisionObjective,
     dirty,
     drafts,
+    estimatePendingCount,
     estimates,
     evalDataset,
     evalDatasetId,
@@ -765,6 +776,7 @@ export function useTrainWizard({
     judgeModel,
     launch,
     launchBlocker,
+    launchCreated,
     launchError,
     launching,
     nativeDecision,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Icon } from "@/components/ui/icons";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 export type WorkshopStatus = "working" | "complete" | "error" | "review" | "idle";
@@ -23,8 +24,14 @@ export function WorkshopStatusIcon({
     return () => clearTimeout(timer);
   }, [state]);
   if (state === "idle") return null;
-  const Glyph =
-    state === "working" ? Icon.loader : state === "complete" ? Icon.success : Icon.warning;
+  if (state === "working")
+    return (
+      <Spinner
+        aria-label="Working"
+        className={cn("size-4 shrink-0 text-muted-foreground", className)}
+      />
+    );
+  const Glyph = state === "complete" ? Icon.success : Icon.warning;
   return (
     <Glyph
       aria-label={
@@ -37,7 +44,6 @@ export function WorkshopStatusIcon({
       }
       className={cn(
         "size-4 shrink-0",
-        state === "working" && "workshop-working text-muted-foreground",
         state === "complete" && "text-success",
         state === "error" && "text-destructive",
         state === "review" && "text-warning",

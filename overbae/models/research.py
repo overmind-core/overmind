@@ -69,6 +69,7 @@ class ResearchAssignment(models.Model):
     deadline = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True)
+    cleanup_completed_at = models.DateTimeField(null=True, db_index=True)
     trace_context = models.JSONField(default=dict)
 
     class Meta:

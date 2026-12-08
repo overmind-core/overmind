@@ -1,9 +1,11 @@
 import logging
 
+from billiard.exceptions import SoftTimeLimitExceeded
 from celery import shared_task
 from temporalio.service import RPCError
 
 from overbae.models import ExperimentExecution, ResearchAgent, ResearchAssignment
+from overbae.tasks.utils.task_lock import with_task_lock
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +72,8 @@ def dispatch_wakes():
     research_wakes.deliver()
 
 
-@shared_task
+@shared_task(time_limit=240, soft_time_limit=220)
+@with_task_lock("research_reconcile", timeout=60, renew=True)
 def reconcile():
     from overbae.services import (
         research_agent,  # Training services import API serializers.
@@ -79,11 +82,15 @@ def reconcile():
     )
 
     research_wakes.deliver()
-    for assignment in ResearchAssignment.objects.select_related("project", "created_by").iterator(
-        chunk_size=100
+    for assignment in (
+        ResearchAssignment.objects.filter(cleanup_completed_at__isnull=True)
+        .select_related("project", "created_by")
+        .iterator(chunk_size=100)
     ):
         try:
             research_agent.reconcile(assignment)
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             logger.exception("Research reconciliation failed for assignment %s", assignment.pk)
     for identifier in ExperimentExecution.objects.filter(assignment__state="running").values_list(

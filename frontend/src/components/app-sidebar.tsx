@@ -50,6 +50,7 @@ import { useFinetuningJobsQuery } from "@/hooks/use-finetuning";
 import { useGuestGate } from "@/hooks/use-guest-gate";
 import { featureFlags } from "@/lib/feature-flags";
 import { isGuestAllowedPath } from "@/lib/guest";
+import { navigationKeys } from "@/lib/keyboard-shortcuts";
 import { isMac } from "@/lib/platform";
 import { buildRunningJobs, type RunningJobKind } from "@/lib/running-jobs";
 import {
@@ -226,7 +227,15 @@ function NavLink({
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={active} tooltip={label}>
-        <NavDestination aria-current={active ? "page" : undefined} leaf={leaf}>
+        <NavDestination
+          aria-current={active ? "page" : undefined}
+          data-shortcut={
+            navigationKeys[to]
+              ? `${isMac ? "⌘" : "Ctrl "}${navigationKeys[to].toUpperCase()}`
+              : undefined
+          }
+          leaf={leaf}
+        >
           <Glyph className="!size-[17px]" />
           <span className={cn("sidebar-label truncate", styles.label)}>{label}</span>
           {badge ? <NavJobCountBadge badge={badge} /> : null}
@@ -454,6 +463,7 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
             <SidebarMenuButton
               aria-label="Search"
               className={cn("min-w-0 bg-wash-subtle", styles.search)}
+              data-shortcut={isMac ? "⌘K" : "Ctrl K"}
               onClick={() => {
                 if (isMobile) setOpenMobile(false);
                 onSearchOpen();
@@ -462,14 +472,6 @@ export function AppSidebar({ collapsible = "icon", onSearchOpen }: AppSidebarPro
             >
               <Icon.search className="!size-[17px]" />
               <span className={cn("sidebar-label flex-1 truncate", styles.label)}>Search</span>
-              <kbd
-                className={cn(
-                  "shrink-0 rounded-sm bg-wash-raised px-1.5 font-mono text-xs text-muted-foreground",
-                  styles.label
-                )}
-              >
-                {isMac ? "⌘ K" : "Ctrl K"}
-              </kbd>
             </SidebarMenuButton>
           )}
         </SidebarHeader>

@@ -9,6 +9,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { QualityTrend } from "@/components/ai-components/quality-trend";
 import { recordedPoints } from "@/components/finetuning/metric-summary";
 import { GraphTooltip } from "@/components/ui/graph-tooltip";
 import { SeriesChart } from "@/components/ui/series-chart";
@@ -212,6 +213,93 @@ export interface MetricPoint {
   value: number;
 }
 
+export interface ComparableMetricPoint extends MetricPoint {
+  comparableToPrevious?: boolean;
+}
+
+export function runTrend(points: ComparableMetricPoint[], better: "lower" | "higher") {
+  const measured = recordedPoints(points) as ComparableMetricPoint[];
+  if (measured.length < 5 || measured.slice(1).some((point) => !point.comparableToPrevious))
+    return null;
+  const meanX = measured.reduce((sum, point) => sum + point.step, 0) / measured.length;
+  const meanY = measured.reduce((sum, point) => sum + point.value, 0) / measured.length;
+  let xx = 0;
+  let xy = 0;
+  let yy = 0;
+  for (const point of measured) {
+    xx += (point.step - meanX) ** 2;
+    xy += (point.step - meanX) * (point.value - meanY);
+    yy += (point.value - meanY) ** 2;
+  }
+  if (!xx) return null;
+  const slope = xy / xx;
+  const strength = yy ? xy ** 2 / (xx * yy) : 0;
+  // Weak linear structure stays neutral instead of turning batch noise into a verdict.
+  const direction =
+    strength < 0.15
+      ? "steady"
+      : slope * (better === "higher" ? 1 : -1) > 0
+        ? "improving"
+        : "worsening";
+  const predict = (step: number) => meanY + slope * (step - meanX);
+  const residuals = measured.map((point) => point.value - predict(point.step));
+  return {
+    direction,
+    predict,
+    residualRange: [Math.min(...residuals), Math.max(...residuals)] as const,
+    slope,
+  };
+}
+
+export function DirectionalMetricSeriesChart({
+  data,
+  better,
+  valueFormatter = (value) => value.toFixed(4),
+}: {
+  data: ComparableMetricPoint[];
+  better: "lower" | "higher";
+  name: string;
+  height?: number;
+  valueFormatter?: (value: number) => string;
+}) {
+  const measured = recordedPoints(data) as ComparableMetricPoint[];
+  const trend = runTrend(measured, better);
+  const color =
+    trend?.direction === "improving"
+      ? "var(--success)"
+      : trend?.direction === "worsening"
+        ? "var(--destructive)"
+        : TRAIN_COLOR;
+  const buckets = bucketPoints(measured, strideFor(measured.length));
+  const displayed =
+    measured.length > 1
+      ? [
+          measured[0],
+          ...buckets.filter(
+            (point) => point.step > measured[0].step && point.step < measured.at(-1)!.step
+          ),
+          measured.at(-1)!,
+        ]
+      : measured;
+  const rows = displayed.map((point) => ({
+    step: point.step,
+    trend: trend ? trend.predict(point.step) : null,
+    value: point.value,
+  }));
+  return (
+    <QualityTrend
+      color={color}
+      format={valueFormatter}
+      points={rows}
+      trend={
+        trend
+          ? `${trend.direction === "steady" ? "No clear trend" : trend.direction === "improving" ? "Improving" : "Worsening"} · whole run`
+          : "Trend unavailable"
+      }
+    />
+  );
+}
+
 export interface MetricSeries {
   id: string;
   name: string;
@@ -267,8 +355,8 @@ export function MultiSeriesChart({
 }
 
 interface MetricSeriesChartProps {
+  better?: "lower" | "higher";
   data: MetricPoint[];
-  color: string;
   name: string;
   height?: number;
   valueFormatter?: (v: number) => string;
@@ -276,19 +364,32 @@ interface MetricSeriesChartProps {
 }
 
 export function MetricSeriesChart({
+  better,
   data,
-  color,
   name,
   height = 180,
   valueFormatter = (v) => v.toFixed(4),
   xLabel = "step",
 }: MetricSeriesChartProps) {
+  const measured = recordedPoints(data);
   return (
-    <MultiSeriesChart
-      height={height}
-      series={[{ color, id: "value", name, points: data }]}
-      valueFormatter={valueFormatter}
-      xLabel={xLabel}
-    />
+    <>
+      {better ? (
+        <DirectionalMetricSeriesChart
+          better={better}
+          data={measured.map((point, index) => ({ ...point, comparableToPrevious: index > 0 }))}
+          height={height}
+          name={name}
+          valueFormatter={valueFormatter}
+        />
+      ) : (
+        <MultiSeriesChart
+          height={height}
+          series={[{ color: TRAIN_COLOR, id: "value", name, points: data }]}
+          valueFormatter={valueFormatter}
+          xLabel={xLabel}
+        />
+      )}
+    </>
   );
 }

@@ -69,11 +69,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       className={cn(
-        // No translate-y on checkboxes — upstream's optical nudge pulls a corner
-        // select-all off-square. h-8/py-1 matches the Traces table header density (the
-        // app-wide reference). whitespace-nowrap keeps header text as the column
-        // min-width floor, so table-fixed layouts scroll instead of collapsing.
-        "pixel-label text-xs font-bold text-muted-foreground h-8 overflow-hidden whitespace-nowrap bg-card px-2 py-1 text-left align-middle [&:has([role=checkbox])]:pr-0",
+        "h-10 overflow-hidden whitespace-nowrap bg-card px-3 text-left align-middle text-sm font-medium text-foreground [&:has([role=checkbox])]:pr-0",
         className
       )}
       data-slot="table-head"
@@ -85,9 +81,8 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
 function TableCell({ className, ...props }: React.ComponentProps<"td">) {
   return (
     <td
-      // px-2/py-1.5 matches the Traces table row density (the app-wide reference look).
       className={cn(
-        "whitespace-nowrap px-2 py-1.5 align-middle [&:has([role=checkbox])]:pr-0",
+        "whitespace-nowrap px-3 py-1.5 align-middle [&:has([role=checkbox])]:pr-0",
         className
       )}
       data-slot="table-cell"

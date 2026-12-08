@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { DeltaChip } from "@/components/ui/delta-chip";
 import { Icon } from "@/components/ui/icons";
+import { BlockProgress } from "@/components/ui/stage-blocks";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useActivityActor } from "@/hooks/use-activity";
 import { scoreChipClass } from "@/lib/colors";
@@ -77,6 +78,7 @@ export function FtStatusBadge({
   fallback,
   label,
   solidProgress = false,
+  spinnerOnly = false,
   progress,
   className,
 }: {
@@ -85,6 +87,7 @@ export function FtStatusBadge({
   fallback: string;
   label?: string;
   solidProgress?: boolean;
+  spinnerOnly?: boolean;
   progress?: number | null;
   className?: string;
 }) {
@@ -100,10 +103,10 @@ export function FtStatusBadge({
     );
   return (
     <ResolvedStatusBadge
-      actorKind={actorKind}
+      actorKind={spinnerOnly ? undefined : actorKind}
       cfg={cfg}
       className={className}
-      icon={icon}
+      icon={spinnerOnly ? (cfg.spinning ? cfg.icon : null) : icon}
       label={label}
       progress={progress}
       solidProgress={solidProgress}
@@ -148,24 +151,8 @@ export function ProgressBar({
   percent: number | null;
   terminal: boolean;
 }) {
-  return (
-    <div
-      aria-label={label}
-      aria-valuemax={100}
-      aria-valuemin={0}
-      aria-valuenow={percent ?? (terminal ? 100 : 0)}
-      className="h-1.5 overflow-hidden rounded-sm bg-muted"
-      role="progressbar"
-    >
-      <div
-        className={cn(
-          "h-full rounded-sm transition-all duration-500 motion-reduce:transition-none",
-          terminal ? "bg-success" : "bg-primary"
-        )}
-        style={{ width: `${Math.max(terminal && percent == null ? 100 : 0, percent ?? 0)}%` }}
-      />
-    </div>
-  );
+  if (terminal && percent == null) return null;
+  return <BlockProgress complete={terminal} label={label} percent={terminal ? 100 : percent} />;
 }
 
 export function Eyebrow({ children }: { children: ReactNode }) {

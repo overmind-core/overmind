@@ -464,16 +464,19 @@ def advance(preparation_id):
             total_rows = prep.cell.rows + (prep.validation_cell.rows if prep.validation_cell else 0)
             report_interval = max(1, min(1000, total_rows // 10))
 
-            def report_export(stage, completed_rows, **marks):
+            def report_export(stage, completed_rows, *, files_completed=None, **marks):
+                progress = {
+                    "stage": stage,
+                    "completed_rows": completed_rows,
+                    "total_rows": total_rows,
+                }
+                if files_completed is not None:
+                    progress.update(files_completed=files_completed, files_total=1)
                 held = TrainingPreparation.objects.filter(
                     pk=prep.pk, state="starting", attempt=prep.attempt
                 ).update(
                     report={
-                        "progress": {
-                            "stage": stage,
-                            "completed_rows": completed_rows,
-                            "total_rows": total_rows,
-                        },
+                        "progress": progress,
                         **marks,
                     },
                     touched_at=timezone.now(),
@@ -481,11 +484,7 @@ def advance(preparation_id):
                 if held:
                     operational_progress.preparation(
                         prep,
-                        {
-                            "stage": stage,
-                            "completed_rows": completed_rows,
-                            "total_rows": total_rows,
-                        },
+                        progress,
                     )
                 return held
 
@@ -521,7 +520,7 @@ def advance(preparation_id):
                             ):
                                 report_export("exporting", completed_rows)
                 digest = file_digest(source)
-                report_export("uploading", completed_rows)
+                report_export("uploading", completed_rows, files_completed=0)
                 remote = f"/preparations/{prep.id}/rows.jsonl.gz"
                 volume = modal.Volume.from_name(
                     "overmind-sft", environment_name=prep.config["runtime"]["environment"]
@@ -536,6 +535,8 @@ def advance(preparation_id):
                     volume.batch_upload(force=True) as batch,
                 ):
                     batch.put_file(source, remote)
+            if not report_export("uploading", completed_rows, files_completed=1):
+                return
             function = modal.Function.from_name(
                 prep.config["runtime"]["app"],
                 "prepare_" + train_function_name(prep.config["stack"]),
@@ -543,7 +544,7 @@ def advance(preparation_id):
             )
             # From here a lost worker may have started a paid call it never recorded. A worker
             # whose start was handed to another attempt stops before it calls Modal.
-            if not report_export("uploading", completed_rows, submitting=True):
+            if not report_export("uploading", completed_rows, files_completed=1, submitting=True):
                 return
             call = function.spawn(
                 str(prep.id), {**prep.config, "rows_path": "/data" + remote, "rows_sha256": digest}
