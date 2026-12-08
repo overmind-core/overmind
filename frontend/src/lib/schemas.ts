@@ -140,7 +140,6 @@ export const trainingSearchSchema = projectIdSearchSchema.extend({
   jobId: z.string().optional(),
   page: z.coerce.number().min(1).optional().default(1),
   page_size: z.coerce.number().min(5).max(100).optional().default(25),
-  replay: z.boolean().optional(),
   train: z.boolean().optional(),
 });
 

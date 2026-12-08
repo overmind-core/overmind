@@ -11,12 +11,10 @@ import type { TrainingExecutionLog } from "@/openapi";
 
 export function TrainingExecutionLogView({
   snapshot,
-  replaying,
   output,
   open,
 }: {
   snapshot: ExperimentSnapshot;
-  replaying: boolean;
   output: string;
   open: boolean;
 }) {
@@ -44,7 +42,7 @@ export function TrainingExecutionLogView({
     [snapshot.job.id]
   );
   useEventStream<TrainingExecutionLog & { type: string }>(
-    !replaying && open && finished !== state && connect,
+    open && finished !== state && connect,
     (event) => {
       if (event.type !== "log") return;
       setLog((previous) =>

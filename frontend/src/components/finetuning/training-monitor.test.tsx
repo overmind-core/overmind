@@ -265,58 +265,6 @@ it("shows the training agent's recorded review beside the run metrics", async ()
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
 });
 
-it("replays preparation inside the actual run card without live job actions", () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  );
-  mocks.detailJob = {
-    ...job,
-    events: [
-      {
-        createdAt: new Date("2026-01-01T10:00:00Z"),
-        data: { status: "preparing" },
-        eventType: "status_change",
-        id: "prepare",
-        message: "Preparing dataset",
-      },
-      {
-        createdAt: new Date("2026-01-01T10:02:00Z"),
-        data: { percent: 25, step: 10, train_loss: 1.2345 },
-        eventType: "progress",
-        id: "progress",
-        message: "step 10",
-      },
-    ],
-    progress: { activity: [] },
-  };
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <TrainingMonitorPanel
-        focusJobId="job-a"
-        groupJobs={[job]}
-        onFocusJob={vi.fn()}
-        projectId={PROJECT_ID}
-        replay
-      />
-    </QueryClientProvider>
-  );
-  expect(
-    screen
-      .getByRole("progressbar", { name: "Training setup stages" })
-      .getAttribute("aria-valuetext")
-  ).toBe("Stage 1 of 10");
-  expect(screen.getByText("1/10")).toBeTruthy();
-  expect(screen.getByText("Loss")).toBeTruthy();
-  expect(screen.getByRole("log").textContent).toContain("Preparing dataset");
-  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-});
-
 it("uses the same segmented progress track during training", () => {
   const training = {
     ...job,

@@ -34,7 +34,6 @@ it("replaces streamed tails without duplicates and disconnects when collapsed", 
   });
   const props = {
     output: "Preparing",
-    replaying: false,
     snapshot: { job: { id: "run", status: "running" } } as ExperimentSnapshot,
   };
   const view = render(<TrainingExecutionLogView {...props} open />);
