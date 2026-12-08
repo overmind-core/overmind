@@ -1,10 +1,11 @@
 import type { TrainingCheck } from "@/openapi";
 import {
+  assessmentValue,
   DECISION_METRICS,
   type DevelopmentMetric,
   finite,
-  GENERATION_METRICS,
   LOSS,
+  STANDARD_METRICS,
 } from "./training-checks";
 
 export type LearningHealth = {
@@ -49,7 +50,7 @@ function metricTrend(checks: TrainingCheck[], metric: DevelopmentMetric) {
     if (window.length === 6) break;
   }
   if (window.length < 4) return null;
-  const values = window.map((check) => metric.value(check.metrics ?? {})!);
+  const values = window.map((check) => assessmentValue(metric, metric.value(check.metrics ?? {})!));
   const half = Math.floor(values.length / 2);
   const first = median(values.slice(0, half));
   const last = median(values.slice(-half));
@@ -80,11 +81,11 @@ export function learningHealth(checks: TrainingCheck[], objective?: string): Lea
     .sort((a, b) => a.attempt - b.attempt || a.step - b.step);
   if (!ordered.length) return assessing("No completed development checks available.");
   const decision = objective === "decision_cross_entropy" || objective === "decision_supervised";
-  const candidates = decision ? DECISION_METRICS : GENERATION_METRICS;
+  const candidates = decision ? DECISION_METRICS : STANDARD_METRICS;
   const taskMetrics = candidates.filter(
     (metric) => metric.value(ordered.at(-1)!.metrics ?? {}) != null
   );
-  const metrics = taskMetrics.length ? (decision ? taskMetrics : taskMetrics.slice(0, 1)) : [LOSS];
+  const metrics = [...taskMetrics, LOSS];
   const trends = metrics.map((metric) => metricTrend(ordered, metric));
   if (trends.some((trend) => !trend))
     return assessing(
@@ -92,7 +93,9 @@ export function learningHealth(checks: TrainingCheck[], objective?: string): Lea
     );
   const measured = trends.filter((trend) => trend != null);
   const evidence = measured.map((trend) => trend.evidence).join(" ");
-  const better = measured.some((trend) => trend.direction === 1);
+  const better = measured.some(
+    (trend, index) => trend.direction === 1 && metrics[index].id !== "development_gap"
+  );
   const worse = measured.some((trend) => trend.direction === -1);
   if (measured.some((trend) => trend.direction == null) || (better && worse))
     return assessing(`Recent measurements are noisy or conflicting. ${evidence}`);

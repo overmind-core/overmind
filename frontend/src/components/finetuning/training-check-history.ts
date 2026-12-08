@@ -1,11 +1,17 @@
 import type { MonitorEvent } from "@/components/research/monitor-data";
 import type { TrainingCheck } from "@/openapi";
-import { DECISION_METRICS, finite, GENERATION_METRICS, LOSS } from "./training-checks";
+import {
+  assessmentValue,
+  DECISION_METRICS,
+  finite,
+  LOSS,
+  STANDARD_METRICS,
+} from "./training-checks";
 import { trainingRunSummary } from "./training-run-summary";
 
 export function trainingCheckHistory(checks: TrainingCheck[], objective?: string): MonitorEvent[] {
   const decision = objective === "decision_cross_entropy" || objective === "decision_supervised";
-  const candidates = [...(decision ? DECISION_METRICS : GENERATION_METRICS), LOSS];
+  const candidates = [...(decision ? DECISION_METRICS : STANDARD_METRICS), LOSS];
   const ordered = checks
     .filter((check) => check.stream === "development")
     .sort((a, b) => a.attempt - b.attempt || a.step - b.step);
@@ -46,13 +52,16 @@ export function trainingCheckHistory(checks: TrainingCheck[], objective?: string
         metrics.push({
           current: format(value),
           id: metric.id,
-          label: metric.title,
+          label: metric.summaryLabel,
           previous: comparable ? format(before) : undefined,
         });
       }
       if (!comparable) continue;
       const delta = Number(
-        ((value - before) * (metric.percent ? 100 : 1)).toFixed(metric.percent ? 1 : 4)
+        (
+          (assessmentValue(metric, value) - assessmentValue(metric, before)) *
+          (metric.percent ? 100 : 1)
+        ).toFixed(metric.percent ? 1 : 4)
       );
       const direction =
         delta === 0 ? 0 : (metric.better === "higher" ? delta : -delta) > 0 ? 1 : -1;
@@ -76,13 +85,13 @@ export function trainingCheckHistory(checks: TrainingCheck[], objective?: string
       reason:
         check.state !== "completed"
           ? check.state === "failed"
-            ? "This assessment did not finish, so there is no new performance comparison."
-            : "Evaluating the model on development examples to see how well it handles data outside training."
+            ? "This check did not finish, so it cannot tell us whether the model has improved."
+            : "Checking how well the model handles examples it has not trained on."
           : baseline
-            ? "This establishes the model’s starting performance on development examples. Later assessments will show whether training improves it."
+            ? "This shows how the model performs before training. Later checks will show whether it improves."
             : assessment.label === "Assessing"
-              ? "At least five complete, comparable checkpoints from this training attempt are needed to judge the learning trend."
-              : `${summary.judgement} ${summary.explanation.replace("Training is in progress. ", "")} Assessment uses the run through step ${check.step.toLocaleString("en-US")}. The values below compare with the previous checkpoint.`,
+              ? "There are not enough matching checks to judge whether the model has improved."
+              : `${summary.judgement} ${summary.explanation.replace("Training is in progress. ", "")} This assessment includes all checks up to step ${check.step.toLocaleString("en-US")}. The numbers below show the change since the previous check.`,
       state: check.state,
       title: `Step ${check.step.toLocaleString("en-US")}`,
     };

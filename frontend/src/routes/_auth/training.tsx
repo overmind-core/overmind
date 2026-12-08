@@ -96,7 +96,6 @@ function TrainingPage() {
             evalDatasetId: undefined,
             groupId: undefined,
             jobId: undefined,
-            replay: undefined,
             train: undefined,
           }),
         })
@@ -123,7 +122,6 @@ function TrainingPage() {
             evalDatasetId: undefined,
             groupId: undefined,
             jobId: undefined,
-            replay: undefined,
             train: undefined,
           }),
         });
@@ -143,9 +141,7 @@ function TrainingPage() {
           groupId={monitorGroupId}
           jobId={monitorJobId ?? null}
           onFocusJob={(id) => patchSearch({ jobId: id ?? undefined })}
-          onReplayChange={(replay) => patchSearch({ replay: replay || undefined })}
           projectId={projectId}
-          replay={import.meta.env.DEV && search.replay === true}
         />
         {createWizard}
       </>
@@ -172,22 +168,11 @@ function TrainingPage() {
                     // Multi-experiment runs open in "All" mode; the run header's
                     // Experiments chips take it from there.
                     jobId: run.jobs.length === 1 ? run.jobs[0].id : undefined,
-                    replay: undefined,
                     workspaceTab: newTab ? newWorkspaceTab("/training") : prev.workspaceTab,
                   }),
                 })
               }
               onPeekJob={(id) => patchSearch({ job: id })}
-              onReplayRun={(run) =>
-                navigate({
-                  search: (prev) => ({
-                    ...prev,
-                    groupId: run.runId,
-                    jobId: run.jobs[0]?.id,
-                    replay: true,
-                  }),
-                })
-              }
               onSearchChange={patchSearch}
               page={page}
               pageSize={pageSize}

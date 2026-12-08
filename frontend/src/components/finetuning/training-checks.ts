@@ -24,6 +24,7 @@ export async function fetchTrainingMonitoring(
 export type DevelopmentMetric = {
   id: string;
   title: string;
+  summaryLabel: string;
   help: string;
   better: "higher" | "lower";
   percent?: boolean;
@@ -44,8 +45,19 @@ export const LOSS: DevelopmentMetric = {
   better: "lower",
   help: "Loss on the held-out development sample. Lower means a better fit to that sample; final benchmark results are separate.",
   id: "eval_loss",
+  summaryLabel: "Prediction error",
   title: "Development loss",
   value: (metrics) => finite(metrics.eval_loss),
+};
+
+const MEAN_ERROR: DevelopmentMetric = {
+  better: "lower",
+  count: "mean_decisions",
+  help: "Average distance between the model's predicted score and the target score. Lower is better on the same decisions.",
+  id: "expected_score_mae",
+  summaryLabel: "Score prediction error",
+  title: "Mean score error",
+  value: counted("expected_score_mae", "mean_decisions"),
 };
 
 export const DECISION_METRICS: DevelopmentMetric[] = [
@@ -55,6 +67,7 @@ export const DECISION_METRICS: DevelopmentMetric[] = [
     help: "Share of decisions with one correct answer that the model got right. Higher is better on the same development decisions.",
     id: "hard_label_accuracy",
     percent: true,
+    summaryLabel: "Decision accuracy",
     title: "Decision accuracy",
     value: counted("hard_label_accuracy", "hard_label_decisions"),
   },
@@ -63,43 +76,51 @@ export const DECISION_METRICS: DevelopmentMetric[] = [
     count: "distribution_decisions",
     help: "Brier score measures how close predicted probabilities are to the target distributions. Lower is better on the same development decisions.",
     id: "brier",
+    summaryLabel: "Confidence",
     title: "Probability error · Brier",
     value: counted("brier", "distribution_decisions"),
   },
+  MEAN_ERROR,
+];
+
+export function decisionMetrics(checks: TrainingCheck[]): DevelopmentMetric[] {
+  const latest = checks
+    .filter((check) => check.state === "completed" && check.stream === "development")
+    .sort((a, b) => a.attempt - b.attempt || a.step - b.step)
+    .at(-1);
+  return (finite(latest?.metrics?.mean_decisions) ?? 0) > 0
+    ? [
+        MEAN_ERROR,
+        (finite(latest?.metrics?.hard_label_decisions) ?? 0) > 0
+          ? DECISION_METRICS[0]
+          : DECISION_METRICS[1],
+      ]
+    : DECISION_METRICS.slice(0, 2);
+}
+
+export const STANDARD_METRICS: DevelopmentMetric[] = [
+  {
+    better: "higher",
+    help: "Next-token predictions matching the reference response on development examples. This does not measure complete-answer correctness.",
+    id: "eval_mean_token_accuracy",
+    percent: true,
+    summaryLabel: "Prediction accuracy",
+    title: "Development token accuracy",
+    value: (metrics) => finite(metrics.eval_mean_token_accuracy),
+  },
   {
     better: "lower",
-    count: "mean_decisions",
-    help: "Average distance between the predicted and target mean scores. Lower is better on the same development decisions.",
-    id: "expected_score_mae",
-    title: "Mean score error",
-    value: counted("expected_score_mae", "mean_decisions"),
+    help: "Development loss minus loss on a fixed training sample, both measured in evaluation mode. A persistently widening positive gap can indicate overfitting.",
+    id: "development_gap",
+    summaryLabel: "Overfitting risk",
+    title: "Generalisation gap",
+    value: (metrics) => finite(metrics.development_gap),
   },
 ];
 
-export const GENERATION_METRICS: DevelopmentMetric[] = [
-  {
-    better: "higher",
-    help: "Share of scored development examples that passed the configured task check. Higher is better on the same examples.",
-    id: "pass_rate",
-    percent: true,
-    title: "Task pass rate",
-    value: (metrics) => {
-      const generation = metrics.generation as Record<string, unknown> | undefined;
-      return (finite(generation?.scored) ?? 0) > 0 ? finite(generation?.pass_rate) : null;
-    },
-  },
-  {
-    better: "higher",
-    help: "Share of scored development examples with the correct answer. Higher is better on the same examples.",
-    id: "accuracy",
-    percent: true,
-    title: "Task accuracy",
-    value: (metrics) => {
-      const generation = metrics.generation as Record<string, unknown> | undefined;
-      return (finite(generation?.scored) ?? 0) > 0 ? finite(generation?.accuracy) : null;
-    },
-  },
-];
+export function assessmentValue(metric: DevelopmentMetric, value: number): number {
+  return metric.id === "development_gap" ? Math.max(0, value) : value;
+}
 
 export function developmentPoints(
   checks: TrainingCheck[],

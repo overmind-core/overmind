@@ -10,14 +10,15 @@ import { Alert } from "@/components/ui/alert";
 import { errorMessage } from "@/lib/notify";
 import type { TrainingCheck } from "@/openapi";
 import {
-  DECISION_METRICS,
+  assessmentValue,
   type DevelopmentMetric,
+  decisionMetrics,
   developmentLossPoints,
   developmentPoints,
   fetchTrainingMonitoring,
   finite,
-  GENERATION_METRICS,
   LOSS,
+  STANDARD_METRICS,
 } from "./training-checks";
 
 function MetricCard({
@@ -64,6 +65,10 @@ function MetricCard({
     >
       {points.length ? (
         <DirectionalMetricSeriesChart
+          assessmentData={points.map((point) => ({
+            ...point,
+            value: assessmentValue(metric, point.value),
+          }))}
           better={metric.better}
           data={points}
           name={modelName}
@@ -93,14 +98,8 @@ export function DevelopmentMonitor({
   });
   const checks = history.data?.checks ?? [];
   const isDecision = objective === "decision_cross_entropy" || objective === "decision_supervised";
-  const candidates = isDecision ? DECISION_METRICS : GENERATION_METRICS;
-  const taskMetrics = candidates.filter((metric) =>
-    checks.some((check) => developmentPoints([check], metric).length > 0)
-  );
-  const displayed = [
-    ...taskMetrics,
-    ...candidates.filter((metric) => !taskMetrics.includes(metric)),
-  ].slice(0, 2);
+  const candidates = isDecision ? decisionMetrics(checks) : STANDARD_METRICS;
+  const displayed = candidates;
 
   return (
     <>

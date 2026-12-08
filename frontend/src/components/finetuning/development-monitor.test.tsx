@@ -141,3 +141,53 @@ it("reports a failed history request rather than displaying an empty or partial 
   expect(await screen.findByText("Validation history unavailable")).toBeTruthy();
   expect(screen.queryByLabelText("Validation points")).toBeNull();
 });
+
+it("populates standard-training cards from worker checkpoint measurements", async () => {
+  mocks.summary.mockResolvedValue({
+    checks: [
+      {
+        metrics: {
+          development_gap: 0.041232,
+          eval_loss: 0.488636,
+          eval_mean_token_accuracy: 0.819992,
+          training_reference_loss: 0.447404,
+        },
+        state: "completed",
+        step: 520,
+        stream: "development",
+      },
+    ],
+    nextOffset: null,
+  });
+  show("assistant_cross_entropy");
+  expect(await screen.findAllByLabelText("Validation points")).toHaveLength(3);
+  expect(screen.getByText("Development token accuracy")).toBeTruthy();
+  expect(screen.getByText("Generalisation gap")).toBeTruthy();
+  expect(screen.queryByText("Task pass rate")).toBeNull();
+  expect(screen.queryByText("Task accuracy")).toBeNull();
+  const values = screen
+    .getAllByLabelText("Validation points")
+    .map((el) => JSON.parse(el.textContent!)[0].value);
+  expect(values).toEqual([0.819992, 0.041232, 0.488636]);
+});
+
+it("shows score error for mean-target decision training", async () => {
+  mocks.summary.mockResolvedValue({
+    checks: [
+      {
+        attempt: 1,
+        metrics: { eval_loss: 0.4, expected_score_mae: 0.3, mean_decisions: 12 },
+        state: "completed",
+        step: 20,
+        stream: "development",
+      },
+    ],
+    nextOffset: null,
+  });
+  show("decision_supervised");
+  expect(await screen.findByText("Mean score error")).toBeTruthy();
+  expect(screen.queryByText("Decision accuracy")).toBeNull();
+  expect(
+    screen.getAllByLabelText("Validation points").map((el) => JSON.parse(el.textContent!)[0].value)
+  ).toContain(0.3);
+});

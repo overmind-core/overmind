@@ -49,11 +49,6 @@ import { RunConfiguration } from "@/components/finetuning/run-configuration";
 import { scrubInfraLeak, userFacingJobError } from "@/components/finetuning/train/model-config";
 import { TrainingExecutionLogView } from "@/components/finetuning/training-execution-log";
 import { TrainingQuality } from "@/components/finetuning/training-quality";
-import {
-  replayExperimentSnapshot,
-  TrainingReplayControls,
-  useTrainingReplay,
-} from "@/components/finetuning/training-replay";
 import { getModelProviderInfo } from "@/components/model-provider";
 import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Alert } from "@/components/ui/alert";
@@ -82,6 +77,7 @@ import {
 } from "@/hooks/use-finetuning";
 import { useDeployedModelsQuery } from "@/hooks/use-inference";
 import { useTableSort } from "@/hooks/use-table-sort";
+import { useTrainingSteps } from "@/hooks/use-training-steps";
 import { ApiError } from "@/lib/api-error";
 import { groupCostUsd, jobCostUsd } from "@/lib/finetuning-cost";
 import {
@@ -105,8 +101,6 @@ export function WizardMonitor({
   groupId,
   jobId,
   onFocusJob,
-  replay = false,
-  onReplayChange,
 }: {
   projectId: string;
   groupId: string;
@@ -114,8 +108,6 @@ export function WizardMonitor({
    *  header jobs popover can switch experiments without remounting this route. */
   jobId?: string | null;
   onFocusJob: (jobId: string | null) => void;
-  replay?: boolean;
-  onReplayChange?: (replay: boolean) => void;
 }) {
   const { data, isLoading, error } = useFinetuningRunJobsQuery(groupId);
   const jobs = data ?? [];
@@ -138,21 +130,7 @@ export function WizardMonitor({
               groupJobs={jobs}
               onFocusJob={onFocusJob}
               projectId={projectId}
-              replay={replay}
             />
-            {import.meta.env.DEV && onReplayChange && (
-              <details className="pb-4 text-xs text-muted-foreground">
-                <summary className="cursor-pointer">Developer tools</summary>
-                <Button
-                  className="mt-2"
-                  onClick={() => onReplayChange(!replay)}
-                  size="sm"
-                  variant="secondary"
-                >
-                  {replay ? "Close replay" : "Dev replay"}
-                </Button>
-              </details>
-            )}
           </div>
         ) : (
           <EmptyState
@@ -178,19 +156,16 @@ export function TrainingMonitorPanel({
   projectId,
   groupJobs,
   onFocusJob,
-  replay = false,
 }: {
   focusJobId: string | null;
   projectId: string;
   groupJobs: FinetuningJobList[];
   onFocusJob: (jobId: string | null) => void;
-  replay?: boolean;
 }) {
   const multi = groupJobs.length > 1;
   const anchorJobId = focusJobId ?? groupJobs[0]?.id;
   const jobQuery = useFinetuningJobQuery(anchorJobId);
   const job = jobQuery.data;
-  const replayState = useTrainingReplay(job, replay);
   const datasetsQuery = useProjectDatasetsQuery(projectId);
   // Scoped to the run's capability (its experiments share one): a project-wide page
   // hid any deployment outside the project's newest rows.
@@ -273,35 +248,18 @@ export function TrainingMonitorPanel({
   }
   if (!job) return <LoadingState label="Loading training job" />;
 
-  const replaySource = groupJobs.find((row) => row.id === job.id) ?? groupJobs[0];
-  const replaySnapshot =
-    replay && replaySource && replayState.events.length > 0
-      ? replayExperimentSnapshot(
-          replaySource,
-          replayState.events,
-          replayState.current,
-          experimentColor(groupJobs.indexOf(replaySource))
-        )
-      : null;
   const snapshots = groupJobs.map((j, i) =>
-    replaySnapshot?.job.id === j.id
-      ? replaySnapshot
-      : buildExperimentSnapshot(j, curvesQueries[i]?.data, experimentColor(i))
+    buildExperimentSnapshot(j, curvesQueries[i]?.data, experimentColor(i))
   );
-  const focus = replaySnapshot
-    ? replaySnapshot
-    : focusJobId
-      ? (snapshots.find((s) => s.job.id === focusJobId) ?? snapshots[0])
-      : multi
-        ? null
-        : snapshots[0];
+  const focus = focusJobId
+    ? (snapshots.find((s) => s.job.id === focusJobId) ?? snapshots[0])
+    : multi
+      ? null
+      : snapshots[0];
   const isAll = focus == null;
-
-  const metricsLoading = replay
-    ? false
-    : isAll
-      ? curvesQueries.some((q) => q.isLoading)
-      : (curvesQueries[snapshots.indexOf(focus)]?.isLoading ?? false);
+  const metricsLoading = isAll
+    ? curvesQueries.some((q) => q.isLoading)
+    : (curvesQueries[snapshots.indexOf(focus)]?.isLoading ?? false);
 
   const judgeEvalRows = groupEvaluationDisplayRows(focus ? [focus] : snapshots);
   const nativePlans = new Map<string, NativeEvaluation>();
@@ -353,7 +311,6 @@ export function TrainingMonitorPanel({
 
   return (
     <div className="flex flex-col gap-5 pb-6">
-      {replay && <TrainingReplayControls {...replayState} />}
       {multi && (
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
           <div className="flex min-w-0 flex-col gap-2">
@@ -409,18 +366,16 @@ export function TrainingMonitorPanel({
                 <DateTime value={job.startedAt ?? job.createdAt} />
               </dd>
             </div>
-            {!replay && (
-              <div className="flex items-baseline gap-2">
-                <dt className="text-muted-foreground">Credits used</dt>
-                <dd className="font-mono font-medium tabular-nums">
-                  {(() => {
-                    const c = groupCostUsd(groupJobs);
-                    return c != null ? <CreditsAmount usd={c} /> : "—";
-                  })()}
-                </dd>
-              </div>
-            )}
-            {!replay && job.completedAt && focus && (
+            <div className="flex items-baseline gap-2">
+              <dt className="text-muted-foreground">Credits used</dt>
+              <dd className="font-mono font-medium tabular-nums">
+                {(() => {
+                  const c = groupCostUsd(groupJobs);
+                  return c != null ? <CreditsAmount usd={c} /> : "—";
+                })()}
+              </dd>
+            </div>
+            {job.completedAt && focus && (
               <div className="flex items-baseline gap-2">
                 <dt className="text-muted-foreground">Ended</dt>
                 <dd className="font-medium">
@@ -435,37 +390,29 @@ export function TrainingMonitorPanel({
       {isAll ? (
         <div className="flex flex-col gap-3">
           {snapshots.map((s) => (
-            <ExperimentRunCard
-              key={s.job.id}
-              projectId={projectId}
-              replaying={replay && s.job.id === replaySnapshot?.job.id}
-              snapshot={s}
-            />
+            <ExperimentRunCard key={s.job.id} projectId={projectId} snapshot={s} />
           ))}
         </div>
       ) : (
-        <div className={cn("grid items-stretch gap-4", !replay && "xl:grid-cols-3")}>
-          <div className={!replay ? "min-w-0 xl:col-span-2" : "min-w-0"}>
+        <div className="grid items-stretch gap-4 xl:grid-cols-3">
+          <div className="min-w-0 xl:col-span-2">
             <ExperimentRunCard
               datasetName={multi ? undefined : datasetName}
               projectId={projectId}
-              replaying={replay}
               showIdentityMeta={!multi}
               snapshot={focus}
             />
           </div>
-          {!replay && (
-            <TrainingQuality
-              jobId={focus.job.id}
-              key={focus.job.id}
-              objective={focus.job.trainingContract?.objective}
-              status={focus.job.status}
-              terminal={focus.terminal}
-            />
-          )}
+          <TrainingQuality
+            jobId={focus.job.id}
+            key={focus.job.id}
+            objective={focus.job.trainingContract?.objective}
+            status={focus.job.status}
+            terminal={focus.terminal}
+          />
         </div>
       )}
-      {focus && !replay && (
+      {focus && (
         <TrainingSupervision
           jobId={focus.job.id}
           key={focus.job.id}
@@ -500,7 +447,7 @@ export function TrainingMonitorPanel({
               ) : null}
             </MonitorChartCard>
 
-            {focus && !replay && (
+            {focus && (
               <DevelopmentMonitor
                 color={focus.color}
                 jobId={focus.job.id}
@@ -511,7 +458,7 @@ export function TrainingMonitorPanel({
               />
             )}
 
-            {isAll && !replay && (
+            {isAll && (
               <DevelopmentMonitorSeries
                 runs={snapshots.map((s) => ({
                   color: s.color,
@@ -600,7 +547,7 @@ export function TrainingMonitorPanel({
           projectId={projectId}
         />
       )}
-      {!replay && snapshots.some((s) => isNativeJob(s.job)) && (
+      {snapshots.some((s) => isNativeJob(s.job)) && (
         <NativeEvaluationTable
           error={experimentQuery.error ?? experimentEvaluationQuery.error}
           focusJobId={focusJobId}
@@ -610,112 +557,110 @@ export function TrainingMonitorPanel({
           projectId={projectId}
         />
       )}
-      {!replay &&
-        !(focus ? isNativeJob(focus.job) : snapshots.every((s) => isNativeJob(s.job))) && (
-          <Card className="flex flex-col gap-3 overflow-hidden p-4 pb-0">
-            <div className="flex items-center gap-2">
-              <Icon.successDouble className="size-4 text-muted-foreground" />
-              <h3 className="text-xs">Evals</h3>
-              <CountChip className="ml-auto" count={judgeEvalRows.length} />
-            </div>
-            {judgeEvalRows.length === 0 ? (
-              <p className={cn(PROSE, "pb-4 text-sm text-muted-foreground")}>
-                {job.evalDataset && job.evalSet
-                  ? "No evaluations selected."
-                  : "No eval dataset or eval set linked. Judge scores stay empty."}
-              </p>
-            ) : (
-              // No outer overflow-x-auto: Table already scrolls; a second nested
-              // scroller fights it. -mx-4 cancels the Card padding so the separators
-              // reach the card edges.
-              <div className="-mx-4">
-                {/* min-w-0 overrides Table's min-w-max; Model is the only column
+      {!(focus ? isNativeJob(focus.job) : snapshots.every((s) => isNativeJob(s.job))) && (
+        <Card className="flex flex-col gap-3 overflow-hidden p-4 pb-0">
+          <div className="flex items-center gap-2">
+            <Icon.successDouble className="size-4 text-muted-foreground" />
+            <h3 className="text-xs">Evals</h3>
+            <CountChip className="ml-auto" count={judgeEvalRows.length} />
+          </div>
+          {judgeEvalRows.length === 0 ? (
+            <p className={cn(PROSE, "pb-4 text-sm text-muted-foreground")}>
+              {job.evalDataset && job.evalSet
+                ? "No evaluations selected."
+                : "No eval dataset or eval set linked. Judge scores stay empty."}
+            </p>
+          ) : (
+            // No outer overflow-x-auto: Table already scrolls; a second nested
+            // scroller fights it. -mx-4 cancels the Card padding so the separators
+            // reach the card edges.
+            <div className="-mx-4">
+              {/* min-w-0 overrides Table's min-w-max; Model is the only column
                 without a width, so it absorbs the leftover card width. */}
-                <Table className="w-full min-w-0 table-fixed">
-                  <TableHeader className="border-t border-border">
-                    <TableRow>
-                      {/* border-r-0: merge with the next header so the chevron
+              <Table className="w-full min-w-0 table-fixed">
+                <TableHeader className="border-t border-border">
+                  <TableRow>
+                    {/* border-r-0: merge with the next header so the chevron
                       gutter doesn't read as an empty column. */}
-                      <TableHead aria-label="Expand" className="w-10 border-r-0 px-1" />
-                      {isAll && (
-                        <SortableHeader
-                          className="w-48 whitespace-nowrap px-2"
-                          label="Experiment"
-                          onSort={onSort}
-                          sort={sort}
-                          sortKey="experiment"
-                        />
-                      )}
+                    <TableHead aria-label="Expand" className="w-10 border-r-0 px-1" />
+                    {isAll && (
                       <SortableHeader
-                        className="w-56 whitespace-nowrap px-2"
-                        label="Evaluation"
+                        className="w-48 whitespace-nowrap px-2"
+                        label="Experiment"
                         onSort={onSort}
                         sort={sort}
-                        sortKey="evaluation"
+                        sortKey="experiment"
                       />
-                      <SortableHeader
-                        className="w-44 whitespace-nowrap px-2"
-                        label="Status"
-                        onSort={onSort}
-                        sort={sort}
-                        sortKey="status"
-                      />
-                      <SortableHeader
-                        className="w-36 whitespace-nowrap px-2"
-                        label="Score"
-                        onSort={onSort}
-                        sort={sort}
-                        sortKey="score"
-                      />
-                      <SortableHeader
-                        className="px-2"
-                        label="Model"
-                        onSort={onSort}
-                        sort={sort}
-                        sortKey="model"
-                      />
-                      <SortableHeader
-                        className="w-20 whitespace-nowrap px-2 text-center"
-                        label="Samples"
-                        onSort={onSort}
-                        sort={sort}
-                        sortKey="samples"
-                      />
-                      <SortableHeader
-                        className="w-28 whitespace-nowrap px-2"
-                        label="Created"
-                        onSort={onSort}
-                        sort={sort}
-                        sortKey="created"
-                      />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {sortRows(judgeEvalRows, ({ row, snapshots: rowSnapshots }, key) => {
-                      if (key === "experiment")
-                        return rowSnapshots.map((s) => s.job.name).join(", ");
-                      if (key === "evaluation") return row.checkpoint_step ?? row.kind;
-                      if (key === "status") return row.status;
-                      if (key === "score") return meanMetricScore(row);
-                      if (key === "model") return row.model_id;
-                      if (key === "samples") return row.sample_count;
-                      return row.created_at ? new Date(row.created_at).getTime() : null;
-                    }).map(({ row, snapshots: rowSnapshots }) => (
-                      <JudgeEvalTableRow
-                        deployedUuidByServingId={deployedUuidByServingId}
-                        isAll={isAll}
-                        key={`${row.kind}-${row.eval_run_id ?? `${rowSnapshots[0].job.id}-${row.id}`}`}
-                        projectId={projectId}
-                        row={row}
-                        snapshots={rowSnapshots}
-                      />
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-          </Card>
-        )}
+                    )}
+                    <SortableHeader
+                      className="w-56 whitespace-nowrap px-2"
+                      label="Evaluation"
+                      onSort={onSort}
+                      sort={sort}
+                      sortKey="evaluation"
+                    />
+                    <SortableHeader
+                      className="w-44 whitespace-nowrap px-2"
+                      label="Status"
+                      onSort={onSort}
+                      sort={sort}
+                      sortKey="status"
+                    />
+                    <SortableHeader
+                      className="w-36 whitespace-nowrap px-2"
+                      label="Score"
+                      onSort={onSort}
+                      sort={sort}
+                      sortKey="score"
+                    />
+                    <SortableHeader
+                      className="px-2"
+                      label="Model"
+                      onSort={onSort}
+                      sort={sort}
+                      sortKey="model"
+                    />
+                    <SortableHeader
+                      className="w-20 whitespace-nowrap px-2 text-center"
+                      label="Samples"
+                      onSort={onSort}
+                      sort={sort}
+                      sortKey="samples"
+                    />
+                    <SortableHeader
+                      className="w-28 whitespace-nowrap px-2"
+                      label="Created"
+                      onSort={onSort}
+                      sort={sort}
+                      sortKey="created"
+                    />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {sortRows(judgeEvalRows, ({ row, snapshots: rowSnapshots }, key) => {
+                    if (key === "experiment") return rowSnapshots.map((s) => s.job.name).join(", ");
+                    if (key === "evaluation") return row.checkpoint_step ?? row.kind;
+                    if (key === "status") return row.status;
+                    if (key === "score") return meanMetricScore(row);
+                    if (key === "model") return row.model_id;
+                    if (key === "samples") return row.sample_count;
+                    return row.created_at ? new Date(row.created_at).getTime() : null;
+                  }).map(({ row, snapshots: rowSnapshots }) => (
+                    <JudgeEvalTableRow
+                      deployedUuidByServingId={deployedUuidByServingId}
+                      isAll={isAll}
+                      key={`${row.kind}-${row.eval_run_id ?? `${rowSnapshots[0].job.id}-${row.id}`}`}
+                      projectId={projectId}
+                      row={row}
+                      snapshots={rowSnapshots}
+                    />
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   );
 }
@@ -725,22 +670,46 @@ function ExperimentRunCard({
   projectId,
   datasetName,
   showIdentityMeta = false,
-  replaying = false,
 }: {
   snapshot: ExperimentSnapshot;
   projectId: string;
   datasetName?: string;
   showIdentityMeta?: boolean;
-  replaying?: boolean;
 }) {
   const job = snapshot.job;
-  const { progress, percent, terminal } = snapshot;
+  const liveStep = useTrainingSteps(job.id, job.status === "running");
+  const currentStep = snapshot.progress.trained_steps;
+  const hasNewStep = liveStep != null && (currentStep == null || liveStep.step > currentStep);
+  const progress = hasNewStep
+    ? { ...snapshot.progress, total_steps: liveStep.total, trained_steps: liveStep.step }
+    : snapshot.progress;
+  const percent = hasNewStep ? (100 * liveStep.step) / liveStep.total : snapshot.percent;
+  const displaySnapshot = hasNewStep
+    ? {
+        ...snapshot,
+        liveProgress: {
+          ...snapshot.liveProgress,
+          diagnostics: {
+            ...snapshot.liveProgress?.diagnostics,
+            completed: liveStep.step,
+            stage: "training",
+            total: liveStep.total,
+            unit: "steps",
+          },
+          phase: "training",
+          stage: "training",
+        },
+        percent,
+        progress,
+      }
+    : snapshot;
+  const terminal = snapshot.terminal;
   const stepsLabel = stepsLabelFor(progress);
   const percentLabel =
     percent != null ? `${percent.toFixed(0)}%` : job.status === "succeeded" ? "100%" : "—";
-  const timeLabel = replaying ? null : experimentTimeLabel(snapshot);
+  const timeLabel = experimentTimeLabel(snapshot);
   const native = isNativeJob(job);
-  const setupStage = trainingSetupStage(snapshot.liveProgress, job.status);
+  const setupStage = trainingSetupStage(displaySnapshot.liveProgress, job.status);
 
   return (
     <Card className="flex h-full flex-col p-4">
@@ -773,18 +742,16 @@ function ExperimentRunCard({
               </dd>
             </div>
           )}
-          {!replaying && (
-            <div className="flex items-baseline gap-2">
-              <dt className="text-muted-foreground">Credits used</dt>
-              <dd className="font-mono font-medium tabular-nums">
-                {(() => {
-                  const c = jobCostUsd(job);
-                  return c != null ? <CreditsAmount usd={c} /> : "—";
-                })()}
-              </dd>
-            </div>
-          )}
-          {!replaying && job.completedAt && (
+          <div className="flex items-baseline gap-2">
+            <dt className="text-muted-foreground">Credits used</dt>
+            <dd className="font-mono font-medium tabular-nums">
+              {(() => {
+                const c = jobCostUsd(job);
+                return c != null ? <CreditsAmount usd={c} /> : "—";
+              })()}
+            </dd>
+          </div>
+          {job.completedAt && (
             <div className="flex items-baseline gap-2">
               <dt className="text-muted-foreground">Ended</dt>
               <dd className="font-medium">
@@ -824,7 +791,7 @@ function ExperimentRunCard({
         </div>
       )}
 
-      <RunActivity projectId={projectId} replaying={replaying} snapshot={snapshot} />
+      <RunActivity projectId={projectId} snapshot={displaySnapshot} />
     </Card>
   );
 }
@@ -889,16 +856,8 @@ function experimentStatusLine(s: ExperimentSnapshot): string {
   return `${label} · provider stage not reported`;
 }
 
-function RunActivity({
-  snapshot,
-  projectId,
-  replaying = false,
-}: {
-  snapshot: ExperimentSnapshot;
-  projectId: string;
-  replaying?: boolean;
-}) {
-  const [expanded, setExpanded] = useState(replaying);
+function RunActivity({ snapshot, projectId }: { snapshot: ExperimentSnapshot; projectId: string }) {
+  const [expanded, setExpanded] = useState(false);
   const cancelMutation = useCancelFinetuningJobMutation(projectId);
   const retryMutation = useRetryFinetuningJobMutation(projectId);
 
@@ -999,62 +958,57 @@ function RunActivity({
             {inlineDetail}
           </p>
         )}
-        {replaying ? (
-          activityButton
-        ) : (
-          <ModelLiveAction
-            capabilityId={snapshot.job.capability}
-            jobs={[snapshot.job]}
-            projectId={projectId}
-          >
-            {status === "succeeded" && deployedModelId && (
-              <Button asChild size="sm">
-                <Link
-                  params={{ modelId: deployedModelId }}
-                  search={{ projectId }}
-                  to="/inference/$modelId"
-                >
-                  <Icon.inference className="size-3.5" />
-                  Inference
-                </Link>
-              </Button>
-            )}
-            {(status === "failed" || status === "cancelled") && (
-              <Button
-                disabled={retryMutation.isPending}
-                onClick={() => retryMutation.mutate(snapshot.job.id)}
-                size="sm"
-                variant="secondary"
+        <ModelLiveAction
+          capabilityId={snapshot.job.capability}
+          jobs={[snapshot.job]}
+          projectId={projectId}
+        >
+          {status === "succeeded" && deployedModelId && (
+            <Button asChild size="sm">
+              <Link
+                params={{ modelId: deployedModelId }}
+                search={{ projectId }}
+                to="/inference/$modelId"
               >
-                <Icon.refresh />
-                Retry
-              </Button>
-            )}
-            {!snapshot.terminal && (
-              <ConfirmDialog
-                cancelLabel="Keep running"
-                confirmLabel="Cancel Job"
-                description="Requests cancellation. Completed checks and saved checkpoints remain available."
-                destructive
-                isPending={cancelMutation.isPending}
-                onConfirm={() => cancelMutation.mutate(snapshot.job.id)}
-                title="Cancel this job?"
-                trigger={
-                  <Button size="sm" variant="secondary">
-                    Cancel
-                  </Button>
-                }
-              />
-            )}
-            {activityButton}
-          </ModelLiveAction>
-        )}
+                <Icon.inference className="size-3.5" />
+                Inference
+              </Link>
+            </Button>
+          )}
+          {(status === "failed" || status === "cancelled") && (
+            <Button
+              disabled={retryMutation.isPending}
+              onClick={() => retryMutation.mutate(snapshot.job.id)}
+              size="sm"
+              variant="secondary"
+            >
+              <Icon.refresh />
+              Retry
+            </Button>
+          )}
+          {!snapshot.terminal && (
+            <ConfirmDialog
+              cancelLabel="Keep running"
+              confirmLabel="Cancel Job"
+              description="Requests cancellation. Completed checks and saved checkpoints remain available."
+              destructive
+              isPending={cancelMutation.isPending}
+              onConfirm={() => cancelMutation.mutate(snapshot.job.id)}
+              title="Cancel this job?"
+              trigger={
+                <Button size="sm" variant="secondary">
+                  Cancel
+                </Button>
+              }
+            />
+          )}
+          {activityButton}
+        </ModelLiveAction>
       </div>
       <TrainingExecutionLogView
         key={snapshot.job.id}
         open={expanded}
         output={activityLines.map((line) => scrubInfraLeak(line.message ?? "")).join("\n")}
-        replaying={replaying}
         snapshot={snapshot}
       />
     </div>

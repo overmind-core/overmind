@@ -19,7 +19,7 @@ def test_unavailable_page_offers_recovery_without_reloading(console):
     console._browser.call(console._page.evaluate, "window.originalDocument = true")
     console.press("Models")
     console._browser.call(
-        lambda: console._page.get_by_role("menuitem", name="Inference", exact=True).click()
+        lambda: console._page.get_by_role("link", name="Inference", exact=True).click()
     )
     console.sees("Page unavailable")
     assert interrupted

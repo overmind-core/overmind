@@ -253,10 +253,12 @@ export function runTrend(points: ComparableMetricPoint[], better: "lower" | "hig
 
 export function DirectionalMetricSeriesChart({
   data,
+  assessmentData,
   better,
   valueFormatter = (value) => value.toFixed(4),
 }: {
   data: ComparableMetricPoint[];
+  assessmentData?: ComparableMetricPoint[];
   better: "lower" | "higher";
   name: string;
   height?: number;
@@ -264,10 +266,11 @@ export function DirectionalMetricSeriesChart({
 }) {
   const measured = recordedPoints(data) as ComparableMetricPoint[];
   const trend = runTrend(measured, better);
+  const assessment = assessmentData ? runTrend(assessmentData, better) : trend;
   const color =
-    trend?.direction === "improving"
+    assessment?.direction === "improving"
       ? "var(--success)"
-      : trend?.direction === "worsening"
+      : assessment?.direction === "worsening"
         ? "var(--destructive)"
         : TRAIN_COLOR;
   const buckets = bucketPoints(measured, strideFor(measured.length));
@@ -293,7 +296,7 @@ export function DirectionalMetricSeriesChart({
       points={rows}
       trend={
         trend
-          ? `${trend.direction === "steady" ? "No clear trend" : trend.direction === "improving" ? "Improving" : "Worsening"} · whole run`
+          ? `${assessment?.direction === "steady" ? "No clear trend" : assessment?.direction === "improving" ? "Improving" : "Worsening"} · whole run`
           : "Trend unavailable"
       }
     />

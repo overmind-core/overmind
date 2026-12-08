@@ -113,7 +113,6 @@ interface JobsHistoryProps {
   filters: RunFilters;
   onSearchChange: (updates: Partial<RunFilters> & { page?: number; page_size?: number }) => void;
   onMonitorRun: (run: FinetuningJobRun, newTab?: boolean) => void;
-  onReplayRun?: (run: FinetuningJobRun) => void;
   onPeekJob: (jobId: string) => void;
 }
 
@@ -125,7 +124,6 @@ export function JobsHistory({
   filters,
   onSearchChange,
   onMonitorRun,
-  onReplayRun,
   onPeekJob,
 }: JobsHistoryProps) {
   const highlights = useActivityHighlights();
@@ -145,12 +143,6 @@ export function JobsHistory({
   const unseenKeys = useUnseenCompletionKeys();
   const { data: datasetFacet = [] } = useFinetuningRunDatasetsQuery(projectId);
   const { data: modelFacet = [] } = useFinetuningRunBaseModelsQuery(projectId);
-  const { data: completedRuns } = useFinetuningRunsQuery({
-    page: 1,
-    pageSize: 5,
-    projectId: import.meta.env.DEV && onReplayRun ? projectId : undefined,
-    status: "succeeded",
-  });
 
   const { data, isLoading, error, refetch, isRefetching } = useFinetuningRunsQuery({
     baseModel: modelFilter !== "all" ? modelFilter : undefined,
@@ -206,9 +198,6 @@ export function JobsHistory({
     datasetFilter !== "all" ||
     modelFilter !== "all" ||
     search.trim() !== "";
-  const replayRun =
-    completedRuns?.results[0] ??
-    data?.results.find((run) => run.jobs.every((job) => isTerminalStatus(job.status as string)));
 
   const clearFilters = () => {
     setSearch("");
@@ -345,34 +334,20 @@ export function JobsHistory({
   const toolbar = (
     <ListToolbar
       actions={
-        <>
-          {import.meta.env.DEV && onReplayRun && (
+        <Tooltip>
+          <TooltipTrigger asChild>
             <Button
-              disabled={!replayRun}
-              onClick={() => {
-                if (replayRun) onReplayRun(replayRun);
-              }}
-              size="sm"
+              aria-label="Refresh job history"
+              disabled={isRefetching}
+              onClick={() => refetch()}
+              size="icon"
               variant="secondary"
             >
-              <Icon.play /> Dev replay
+              {isRefetching ? <Spinner size="sm" /> : <Icon.refresh />}
             </Button>
-          )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label="Refresh job history"
-                disabled={isRefetching}
-                onClick={() => refetch()}
-                size="icon"
-                variant="secondary"
-              >
-                {isRefetching ? <Spinner size="sm" /> : <Icon.refresh />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Refresh job history</TooltipContent>
-          </Tooltip>
-        </>
+          </TooltipTrigger>
+          <TooltipContent>Refresh job history</TooltipContent>
+        </Tooltip>
       }
       filters={
         <>

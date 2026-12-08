@@ -336,7 +336,7 @@ function RootLayout() {
       }}
     >
       <WorkspaceChatPanelContext.Provider value={chatHost}>
-        <SidebarProvider defaultOpen={false}>
+        <SidebarProvider>
           <KeyboardShortcuts
             onNavigate={(to) => {
               void navigate({ search: { projectId }, to });

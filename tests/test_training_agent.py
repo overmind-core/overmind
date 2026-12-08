@@ -268,6 +268,13 @@ def test_the_agent_changes_the_run_through_the_same_controls(job, fake_llm):
     )
     sent = json.loads(fake_llm.requests[-1].body["messages"][-1]["content"])
     assert [item["metrics"]["eval_loss"] for item in sent["development_checks"]] == [1.4, 1.6]
+    for item, stored in zip(
+        sent["development_checks"], job.validation_runs.order_by("step"), strict=True
+    ):
+        assert item["attempt"] == stored.attempt
+        assert item["coverage"] == stored.coverage
+        assert item["sample_fingerprint"] == stored.sample_fingerprint
+        assert item["policy_fingerprint"] == stored.policy_fingerprint
 
 
 @pytest.mark.django_db

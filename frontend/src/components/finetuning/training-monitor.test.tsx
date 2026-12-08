@@ -84,6 +84,7 @@ vi.mock("@/hooks/use-finetuning", () => ({
 vi.mock("@/client", () => ({
   default: {
     finetuningJobs: {
+      finetuningJobsLiveProgressRetrieveRaw: vi.fn(),
       finetuningJobsLossCurvesRetrieve: vi.fn().mockResolvedValue({}),
       finetuningJobsMonitoringRetrieve: mocks.monitoring,
       finetuningJobsTrainingAgentRetrieve: vi
@@ -262,58 +263,6 @@ it("shows the training agent's recorded review beside the run metrics", async ()
   fireEvent.click(toggle);
   expect(await within(supervision).findByText("Review training at step 20")).toBeTruthy();
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
-});
-
-it("replays preparation inside the actual run card without live job actions", () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  );
-  mocks.detailJob = {
-    ...job,
-    events: [
-      {
-        createdAt: new Date("2026-01-01T10:00:00Z"),
-        data: { status: "preparing" },
-        eventType: "status_change",
-        id: "prepare",
-        message: "Preparing dataset",
-      },
-      {
-        createdAt: new Date("2026-01-01T10:02:00Z"),
-        data: { percent: 25, step: 10, train_loss: 1.2345 },
-        eventType: "progress",
-        id: "progress",
-        message: "step 10",
-      },
-    ],
-    progress: { activity: [] },
-  };
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <TrainingMonitorPanel
-        focusJobId="job-a"
-        groupJobs={[job]}
-        onFocusJob={vi.fn()}
-        projectId={PROJECT_ID}
-        replay
-      />
-    </QueryClientProvider>
-  );
-  expect(
-    screen
-      .getByRole("progressbar", { name: "Training setup stages" })
-      .getAttribute("aria-valuetext")
-  ).toBe("Stage 1 of 10");
-  expect(screen.getByText("1/10")).toBeTruthy();
-  expect(screen.getByText("Loss")).toBeTruthy();
-  expect(screen.getByRole("log").textContent).toContain("Preparing dataset");
-  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
 });
 
 it("uses the same segmented progress track during training", () => {
@@ -917,4 +866,29 @@ it("identifies upload counts as acknowledged bytes rather than live network prog
   expect(stageDetailLine(progress)).toContain("1 KiB / 2 KiB acknowledged");
   expect(stageDetailLine(progress)).toContain("1 / 2 files");
   expect(stageLabel(progress)).toBe("Transferring data");
+});
+
+it("shows live completed steps while the stored snapshot still reports setup", async () => {
+  vi.mocked(apiClient.finetuningJobs.finetuningJobsLiveProgressRetrieveRaw).mockResolvedValue({
+    raw: new Response('data: {"type":"step","attempt":"call","step":7,"total_steps":100}\n\n'),
+  } as never);
+  const running = {
+    ...job,
+    progress: { stage: "loading_model", trained_steps: null },
+    status: "running",
+  } as unknown as FinetuningJobList;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TrainingMonitorPanel
+        focusJobId="job-a"
+        groupJobs={[running]}
+        onFocusJob={vi.fn()}
+        projectId={PROJECT_ID}
+      />
+    </QueryClientProvider>
+  );
+  expect(await screen.findByText("Step 7 / 100")).toBeTruthy();
+  expect(
+    screen.getByRole("progressbar", { name: "Training progress" }).getAttribute("aria-valuenow")
+  ).toBe("7");
 });

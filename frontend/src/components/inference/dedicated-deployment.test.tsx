@@ -78,6 +78,13 @@ it("closes the dialog when a deployment starts", async () => {
   expect(api.deployedModels.deployedModelsDedicatedCreate).toHaveBeenCalledOnce();
 });
 
+it("closes the dialog without deploying when cancelled", async () => {
+  await openDialog();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.deployedModels.deployedModelsDedicatedCreate).not.toHaveBeenCalled();
+});
+
 it("closes the dialog when a running deployment updates", async () => {
   api.deployedModels.deployedModelsDedicatedRetrieve.mockResolvedValue(LIVE);
   fireEvent.click(await openDialog("Update"));
@@ -116,6 +123,32 @@ it("replaces the price range when the minimum exceeds the maximum", async () => 
   expect(screen.queryByText(/credits\/hour/)).toBeNull();
   expect(deploy).toHaveProperty("disabled", true);
   enter("Max replicas", "5");
-  expect(screen.getByText("300–500 credits/hour")).toBeTruthy();
+  expect(screen.getByText("$3.00–$5.00/hour")).toBeTruthy();
+  expect(screen.getByText("L4 × 3–5")).toBeTruthy();
   expect(deploy).toHaveProperty("disabled", false);
+});
+
+it.each([
+  "loading",
+  "error",
+  "empty",
+])("keeps Cancel available when GPU options are %s", async (state) => {
+  const query = api.deployedModels.deployedModelsDedicatedGpusList;
+  if (state === "loading") query.mockImplementation(() => new Promise(() => {}));
+  if (state === "error") query.mockRejectedValue(new Error("unavailable"));
+  if (state === "empty") query.mockResolvedValue([]);
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <DedicatedDeploymentSection model={MODEL} projectId="project-1" />
+    </QueryClientProvider>
+  );
+  const configure = await screen.findByRole("button", { name: "Configure GPU" });
+  await waitFor(() => expect(configure).toHaveProperty("disabled", false));
+  fireEvent.click(configure);
+  if (state === "error") await screen.findByText("GPU options could not load");
+  if (state === "empty") await screen.findByText("No GPU fits this model.");
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

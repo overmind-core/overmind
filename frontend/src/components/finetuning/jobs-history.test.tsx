@@ -133,13 +133,6 @@ const _optionValues = () =>
   [...document.querySelectorAll("[data-value]")].map((el) => el.getAttribute("data-value"));
 
 describe("JobsHistory filters", () => {
-  it("opens a saved run for dev replay", () => {
-    const onReplayRun = vi.fn();
-    renderHistory({}, { onReplayRun });
-    fireEvent.click(screen.getByRole("button", { name: "Dev replay" }));
-    expect(onReplayRun).toHaveBeenCalledWith(runs[0]);
-  });
-
   it("sends the URL's filters and page to the runs query", () => {
     renderHistory(
       {
