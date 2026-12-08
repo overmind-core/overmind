@@ -1,9 +1,9 @@
 import { type ReactNode, useState } from "react";
 
 import { ApiSnippetDialog } from "@/components/inference/api-snippet-dialog";
-import { ModelProviderChip } from "@/components/model-provider-chip";
 import { DedicatedStartupProgress } from "@/components/inference/dedicated-startup";
 import { EndpointStatus } from "@/components/inference/serving-status";
+import { ModelProviderChip } from "@/components/model-provider-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
