@@ -153,6 +153,10 @@ jobs:
   test:
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -207,12 +211,25 @@ jobs:
       - name: Install document OCR runtime
         run: bash .github/scripts/ci_apt_install.sh ~/apt-tesseract tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-fra tesseract-ocr-spa
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build trace collector for integration tests
-        run: docker build -f collector/Dockerfile -t overmind-collector-test .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: collector/Dockerfile
+          tags: overmind-collector-test
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=collector
+          cache-to: type=gha,scope=collector,mode=max
 
       - name: Run tests
-        # Match local `make test`: xdist is already in the test dep group.
-        run: uv run pytest tests/ -m 'not load' -n auto --dist worksteal -q
+        # Same suite as `make test`, split so four runners share the wall clock.
+        run: |
+          mapfile -t files < <(python3 .github/scripts/shard_tests.py ${{ matrix.shard }} 4)
+          uv run pytest "${files[@]}" -m 'not load' -n auto --dist worksteal -q
 
   journeys:
     if: github.event_name == 'push' || github.event.pull_request.draft == false
@@ -301,8 +318,19 @@ jobs:
           bash .github/scripts/ci_apt_install.sh ~/apt-tesseract tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-fra tesseract-ocr-spa
           uv run playwright install chromium-headless-shell
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build trace collector for integration tests
-        run: docker build -f collector/Dockerfile -t overmind-collector-test .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: collector/Dockerfile
+          tags: overmind-collector-test
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=collector
+          cache-to: type=gha,scope=collector,mode=max
 
       - name: Run journeys
         run: make test-journeys WORKERS=4 test_args="--junitxml=journeys.xml -o junit_duration_report=call"
