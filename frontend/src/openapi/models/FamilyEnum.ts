@@ -18,13 +18,15 @@
  * * `d3` - d3
  * * `d1` - d1
  * * `kev` - kev
+ * * `baselabs` - baselabs
  * @export
  */
 export const FamilyEnum = {
     clef: 'clef',
     d3: 'd3',
     d1: 'd1',
-    kev: 'kev'
+    kev: 'kev',
+    baselabs: 'baselabs'
 } as const;
 export type FamilyEnum = typeof FamilyEnum[keyof typeof FamilyEnum];
 

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from modal_shared.modelfam.spec import FamilySpec
 from modal_shared.stacks import (
+    SERVE_QEV,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_QWEN4,
     TRAIN_DECISION,
     TRAIN_INKLING,
     TRAIN_KEV,
+    TRAIN_QEV,
     TRAIN_QWEN4,
     TRAIN_U2026_8_GPOS,
     TRAIN_U2026_8_TF510,
@@ -30,6 +32,14 @@ _MUSE_TOOL_REGEX = (
 _MUSE_PARALLEL_HINT = (
     "Put one atem:invoke for each item the user names, and separate assistant "
     "tool messages with <|eom|> rather than ending the turn after the first."
+)
+
+BASELABS = FamilySpec(
+    key="baselabs",
+    patterns=("baselabs/",),
+    train_image=TRAIN_QEV,
+    serve_image=SERVE_QEV,
+    notes="slot_lm readout. Trains with OneJev train.sft and serves the merged checkpoint.",
 )
 
 KEV = FamilySpec(

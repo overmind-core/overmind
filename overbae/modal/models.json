@@ -3468,6 +3468,241 @@
       },
       "disabled": true,
       "disabled_reason": "Exact training and verified serving runtime not yet qualified"
+    },
+{
+      "id": "baselabs/joey-1",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "joey-1",
+      "hf_model_id": "baselabs/joey-1",
+      "tier": "small",
+      "params": "2B",
+      "total_params_b": 2.0,
+      "context_length": 262144,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 2048,
+      "inference": {
+        "gpu_type": "L4",
+        "max_model_len": 16384
+      },
+      "finetuning": {
+        "context_length": 16384,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true
+          }
+        }
+      },
+      "decision": {
+        "family": "baselabs",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": null,
+        "decision_index_edition": null
+      },
+      "pricing": {
+        "train_from_usd": 0.43,
+        "run_from_usd_per_1m_output": 2.5
+      },
+      "disabled": false,
+      "disabled_reason": null
+    },
+{
+      "id": "baselabs/elephant-1",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "elephant-1",
+      "hf_model_id": "baselabs/elephant-1",
+      "tier": "mid",
+      "params": "9B",
+      "total_params_b": 9.0,
+      "context_length": 262144,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 4096,
+      "inference": {
+        "gpu_type": "L40S",
+        "max_model_len": 16384
+      },
+      "finetuning": {
+        "context_length": 16384,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true
+          }
+        }
+      },
+      "decision": {
+        "family": "baselabs",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": null,
+        "decision_index_edition": null
+      },
+      "pricing": {
+        "train_from_usd": 1.0,
+        "run_from_usd_per_1m_output": 6.0
+      },
+      "disabled": false,
+      "disabled_reason": null
+    },
+{
+      "id": "baselabs/mammoth-1",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "mammoth-1",
+      "hf_model_id": "baselabs/mammoth-1",
+      "tier": "large",
+      "params": "27B",
+      "total_params_b": 27.0,
+      "context_length": 262144,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 5120,
+      "inference": {
+        "gpu_type": "H100",
+        "max_model_len": 16384
+      },
+      "finetuning": {
+        "context_length": 16384,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true
+          }
+        }
+      },
+      "decision": {
+        "family": "baselabs",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": null,
+        "decision_index_edition": null
+      },
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 15.0
+      },
+      "disabled": false,
+      "disabled_reason": null
+    },
+{
+      "id": "baselabs/bison-1",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "bison-1",
+      "hf_model_id": "baselabs/bison-1",
+      "tier": "large",
+      "params": "31B",
+      "total_params_b": 31.0,
+      "context_length": 262144,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 5376,
+      "inference": {
+        "gpu_type": "H100",
+        "max_model_len": 131072
+      },
+      "finetuning": {
+        "context_length": 131072,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true
+          }
+        }
+      },
+      "decision": {
+        "family": "baselabs",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": null,
+        "decision_index_edition": null
+      },
+      "pricing": {
+        "train_from_usd": 1.52,
+        "run_from_usd_per_1m_output": 16.0
+      },
+      "disabled": false,
+      "disabled_reason": null
+    },
+{
+      "id": "baselabs/groundhog-1",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "groundhog-1",
+      "hf_model_id": "baselabs/groundhog-1",
+      "tier": "large",
+      "params": "26B",
+      "total_params_b": 26.0,
+      "context_length": 262144,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 2816,
+      "inference": {
+        "gpu_type": "H100",
+        "max_model_len": 131072
+      },
+      "finetuning": {
+        "context_length": 131072,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true
+          }
+        }
+      },
+      "decision": {
+        "family": "baselabs",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": null,
+        "decision_index_edition": null
+      },
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 12.0
+      },
+      "disabled": false,
+      "disabled_reason": null
     }
   ],
   "finetuning_providers": {

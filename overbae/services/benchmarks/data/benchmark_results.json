@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-09-04",
+  "generated_at": "2026-12-09",
   "parser_version": 2,
   "models": {
     "LiquidAI/LFM2.5-1.2B-Instruct": [
@@ -9160,6 +9160,256 @@
         "percentile": 50.0,
         "cohort_n": 1
       }
+    ],
+    "baselabs/joey-1": [
+      {
+        "benchmark": "jev-decision-index-0.4-public",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 63.3,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/joey-1",
+        "observed_at": "2026-10-30",
+        "provenance": "lab_claimed",
+        "percentile": 84.28,
+        "cohort_n": 230
+      },
+      {
+        "benchmark": "safeagents-judge-bench-balanced-accuracy",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.502,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/datasets/harness-hub/safeagents-judge-bench",
+        "observed_at": "2026-10-30",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      },
+      {
+        "benchmark": "safeagents-judge-bench-auroc",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.482,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/datasets/harness-hub/safeagents-judge-bench",
+        "observed_at": "2026-10-30",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      },
+      {
+        "benchmark": "safeagents-judge-bench-category-macro-f1",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 0.219,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/datasets/harness-hub/safeagents-judge-bench",
+        "observed_at": "2026-10-30",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      }
+    ],
+    "baselabs/elephant-1": [
+      {
+        "benchmark": "jev-decision-index-0.4",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 62.65,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/elephant-1",
+        "observed_at": "2026-10-21",
+        "provenance": "lab_claimed",
+        "percentile": 96.62,
+        "cohort_n": 208
+      }
+    ],
+    "baselabs/mammoth-1": [
+      {
+        "benchmark": "jev-decision-index-0.4",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 71.24,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/mammoth-1",
+        "observed_at": "2026-10-21",
+        "provenance": "lab_claimed",
+        "percentile": 100.0,
+        "cohort_n": 208
+      }
+    ],
+    "baselabs/bison-1": [
+      {
+        "benchmark": "aa-decision-index-v2.1",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 76,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/bison-1",
+        "observed_at": "2026-11-19",
+        "provenance": "lab_claimed",
+        "percentile": 100.0,
+        "cohort_n": 19
+      },
+      {
+        "benchmark": "aa-paperclip",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 73,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/bison-1",
+        "observed_at": "2026-11-19",
+        "provenance": "lab_claimed",
+        "percentile": 94.44,
+        "cohort_n": 19
+      },
+      {
+        "benchmark": "evalsafe-onet-aa",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 93,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/bison-1",
+        "observed_at": "2026-11-19",
+        "provenance": "lab_claimed",
+        "percentile": 100.0,
+        "cohort_n": 19
+      },
+      {
+        "benchmark": "when2call",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 98,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/bison-1",
+        "observed_at": "2026-11-19",
+        "provenance": "lab_claimed",
+        "percentile": 100.0,
+        "cohort_n": 19
+      },
+      {
+        "benchmark": "aa-omniscience-decision-v1.1",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 60,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/bison-1",
+        "observed_at": "2026-11-19",
+        "provenance": "lab_claimed",
+        "percentile": 44.44,
+        "cohort_n": 19
+      },
+      {
+        "benchmark": "hle-multichoice-v1.1",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 51,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/bison-1",
+        "observed_at": "2026-11-19",
+        "provenance": "lab_claimed",
+        "percentile": 100.0,
+        "cohort_n": 19
+      },
+      {
+        "benchmark": "aa-symmetry-v1.1",
+        "skills": [
+          "Instruction Following",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 89,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/bison-1",
+        "observed_at": "2026-11-19",
+        "provenance": "lab_claimed",
+        "percentile": 100.0,
+        "cohort_n": 19
+      }
+    ],
+    "baselabs/groundhog-1": [
+      {
+        "benchmark": "longmemeval-m-128k",
+        "skills": [
+          "Long Context",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 77.4,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/groundhog-1",
+        "observed_at": "2026-11-20",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      },
+      {
+        "benchmark": "longmemeval-s-128k",
+        "skills": [
+          "Long Context",
+          "Reasoning"
+        ],
+        "domains": [],
+        "raw_score": 79.3,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/baselabs/groundhog-1",
+        "observed_at": "2026-11-20",
+        "provenance": "lab_claimed",
+        "percentile": 50.0,
+        "cohort_n": 1
+      }
     ]
   },
   "catalog": {
@@ -9354,6 +9604,26 @@
     "jaredpalmer/kev-27b": {
       "hf_model_id": "jaredpalmer/kev-27b",
       "match_type": "hub_only"
+    },
+    "baselabs/joey-1": {
+      "hf_model_id": "baselabs/joey-1",
+      "match_type": "exact"
+    },
+    "baselabs/elephant-1": {
+      "hf_model_id": "baselabs/elephant-1",
+      "match_type": "exact"
+    },
+    "baselabs/mammoth-1": {
+      "hf_model_id": "baselabs/mammoth-1",
+      "match_type": "exact"
+    },
+    "baselabs/bison-1": {
+      "hf_model_id": "baselabs/bison-1",
+      "match_type": "exact"
+    },
+    "baselabs/groundhog-1": {
+      "hf_model_id": "baselabs/groundhog-1",
+      "match_type": "exact"
     }
   }
 }

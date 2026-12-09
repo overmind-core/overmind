@@ -56,7 +56,7 @@ class DecisionJobListSerializer(DecisionJobSerializer):
 class DecisionTrainingModelOptionSerializer(serializers.Serializer):
     id = serializers.CharField()
     name = serializers.CharField()
-    family = serializers.ChoiceField(choices=["clef", "d3", "d1", "kev"])
+    family = serializers.ChoiceField(choices=["clef", "d3", "d1", "kev", "baselabs"])
     training_available = serializers.BooleanField()
     unavailable_reason = serializers.CharField(allow_null=True)
     max_context_length = serializers.IntegerField()
