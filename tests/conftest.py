@@ -35,7 +35,18 @@ def pytest_sessionstart(session):
     if not hasattr(session.config, "workerinput"):
         # Workflow tests run Temporal's test server, which is downloaded on first use; inside
         # a test the socket guard's proxy refuses that download, so the session fetches it.
+        # Migration replay starts first so the history walk overlaps that download and the suite.
+        from migration_replay import start_template_build
+
+        start_template_build(session.config)
         asyncio.run(_start_workflow_test_server())
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not hasattr(session.config, "workerinput"):
+        from migration_replay import finish_template_build
+
+        finish_template_build()
 
 
 async def _start_workflow_test_server():

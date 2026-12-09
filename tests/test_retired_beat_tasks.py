@@ -8,7 +8,7 @@ pytestmark = pytest.mark.covers("migrations")
 def test_beat_stops_sending_the_experiment_tasks_that_left_the_code(django_db_blocker):
     before = [("overbae", "0089_research_trigger_spend_cap")]
     after = [("overbae", "0090_delete_retired_experiment_beat_tasks")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps
@@ -37,7 +37,7 @@ def test_beat_stops_sending_the_experiment_tasks_that_left_the_code(django_db_bl
 def test_beat_stops_sending_the_periodic_context_graph_refresh(django_db_blocker):
     before = [("overbae", "0091_expire_unconfirmed_workshop_sandboxes")]
     after = [("overbae", "0092_delete_context_graph_refresh_beat_task")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps

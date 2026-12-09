@@ -23,7 +23,7 @@ def test_usage_rows_gain_their_recorded_cause_and_balances_hold(django_db_blocke
         ("workspace", "-0.25", "modal-sandbox:sb-1:2026-11-01T00:00:00", {}),
         ("assistant", "-0.01", "openrouter:gen-1", {"llm_usage": {"served_model": "m/x"}}),
     ]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps
@@ -62,7 +62,7 @@ def test_usage_rows_gain_their_recorded_cause_and_balances_hold(django_db_blocke
 def test_trigger_caps_become_credits(django_db_blocker):
     before = [("overbae", "0079_metered_container")]
     after = [("overbae", "0080_trigger_cap_credits")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps

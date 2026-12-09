@@ -10,7 +10,7 @@ pytestmark = pytest.mark.covers("migrations")
 def test_a_creation_intent_without_an_expiry_gets_one_from_its_task(django_db_blocker):
     before = [("overbae", "0090_delete_retired_experiment_beat_tasks")]
     after = [("overbae", "0091_expire_unconfirmed_workshop_sandboxes")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps

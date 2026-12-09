@@ -8,7 +8,7 @@ pytestmark = pytest.mark.covers("migrations")
 def test_each_project_is_owned_by_its_first_member(django_db_blocker):
     before = [("overbae", "0068_credits_only")]
     after = [("overbae", "0069_project_owner_and_assistant_billing")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps

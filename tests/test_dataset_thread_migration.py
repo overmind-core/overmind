@@ -10,7 +10,7 @@ def test_each_dataset_conversation_becomes_an_experiment_that_reads_the_dataset(
 ):
     before = [("overbae", "0072_experiment_request_fingerprint")]
     after = [("overbae", "0073_one_agent")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps
@@ -51,7 +51,7 @@ def test_a_dataset_conversation_left_after_the_first_pass_moves_before_its_colum
 ):
     before = [("overbae", "0074_eval_judge_context_and_one_score_per_row")]
     after = [("overbae", "0075_drop_assistant_thread_dataset")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps

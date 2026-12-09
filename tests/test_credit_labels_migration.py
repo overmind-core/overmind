@@ -20,7 +20,7 @@ def test_only_live_checkout_rows_become_purchases_and_balances_hold(django_db_bl
         ("stripe-topup", "-490", "signup-promo-reset:7", "grant", "signup-promo-reset:7"),
         ("inference", "-3", "inf-1", "inference", "inf-1"),
     ]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         state = executor.loader.project_state(before).apps

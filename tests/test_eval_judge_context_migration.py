@@ -11,7 +11,7 @@ pytestmark = pytest.mark.covers("migrations")
 def test_runs_pin_their_judges_and_keep_one_score_per_row(django_db_blocker):
     before = [("overbae", "0073_one_agent")]
     after = [("overbae", "0074_eval_judge_context_and_one_score_per_row")]
-    with scratch_database(django_db_blocker) as database:
+    with scratch_database(django_db_blocker, before) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         apps = executor.loader.project_state(before).apps
