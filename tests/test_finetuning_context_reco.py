@@ -469,7 +469,8 @@ def test_estimate_endpoint_scales_with_epochs_and_lora():
         m
         for ms in catalog.values()
         for m in ms
-        if (m.get("training_type") or {}).get("lora", {}).get("enabled", False)
+        if (kinds := m.get("training_type") or {}).get("lora", {}).get("enabled")
+        and kinds.get("full", {}).get("enabled")
     )
     assert find_catalog_model(model["id"]) is not None
 
