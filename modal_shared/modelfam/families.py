@@ -253,6 +253,19 @@ NEMOTRON = FamilySpec(
     notes="Nemotron-H hybrid; trust_remote_code; SPECIAL_N headers.",
 )
 
+# Before llama: Nanbeige4.3-33B is LlamaForCausalLM, but the id and the chat
+# template are not Llama. 4.3-3B is the looped NanbeigeForCausalLM.
+NANBEIGE = FamilySpec(
+    key="nanbeige",
+    patterns=("nanbeige",),
+    train_image=TRAIN_U2026_10_7,
+    trust_remote_code=True,
+    tool_call_parser="qwen3_coder",
+    reasoning_parser="qwen3",
+    pretok_headers=(r"<\|im_start\|>(\w+)\n",),
+    notes="Shared Qwen-style template. Thinking off is enable_thinking=false. 3B loops twice.",
+)
+
 LLAMA = FamilySpec(
     key="llama",
     patterns=("llama",),

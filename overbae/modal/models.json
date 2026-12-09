@@ -18,10 +18,75 @@
       "ornith-ai": "Ornith",
       "deepseek": "DeepSeek",
       "x-ai": "xAI",
-      "anthropic": "Anthropic"
+      "anthropic": "Anthropic",
+      "nanbeige": "Nanbeige"
     }
   },
   "models": [
+{
+      "id": "Nanbeige/Nanbeige4.3-3B",
+      "openrouter_id": null,
+      "hf_model_id": "Nanbeige/Nanbeige4.3-3B",
+      "display": "Nanbeige 4.3 3B",
+      "tier": "compact",
+      "params": "4.2B",
+      "total_params_b": 4.17,
+      "context_length": 524288,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 3072,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "sglang",
+        "serverless_engine": "sglang",
+        "gpu_type": "L4",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 524288,
+        "max_batch_size": 16,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192
+      },
+      "num_attn_layers": 44,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Nanbeige 4.3",
+      "pricing": {
+        "train_from_usd": 0.43,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "4.2B looped model. Thinking turns off. LoRA trained at 8,192 tokens on one H100.",
+        "description": "Nanbeige 4.3 3B is a 2-loop transformer, 4.17B parameters, 512K position window. SGLang serves it on an L4. enable_thinking=false returns the answer in content.",
+        "overview": "22 layers run twice, so the KV cache is 44 layers, 8 KV heads, head dim 128. The chat template is the same as Nanbeige 4.3 33B, including XML tool calls. vLLM 0.33 did not finish engine startup for this architecture. LoRA at 8,192 tokens peaked at 62 GB on an H100.",
+        "good_for": [
+          "Tool-calling agents on a compact base",
+          "LoRA when the answer has to come back with thinking off"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "Nanbeige/Nanbeige4.3-3B"
+      ]
+    },
 {
       "id": "Qwen/Qwen3.5-4B",
       "openrouter_id": null,
@@ -1277,6 +1342,71 @@
       ],
       "benchmark_hf_model_ids": [
         "meta-llama/Llama-3.1-8B-Instruct"
+      ]
+    },
+{
+      "id": "Nanbeige/Nanbeige4.3-33B",
+      "openrouter_id": null,
+      "hf_model_id": "Nanbeige/Nanbeige4.3-33B",
+      "display": "Nanbeige 4.3 33B",
+      "tier": "mid",
+      "params": "33.1B",
+      "total_params_b": 33.12,
+      "context_length": 524288,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 7168,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "vllm",
+        "serverless_engine": "vllm",
+        "gpu_type": "H100",
+        "min_vram_gb": 80,
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 524288,
+        "max_batch_size": 2,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 2048,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 4096,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 4096
+      },
+      "num_attn_layers": 52,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Nanbeige 4.3",
+      "pricing": {
+        "train_from_usd": 1.52,
+        "run_from_usd_per_1m_output": 15.0
+      },
+      "marketing": {
+        "pitch": "33.1B Llama checkpoint. Thinking turns off. BF16 weights need an 80 GB GPU.",
+        "description": "Nanbeige 4.3 33B is LlamaForCausalLM, 33.12B parameters, 512K position window, no RoPE scaling. vLLM 0.33 and SGLang 0.5.22 both served it on one H100 with enable_thinking=false.",
+        "overview": "52 layers, hidden size 7168, 8 KV heads, head dim 128. The chat template matches the 3B, including XML tool calls. BF16 weights are about 66 GB, so L4 and L40S cannot hold them. One LoRA step of 4,096 tokens peaked at 64 GB on an H100. 8,192 tokens finished on an H200 at 65 GB and did not finish on an H100.",
+        "good_for": [
+          "Mid-size tool-calling agents",
+          "A dense 33B base when the answer has to land in content"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "Nanbeige/Nanbeige4.3-33B"
       ]
     },
 {

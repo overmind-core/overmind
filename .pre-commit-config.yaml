@@ -4,7 +4,7 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
-        exclude: "^frontend/patches/.*\\.patch$"
+        exclude: "^frontend/patches/.*\\.patch$|^overbae/services/sft_assets/nanbeige_templates/"
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-added-large-files

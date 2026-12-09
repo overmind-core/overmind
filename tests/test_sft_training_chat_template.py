@@ -258,6 +258,57 @@ def test_qwen3_training_omits_empty_think_and_keeps_prefix() -> None:
         assert "<think>\nhalf\n</think>" in kept
 
 
+def test_nanbeige43_training_template_matches_base() -> None:
+    env = _generation_env()
+    base = env.from_string(
+        (_ASSETS / "nanbeige_templates/nanbeige43.jinja").read_text(encoding="utf-8")
+    )
+    training = env.from_string(
+        (_ASSETS / "nanbeige_templates/nanbeige43_training.jinja").read_text(encoding="utf-8")
+    )
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {}}}]
+    cases = [
+        [
+            {"role": "user", "content": "What is 2+2?"},
+            {"role": "assistant", "content": "4"},
+        ],
+        [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello", "reasoning_content": "greet"},
+        ],
+        [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "old", "reasoning_content": "kept"},
+            {"role": "user", "content": "second"},
+            {"role": "assistant", "content": "now"},
+        ],
+        [
+            {"role": "user", "content": "lookup"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "lookup", "arguments": {"q": "2+2"}}}],
+            },
+            {"role": "tool", "content": "4"},
+            {"role": "assistant", "content": "4"},
+        ],
+    ]
+    for messages in cases:
+        for prompt in (False, True):
+            for thinking in (False, True):
+                for preserve in (False, True):
+                    kwargs = {
+                        "messages": messages,
+                        "tools": tools,
+                        "add_generation_prompt": prompt,
+                        "enable_thinking": thinking,
+                        "preserve_thinking": preserve,
+                        "tool_call_format": "xml",
+                    }
+                    assert base.render(**kwargs) == training.render(**kwargs)
+
+
 def test_unknown_template_is_left_alone() -> None:
     tok = _Tok("{{ messages }}")
     assert patch_known_training_template(tok) is False

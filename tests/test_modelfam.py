@@ -57,6 +57,8 @@ _ORDERING = [
     ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B", "nemotron35"),
     ("unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B", "nemotron35"),
     ("nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16", "nemotron"),
+    ("Nanbeige/Nanbeige4.3-3B", "nanbeige"),
+    ("Nanbeige/Nanbeige4.3-33B", "nanbeige"),
     ("meta-llama/Llama-3.1-8B-Instruct", "llama"),
     ("Qwen/Qwen3.5-2B", "qwen35"),
     ("Qwen/Qwen3.6-27B", "qwen35"),

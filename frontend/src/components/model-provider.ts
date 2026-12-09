@@ -22,6 +22,7 @@ export type ProviderId =
   | "microsoft"
   | "minimax"
   | "mistral"
+  | "nanbeige"
   | "nous"
   | "nvidia"
   | "openai"
@@ -107,6 +108,7 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
   microsoft: { id: "microsoft", providerLabel: "Microsoft", providerSlug: "microsoft" },
   minimax: { id: "minimax", providerLabel: "MiniMax", providerSlug: "minimax" },
   mistral: { id: "mistral", providerLabel: "Mistral", providerSlug: "mistral" },
+  nanbeige: { id: "nanbeige", providerLabel: "Nanbeige", providerSlug: "nanbeige" },
   nous: { id: "nous", providerLabel: "Nous", providerSlug: "nousresearch" },
   nvidia: { id: "nvidia", providerLabel: "NVIDIA", providerSlug: "nvidia" },
   openai: { id: "openai", providerLabel: "OpenAI", providerSlug: "openai" },

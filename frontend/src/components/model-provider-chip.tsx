@@ -83,6 +83,24 @@ function TypeSafe({ className, size = "1em" }: { className?: string; size?: numb
   );
 }
 
+/** @lobehub/icons ships no Nanbeige mark. */
+function Nanbeige({ className, size = "1em" }: { className?: string; size?: number | string }) {
+  return (
+    <svg
+      aria-hidden
+      className={className}
+      data-testid="logo-nanbeige"
+      fill="currentColor"
+      height={size}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M5 3h3.2l5.4 12.6V3H17v18h-3.2L8.4 8.4V21H5V3Z" />
+    </svg>
+  );
+}
+
 const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   ai2: Ai2,
   ai21: Ai21,
@@ -106,6 +124,7 @@ const PROVIDER_ICONS: Record<Exclude<ProviderId, "unknown">, ProviderIcon> = {
   microsoft: Microsoft,
   minimax: Minimax,
   mistral: Mistral,
+  nanbeige: Nanbeige,
   nous: NousResearch,
   nvidia: Nvidia,
   openai: OpenAI,
