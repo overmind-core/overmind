@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { motion, useReducedMotion } from "motion/react";
 
@@ -20,14 +20,28 @@ export function QualityTrend({
   const id = useId();
   const reduce = useReducedMotion();
   const [picked, setPicked] = useState<number | null>(null);
-  if (!points.length) return null;
+  const chartRef = useRef<HTMLDivElement>(null);
+  const [plotWidth, setPlotWidth] = useState(600);
+  const hasPoints = points.length > 0;
+  useEffect(() => {
+    if (!hasPoints) return;
+    const chart = chartRef.current;
+    if (!chart || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setPlotWidth(entry.contentRect.width);
+    });
+    observer.observe(chart);
+    return () => observer.disconnect();
+  }, [hasPoints]);
+  if (!hasPoints) return null;
   const first = points[0];
   const last = points.at(-1)!;
   const values = points.flatMap((p) => [p.value, ...(p.trend != null ? [p.trend] : [])]);
   const low = Math.min(...values);
   const high = Math.max(...values);
   const pad = Math.max((high - low) * 0.12, Math.abs(high) * 0.01, 0.0001);
-  const x = (step: number) => 12 + ((step - first.step) / (last.step - first.step || 1)) * 576;
+  const x = (step: number) =>
+    12 + ((step - first.step) / (last.step - first.step || 1)) * (plotWidth - 24);
   const y = (value: number) => 136 - ((value - low + pad) / (high - low + pad * 2)) * 112;
   const shown = picked == null ? last : points[Math.min(picked, points.length - 1)];
   return (
@@ -87,6 +101,7 @@ export function QualityTrend({
           );
         }}
         onPointerLeave={() => setPicked(null)}
+        ref={chartRef}
         role="slider"
         tabIndex={0}
       >
@@ -96,8 +111,8 @@ export function QualityTrend({
         <svg
           aria-hidden="true"
           className="h-48 w-full"
-          preserveAspectRatio="none"
-          viewBox="0 0 600 170"
+          preserveAspectRatio="xMidYMid meet"
+          viewBox={`0 0 ${plotWidth} 170`}
         >
           {[32, 84, 136].map((at) => (
             <line
@@ -105,7 +120,7 @@ export function QualityTrend({
               stroke="var(--border)"
               strokeDasharray="2 4"
               x1="12"
-              x2="588"
+              x2={plotWidth - 12}
               y1={at}
               y2={at}
             />
@@ -157,7 +172,9 @@ export function QualityTrend({
           {points.map((point, index) => {
             const start = index ? (x(points[index - 1].step) + x(point.step)) / 2 : 0;
             const end =
-              index < points.length - 1 ? (x(points[index + 1].step) + x(point.step)) / 2 : 600;
+              index < points.length - 1
+                ? (x(points[index + 1].step) + x(point.step)) / 2
+                : plotWidth;
             return (
               <rect
                 fill="transparent"
