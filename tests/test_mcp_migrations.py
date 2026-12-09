@@ -11,7 +11,7 @@ def test_mcp_receipt_migration_preserves_evaluators_and_enforces_unique_request_
 ):
     before = [("overbae", "0055_activity_task_index")]
     after = [("overbae", "0056_mcp_mutations_and_eval_revisions")]
-    with scratch_database(django_db_blocker, before) as database:
+    with scratch_database(django_db_blocker) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         apps = executor.loader.project_state(before).apps

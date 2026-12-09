@@ -8,7 +8,7 @@ pytestmark = pytest.mark.covers("migrations")
 def test_console_feedback_keeps_its_message_and_gains_a_kind_and_title(django_db_blocker):
     before = [("overbae", "0059_data_plane_rebuild")]
     after = [("overbae", "0060_feedback_reports")]
-    with scratch_database(django_db_blocker, before) as database:
+    with scratch_database(django_db_blocker) as database:
         executor = MigrationExecutor(database)
         executor.migrate(before)
         old = executor.loader.project_state(before).apps.get_model("overbae", "Feedback")
