@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 from modal_shared.decisions import DECISION_OBJECTIVES
-from modal_shared.stacks import TRAIN_KEV
+from modal_shared.stacks import TRAIN_KEV, TRAIN_QEV
 
 if __name__ == "__main__":
     request, output = Path(sys.argv[1]), Path(sys.argv[2])
@@ -11,6 +11,8 @@ if __name__ == "__main__":
     if payload.get("objective") in DECISION_OBJECTIVES:
         if payload.get("stack") == TRAIN_KEV:
             from prepare_kev import prepare
+        elif payload.get("stack") == TRAIN_QEV:
+            from prepare_qev import prepare
         else:
             from prepare_native_training import prepare
 

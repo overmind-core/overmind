@@ -36,6 +36,9 @@ TRAIN_DECISION = "u2026_10_3_decision"
 # Kev's trainer is not Unsloth and refuses torch 2.10. Own image, own key.
 TRAIN_KEV = "kev_2026_11"
 KEV_REV = "051142bf849c2c6ad3f23e17a7b5aea2686d9a91"
+# Base Labs decision checkpoints. OneJev at this commit plus the vendored serve patch.
+TRAIN_QEV = "qev_2026_12"
+QEV_REV = "81ce62f1597c91e46767d4d02d6ac2e18534fe94"
 
 # Chat images eligible as a native decision foundation.
 NATIVE_FOUNDATION_STACKS = frozenset({TRAIN_U2026_8_18, TRAIN_U2026_10_7})
@@ -53,6 +56,7 @@ TRAIN_STACKS: tuple[str, ...] = (
     TRAIN_QWEN4,
     TRAIN_DECISION,
     TRAIN_KEV,
+    TRAIN_QEV,
 )
 
 # Historical FamilySpec / models.json keys. Lookup must normalize.
@@ -78,6 +82,7 @@ TRAIN_FUNCTION_NAMES: dict[str, str] = {s: f"sft_{s}" for s in TRAIN_STACKS}
 TRAIN_STACK_PINS: dict[str, str] = {
     TRAIN_DECISION: "unsloth==2026.10.3 / unsloth_zoo==2026.10.3 / torch==2.10.0 / transformers==5.17.0 / trl==1.13.0",
     TRAIN_KEV: "torch==2.8.0 / transformers==5.17.0 / peft==0.22.0 / huggingface_hub==1.33.0 / kev@051142bf",
+    TRAIN_QEV: "torch==2.10.0 / transformers==5.19.0 / peft==0.21.2 / OneJev@81ce62f + baselabs serve patch",
     TRAIN_U2026_7: "unsloth[cu128-torch270]==2026.7.5 / torch==2.7.0 / transformers>=5.2 / trl v1.10.0",
     TRAIN_U2026_8_TF510: "unsloth[cu128-torch2100]==2026.8.5 / torch==2.10.0 / transformers>=5.10.2 / trl v1.10.0",
     TRAIN_U2026_8_TF515: "unsloth[cu128-torch2100]==2026.8.5 / torch==2.10.0 / transformers>=5.15 / trl v1.10.0",
@@ -119,6 +124,8 @@ SERVE_SGLANG_KEV = "sglang_kev"
 SERVE_SGLANG_INKLING = "sglang_inkling"
 # Qwen4 MoE is not in v0.5.22. This digest is lmsysorg/sglang:qwen4 (linux/amd64).
 SERVE_SGLANG_QWEN4 = "sglang_qwen4"
+# Base Labs slot readout. Not a vLLM or SGLang server.
+SERVE_QEV = "qev"
 
 SERVE_STACKS: tuple[str, ...] = (
     SERVE_VLLM,
@@ -127,6 +134,7 @@ SERVE_STACKS: tuple[str, ...] = (
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_QWEN4,
+    SERVE_QEV,
 )
 
 SERVE_STACK_PINS: dict[str, str] = {
@@ -136,6 +144,7 @@ SERVE_STACK_PINS: dict[str, str] = {
     SERVE_SGLANG_KEV: "lmsysorg/sglang:v0.5.23",
     SERVE_SGLANG_INKLING: "lmsysorg/sglang:inkling-2-mini",
     SERVE_SGLANG_QWEN4: "lmsysorg/sglang@sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",
+    SERVE_QEV: "torch==2.10.0 / transformers==5.19.0 / OneJev@81ce62f + baselabs serve patch",
 }
 
 # (gpu_type, serve_image) pairs we deploy. Cls name is ``{gpu}_{serve_image}``

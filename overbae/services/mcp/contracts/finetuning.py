@@ -350,7 +350,7 @@ class DecisionModelsInput(MCPModel):
 class DecisionTrainingModel(MCPModel):
     id: str
     name: str
-    family: Literal["clef", "d3", "d1", "kev"]
+    family: Literal["clef", "d3", "d1", "kev", "baselabs"]
     training_available: bool
     unavailable_reason: str | None
     max_context_length: int

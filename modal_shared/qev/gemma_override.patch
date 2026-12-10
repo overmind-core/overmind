@@ -1,0 +1,13 @@
+diff --git a/qev/readout.py b/qev/readout.py
+--- a/qev/readout.py
++++ b/qev/readout.py
+@@ -73,7 +73,8 @@ class ReadoutConfig:
+     def load(cls, model_dir: str | Path) -> "ReadoutConfig":
+         path, model_path = Path(model_dir) / CONFIG_FILE, Path(model_dir) / MODEL_CONFIG_FILE
+         fields = json.loads(path.read_text()) if path.exists() else {}
+-        overrides = json.loads(model_path.read_text()).get(OVERRIDES_KEY) if model_path.exists() else None
++        raw = json.loads(model_path.read_text()) if model_path.exists() else {}
++        overrides = raw.get(OVERRIDES_KEY) or raw.get("baseten_modeling_overrides")
+         if overrides:
+             mask = overrides["attention"]["full_attention"]
+             attention = {v: k for k, v in FULL_ATTENTION_MASK.items()}.get(mask)

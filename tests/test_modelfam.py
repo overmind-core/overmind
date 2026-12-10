@@ -38,6 +38,8 @@ _MODELS_JSON = Path(__file__).resolve().parents[1] / "overbae" / "modal" / "mode
 # Ordering cases — first match wins.
 _ORDERING = [
     ("Cloudflare/clef-flash", "clef"),
+    ("baselabs/joey-1", "baselabs"),
+    ("baselabs/bison-1", "baselabs"),
     ("OvermindLab/qwen-3.5-0.8B-decision", "clef"),
     ("vllm-sr/d3-mini", "d3"),
     ("LiquidAI/d1-3B", "d1"),
@@ -597,6 +599,6 @@ def test_trainable_decision_choice_limit_matches_the_server() -> None:
     data = json.loads(_MODELS_JSON.read_text())
     for entry in data["models"]:
         decision = entry.get("decision") or {}
-        if decision.get("family") not in {"clef", "kev"}:
+        if decision.get("family") not in {"clef", "kev", "baselabs"}:
             continue
         assert decision["limits"]["options"] == 255, entry["id"]

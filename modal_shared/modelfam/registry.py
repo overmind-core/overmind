@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from modal_shared.modelfam.families import (
     ANTARES,
+    BASELABS,
     BOLT,
     CLEF,
     D1,
@@ -39,6 +40,7 @@ from modal_shared.modelfam.spec import FamilySpec
 # Order is load-bearing — specific before general (qwen35/coder before qwen_mm before qwen).
 _FAMILIES: tuple[FamilySpec, ...] = (
     KEV,
+    BASELABS,
     CLEF,
     D3,
     D1,

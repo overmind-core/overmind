@@ -5,6 +5,7 @@ from pathlib import Path
 import modal
 
 from modal_shared.decisions import decision_request
+from modal_shared.serving.decision_http import decision_endpoint_name
 from modal_shared.training_release import serving_identity
 from overbae.core.errors import InputValidationError
 
@@ -30,12 +31,8 @@ def validate_requests(requests):
 
 
 def worker(deployed):
-    from modal_shared.modelfam import resolve
-
     runtime = deployed.serving_runtime
-    cls_name = (
-        "KevEndpoint" if resolve(deployed.base_model_id or "").key == "kev" else "DecisionEndpoint"
-    )
+    cls_name = decision_endpoint_name(deployed.base_model_id or "")
     return modal.Cls.from_name(
         runtime["app"], cls_name, environment_name=runtime["environment"]
     ).with_options(gpu=deployed.gpu_type)(

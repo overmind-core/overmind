@@ -17,7 +17,6 @@ from modal.call_graph import InputStatus
 
 from modal_shared.decision_artifact import verify_report
 from modal_shared.decisions import DECISION_OBJECTIVES
-from modal_shared.modelfam import resolve
 from modal_shared.serving.args import snap_lora_rank
 from overbae.core.errors import InputValidationError
 from overbae.modal.gpu_selector import gpu_vram_gb, select_gpu
@@ -550,8 +549,10 @@ def verification_operation(deployed: DeployedModel):
             "max_model_len": deployed.max_model_len,
             "gpu_type": deployed.gpu_type,
         }
-        # Saved Clef apps take the four arguments above. Kev routing needs the base.
-        if resolve(base).key == "kev":
+        # Saved Clef apps take the four arguments above. Kev and Base Labs pick another class.
+        from modal_shared.serving.decision_http import decision_endpoint_name
+
+        if decision_endpoint_name(base) != "DecisionEndpoint":
             arguments["base_model_id"] = base
         return modal.Function.from_name(
             runtime["app"], "pre_warm", environment_name=runtime["environment"]

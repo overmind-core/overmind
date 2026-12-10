@@ -63,7 +63,13 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
     catalog = client.get("/api/decision-models/")
     assert catalog.status_code == 200
     entries = {entry["id"]: entry for entry in catalog.data}
-    assert {entry["family"] for entry in entries.values()} == {"clef", "d3", "d1", "kev"}
+    assert {entry["family"] for entry in entries.values()} == {
+        "clef",
+        "d3",
+        "d1",
+        "kev",
+        "baselabs",
+    }
     assert entries["Cloudflare/clef-flash"]["training_available"]
     assert entries["jaredpalmer/kev-0.8b"]["training_available"]
     assert not entries["vllm-sr/d3-edge"]["training_available"]
@@ -115,6 +121,7 @@ def test_decision_identity_reuses_the_exact_training_run(monkeypatch, settings):
         "d3",
         "d1",
         "kev",
+        "baselabs",
     }
     receipt = call_tool("get_job", {"kind": "decision_job", "id": first.data["id"]}, context)
     assert not receipt.isError, receipt.structuredContent

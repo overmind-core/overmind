@@ -14,16 +14,18 @@ import modal
 from modal_shared import container_meter
 from modal_shared.decision_artifact import read_artifact
 from modal_shared.decisions import decision_request
-from modal_shared.images.serve import dedicated_sglang_kev_image
+from modal_shared.images.serve import SERVE_IMAGES, dedicated_sglang_kev_image
 from modal_shared.images.train import TRAIN_IMAGES
 from modal_shared.operational_events import STORE, Journal
 from modal_shared.serving.artifacts import read_base_manifest
 from modal_shared.serving.decision_http import (
+    decision_endpoint_name,
     decision_sglang_command,
     probabilities_for,
+    qev_serve_command,
     systemone_body,
 )
-from modal_shared.stacks import TRAIN_DECISION
+from modal_shared.stacks import SERVE_QEV, TRAIN_DECISION
 from modal_shared.training_release import serving_identity
 
 RELEASE = (
@@ -83,9 +85,12 @@ def publish(remote_id, artifact_identity):
     if read_base_manifest(base)["identity"] != artifact["training"]["base_identity"]:
         raise ValueError("Serving base differs from the trained base")
     renderer = json.loads((destination / "decision.json").read_text()).get("renderer")
-    if renderer == "unsloth_clef":
+    merged_marker = {"unsloth_clef": "joint_head.safetensors", "qev_slot": "config.json"}.get(
+        renderer
+    )
+    if merged_marker:
         merged_source = Path("/data/runs") / run / "merged"
-        if not (merged_source / "joint_head.safetensors").is_file():
+        if not (merged_source / merged_marker).is_file():
             raise ValueError("Training run is missing its merged serving checkpoint")
         serving = merged_path(artifact_identity)
         if not serving.exists():
@@ -137,7 +142,33 @@ def _decision_worker(cls_name, *, engine="vllm"):
             self.work = Path(tempfile.mkdtemp(prefix="decision-serving-"))
             log_path = self.work / "worker.log"
             self.log = log_path.open("w")
-            if engine == "sglang_kev":
+            if engine == "qev":
+                if self.base_repo:
+                    model_path = self.base_repo
+                    self.identity = self.base_repo
+                else:
+                    weights.reload()
+                    checkpoint = artifact_path(self.artifact_identity)
+                    if str(checkpoint) != self.weights_path:
+                        raise ValueError("Serving path differs from the pinned artifact")
+                    artifact = read_artifact(checkpoint)
+                    if artifact["identity"] != self.artifact_identity:
+                        raise ValueError("Serving identity differs")
+                    merged = merged_path(self.artifact_identity)
+                    if not (merged / "config.json").is_file():
+                        raise ValueError(
+                            "Decision serving checkpoint is missing its merged weights"
+                        )
+                    model_path = str(merged)
+                    self.identity = self.artifact_identity
+                self.served_name = "baselabs"
+                command = qev_serve_command(
+                    model_path=model_path,
+                    served_name=self.served_name,
+                    max_model_len=self.max_model_len,
+                    port=VLLM_PORT,
+                )
+            elif engine == "sglang_kev":
                 if self.base_repo:
                     model_path = self.base_repo
                 else:
@@ -273,10 +304,10 @@ def _decision_worker(cls_name, *, engine="vllm"):
     return DecisionEndpoint
 
 
-def register_decision_endpoint(modal_app, cls_name, *, max_containers=1, engine="vllm"):
+def register_decision_endpoint(modal_app, cls_name, *, max_containers=1, engine="vllm", image=None):
     # The serving-release secret is what lets a container import build this app object.
     return modal_app.cls(
-        image=dedicated_sglang_kev_image,
+        image=image or dedicated_sglang_kev_image,
         gpu="H100",
         timeout=1800,
         scaledown_window=120,
@@ -288,14 +319,19 @@ def register_decision_endpoint(modal_app, cls_name, *, max_containers=1, engine=
 
 DecisionEndpoint = register_decision_endpoint(app, "DecisionEndpoint")
 KevEndpoint = register_decision_endpoint(app, "KevEndpoint", engine="sglang_kev")
+QevEndpoint = register_decision_endpoint(
+    app, "QevEndpoint", engine="qev", image=SERVE_IMAGES[SERVE_QEV]
+)
 # Modal loads a deployed class with getattr(module, name). This is the user class.
 decision_dedicated = _decision_worker("decision_dedicated")
 
 
 def _endpoint(base_model_id: str):
-    from modal_shared.modelfam import resolve
-
-    return KevEndpoint if resolve(base_model_id).key == "kev" else DecisionEndpoint
+    return {
+        "KevEndpoint": KevEndpoint,
+        "QevEndpoint": QevEndpoint,
+        "DecisionEndpoint": DecisionEndpoint,
+    }[decision_endpoint_name(base_model_id)]
 
 
 @app.function(image=image, timeout=1200)

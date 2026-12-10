@@ -72,7 +72,7 @@ def parameters(deployment) -> dict:
         from modal_shared.modelfam import resolve
 
         base = (deployed.base_model_id or "").replace("/", "--")
-        if resolve(deployed.base_model_id or "").key == "clef":
+        if resolve(deployed.base_model_id or "").key in {"clef", "baselabs"}:
             identity = rel_weights_path(deployed.weights_path).rsplit("/", 1)[-1]
             return {
                 "model_path": f".decision-serving/{identity}",

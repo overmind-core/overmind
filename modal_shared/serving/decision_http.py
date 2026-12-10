@@ -5,6 +5,38 @@ from __future__ import annotations
 import math
 
 
+def decision_endpoint_name(base_model_id: str) -> str:
+    from modal_shared.modelfam import resolve
+
+    key = resolve(base_model_id).key
+    if key == "kev":
+        return "KevEndpoint"
+    if key == "baselabs":
+        return "QevEndpoint"
+    return "DecisionEndpoint"
+
+
+def qev_serve_command(
+    *, model_path: str, served_name: str, max_model_len: int, port: int = 8000
+) -> list[str]:
+    """Patched OneJev text engine. The served name is what /v1/systemone matches."""
+    return [
+        "python",
+        "-m",
+        "modal_shared.qev_server",
+        "--model",
+        model_path,
+        "--name",
+        served_name,
+        "--port",
+        str(port),
+        "--max-branch-tokens",
+        str(max_model_len),
+        "--max-request-tokens",
+        str(max_model_len),
+    ]
+
+
 def decision_sglang_command(*, model_path: str, max_model_len: int, port: int = 8000) -> list[str]:
     """SGLang 0.5.23. Kev reads head.pt. A merged Clef folder reads joint_head.safetensors."""
     return [

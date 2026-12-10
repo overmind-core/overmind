@@ -8,11 +8,13 @@ from __future__ import annotations
 import modal
 
 from modal_shared.images import attach_modelfam, attach_sft_assets
+from modal_shared.images.qev import build as build_qev
 from modal_shared.stacks import (
     KEV_REV,
     TRAIN_DECISION,
     TRAIN_INKLING,
     TRAIN_KEV,
+    TRAIN_QEV,
     TRAIN_QWEN4,
     TRAIN_U2026_7,
     TRAIN_U2026_8_18,
@@ -436,9 +438,24 @@ _kev = _finish(
     },
 )
 
+_qev = attach_sft_assets(
+    attach_modelfam(
+        build_qev(_base_cuda)
+        .pip_install("jsonschema==4.26.0")
+        .env(
+            {
+                **_SFT_ENV,
+                "UNSLOTH_IMAGE": TRAIN_QEV,
+                "PYTHONPATH": "/opt/OneJev",
+            }
+        )
+    )
+)
+
 TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_DECISION: _decision,
     TRAIN_KEV: _kev,
+    TRAIN_QEV: _qev,
     TRAIN_U2026_7: _u2026_7,
     TRAIN_U2026_8_TF510: _u2026_8_tf510,
     TRAIN_U2026_8_TF515: _u2026_8_tf515,

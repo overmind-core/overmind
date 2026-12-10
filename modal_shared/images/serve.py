@@ -5,13 +5,16 @@ from __future__ import annotations
 import modal
 
 from modal_shared.images import attach_modelfam
+from modal_shared.images.train import TRAIN_IMAGES
 from modal_shared.stacks import (
+    SERVE_QEV,
     SERVE_SGLANG,
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_KEV,
     SERVE_SGLANG_QWEN4,
     SERVE_VLLM,
     SERVE_VLLM_LFM3,
+    TRAIN_QEV,
 )
 
 _SERVE_ENV = {
@@ -107,6 +110,7 @@ SERVE_IMAGES: dict[str, modal.Image] = {
     SERVE_SGLANG_KEV: dedicated_sglang_kev_image,
     SERVE_SGLANG_INKLING: dedicated_sglang_inkling_image,
     SERVE_SGLANG_QWEN4: dedicated_sglang_qwen4_image,
+    SERVE_QEV: TRAIN_IMAGES[TRAIN_QEV],
 }
 
 # The snapshot reader uses a version-specific pinned-buffer allocation site.

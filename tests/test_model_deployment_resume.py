@@ -594,7 +594,7 @@ def test_failed_parent_waits_for_child_gpu_work_before_retry(fake_modal):
     assert deployment.poll_operation("fc-parent") == ("failed", "Remote operation timed out.")
 
 
-def test_decision_verification_names_the_base_only_for_kev(monkeypatch):
+def test_decision_verification_names_the_base_when_the_endpoint_is_not_clef(monkeypatch):
     monkeypatch.setattr("modal.Function.from_name", lambda *_args, **_kwargs: None)
 
     def deployed(base_model_id):
@@ -610,8 +610,10 @@ def test_decision_verification_names_the_base_only_for_kev(monkeypatch):
 
     _, clef = deployment.verification_operation(deployed("Cloudflare/clef-flash"))
     _, kev = deployment.verification_operation(deployed("jaredpalmer/kev-0.8b"))
+    _, baselabs = deployment.verification_operation(deployed("baselabs/joey-1"))
     assert "base_model_id" not in clef
     assert kev["base_model_id"] == "jaredpalmer/kev-0.8b"
+    assert baselabs["base_model_id"] == "baselabs/joey-1"
 
 
 def test_lfm3_warm_and_inference_carry_the_base_id(deployed, fake_modal):

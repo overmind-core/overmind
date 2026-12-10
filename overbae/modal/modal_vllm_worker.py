@@ -83,6 +83,20 @@ def _request_body(worker, path: str, body: bytes, adapter) -> bytes:
     return prepared
 
 
+def _server_admin_key(proc) -> str:
+    """The key the SGLang child was actually started with, not a later import's secret."""
+    if proc is None or proc.poll() is not None:
+        return ""
+    try:
+        raw = Path(f"/proc/{proc.pid}/environ").read_bytes()
+    except OSError:
+        return ""
+    for item in raw.split(b"\0"):
+        if item.startswith(b"SGLANG_ADMIN_API_KEY="):
+            return item.split(b"=", 1)[1].decode()
+    return ""
+
+
 def _local_vllm_headers(worker, headers: dict) -> dict:
     safe = {k: v for k, v in headers.items() if k.lower() not in ("host", "content-length")}
     key = os.environ.get("INFERENCE_API_KEY", "")
@@ -517,7 +531,7 @@ class _BaseVLLMWorker:
                 )
         cap = (
             None
-            if getattr(self, "_kev_checkpoint", "") or engine == "sglang_kev"
+            if getattr(self, "_kev_checkpoint", "") or engine in {"sglang_kev", "qev"}
             else sequence_cap_for_checkpoint(
                 Path(full_path), vram_gb=vram_gb, max_model_len=self.max_model_len
             )
@@ -530,7 +544,16 @@ class _BaseVLLMWorker:
             f"tool_parser={spec.tool_call_parser} family={spec.key} "
             f"max_num_seqs={max_num_seqs} vram_gb={vram_gb})"
         )
-        if getattr(self, "_kev_checkpoint", "") or engine == "sglang_kev":
+        if engine == "qev":
+            from modal_shared.serving.decision_http import qev_serve_command
+
+            cmd = qev_serve_command(
+                model_path=full_path,
+                served_name=self.model_name,
+                max_model_len=self.max_model_len,
+                port=VLLM_PORT,
+            )
+        elif getattr(self, "_kev_checkpoint", "") or engine == "sglang_kev":
             from modal_shared.serving.decision_http import decision_sglang_command
 
             cmd = decision_sglang_command(
@@ -620,6 +643,7 @@ class _BaseVLLMWorker:
         # are not mangled by the shell.
         self._journal.emit("starting_engine_process")
         launch_env = _serve_process_env(engine, spec)
+        self._sglang_admin_key = (launch_env or {}).get("SGLANG_ADMIN_API_KEY", "")
         self._proc = subprocess.Popen(cmd, env=launch_env)  # noqa: S603
         _wait_for_vllm(proc=self._proc, journal=self._journal)
         if getattr(self, "snapshot_engine", False):
@@ -722,6 +746,12 @@ class _BaseVLLMWorker:
                     headers = getattr(
                         importlib.import_module(spec.sglang_process_env), "admin_headers", dict
                     )()
+                # The server process and this caller do not share an import-time secret.
+                key = _server_admin_key(getattr(self, "_proc", None)) or str(
+                    getattr(self, "_sglang_admin_key", "") or ""
+                )
+                if key:
+                    headers["Authorization"] = f"Bearer {key}"
             else:
                 load_url = f"http://localhost:{VLLM_PORT}/v1/load_lora_adapter"
                 payload = lora_load_request(name, str(staged))
@@ -1305,6 +1335,120 @@ def _register_worker(
     (owner if owner is not None else globals())[cls_name] = published
 
 
+def _register_qev_dedicated(cls_name: str, gpu_type: str, target_app, owner) -> None:
+    """Base Labs merged checkpoints. The class body matches Kev; the engine is OneJev."""
+
+    def startup(self) -> None:
+        self.snapshot_weights = False
+        self.engine = "qev"
+        self.direct_vllm = True
+        self.gpu_type = gpu_type
+        self.meter_cpu = 2
+        self.meter_memory_gib = {"L4": 32, "L40S": 64}.get(gpu_type, 64)
+        for name in (
+            "_startup_inner",
+            "_open_direct",
+            "_fail_startup",
+            "_ensure_ready",
+            "_start_journal",
+        ):
+            setattr(self, name, getattr(_BaseVLLMWorker, name).__get__(self, _BaseVLLMWorker))
+        _BaseVLLMWorker._start(self)
+
+    cls = type(
+        cls_name,
+        (),
+        {
+            "__annotations__": {
+                "model_path": str,
+                "model_name": str,
+                "max_model_len": int,
+                "enable_lora": bool,
+                "max_lora_rank": int,
+                "adapter_path": str,
+                "snapshot_engine": bool,
+            },
+            "model_path": modal.parameter(),
+            "model_name": modal.parameter(),
+            "max_model_len": modal.parameter(default=2048),
+            "enable_lora": modal.parameter(default=False),
+            "max_lora_rank": modal.parameter(default=16),
+            "adapter_path": modal.parameter(default=""),
+            "snapshot_engine": modal.parameter(default=False),
+            "gpu_type": gpu_type,
+            "startup": modal.enter()(startup),
+            "infer": modal.method()(_metered(_qev_infer)),
+            "direct_url": modal.method()(_qev_direct_url),
+            "shutdown": modal.exit()(_qev_shutdown),
+        },
+    )
+    from modal_shared.images.serve import SERVE_IMAGES
+    from modal_shared.stacks import SERVE_QEV
+
+    owner[cls_name] = target_app.cls(
+        image=SERVE_IMAGES[SERVE_QEV],
+        gpu=gpu_type,
+        memory={"L4": 32768, "L40S": 65536}.get(gpu_type, 65536),
+        cpu=2,
+        timeout=1800,
+        retries=0,
+        volumes=_volume_mounts,
+        secrets=[inference_secret],
+        scaledown_window=120,
+    )(cls)
+
+
+async def _qev_infer(
+    self,
+    *,
+    method: str,
+    path: str,
+    body: bytes,
+    headers: dict,
+    adapter: tuple[str, str] | None = None,
+    operation_stream: str = "",
+) -> dict:
+    import urllib.error
+
+    del adapter, operation_stream
+    self._ensure_ready()
+    if path not in {"/health", "/v1/models", "/v1/systemone"}:
+        raise ValueError("Only inference endpoints may be proxied")
+    # The OneJev image does not install httpx. The probe is one request, so the
+    # stdlib client is enough and a missing import must not fail the boot.
+    request = urllib.request.Request(
+        f"http://localhost:{VLLM_PORT}{path}",
+        data=body or None,
+        headers=_local_vllm_headers(self, headers),
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            payload, status, headers_out = response.read(), response.status, dict(response.headers)
+    except urllib.error.HTTPError as exc:
+        payload, status, headers_out = exc.read(), exc.code, dict(exc.headers)
+    return {"status": status, "headers": headers_out, "body": payload}
+
+
+def _qev_direct_url(self) -> str:
+    err = getattr(self, "_startup_error", None)
+    if err:
+        raise RuntimeError(err)
+    tunnel = getattr(self, "_tunnel", None)
+    if tunnel is None:
+        raise RuntimeError("Dedicated tunnel did not open.")
+    return tunnel.url
+
+
+def _qev_shutdown(self) -> None:
+    proc = getattr(self, "_proc", None)
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+    tunnel = getattr(self, "_tunnel_cm", None)
+    if tunnel is not None:
+        tunnel.__exit__(None, None, None)
+
+
 def _register_kev_dedicated(cls_name: str, gpu_type: str, target_app, owner) -> None:
     """A small class. The shared vLLM worker does not place on L4."""
 
@@ -1493,9 +1637,14 @@ def register_dedicated_classes(target_app, owner) -> None:
         owner[qwen4_name] = qwen4_slot[qwen4_name]
         kev_name = f"{token}_sglang_kev_dedicated"
         _register_kev_dedicated(kev_name, gpu_type, target_app, owner)
+        qev_name = f"{token}_qev_dedicated"
+        _register_qev_dedicated(qev_name, gpu_type, target_app, owner)
 
 
 for (_gpu, _serve_image), _cls_name in WORKER_CLS.items():
+    if _serve_image == "qev":
+        # Dedicated classes serve this image. A shared vLLM pool cannot load the readout.
+        continue
     if _serve_image == "vllm":
         _register_worker(_cls_name, _gpu, _serve_image)
         _register_worker(
