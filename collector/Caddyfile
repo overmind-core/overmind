@@ -1,5 +1,5 @@
-# Edge on the collector task. Collector paths stay on this host; everything else
-# goes to Django. The public ALB terminates TLS and sends X-Forwarded-Proto.
+# Public edge. /edgez is the ALB check and stays up when the collector restarts.
+# Collector routes re-resolve during a handoff and retry a refused connection.
 {
 	auto_https off
 	admin off
@@ -9,9 +9,21 @@
 }
 
 :{$PORT:8080} {
+	handle /edgez {
+		respond "ok" 200
+	}
+
 	@collector path /healthz /v1/traces /v1/metrics /v1/logs /api/v1/traces /api/v1/metrics /api/v1/logs /api.v1.TraceService/* /api.v1.SignalService/* /api.v1.GraphService/*
 	handle @collector {
-		reverse_proxy {$RUST_UPSTREAM:127.0.0.1:4318}
+		reverse_proxy {$RUST_UPSTREAM:127.0.0.1:4318} {
+			refresh 5s
+			lb_try_duration 15s
+			lb_try_interval 250ms
+			transport http {
+				dial_timeout 2s
+				resolvers {$DNS_RESOLVER:127.0.0.11}
+			}
+		}
 	}
 
 	handle {

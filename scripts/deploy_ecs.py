@@ -39,11 +39,8 @@ def _app_container(definition, service):
     return containers[0]
 
 
-# Sidecars that ship in the same image as the service container. Terraform owns
-# their command, env, and volumes; a release only moves the image tag.
-IMAGE_SIDECARS = {"collector": ("caddy",)}
 # Services whose command is the task definition Terraform registered.
-TERRAFORM_COMMANDS = {"api", "collector"}
+TERRAFORM_COMMANDS = {"api", "collector", "edge"}
 
 
 def render_task_definition(document, *, service, image):
@@ -54,8 +51,11 @@ def render_task_definition(document, *, service, image):
         result.pop(field, None)
     app = _app_container(result, service)
     app["image"] = image
-    for sidecar in IMAGE_SIDECARS.get(service, ()):
-        _app_container(result, sidecar)["image"] = image
+    # Until the cutover drops the sidecar, that container has to take the same
+    # image or the public task keeps serving a Caddyfile without /edgez.
+    for container in result["containerDefinitions"]:
+        if container["name"] == "caddy":
+            container["image"] = image
     topology = json.loads((ROOT / "docker/worker-topology.json").read_text())
     if service in topology:
         app["command"] = topology[service]

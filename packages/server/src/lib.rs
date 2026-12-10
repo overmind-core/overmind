@@ -22,6 +22,7 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 pub mod auth;
 pub mod eval_worker;
 pub mod graph_service;
+pub mod lease;
 pub mod migrate;
 pub mod project_pool;
 pub mod service;
