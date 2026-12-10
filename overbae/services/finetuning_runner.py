@@ -686,6 +686,13 @@ class ModalRunner(BaseFinetuningRunner):
         except Exception:  # noqa: BLE001
             logger.warning("ModalRunner: could not look up model params for %s", job.base_model)
             params_b = 0
+            cfg = {}
+
+        # Measured card for trainers the params table mis-sizes (bf16 train.sft, not QLoRA).
+        pinned = (cfg.get("finetuning") or {}).get("gpu_type")
+        if isinstance(pinned, str) and pinned:
+            count = int((cfg.get("finetuning") or {}).get("gpu_count") or 1)
+            return clamp_training_gpus(job.base_model, pinned, count)
 
         table = self._GPU_TABLE if self._job_training_type(job) == "Lora" else self._GPU_TABLE_FULL
         for max_b, gpu, count in table:

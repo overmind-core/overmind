@@ -83,6 +83,20 @@ def _request_body(worker, path: str, body: bytes, adapter) -> bytes:
     return prepared
 
 
+def _server_admin_key(proc) -> str:
+    """The key the SGLang child was actually started with, not a later import's secret."""
+    if proc is None or proc.poll() is not None:
+        return ""
+    try:
+        raw = Path(f"/proc/{proc.pid}/environ").read_bytes()
+    except OSError:
+        return ""
+    for item in raw.split(b"\0"):
+        if item.startswith(b"SGLANG_ADMIN_API_KEY="):
+            return item.split(b"=", 1)[1].decode()
+    return ""
+
+
 def _local_vllm_headers(worker, headers: dict) -> dict:
     safe = {k: v for k, v in headers.items() if k.lower() not in ("host", "content-length")}
     key = os.environ.get("INFERENCE_API_KEY", "")
@@ -629,6 +643,7 @@ class _BaseVLLMWorker:
         # are not mangled by the shell.
         self._journal.emit("starting_engine_process")
         launch_env = _serve_process_env(engine, spec)
+        self._sglang_admin_key = (launch_env or {}).get("SGLANG_ADMIN_API_KEY", "")
         self._proc = subprocess.Popen(cmd, env=launch_env)  # noqa: S603
         _wait_for_vllm(proc=self._proc, journal=self._journal)
         if getattr(self, "snapshot_engine", False):
@@ -731,6 +746,16 @@ class _BaseVLLMWorker:
                     headers = getattr(
                         importlib.import_module(spec.sglang_process_env), "admin_headers", dict
                     )()
+                # The server process and this caller do not share an import-time secret.
+                key_path = Path("/tmp/overmind-sglang-admin-key")
+                file_key = key_path.read_text().strip() if key_path.is_file() else ""
+                key = (
+                    _server_admin_key(getattr(self, "_proc", None))
+                    or str(getattr(self, "_sglang_admin_key", "") or "")
+                    or file_key
+                )
+                if key:
+                    headers["Authorization"] = f"Bearer {key}"
             else:
                 load_url = f"http://localhost:{VLLM_PORT}/v1/load_lora_adapter"
                 payload = lora_load_request(name, str(staged))

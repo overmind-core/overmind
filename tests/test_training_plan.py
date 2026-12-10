@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from django.test import override_settings
 from rest_framework.exceptions import ValidationError
@@ -32,6 +34,22 @@ def _plan(**overrides):
     )
     kwargs.update(overrides)
     return derive_training_plan(**kwargs)
+
+
+def test_dense_baselabs_lora_uses_the_measured_gpu():
+    runner = ModalRunner()
+    job = SimpleNamespace(
+        base_model="baselabs/joey-1", hyperparameters={"training_type": {"type": "Lora"}}
+    )
+
+    def gpu(model_id: str) -> tuple[str, int]:
+        job.base_model = model_id
+        return runner._select_training_gpu(job, context_length=4096)
+
+    assert gpu("baselabs/joey-1") == ("H100", 1)
+    assert gpu("baselabs/groundhog-1") == ("H100", 1)
+    assert gpu("baselabs/mammoth-1") == ("H200", 1)
+    assert gpu("baselabs/bison-1") == ("H200", 1)
 
 
 def test_gpt_oss_lora_records_4bit():

@@ -4,10 +4,23 @@ from __future__ import annotations
 
 import os
 import secrets
+from pathlib import Path
 
-# This image 403s /load_lora_adapter unless the server and the caller share a key.
-# Generated per process so it never sits in the repo or the logged argv.
-_ADMIN_API_KEY = secrets.token_urlsafe(24)
+# This image rejects /load_lora_adapter unless the server and the caller share a key.
+# The server is a child process and the loader can run in another one, so the key
+# lives in a file instead of an import-time secret.
+_KEY_PATH = Path("/tmp/overmind-sglang-admin-key")
+
+
+def admin_key() -> str:
+    if _KEY_PATH.is_file():
+        saved = _KEY_PATH.read_text().strip()
+        if saved:
+            return saved
+    key = os.environ.get("SGLANG_ADMIN_API_KEY", "").strip() or secrets.token_urlsafe(24)
+    _KEY_PATH.write_text(key)
+    os.environ["SGLANG_ADMIN_API_KEY"] = key
+    return key
 
 
 def build_args(
@@ -93,9 +106,9 @@ def build_args(
 
 def process_env() -> dict[str, str]:
     env = os.environ.copy()
-    env["SGLANG_ADMIN_API_KEY"] = _ADMIN_API_KEY
+    env["SGLANG_ADMIN_API_KEY"] = admin_key()
     return env
 
 
 def admin_headers() -> dict[str, str]:
-    return {"Authorization": f"Bearer {_ADMIN_API_KEY}"}
+    return {"Authorization": f"Bearer {admin_key()}"}
