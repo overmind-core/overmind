@@ -4,22 +4,17 @@ from __future__ import annotations
 
 import os
 import secrets
-from pathlib import Path
 
 # This image rejects /load_lora_adapter unless the server and the caller share a key.
-# The server is a child process and the loader can run in another one, so the key
-# lives in a file instead of an import-time secret.
-_KEY_PATH = Path("/tmp/overmind-sglang-admin-key")
+# Kept in this process and the child environ. The loader reads the child's environ;
+# a file would be clear-text storage of the key.
 
 
 def admin_key() -> str:
-    if _KEY_PATH.is_file():
-        saved = _KEY_PATH.read_text().strip()
-        if saved:
-            return saved
-    key = os.environ.get("SGLANG_ADMIN_API_KEY", "").strip() or secrets.token_urlsafe(24)
-    _KEY_PATH.write_text(key)
-    os.environ["SGLANG_ADMIN_API_KEY"] = key
+    key = os.environ.get("SGLANG_ADMIN_API_KEY", "").strip()
+    if not key:
+        key = secrets.token_urlsafe(24)
+        os.environ["SGLANG_ADMIN_API_KEY"] = key
     return key
 
 

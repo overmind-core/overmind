@@ -747,12 +747,8 @@ class _BaseVLLMWorker:
                         importlib.import_module(spec.sglang_process_env), "admin_headers", dict
                     )()
                 # The server process and this caller do not share an import-time secret.
-                key_path = Path("/tmp/overmind-sglang-admin-key")
-                file_key = key_path.read_text().strip() if key_path.is_file() else ""
-                key = (
-                    _server_admin_key(getattr(self, "_proc", None))
-                    or str(getattr(self, "_sglang_admin_key", "") or "")
-                    or file_key
+                key = _server_admin_key(getattr(self, "_proc", None)) or str(
+                    getattr(self, "_sglang_admin_key", "") or ""
                 )
                 if key:
                     headers["Authorization"] = f"Bearer {key}"
