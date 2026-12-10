@@ -9410,6 +9410,276 @@
         "percentile": 50.0,
         "cohort_n": 1
       }
+    ],
+    "Nanbeige/Nanbeige4.3-3B": [
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.6857,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 88.1,
+        "cohort_n": 21
+      },
+      {
+        "benchmark": "swe-bench-pro",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.6785,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 91.67,
+        "cohort_n": 6
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.894,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 96.43,
+        "cohort_n": 42
+      },
+      {
+        "benchmark": "aime-2026",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.9508,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 78.57,
+        "cohort_n": 7
+      },
+      {
+        "benchmark": "livecodebench-v6",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math"
+        ],
+        "raw_score": 0.8015,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 75.0,
+        "cohort_n": 2
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.4261,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 92.65,
+        "cohort_n": 34
+      },
+      {
+        "benchmark": "harvey-lab",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Long Context",
+          "Reasoning",
+          "Writing"
+        ],
+        "domains": [
+          "Legal"
+        ],
+        "raw_score": 0.1016,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 16.67,
+        "cohort_n": 3
+      },
+      {
+        "benchmark": "apex-agents",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.208,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B",
+        "observed_at": "2026-12-09",
+        "provenance": "lab_claimed",
+        "percentile": 75.0,
+        "cohort_n": 2
+      }
+    ],
+    "Nanbeige/Nanbeige4.3-33B": [
+      {
+        "benchmark": "terminalbench-v2-1",
+        "skills": [
+          "Agentic",
+          "Coding",
+          "Instruction Following",
+          "Reasoning",
+          "Tool Use"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.809,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-33B",
+        "observed_at": "2026-10-25",
+        "provenance": "lab_claimed",
+        "percentile": 97.62,
+        "cohort_n": 21
+      },
+      {
+        "benchmark": "swe-bench-pro",
+        "skills": [
+          "Coding",
+          "Agentic"
+        ],
+        "domains": [
+          "Coding"
+        ],
+        "raw_score": 0.603,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-33B",
+        "observed_at": "2026-10-25",
+        "provenance": "lab_claimed",
+        "percentile": 58.33,
+        "cohort_n": 6
+      },
+      {
+        "benchmark": "scicode",
+        "skills": [
+          "Coding",
+          "Reasoning"
+        ],
+        "domains": [
+          "Coding",
+          "Math",
+          "Science"
+        ],
+        "raw_score": 0.526,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-33B",
+        "observed_at": "2026-10-25",
+        "provenance": "lab_claimed",
+        "percentile": 98.53,
+        "cohort_n": 34
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Science"
+        ],
+        "raw_score": 0.895,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-33B",
+        "observed_at": "2026-10-25",
+        "provenance": "lab_claimed",
+        "percentile": 98.81,
+        "cohort_n": 42
+      },
+      {
+        "benchmark": "aime-2026",
+        "skills": [
+          "Reasoning"
+        ],
+        "domains": [
+          "Math"
+        ],
+        "raw_score": 0.952,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-33B",
+        "observed_at": "2026-10-25",
+        "provenance": "lab_claimed",
+        "percentile": 92.86,
+        "cohort_n": 7
+      },
+      {
+        "benchmark": "enterprise-ops-gym",
+        "skills": [
+          "Agentic",
+          "Instruction Following",
+          "Tool Use",
+          "User Interaction"
+        ],
+        "domains": [
+          "Business"
+        ],
+        "raw_score": 0.41,
+        "scale": "accuracy_0_1",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.3-33B",
+        "observed_at": "2026-10-25",
+        "provenance": "lab_claimed",
+        "percentile": 75.0,
+        "cohort_n": 2
+      }
     ]
   },
   "catalog": {
@@ -9624,6 +9894,14 @@
     "baselabs/groundhog-1": {
       "hf_model_id": "baselabs/groundhog-1",
       "match_type": "exact"
+    },
+    "Nanbeige/Nanbeige4.3-3B": {
+      "hf_model_id": "Nanbeige/Nanbeige4.3-3B",
+      "match_type": "hub_only"
+    },
+    "Nanbeige/Nanbeige4.3-33B": {
+      "hf_model_id": "Nanbeige/Nanbeige4.3-33B",
+      "match_type": "hub_only"
     }
   }
 }
