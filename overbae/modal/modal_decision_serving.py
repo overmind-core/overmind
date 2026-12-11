@@ -19,13 +19,14 @@ from modal_shared.images.train import TRAIN_IMAGES
 from modal_shared.operational_events import STORE, Journal
 from modal_shared.serving.artifacts import read_base_manifest
 from modal_shared.serving.decision_http import (
+    clef2_serve_command,
     decision_endpoint_name,
     decision_sglang_command,
     probabilities_for,
     qev_serve_command,
     systemone_body,
 )
-from modal_shared.stacks import SERVE_QEV, TRAIN_DECISION
+from modal_shared.stacks import SERVE_CLEF2, SERVE_QEV, TRAIN_DECISION
 from modal_shared.training_release import serving_identity
 
 RELEASE = (
@@ -142,7 +143,32 @@ def _decision_worker(cls_name, *, engine="vllm"):
             self.work = Path(tempfile.mkdtemp(prefix="decision-serving-"))
             log_path = self.work / "worker.log"
             self.log = log_path.open("w")
-            if engine == "qev":
+            if engine == "clef2":
+                weights.reload()
+                if self.base_repo:
+                    model_path = self.base_repo
+                    adapter = ""
+                    self.identity = self.base_repo
+                    self.served_name = self.base_repo
+                else:
+                    checkpoint = artifact_path(self.artifact_identity)
+                    if str(checkpoint) != self.weights_path:
+                        raise ValueError("Serving path differs from the pinned artifact")
+                    artifact = read_artifact(checkpoint)
+                    if artifact["identity"] != self.artifact_identity:
+                        raise ValueError("Serving identity differs")
+                    contract = json.loads((checkpoint / "decision.json").read_text())
+                    model_path = contract["training"]["model_config"]["BASE_MODEL_PATH"]
+                    adapter = str(checkpoint)
+                    self.identity = self.artifact_identity
+                    self.served_name = self.artifact_identity
+                command = clef2_serve_command(
+                    model_path=model_path,
+                    adapter_path=adapter,
+                    max_model_len=self.max_model_len,
+                    port=VLLM_PORT,
+                )
+            elif engine == "qev":
                 if self.base_repo:
                     model_path = self.base_repo
                     self.identity = self.base_repo
@@ -304,8 +330,13 @@ def _decision_worker(cls_name, *, engine="vllm"):
     return DecisionEndpoint
 
 
-def register_decision_endpoint(modal_app, cls_name, *, max_containers=1, engine="vllm", image=None):
+def register_decision_endpoint(
+    modal_app, cls_name, *, max_containers=1, engine="vllm", image=None, memory=None
+):
     # The serving-release secret is what lets a container import build this app object.
+    options = {}
+    if memory is not None:
+        options["memory"] = memory
     return modal_app.cls(
         image=image or dedicated_sglang_kev_image,
         gpu="H100",
@@ -314,6 +345,7 @@ def register_decision_endpoint(modal_app, cls_name, *, max_containers=1, engine=
         max_containers=max_containers,
         volumes={"/weights": weights},
         secrets=[modal.Secret.from_dict({"OVERMIND_SERVING_RELEASE": json.dumps(RELEASE)})],
+        **options,
     )(modal.concurrent(max_inputs=16)(_decision_worker(cls_name, engine=engine)))
 
 
@@ -321,6 +353,13 @@ DecisionEndpoint = register_decision_endpoint(app, "DecisionEndpoint")
 KevEndpoint = register_decision_endpoint(app, "KevEndpoint", engine="sglang_kev")
 QevEndpoint = register_decision_endpoint(
     app, "QevEndpoint", engine="qev", image=SERVE_IMAGES[SERVE_QEV]
+)
+Clef2Endpoint = register_decision_endpoint(
+    app,
+    "Clef2Endpoint",
+    engine="clef2",
+    image=SERVE_IMAGES[SERVE_CLEF2],
+    memory=131072,
 )
 # Modal loads a deployed class with getattr(module, name). This is the user class.
 decision_dedicated = _decision_worker("decision_dedicated")
@@ -331,6 +370,7 @@ def _endpoint(base_model_id: str):
         "KevEndpoint": KevEndpoint,
         "QevEndpoint": QevEndpoint,
         "DecisionEndpoint": DecisionEndpoint,
+        "Clef2Endpoint": Clef2Endpoint,
     }[decision_endpoint_name(base_model_id)]
 
 

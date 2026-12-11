@@ -32,6 +32,8 @@ TRAIN_U2026_11_9 = "u2026_11_9"
 TRAIN_INKLING = "inkling_174067b"
 # Qwen4 MoE needs transformers 5.26. Every released Unsloth wheel caps below that.
 TRAIN_QWEN4 = "qwen4_56397f9"
+# Same image as Qwen4. The trainer is the Clef-2 decision engine, not chat SFT.
+TRAIN_CLEF2 = "clef2_qwen4"
 TRAIN_DECISION = "u2026_10_3_decision"
 # Kev's trainer is not Unsloth and refuses torch 2.10. Own image, own key.
 TRAIN_KEV = "kev_2026_11"
@@ -54,6 +56,7 @@ TRAIN_STACKS: tuple[str, ...] = (
     TRAIN_U2026_11_9,
     TRAIN_INKLING,
     TRAIN_QWEN4,
+    TRAIN_CLEF2,
     TRAIN_DECISION,
     TRAIN_KEV,
     TRAIN_QEV,
@@ -93,6 +96,7 @@ TRAIN_STACK_PINS: dict[str, str] = {
     TRAIN_U2026_11_9: "unsloth[cu128-torch2100]==2026.11.9 / unsloth_zoo==2026.11.9 / torch==2.10.0 / transformers>=5.10.2,<5.15 / trl v1.10.0",
     TRAIN_INKLING: "unsloth@174067b17e794edd9f39bec0f1b182d9790fcbec / unsloth_zoo==2026.11.9 / torch==2.10.0 / transformers==5.24.1 / compressed-tensors>=0.15.0 / trl v1.10.0",
     TRAIN_QWEN4: "unsloth@56397f9d7b06177d035239ebed233a17646e5d42 / unsloth_zoo@12361e94e592c794d5b90032cac55babc61deaa5 / torch==2.10.0 / transformers==5.26.0 / trl v1.10.0",
+    TRAIN_CLEF2: "qwen4_56397f9 image; Clef-2 joint-schema decision trainer",
 }
 
 
@@ -126,6 +130,8 @@ SERVE_SGLANG_INKLING = "sglang_inkling"
 SERVE_SGLANG_QWEN4 = "sglang_qwen4"
 # Base Labs slot readout. Not a vLLM or SGLang server.
 SERVE_QEV = "qev"
+# Clef-2 decision server. The pinned Qwen4 SGLang image rejects this tokenizer.
+SERVE_CLEF2 = "clef2"
 
 SERVE_STACKS: tuple[str, ...] = (
     SERVE_VLLM,
@@ -135,6 +141,7 @@ SERVE_STACKS: tuple[str, ...] = (
     SERVE_SGLANG_INKLING,
     SERVE_SGLANG_QWEN4,
     SERVE_QEV,
+    SERVE_CLEF2,
 )
 
 SERVE_STACK_PINS: dict[str, str] = {
@@ -145,6 +152,7 @@ SERVE_STACK_PINS: dict[str, str] = {
     SERVE_SGLANG_INKLING: "lmsysorg/sglang:inkling-2-mini",
     SERVE_SGLANG_QWEN4: "lmsysorg/sglang@sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",
     SERVE_QEV: "torch==2.10.0 / transformers==5.19.0 / OneJev@81ce62f + baselabs serve patch",
+    SERVE_CLEF2: "qwen4_56397f9 image; joint schema systemone",
 }
 
 # (gpu_type, serve_image) pairs we deploy. Cls name is ``{gpu}_{serve_image}``

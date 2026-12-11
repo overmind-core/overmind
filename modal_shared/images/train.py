@@ -11,6 +11,7 @@ from modal_shared.images import attach_modelfam, attach_sft_assets
 from modal_shared.images.qev import build as build_qev
 from modal_shared.stacks import (
     KEV_REV,
+    TRAIN_CLEF2,
     TRAIN_DECISION,
     TRAIN_INKLING,
     TRAIN_KEV,
@@ -466,4 +467,5 @@ TRAIN_IMAGES: dict[str, modal.Image] = {
     TRAIN_U2026_11_9: _u2026_11_9,
     TRAIN_INKLING: _inkling,
     TRAIN_QWEN4: _qwen4,
+    TRAIN_CLEF2: _qwen4,
 }

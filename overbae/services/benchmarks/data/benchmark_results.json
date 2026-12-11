@@ -9680,6 +9680,99 @@
         "percentile": 75.0,
         "cohort_n": 2
       }
+    ],
+    "Cloudflare/clef-2": [
+      {
+        "benchmark": "bfcl",
+        "skills": ["Tool Use"],
+        "domains": [],
+        "raw_score": 99.4,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Cloudflare/clef-2",
+        "observed_at": "2026-12-11",
+        "provenance": "lab_claimed",
+        "percentile": 87.5,
+        "cohort_n": 4
+      },
+      {
+        "benchmark": "api-bank",
+        "skills": ["Tool Use"],
+        "domains": [],
+        "raw_score": 94.9,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Cloudflare/clef-2",
+        "observed_at": "2026-12-11",
+        "provenance": "lab_claimed",
+        "percentile": 87.5,
+        "cohort_n": 4
+      },
+      {
+        "benchmark": "mmlu",
+        "skills": ["Reasoning"],
+        "domains": [],
+        "raw_score": 97.6,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Cloudflare/clef-2",
+        "observed_at": "2026-12-11",
+        "provenance": "lab_claimed",
+        "percentile": 87.5,
+        "cohort_n": 4
+      },
+      {
+        "benchmark": "gpqa-diamond",
+        "skills": ["Reasoning"],
+        "domains": [],
+        "raw_score": 71.9,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Cloudflare/clef-2",
+        "observed_at": "2026-12-11",
+        "provenance": "lab_claimed",
+        "percentile": 87.5,
+        "cohort_n": 4
+      },
+      {
+        "benchmark": "gsm8k",
+        "skills": ["Reasoning"],
+        "domains": [],
+        "raw_score": 84.2,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Cloudflare/clef-2",
+        "observed_at": "2026-12-11",
+        "provenance": "lab_claimed",
+        "percentile": 37.5,
+        "cohort_n": 4
+      },
+      {
+        "benchmark": "bbh",
+        "skills": ["Reasoning"],
+        "domains": [],
+        "raw_score": 95.7,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Cloudflare/clef-2",
+        "observed_at": "2026-12-11",
+        "provenance": "lab_claimed",
+        "percentile": 62.5,
+        "cohort_n": 4
+      },
+      {
+        "benchmark": "mmlu-pro",
+        "skills": ["Reasoning"],
+        "domains": [],
+        "raw_score": 91.0,
+        "scale": "score_0_100",
+        "source": "huggingface",
+        "source_url": "https://huggingface.co/Cloudflare/clef-2",
+        "observed_at": "2026-12-11",
+        "provenance": "lab_claimed",
+        "percentile": 87.5,
+        "cohort_n": 4
+      }
     ]
   },
   "catalog": {
@@ -9901,6 +9994,10 @@
     },
     "Nanbeige/Nanbeige4.3-33B": {
       "hf_model_id": "Nanbeige/Nanbeige4.3-33B",
+      "match_type": "hub_only"
+    },
+    "Cloudflare/clef-2": {
+      "hf_model_id": "Cloudflare/clef-2",
       "match_type": "hub_only"
     }
   }

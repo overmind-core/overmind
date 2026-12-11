@@ -22,7 +22,13 @@ from modal_shared.decisions import DECISION_OBJECTIVES
 from modal_shared.modelfam import resolve
 from modal_shared.preparation import processor_fingerprint as asset_fingerprint
 from modal_shared.preparation import validate_preparation_report
-from modal_shared.stacks import TRAIN_DECISION, TRAIN_KEV, TRAIN_QEV, train_function_name
+from modal_shared.stacks import (
+    TRAIN_CLEF2,
+    TRAIN_DECISION,
+    TRAIN_KEV,
+    TRAIN_QEV,
+    train_function_name,
+)
 from modal_shared.training_data import file_digest
 from overbae.core.errors import InputValidationError
 from overbae.modal.decision_catalog import get as decision_catalog_model
@@ -66,7 +72,9 @@ def training_stack(model: str, objective: str) -> str:
     if objective not in DECISION_OBJECTIVES:
         return get_unsloth_image(model)
     family = resolve(get_hf_base(model) or model).train_image
-    return family if family in {TRAIN_DECISION, TRAIN_KEV, TRAIN_QEV} else TRAIN_DECISION
+    return (
+        family if family in {TRAIN_DECISION, TRAIN_KEV, TRAIN_QEV, TRAIN_CLEF2} else TRAIN_DECISION
+    )
 
 
 def request_preparation(

@@ -9,6 +9,7 @@
       "fdtn-ai": "Cisco",
       "google": "Google",
       "nvidia": "NVIDIA",
+      "cloudflare": "Cloudflare",
       "jaredpalmer": "Jared Palmer",
       "liquidai": "Liquid AI",
       "mistralai": "Mistral",
@@ -2791,6 +2792,66 @@
         },
         "decision_index": 53.08,
         "decision_index_edition": "0.3.1"
+      },
+      "disabled": false,
+      "disabled_reason": null
+    },
+{
+      "id": "Cloudflare/clef-2",
+      "openrouter_id": null,
+      "backend": "decision",
+      "display": "clef-2",
+      "hf_model_id": "Cloudflare/clef-2",
+      "tier": "large",
+      "params": "57B MoE (3B active)",
+      "total_params_b": 56.8,
+      "moe": true,
+      "context_length": 65536,
+      "supports_tool_calling": false,
+      "type": "decision",
+      "hidden_size": 2048,
+      "fp8_supported": false,
+      "num_attn_layers": 10,
+      "num_kv_heads": 2,
+      "head_dim": 256,
+      "inference": {
+        "dedicated_engine": "clef2",
+        "serverless_engine": "clef2",
+        "gpu_type": "H100",
+        "max_model_len": 16384,
+        "min_vram_gb": 80
+      },
+      "finetuning": {
+        "context_length": 16384,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "gpu_type": "H200",
+        "gpu_count": 1,
+        "training_type": {
+          "full": {
+            "enabled": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 16384,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 16384
+      },
+      "decision": {
+        "family": "clef2",
+        "limits": {
+          "options": 255,
+          "score_levels": 10,
+          "questions": 64
+        },
+        "decision_index": null,
+        "decision_index_edition": null
+      },
+      "pricing": {
+        "train_from_usd": 1.52,
+        "run_from_usd_per_1m_output": 8.0
       },
       "disabled": false,
       "disabled_reason": null
