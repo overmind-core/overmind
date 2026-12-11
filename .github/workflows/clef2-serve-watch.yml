@@ -1,0 +1,47 @@
+name: Clef-2 serve watch
+
+on:
+  schedule:
+    # 09:00 UTC on odd calendar days. Month boundaries are one day off.
+    - cron: "0 9 */2 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: report
+        run: |
+          python3 scripts/check_clef2_serve.py | tee report.json
+          echo "replace=$(python3 -c 'import json; print(json.load(open("report.json"))["replace"])')" >> "$GITHUB_OUTPUT"
+      - name: Open an issue when an engine can score the joint head
+        if: steps.report.outputs.replace == 'True'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body=$(python3 - <<'PY'
+          import json
+          report = json.load(open("report.json"))
+          engines = [name for name in ("sglang", "vllm") if report[name]]
+          print(
+              "SGLang or vLLM now loads a joint schema head for "
+              f"Qwen4MoeForConditionalGeneration ({', '.join(engines)}).\n\n"
+              "That is the signal to replace the Clef-2 systemone server. "
+              "A chat next-token /v1/systemone on Qwen4 does not count.\n\n"
+              f"```json\n{json.dumps(report, indent=2)}\n```"
+          )
+          PY
+          )
+          existing=$(gh issue list --repo "${{ github.repository }}" --state open --search "Clef-2 joint head in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "${{ github.repository }}" --body "$body"
+          else
+            gh issue create --repo "${{ github.repository }}" --title "Clef-2 can move off the custom systemone server" --body "$body"
+          fi
