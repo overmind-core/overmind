@@ -9,6 +9,7 @@ from modal_shared.modelfam.families import (
     BASELABS,
     BOLT,
     CLEF,
+    CLEF2,
     D1,
     D3,
     DEFAULT,
@@ -41,6 +42,7 @@ from modal_shared.modelfam.spec import FamilySpec
 _FAMILIES: tuple[FamilySpec, ...] = (
     KEV,
     BASELABS,
+    CLEF2,
     CLEF,
     D3,
     D1,

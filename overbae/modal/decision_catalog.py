@@ -7,7 +7,8 @@ def models() -> dict[str, dict]:
     return {
         model_id: {
             **entry,
-            "training_available": entry["decision"]["family"] in {"clef", "kev", "baselabs"}
+            "training_available": entry["decision"]["family"]
+            in {"clef", "clef2", "kev", "baselabs"}
             and not entry.get("disabled"),
         }
         for model_id, entry in get_all_models_by_backend("decision", include_disabled=True).items()

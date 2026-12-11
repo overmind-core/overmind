@@ -13,6 +13,8 @@ def decision_endpoint_name(base_model_id: str) -> str:
         return "KevEndpoint"
     if key == "baselabs":
         return "QevEndpoint"
+    if key == "clef2":
+        return "Clef2Endpoint"
     return "DecisionEndpoint"
 
 
@@ -35,6 +37,26 @@ def qev_serve_command(
         "--max-request-tokens",
         str(max_model_len),
     ]
+
+
+def clef2_serve_command(
+    *, model_path: str, adapter_path: str = "", max_model_len: int, port: int = 8000
+) -> list[str]:
+    """Checkpoint systemone server. SGLang's Qwen4 image rejects this tokenizer."""
+    command = [
+        "python",
+        "-m",
+        "modal_shared.clef2_server",
+        "--model",
+        model_path,
+        "--port",
+        str(port),
+        "--max-length",
+        str(max_model_len),
+    ]
+    if adapter_path:
+        command += ["--adapter", adapter_path]
+    return command
 
 
 def decision_sglang_command(*, model_path: str, max_model_len: int, port: int = 8000) -> list[str]:

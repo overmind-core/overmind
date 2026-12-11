@@ -39,6 +39,8 @@ def inventory(directory):
         raise ValueError("Decision artifact is missing its trained head or configuration")
     if renderer == "kev_pointer" and "head.pt" not in files:
         raise ValueError("Kev artifact is missing head.pt")
+    if renderer == "clef2" and "joint_head.safetensors" not in files:
+        raise ValueError("Clef-2 artifact is missing its trained head")
     return files
 
 
