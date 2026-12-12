@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import { Link } from "@tanstack/react-router";
 
 import { FailureCard } from "@/components/failure-card";
@@ -32,9 +34,10 @@ import {
   useLossCurvesQuery,
   useRetryFinetuningJobMutation,
 } from "@/hooks/use-finetuning";
+import { downloadModelWeightsZip } from "@/hooks/use-inference";
 import { jobCostUsd } from "@/lib/finetuning-cost";
 import { parseFinetuningProgress } from "@/lib/finetuning-progress";
-import { errorMessage } from "@/lib/notify";
+import { errorMessage, notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 
 export function JobDetailDrawer({
@@ -64,6 +67,7 @@ function JobDetail({ jobId, projectId }: { jobId: string; projectId: string }) {
   const lossCurvesQuery = useLossCurvesQuery(jobId);
   const cancelMutation = useCancelFinetuningJobMutation(projectId);
   const retryMutation = useRetryFinetuningJobMutation(projectId);
+  const [zipping, setZipping] = useState(false);
 
   if (error && !job) {
     return (
@@ -297,13 +301,23 @@ function JobDetail({ jobId, projectId }: { jobId: string; projectId: string }) {
       job.status === "cancelled" ||
       !terminal ? (
         <SheetFooter>
-          {job.status === "succeeded" && job.modelWeightsLocation && (
+          {job.status === "succeeded" && job.deployedModelId && (
             <Button
-              onClick={() => window.open(job.modelWeightsLocation, "_blank", "noopener,noreferrer")}
+              disabled={zipping}
+              onClick={() => {
+                const deployedId = job.deployedModelId;
+                if (!deployedId) return;
+                setZipping(true);
+                const filename = `${(job.outputModelName || job.id).replaceAll("/", "-")}-weights.zip`;
+                void downloadModelWeightsZip(deployedId, filename)
+                  .then(() => notify.success("Weights download started"))
+                  .catch((err: unknown) => notify.error(err, "Couldn't download weights"))
+                  .finally(() => setZipping(false));
+              }}
               variant="secondary"
             >
               <Icon.download />
-              Download weights
+              {zipping ? "Preparing zip…" : "Download weights"}
             </Button>
           )}
 

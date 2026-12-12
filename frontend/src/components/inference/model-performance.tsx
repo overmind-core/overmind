@@ -148,10 +148,10 @@ export function ModelPerformance({ modelId }: { modelId: string }) {
                 value={successRate == null ? "—" : `${successRate.toFixed(1)}%`}
               />
               <Metric
-                detail={`p95 ${latency(metrics?.endToEndP95Ms)} · end to end`}
-                label="Response time · p50"
+                detail={`Response ${latency(metrics?.endToEndP50Ms)} · p95 ${latency(metrics?.endToEndP95Ms)}`}
+                label="Time to first token · p50"
                 loading={loading}
-                value={latency(metrics?.endToEndP50Ms)}
+                value={latency(metrics?.ttftP50Ms)}
               />
               <Metric
                 detail="Median · warm requests"
