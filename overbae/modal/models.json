@@ -1,5 +1,5 @@
 {
-  "comment": "Single source of truth for all models supported by the Overmind platform. Each entry carries a 'backend' field naming the provider that trains and serves it (modal | decision). Models available on several backends appear as separate entries with their own inference/finetuning sub-configs. inference.gpu_type is the default for base-model inference (BF16 serving, single GPU). inference.lora_supported declares verified shared-base LoRA support for MoE models; dense models support it by default. inference.min_vram_gb is a measured minimum GPU capacity enforced for automatic inference selection, including short contexts. num_attn_layers/num_kv_heads/head_dim are used by gpu_selector.py to derive the optimal GPU + concurrency for a model at its serving max_model_len, including input and reserved output. For hybrid models (Qwen3.5), num_attn_layers counts only full-attention layers. Use model_registry.py helpers to filter by backend. To add/remove models, edit only this file. inference.dedicated_engine and inference.serverless_engine name the measured serve stack for that row. Omit a key to use the family serve image. modal models train LoRA or Full on H100s/H200s via our train.py; finetuning.context_length is the model's max trainable context = HF config max_position_embeddings (Qwen2.5 32768, Qwen3 dense 40960, Qwen3.5/3.6/3.8/Coder 262144, Qwen4 1048576, Llama 3.x / GPT-OSS / Antares-1B 131072, Antares-350M 32768, LFM3-1.7B 262144, LFM2.5-230M/350M/1.2B 32768 per Liquid's documented window, LFM2.5-8B-A1B 128000, LFM2.5-2.6B 131072; train.py applies no RoPE scaling). context_length (top-level) is the published inference window (YaRN-extended where the vendor documents it: Qwen2.5\u22657B and Qwen3 dense \u2192 131072; Qwen2.5-0.5B stays 32768). The runner snaps the actual training MAX_LENGTH up from dataset stats using finetuning_providers.<backend> policy below. finetuning.gpu_type, when set, is the measured training GPU and replaces the params table. pricing.train_from_usd is the 'from' price of a typical small LoRA run at cost: its typical GPU-minutes \u00d7 Modal's H100 rate ($3.95/h, modal.com/pricing, retrieved 2026-11-20) on 1\u00d7H100 (\u226472B). pricing.run_from_usd_per_1m_output is serving per 1M output tokens (Modal L4/L40S self-hosted vLLM floors; MoE uses active-param band). group is the marketing library tab label (Group on /models specs); provider comes from providers.display_names. model.marketing holds buyer-facing copy per model (pitch, description, overview, good_for) for the marketing site detail pages. group is only the library tab/filter label. library_filters defines the marketing /models multi-select filters (use_case, tier, context); each model.use_cases lists which use-case filter ids apply. tier/context filters match model.tier and model.context_length against library_filters entries. The order of the models array is the catalog display order within a tier (newest generation first); recommendation ranking is decided by benchmark grades, not by this order.",
+  "comment": "Single source of truth for all models supported by the Overmind platform. Each entry carries a 'backend' field naming the provider that trains and serves it (modal | decision). Models available on several backends appear as separate entries with their own inference/finetuning sub-configs. inference.gpu_type is the default for base-model inference (BF16 serving, single GPU). inference.lora_supported declares verified shared-base LoRA support for MoE models; dense models support it by default. inference.min_vram_gb is a measured minimum GPU capacity enforced for automatic inference selection, including short contexts. num_attn_layers/num_kv_heads/head_dim are used by gpu_selector.py to derive the optimal GPU + concurrency for a model at its serving max_model_len, including input and reserved output. For hybrid models (Qwen3.5), num_attn_layers counts only full-attention layers. Use model_registry.py helpers to filter by backend. To add/remove models, edit only this file. inference.dedicated_engine and inference.serverless_engine name the measured serve stack for that row. Omit a key to use the family serve image. modal models train LoRA or Full on H100s/H200s via our train.py; finetuning.context_length is the model's max trainable context = HF config max_position_embeddings (Qwen2.5 32768, Qwen3 dense 40960, Qwen3.5/3.6/3.8/Coder 262144, Qwen4 1048576, Llama 3.x / GPT-OSS / Antares-1B 131072, Antares-350M 32768, Granite 4.2 131072, Bolt E2B 131072, DR-Tulu2 262144, North Mini Code 500000, MiniCPM5 524288, Mellum 131072, LFM3-1.7B 262144, LFM2.5-230M/350M/1.2B 32768 per Liquid's documented window, LFM2.5-8B-A1B 128000, LFM2.5-2.6B 131072; train.py applies no RoPE scaling). context_length (top-level) is the published inference window (YaRN-extended where the vendor documents it: Qwen2.5\u22657B and Qwen3 dense \u2192 131072; Qwen2.5-0.5B stays 32768). The runner snaps the actual training MAX_LENGTH up from dataset stats using finetuning_providers.<backend> policy below. finetuning.gpu_type, when set, is the measured training GPU and replaces the params table. pricing.train_from_usd is the 'from' price of a typical small LoRA run at cost: its typical GPU-minutes \u00d7 Modal's H100 rate ($3.95/h, modal.com/pricing, retrieved 2026-11-20) on 1\u00d7H100 (\u226472B). pricing.run_from_usd_per_1m_output is serving per 1M output tokens (Modal L4/L40S self-hosted vLLM floors; MoE uses active-param band). group is the marketing library tab label (Group on /models specs); provider comes from providers.display_names. model.marketing holds buyer-facing copy per model (pitch, description, overview, good_for) for the marketing site detail pages. group is only the library tab/filter label. library_filters defines the marketing /models multi-select filters (use_case, tier, context); each model.use_cases lists which use-case filter ids apply. tier/context filters match model.tier and model.context_length against library_filters entries. The order of the models array is the catalog display order within a tier (newest generation first); recommendation ranking is decided by benchmark grades, not by this order.",
   "providers": {
     "comment": "Friendly display name per model-id prefix (the part before the first '/'), keyed lowercase, under display_names. Used by overbae.services.model_library to label each model's family/provider on the public /library pages. Unknown prefixes fall back to a title-cased version of the raw prefix \u2014 add an entry here instead of hardcoding it in Python.",
     "display_names": {
@@ -19,10 +19,472 @@
       "deepseek": "DeepSeek",
       "x-ai": "xAI",
       "anthropic": "Anthropic",
-      "nanbeige": "Nanbeige"
+      "nanbeige": "Nanbeige",
+      "openbmb": "OpenBMB",
+      "ibm-granite": "IBM",
+      "coherelabs": "Cohere",
+      "jetbrains": "JetBrains",
+      "allenai": "Allen AI"
     }
   },
   "models": [
+{
+      "id": "openbmb/MiniCPM5-15B-A2.5B",
+      "openrouter_id": null,
+      "hf_model_id": "openbmb/MiniCPM5-15B-A2.5B",
+      "display": "MiniCPM5 15B-A2.5B",
+      "tier": "mid",
+      "params": "15B-A2.5B",
+      "total_params_b": 15.0,
+      "context_length": 524288,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2048,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "vllm_minicpm",
+        "serverless_engine": "vllm_minicpm",
+        "gpu_type": "L40S",
+        "max_model_len": 8192,
+        "lora_supported": false
+      },
+      "finetuning": {
+        "context_length": 524288,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": false
+          }
+        },
+        "real_max_context_length": 8192,
+        "unsloth_image": "qwen4_56397f9"
+      },
+      "num_attn_layers": 28,
+      "num_kv_heads": 2,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "MiniCPM5",
+      "pricing": {
+        "train_from_usd": 0.61,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "15B MoE with 2.5B active and a 512K position window.",
+        "description": "MiniCPM5-15B-A2.5B is a 15B-total, 2.5B-active MoE. The chat template closes an empty think block when enable_thinking is false.",
+        "overview": "28 layers, hidden size 2048, 2 KV heads, head dim 128. vLLM 0.35 serves the base on an L40S. LoRA serving is off. Training uses the Qwen4 image.",
+        "good_for": [
+          "Chat agents on a 2.5B-active MoE",
+          "Long position window"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "openbmb/MiniCPM5-15B-A2.5B"
+      ],
+      "moe": true
+},
+{
+      "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16",
+      "openrouter_id": null,
+      "hf_model_id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16",
+      "display": "Nemotron 3.5 Bolt E2B",
+      "tier": "small",
+      "params": "5.1B",
+      "total_params_b": 5.1,
+      "context_length": 131072,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 1536,
+      "fp8_supported": false,
+      "inference": {
+        "gpu_type": "L4",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 131072,
+        "max_batch_size": 4,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": false
+          }
+        },
+        "real_max_context_length": 8192,
+        "unsloth_image": "u2026_11_9"
+      },
+      "num_attn_layers": 7,
+      "num_kv_heads": 1,
+      "head_dim": 256,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Nemotron",
+      "pricing": {
+        "train_from_usd": 0.43,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "5.1B Gemma 4 finetune. Thinking turns off.",
+        "description": "Nemotron 3.5 Bolt E2B is an NVIDIA finetune of Gemma 4 E2B. It trains with LoRA on the Bolt image and serves on the pinned vLLM image.",
+        "overview": "7 full-attention layers, hidden size 1536, 1 KV head, head dim 256, 131,072-token window. LoRA is the enabled training method.",
+        "good_for": [
+          "Agents that start from the Bolt E2B checkpoint",
+          "LoRA on a Gemma 4 E2B architecture"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16"
+      ]
+},
+{
+      "id": "allenai/DR-Tulu2-4B",
+      "openrouter_id": null,
+      "hf_model_id": "allenai/DR-Tulu2-4B",
+      "display": "DR Tulu2 4B",
+      "tier": "compact",
+      "params": "4.5B",
+      "total_params_b": 4.5,
+      "context_length": 262144,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2560,
+      "fp8_supported": false,
+      "inference": {
+        "gpu_type": "L4",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 262144,
+        "max_batch_size": 4,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192,
+        "unsloth_image": "u2026_10_7"
+      },
+      "num_attn_layers": 8,
+      "num_kv_heads": 4,
+      "head_dim": 256,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "DR Tulu",
+      "pricing": {
+        "train_from_usd": 0.43,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "4.5B deep-research finetune of Qwen 3.5 4B.",
+        "description": "DR Tulu2 4B is an Allen AI finetune of Qwen 3.5 4B for deep-research tool use. It uses the Qwen 3.5 train image and chat template.",
+        "overview": "8 full-attention layers, hidden size 2560, 4 KV heads, head dim 256, 262,144-token window.",
+        "good_for": [
+          "Deep-research agents",
+          "Tool-calling LoRA on a Qwen 3.5 4B base"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "allenai/DR-Tulu2-4B"
+      ]
+},
+{
+      "id": "CohereLabs/North-Mini-Code-1.0",
+      "openrouter_id": null,
+      "hf_model_id": "unsloth/North-Mini-Code-1.0",
+      "display": "North Mini Code 1.0",
+      "tier": "large",
+      "params": "30.5B-A3B",
+      "total_params_b": 30.5,
+      "context_length": 500000,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2048,
+      "fp8_supported": false,
+      "inference": {
+        "gpu_type": "H100",
+        "max_model_len": 8192,
+        "lora_supported": true
+      },
+      "finetuning": {
+        "context_length": 500000,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192,
+        "unsloth_image": "u2026_10_7"
+      },
+      "num_attn_layers": 13,
+      "num_kv_heads": 4,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": true,
+      "disabled_reason": "Completions keep Cohere channel tokens in content.",
+      "group": "North",
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 6.0
+      },
+      "marketing": {
+        "pitch": "30.5B coding MoE, 3B active, 500K position window.",
+        "description": "North Mini Code 1.0 is a CohereLabs coding MoE. Training uses the Unsloth copy. Thinking off is reasoning_effort=none.",
+        "overview": "13 full-attention layers, hidden size 2048, 4 KV heads, head dim 128. Full finetuning is off above 30B.",
+        "good_for": [
+          "Coding agents",
+          "LoRA on a 3B-active MoE"
+        ]
+      },
+      "use_cases": [
+        "coding",
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "CohereLabs/North-Mini-Code-1.0"
+      ],
+      "moe": true
+},
+{
+      "id": "JetBrains/Mellum2.1-12B-A2.5B-Instruct",
+      "openrouter_id": null,
+      "hf_model_id": "JetBrains/Mellum2.1-12B-A2.5B-Instruct",
+      "display": "Mellum 2.1 12B-A2.5B",
+      "tier": "mid",
+      "params": "12.1B-A2.5B",
+      "total_params_b": 12.1,
+      "context_length": 131072,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 2304,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "sglang",
+        "serverless_engine": "sglang",
+        "gpu_type": "L40S",
+        "max_model_len": 8192,
+        "lora_supported": true
+      },
+      "finetuning": {
+        "context_length": 131072,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192,
+        "unsloth_image": "u2026_10_7"
+      },
+      "num_attn_layers": 7,
+      "num_kv_heads": 4,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Mellum",
+      "pricing": {
+        "train_from_usd": 0.61,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "12.1B coding MoE with 2.5B active.",
+        "description": "Mellum 2.1 12B-A2.5B Instruct is a JetBrains coding MoE. The chat template does not open a think block. Tool calls are Hermes JSON.",
+        "overview": "7 full-attention layers, hidden size 2304, 4 KV heads, head dim 128. The checkpoint's position window is 131,072 with YaRN from 8,192.",
+        "good_for": [
+          "Coding agents",
+          "LoRA on a 2.5B-active MoE"
+        ]
+      },
+      "use_cases": [
+        "coding",
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "JetBrains/Mellum2.1-12B-A2.5B-Instruct"
+      ],
+      "moe": true
+},
+{
+      "id": "ibm-granite/granite-4.2-8b",
+      "openrouter_id": null,
+      "hf_model_id": "ibm-granite/granite-4.2-8b",
+      "display": "Granite 4.2 8B",
+      "tier": "small",
+      "params": "8.8B",
+      "total_params_b": 8.8,
+      "context_length": 131072,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 4096,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "sglang",
+        "serverless_engine": "sglang",
+        "gpu_type": "L4",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 131072,
+        "max_batch_size": 4,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192,
+        "unsloth_image": "u2026_10_7"
+      },
+      "num_attn_layers": 40,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Granite 4.2",
+      "pricing": {
+        "train_from_usd": 0.46,
+        "run_from_usd_per_1m_output": 4.0
+      },
+      "marketing": {
+        "pitch": "8.8B dense Granite 4.2 for chat and tool use.",
+        "description": "Granite 4.2 8B is a dense IBM checkpoint. Tool calls use Qwen-style XML. Thinking off is enable_thinking=false.",
+        "overview": "40 layers, hidden size 4096, 8 KV heads, head dim 128, 131,072-token window.",
+        "good_for": [
+          "Tool-calling agents",
+          "Dense LoRA around 9B"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "ibm-granite/granite-4.2-8b"
+      ]
+},
+{
+      "id": "ibm-granite/granite-4.2-30b",
+      "openrouter_id": null,
+      "hf_model_id": "ibm-granite/granite-4.2-30b",
+      "display": "Granite 4.2 30B",
+      "tier": "large",
+      "params": "29.3B",
+      "total_params_b": 29.3,
+      "context_length": 131072,
+      "supports_tool_calling": true,
+      "type": "chat",
+      "hidden_size": 4096,
+      "fp8_supported": false,
+      "inference": {
+        "dedicated_engine": "sglang",
+        "serverless_engine": "sglang",
+        "gpu_type": "H100",
+        "max_model_len": 8192
+      },
+      "finetuning": {
+        "context_length": 131072,
+        "max_batch_size": 1,
+        "min_batch_size": 1,
+        "training_type": {
+          "full": {
+            "enabled": false,
+            "context_length": 8192,
+            "validated_context_length": false
+          },
+          "lora": {
+            "enabled": true,
+            "context_length": 8192,
+            "validated_context_length": true
+          }
+        },
+        "real_max_context_length": 8192,
+        "unsloth_image": "u2026_10_7"
+      },
+      "num_attn_layers": 64,
+      "num_kv_heads": 8,
+      "head_dim": 128,
+      "backend": "modal",
+      "disabled": false,
+      "disabled_reason": null,
+      "group": "Granite 4.2",
+      "pricing": {
+        "train_from_usd": 1.22,
+        "run_from_usd_per_1m_output": 10.0
+      },
+      "marketing": {
+        "pitch": "29.3B dense Granite 4.2 for chat and tool use.",
+        "description": "Granite 4.2 30B is a dense IBM checkpoint. Tool calls use Qwen-style XML. Thinking off is enable_thinking=false.",
+        "overview": "64 layers, hidden size 4096, 8 KV heads, head dim 128, 131,072-token window. LoRA is the enabled training method.",
+        "good_for": [
+          "Tool-calling agents",
+          "Dense LoRA near 30B"
+        ]
+      },
+      "use_cases": [
+        "tool-calling"
+      ],
+      "benchmark_hf_model_ids": [
+        "ibm-granite/granite-4.2-30b"
+      ]
+},
 {
       "id": "Nanbeige/Nanbeige4.3-3B",
       "openrouter_id": null,

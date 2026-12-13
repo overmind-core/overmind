@@ -14,8 +14,10 @@ export type ProviderId =
   | "deepseek"
   | "google"
   | "inception"
+  | "ibm"
   | "inflection"
   | "jaredpalmer"
+  | "jetbrains"
   | "kimi"
   | "liquid"
   | "meta"
@@ -26,6 +28,7 @@ export type ProviderId =
   | "nous"
   | "nvidia"
   | "openai"
+  | "openbmb"
   | "openrouter"
   | "perplexity"
   | "qwen"
@@ -99,9 +102,11 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
   cursor: { id: "cursor", providerLabel: "Cursor", providerSlug: "cursor" },
   deepseek: { id: "deepseek", providerLabel: "DeepSeek", providerSlug: "deepseek" },
   google: { id: "google", providerLabel: "Gemini", providerSlug: "google" },
+  ibm: { id: "ibm", providerLabel: "IBM", providerSlug: "ibm" },
   inception: { id: "inception", providerLabel: "Inception", providerSlug: "inception" },
   inflection: { id: "inflection", providerLabel: "Inflection", providerSlug: "inflection" },
   jaredpalmer: { id: "jaredpalmer", providerLabel: "Jared Palmer", providerSlug: "jaredpalmer" },
+  jetbrains: { id: "jetbrains", providerLabel: "JetBrains", providerSlug: "jetbrains" },
   kimi: { id: "kimi", providerLabel: "Kimi", providerSlug: "moonshotai" },
   liquid: { id: "liquid", providerLabel: "Liquid", providerSlug: "liquid" },
   meta: { id: "meta", providerLabel: "Meta", providerSlug: "meta" },
@@ -112,6 +117,7 @@ const PROVIDER_BY_SLUG: Record<Exclude<ProviderId, "unknown">, ProviderBundle> =
   nous: { id: "nous", providerLabel: "Nous", providerSlug: "nousresearch" },
   nvidia: { id: "nvidia", providerLabel: "NVIDIA", providerSlug: "nvidia" },
   openai: { id: "openai", providerLabel: "OpenAI", providerSlug: "openai" },
+  openbmb: { id: "openbmb", providerLabel: "OpenBMB", providerSlug: "openbmb" },
   openrouter: { id: "openrouter", providerLabel: "OpenRouter", providerSlug: "openrouter" },
   perplexity: { id: "perplexity", providerLabel: "Perplexity", providerSlug: "perplexity" },
   qwen: { id: "qwen", providerLabel: "Qwen", providerSlug: "qwen" },
@@ -145,12 +151,14 @@ const PROVIDER_ALIASES: Record<string, Exclude<ProviderId, "unknown">> = {
   bedrock: "amazon",
   bytedanceseed: "bytedance",
   chatglm: "zhipu",
+  coherelabs: "cohere",
   deepseekai: "deepseek",
   doubao: "bytedance",
   gemini: "google",
   glm: "zhipu",
   googleai: "google",
   hunyuan: "tencent",
+  ibmgranite: "ibm",
   liquidai: "liquid",
   metallama: "meta",
   mistralai: "mistral",

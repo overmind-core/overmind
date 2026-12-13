@@ -56,6 +56,14 @@ _ORDERING = [
     ("fdtn-ai/antares-1b", "antares"),
     ("nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16", "bolt"),
     ("ibm-granite/granite-4.0-h-tiny", "antares"),
+    ("ibm-granite/granite-4.2-8b", "granite42"),
+    ("ibm-granite/granite-4.2-30b", "granite42"),
+    ("nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16", "bolt_e2b"),
+    ("allenai/DR-Tulu2-4B", "qwen35"),
+    ("CohereLabs/North-Mini-Code-1.0", "north"),
+    ("unsloth/North-Mini-Code-1.0", "north"),
+    ("openbmb/MiniCPM5-15B-A2.5B", "minicpm5"),
+    ("JetBrains/Mellum2.1-12B-A2.5B-Instruct", "mellum"),
     ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B", "nemotron35"),
     ("unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B", "nemotron35"),
     ("nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16", "nemotron"),
@@ -102,6 +110,7 @@ def test_serve_image_key_from_base_model() -> None:
     assert serve_image_key("unsloth/Qwen3.5-4B") == "sglang"
     assert serve_image_key("Qwen/Qwen3-Coder-30B-A3B-Instruct") == "vllm"
     assert serve_image_key("LiquidAI/LFM3-1.7B") == "vllm_lfm3"
+    assert serve_image_key("openbmb/MiniCPM5-15B-A2.5B") == "vllm_minicpm"
     assert serve_image_key("ft-292bb9da-lfm3-1-7b") == "vllm_lfm3"
     assert serve_image_key(".base_models/LiquidAI--LFM3-1.7B") == "vllm_lfm3"
 

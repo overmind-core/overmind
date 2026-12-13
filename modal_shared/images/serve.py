@@ -14,6 +14,7 @@ from modal_shared.stacks import (
     SERVE_SGLANG_QWEN4,
     SERVE_VLLM,
     SERVE_VLLM_LFM3,
+    SERVE_VLLM_MINICPM,
     TRAIN_QEV,
 )
 
@@ -102,11 +103,14 @@ dedicated_sglang_qwen4_image = attach_modelfam(
 )
 # v0.33 has no LFM3. This tag loads the architecture and a conv LoRA.
 dedicated_vllm_lfm3_image = _from_vllm_openai("v0.34.0")
+# v0.33 has no minicpm5_moe. This tag loaded openbmb/MiniCPM5-15B-A2.5B on an L40S.
+dedicated_vllm_minicpm_image = _from_vllm_openai("v0.35.0")
 
 SERVE_IMAGES: dict[str, modal.Image] = {
     SERVE_VLLM: vllm_image,
     SERVE_SGLANG: dedicated_sglang_image,
     SERVE_VLLM_LFM3: dedicated_vllm_lfm3_image,
+    SERVE_VLLM_MINICPM: dedicated_vllm_minicpm_image,
     SERVE_SGLANG_KEV: dedicated_sglang_kev_image,
     SERVE_SGLANG_INKLING: dedicated_sglang_inkling_image,
     SERVE_SGLANG_QWEN4: dedicated_sglang_qwen4_image,

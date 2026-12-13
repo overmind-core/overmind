@@ -15,6 +15,11 @@ describe("getModelProviderInfo", () => {
     expect(getModelProviderInfo("mixtral-8x7b").id).toBe("mistral");
     expect(getModelProviderInfo("qwen3.5-0.8b").id).toBe("qwen");
     expect(getModelProviderInfo("Nanbeige/Nanbeige4.3-3B").id).toBe("nanbeige");
+    expect(getModelProviderInfo("ibm-granite/granite-4.2-8b").id).toBe("ibm");
+    expect(getModelProviderInfo("CohereLabs/North-Mini-Code-1.0").id).toBe("cohere");
+    expect(getModelProviderInfo("openbmb/MiniCPM5-15B-A2.5B").id).toBe("openbmb");
+    expect(getModelProviderInfo("JetBrains/Mellum2.1-12B-A2.5B-Instruct").id).toBe("jetbrains");
+    expect(getModelProviderInfo("allenai/DR-Tulu2-4B").id).toBe("ai2");
     expect(getModelProviderInfo("Clef Flash").id).toBe("cloudflare");
     expect(getModelProviderInfo("Cloudflare/clef-flash").id).toBe("cloudflare");
     expect(getModelProviderInfo("jev-1.13").id).toBe("typesafe");
