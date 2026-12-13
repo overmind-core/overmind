@@ -5,6 +5,66 @@
     "concurrency": 1
   },
   "models": {
+    "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16": {
+      "lora_bf16": {
+        "L4": {
+          "ttft_ms_p50": 48.8,
+          "tokens_per_second_p50": 51.9,
+          "measured_at": "2026-12-13T23:50:00Z",
+          "runtime": "vllm-0.33.0"
+        }
+      }
+    },
+    "allenai/DR-Tulu2-4B": {
+      "lora_bf16": {
+        "L4": {
+          "ttft_ms_p50": 103.8,
+          "tokens_per_second_p50": 29.1,
+          "measured_at": "2026-12-13T23:50:00Z",
+          "runtime": "vllm-0.33.0"
+        }
+      }
+    },
+    "ibm-granite/granite-4.2-8b": {
+      "lora_bf16": {
+        "L4": {
+          "ttft_ms_p50": 139.8,
+          "tokens_per_second_p50": 15.2,
+          "measured_at": "2026-12-13T23:45:00Z",
+          "runtime": "sglang-0.5.22"
+        }
+      }
+    },
+    "ibm-granite/granite-4.2-30b": {
+      "lora_bf16": {
+        "H100": {
+          "ttft_ms_p50": 51.6,
+          "tokens_per_second_p50": 45.5,
+          "measured_at": "2026-12-13T23:45:00Z",
+          "runtime": "sglang-0.5.22"
+        }
+      }
+    },
+    "JetBrains/Mellum2.1-12B-A2.5B-Instruct": {
+      "lora_bf16": {
+        "L40S": {
+          "ttft_ms_p50": 51.2,
+          "tokens_per_second_p50": 130.7,
+          "measured_at": "2026-12-13T23:45:00Z",
+          "runtime": "sglang-0.5.22"
+        }
+      }
+    },
+    "openbmb/MiniCPM5-15B-A2.5B": {
+      "lora_bf16": {
+        "L40S": {
+          "ttft_ms_p50": 41.7,
+          "tokens_per_second_p50": 120.8,
+          "measured_at": "2026-12-13T23:55:00Z",
+          "runtime": "vllm-0.35.0"
+        }
+      }
+    },
     "jaredpalmer/kev-0.8b": {
       "decision": {
         "L4": {
