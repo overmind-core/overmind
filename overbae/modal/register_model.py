@@ -147,11 +147,42 @@ def cached_base_ready(base_dir: Path, base_model: str) -> bool:
     return base_model not in BASES or (base_dir / "head.pt").is_file()
 
 
+def _safetensors_is_complete(path: Path) -> bool:
+    """A truncated shard can still have a non-zero size. The header names the data length."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size < 8:
+                return False
+            header_len = int.from_bytes(handle.read(8), "little")
+            if header_len < 2 or 8 + header_len > size:
+                return False
+            header = json.loads(handle.read(header_len))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    if not isinstance(header, dict):
+        return False
+    data_end = 0
+    for key, meta in header.items():
+        if key == "__metadata__":
+            continue
+        offsets = meta.get("data_offsets") if isinstance(meta, dict) else None
+        if (
+            not isinstance(offsets, list)
+            or len(offsets) != 2
+            or not all(isinstance(item, int) and item >= 0 for item in offsets)
+            or offsets[1] < offsets[0]
+        ):
+            return False
+        data_end = max(data_end, offsets[1])
+    return size >= 8 + header_len + data_end
+
+
 def _snapshot_is_complete(base_dir: Path) -> bool:
     """A present ``config.json`` proves nothing — ``snapshot_download`` fetches small files first,
     so an interrupted download leaves one behind with shards missing, and the next job merges LoRA
     into an incomplete base. Where a safetensors index exists it is authoritative: every shard in
-    ``weight_map`` must exist and be non-empty."""
+    ``weight_map`` must exist and contain the bytes its header declares."""
     if not (base_dir / "config.json").exists():
         return False
     # huggingface_hub streams into *.incomplete next to its .cache dir.
@@ -166,8 +197,14 @@ def _snapshot_is_complete(base_dir: Path) -> bool:
         shards = set(weight_map.values())
         if not shards:
             return False
-        return all((base_dir / s).is_file() and (base_dir / s).stat().st_size > 0 for s in shards)
-    return _dir_has_weights(base_dir)
+        return all(_safetensors_is_complete(base_dir / name) for name in shards)
+    if not _dir_has_weights(base_dir):
+        return False
+    return all(
+        _safetensors_is_complete(path)
+        for path in base_dir.iterdir()
+        if path.is_file() and path.name.endswith(".safetensors")
+    )
 
 
 def _is_quantized_hf_repo(repo_id: str) -> bool:

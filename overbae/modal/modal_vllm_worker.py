@@ -20,7 +20,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import urllib.request
@@ -41,6 +40,20 @@ from modal_shared.serving.artifacts import BASE_MANIFEST, read_base_manifest
 from modal_shared.serving.sglang import select_sglang_adapter
 
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT", "overmind-dev")
+
+
+def _adapter_spec(model_path: str, base_identity: str):
+    """Family for a runtime adapter load.
+
+    ``base_identity`` is the sealed digest. Family patterns match the repo id.
+    """
+    from modal_shared.modelfam import resolve
+
+    repo = ""
+    base = Path(WEIGHTS_MOUNT) / model_path
+    if (base / BASE_MANIFEST).is_file():
+        repo = read_base_manifest(base)["repo"]
+    return resolve(repo or base_identity)
 
 
 def _serve_process_env(engine: str, spec) -> dict | None:
@@ -632,8 +645,6 @@ class _BaseVLLMWorker:
                 )
                 cmd += multimodal_text_only_args()
 
-            if _os.environ.get("OVERMIND_FOLD_ADAPTER"):
-                cmd = [sys.executable, "-m", "modal_shared.serving.fold_serve", *cmd[1:]]
         print(f"Starting {engine}:", " ".join(cmd))
         if getattr(self, "direct_vllm", False) and _os.environ.get("INFERENCE_API_KEY"):
             # The public tunnel hits this port. The key is not part of the logged command.
@@ -643,6 +654,10 @@ class _BaseVLLMWorker:
         # are not mangled by the shell.
         self._journal.emit("starting_engine_process")
         launch_env = _serve_process_env(engine, spec)
+        if _os.environ.get("OVERMIND_FOLD_ADAPTER"):
+            from modal_shared.serving.merge import fold_process_env
+
+            launch_env = fold_process_env(launch_env)
         self._sglang_admin_key = (launch_env or {}).get("SGLANG_ADMIN_API_KEY", "")
         self._proc = subprocess.Popen(cmd, env=launch_env)  # noqa: S603
         _wait_for_vllm(proc=self._proc, journal=self._journal)
@@ -732,10 +747,12 @@ class _BaseVLLMWorker:
             engine = str(getattr(self, "engine", "vllm"))
             headers: dict = {}
             if engine.startswith("sglang"):
-                from modal_shared.modelfam import resolve
                 from modal_shared.serving.sglang import normalize_sglang_adapter
 
-                spec = resolve(getattr(self, "base_identity", "") or "")
+                spec = _adapter_spec(
+                    getattr(self, "model_path", ""),
+                    getattr(self, "base_identity", "") or "",
+                )
                 keep_targets = spec.sglang_adapter_targets or spec.lora_target_modules or ""
                 normalize_sglang_adapter(staged, keep_targets=keep_targets)
                 load_url = f"http://localhost:{VLLM_PORT}/load_lora_adapter"

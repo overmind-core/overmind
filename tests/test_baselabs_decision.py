@@ -3,7 +3,15 @@ import pytest
 from modal_shared.modelfam import resolve
 from modal_shared.serving.decision_http import decision_endpoint_name, qev_serve_command
 from modal_shared.stacks import SERVE_QEV, TRAIN_QEV
-from overbae.services.sft_assets.qev_engine import admit_baselabs_row, baselabs_row
+from overbae.services.sft_assets.qev_engine import (
+    admit_baselabs_row,
+    baselabs_row,
+    checkpoint_attention,
+    onejev_command,
+    prompt_token_ids,
+    question_suffix,
+    require_publishable_policy,
+)
 
 pytestmark = pytest.mark.covers("model-runtime")
 
@@ -64,6 +72,76 @@ def test_baselabs_row_uses_the_readout_slot_names() -> None:
     )
     assert score["state"] == {"queue": 4}
     assert score["target"] == {"0": 0.25, "1": 0.75}
+
+
+def test_admission_counts_the_question() -> None:
+    seen = {}
+
+    class Tokenizer:
+        chat_template = ""
+
+        def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True):
+            seen["text"] = "\n".join(message["content"] for message in messages)
+            return seen["text"]
+
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": [1] * len(text)}
+
+    record = {
+        "state": "x",
+        "questions": {
+            "decision": {
+                "type": "choice",
+                "instructions": "Which side landed?",
+                "criteria": {"heads": "heads", "tails": "tails"},
+            }
+        },
+    }
+    ids = prompt_token_ids(Tokenizer(), record)
+    assert "Which side landed?" in seen["text"]
+    assert len(ids) > len("x")
+    assert question_suffix(record["questions"]["decision"]).startswith("Question:")
+
+
+def test_onejev_command_uses_the_recorded_plan(tmp_path, monkeypatch) -> None:
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text(
+        '{"modeling_overrides": {"attention": {"full_attention": "block_bidirectional"}}}'
+    )
+    monkeypatch.setenv("PER_DEVICE_BATCH", "1")
+    monkeypatch.setenv("GRAD_ACCUM", "8")
+    monkeypatch.setenv("LORA_R", "16")
+    monkeypatch.setenv("LORA_ALPHA", "32")
+    monkeypatch.setenv("LORA_DROPOUT", "0")
+    monkeypatch.setenv("WEIGHT_DECAY", "0.01")
+    monkeypatch.setenv("WARMUP_RATIO", "0.05")
+    monkeypatch.setenv("PADDED_TOKEN_BUDGET", "4096")
+    monkeypatch.setenv("LORA_TARGET_MODULES", "all-linear")
+    command = onejev_command(base, tmp_path / "train.jsonl", tmp_path / "runs", tmp_path / "merged")
+    assert command[command.index("--lora-alpha") + 1] == "32"
+    assert command[command.index("--weight-decay") + 1] == "0.01"
+    assert command[command.index("--max-rows") + 1] == "1"
+    assert command[command.index("--batch-tokens") + 1] == "4096"
+    assert command[command.index("--accum-rows") + 1] == "8"
+    assert command[command.index("--attention") + 1] == "noncausal"
+    assert "--target-modules" not in command
+    assert checkpoint_attention(base) == "noncausal"
+
+
+def test_baselabs_rejects_development_loss_selection() -> None:
+    with pytest.raises(ValueError, match="last checkpoint"):
+        require_publishable_policy(
+            {
+                "mode": "off",
+                "selection": "development_loss",
+                "early_stopping": None,
+                "generation": None,
+            }
+        )
+
+
+def test_baselabs_row_rejects_a_weighted_decision() -> None:
     with pytest.raises(ValueError, match="weight 1"):
         admit_baselabs_row(
             {

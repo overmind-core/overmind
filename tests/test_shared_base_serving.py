@@ -15,6 +15,25 @@ from overbae.modal import modal_vllm_worker as serving
 pytestmark = pytest.mark.covers("model-runtime")
 
 
+def test_sglang_adapter_load_uses_the_base_repo(tmp_path, monkeypatch):
+    from modal_shared.serving.artifacts import seal_base
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text("{}")
+    header = json.dumps({"w": {"dtype": "U8", "shape": [1], "data_offsets": [0, 1]}}).encode()
+    (base / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + b"\0")
+    manifest = seal_base(base, "Qwen/Qwen4-35B-A3B")
+    monkeypatch.setattr(serving, "WEIGHTS_MOUNT", str(tmp_path))
+    spec = serving._adapter_spec("base", manifest["identity"])
+    assert spec.key == "qwen4"
+    assert spec.lora_target_modules == "o_proj"
+    assert spec.sglang_process_env == "modal_shared.serving.qwen4"
+    from modal_shared.modelfam import resolve
+
+    assert resolve(manifest["identity"]).key == "unknown"
+
+
 def test_shared_worker_resolves_family_from_sealed_base(monkeypatch, tmp_path):
     obj = serving._BaseVLLMWorker()
     obj.model_path = "base"

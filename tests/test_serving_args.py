@@ -526,3 +526,20 @@ def test_folded_sglang_checkpoint_keeps_only_named_leaves(tmp_path: Path) -> Non
     write_folded_checkpoint(base, adapter, folded)
     weight = load_file(folded / "model.safetensors")["model.layers.0.self_attn.o_proj.weight"]
     assert torch.equal(weight, torch.full((4, 4), 2.0))
+
+
+def test_fold_hook_is_imported_by_spawned_children(tmp_path: Path) -> None:
+    import os
+
+    from modal_shared.serving.merge import fold_process_env
+
+    hooked = fold_process_env(
+        {"OVERMIND_FOLD_ADAPTER": str(tmp_path / "adapter"), "PYTHONPATH": str(tmp_path)}
+    )
+    hook, _, rest = hooked["PYTHONPATH"].partition(os.pathsep)
+    assert rest == str(tmp_path)
+    text = (Path(hook) / "sitecustomize.py").read_text()
+    assert text == (
+        "from modal_shared.serving.merge import install_weight_fold\ninstall_weight_fold()\n"
+    )
+    assert fold_process_env({"PYTHONPATH": "x"})["PYTHONPATH"] == "x"

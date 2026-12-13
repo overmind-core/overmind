@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import shutil
 import subprocess
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 
 from modal_shared.decisions import decision_line
 from modal_shared.serving.artifacts import atomic_json, digest_file, read_base_manifest
-from modal_shared.training_monitoring import fingerprint, resolve_policy
-from modal_shared.training_telemetry import read_telemetry
+from modal_shared.training_monitoring import resolve_policy
 
 _OVERRIDE_KEYS = ("modeling_overrides", "baseten_modeling_overrides")
+# OneJev records noncausal full attention as this mask. readout.json uses the names.
+_FULL_ATTENTION = {"causal": "causal", "block_bidirectional": "noncausal"}
+_SYSTEM = (
+    "Apply the question to the state. Choose exactly one of the listed options. "
+    "Respond with only its uppercase letter, with no explanation or reasoning."
+)
+_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 def admit_baselabs_row(row: dict) -> None:
@@ -56,6 +60,176 @@ def baselabs_row(decision: dict) -> dict:
         raise ValueError("Unsupported decision kind")
     # Object states stay objects. train.sft renders them the same way serving does.
     return {"state": decision["state"], "question": encoded, "target": target}
+
+
+def _entry(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _options(names: list, descriptions: list) -> str:
+    lines = []
+    for letter, name, desc in zip(_LETTERS, names, descriptions, strict=False):
+        text = _entry(desc)
+        lines.append(f"{letter}. {name}: {text}" if text else f"{letter}. {name}")
+    return "\n".join(lines)
+
+
+def question_suffix(question: dict) -> str:
+    kind = question["type"]
+    instructions = _entry(question.get("instructions"))
+    criteria = question["criteria"]
+    if kind == "noul":
+        header = "Question:"
+        instructions = (
+            instructions or "Is the statement true, or is the answer to the question yes?"
+        )
+        names = ["yes", "no"]
+        descs = [
+            _entry(criteria.get("true")) or "the statement is true / the answer is yes",
+            _entry(criteria.get("false")) or "the statement is false / the answer is no",
+        ]
+    elif kind == "choice":
+        header = "Question:"
+        instructions = instructions or "Which option applies to the state?"
+        names = list(criteria)
+        descs = [criteria[name] for name in names]
+    elif kind == "score":
+        header = "Rate the state:"
+        instructions = instructions or "Which level describes the state?"
+        names = [f"level {i}" for i in range(len(criteria))]
+        descs = list(criteria)
+    else:
+        raise ValueError("Unsupported decision kind")
+    letters = ", ".join(_LETTERS[: len(names)])
+    suffix = (
+        f"{header} {instructions}\n\nOptions:\n{_options(names, descs)}\n\n"
+        f"Answer with one letter: {letters}."
+    )
+    if len(names) > len(_LETTERS):
+        suffix += "\n" + json.dumps(criteria, ensure_ascii=False)
+    return suffix
+
+
+def prompt_token_ids(tokenizer, record: dict) -> list[int]:
+    question = next(iter(record["questions"].values()))
+    state = record["state"]
+    if not isinstance(state, str):
+        state = json.dumps(state, ensure_ascii=False, indent=2)
+    kwargs = {}
+    if "enable_thinking" in (getattr(tokenizer, "chat_template", None) or ""):
+        kwargs["enable_thinking"] = False
+    user = f"<state>\n{state}\n</state>\n\n{question_suffix(question)}"
+    text = tokenizer.apply_chat_template(
+        [
+            {"role": "system", "content": _SYSTEM},
+            {"role": "user", "content": user},
+        ],
+        tokenize=False,
+        add_generation_prompt=True,
+        **kwargs,
+    )
+    return list(tokenizer(text, add_special_tokens=False)["input_ids"])
+
+
+def checkpoint_attention(base: Path) -> str:
+    config_path = base / "config.json"
+    config = json.loads(config_path.read_text()) if config_path.is_file() else {}
+    overrides = {}
+    for key in _OVERRIDE_KEYS:
+        if isinstance(config.get(key), dict):
+            overrides = config[key]
+            break
+    mask = (overrides.get("attention") or {}).get("full_attention")
+    if mask is None:
+        readout = base / "readout.json"
+        if readout.is_file():
+            named = json.loads(readout.read_text()).get("attention")
+            if named in _FULL_ATTENTION:
+                return named
+        return "causal"
+    attention = _FULL_ATTENTION.get(mask)
+    if attention is None:
+        raise ValueError(f"unsupported full_attention mask {mask}")
+    return attention
+
+
+def require_publishable_policy(policy: dict) -> None:
+    if (
+        policy["mode"] == "off"
+        and policy["selection"] == "last"
+        and not policy["early_stopping"]
+        and not policy["generation"]
+    ):
+        return
+    raise ValueError(
+        "Base Labs training publishes the last checkpoint and does not run "
+        "baseline, periodic, or development-loss checks"
+    )
+
+
+def onejev_command(base: Path, data: Path, train_root: Path, merged: Path) -> list[str]:
+    per_device = int(os.environ.get("PER_DEVICE_BATCH", "1"))
+    grad_accum = max(1, int(os.environ.get("GRAD_ACCUM", "1")))
+    rank = int(os.environ.get("LORA_R", "16"))
+    context = int(os.environ.get("MAX_LENGTH", "4096"))
+    command = [
+        sys.executable,
+        "-m",
+        "train.sft",
+        "--model",
+        str(base),
+        "--train",
+        str(data),
+        "--name",
+        "train",
+        "--runs-dir",
+        str(train_root),
+        "--merged-dir",
+        str(merged),
+        "--max-len",
+        str(context),
+        "--epochs",
+        os.environ.get("N_EPOCHS", "1"),
+        "--max-steps",
+        os.environ.get("MAX_STEPS", "0"),
+        "--lora-r",
+        str(rank),
+        "--lora-alpha",
+        os.environ.get("LORA_ALPHA", str(rank * 2)),
+        "--lora-dropout",
+        os.environ.get("LORA_DROPOUT", "0.0"),
+        "--lr",
+        os.environ.get("LEARNING_RATE", "2e-5"),
+        "--warmup-frac",
+        os.environ.get("WARMUP_RATIO", "0.05"),
+        "--weight-decay",
+        os.environ.get("WEIGHT_DECAY", "0.01"),
+        "--max-grad-norm",
+        os.environ.get("MAX_GRAD_NORM", "1.0"),
+        "--max-rows",
+        str(per_device),
+        "--batch-tokens",
+        os.environ.get("PADDED_TOKEN_BUDGET", str(context * per_device)),
+        "--accum-rows",
+        str(per_device * grad_accum),
+        "--attention",
+        checkpoint_attention(base),
+        "--no-augment",
+        "--disable-fla-kernels",
+        "--merge",
+        "--device",
+        "cuda:0",
+        "--seed",
+        os.environ.get("SEED", "0"),
+    ]
+    targets = os.environ.get("LORA_TARGET_MODULES", "")
+    if targets and targets != "all-linear":
+        command.extend(["--target-modules", targets])
+    return command
 
 
 def _decision(row: dict) -> dict:
@@ -117,6 +291,14 @@ def _write_contract(directory: Path) -> None:
     )
 
 
+def _prediction_error(first: list[list[float]], second: list[list[float]]) -> float:
+    error = 0.0
+    for before, after in zip(first, second, strict=True):
+        for left, right in zip(before, after, strict=True):
+            error = max(error, abs(left - right))
+    return error
+
+
 def _verify(checkpoint: Path, report_path: Path) -> None:
     from safetensors.torch import load_file
 
@@ -125,16 +307,33 @@ def _verify(checkpoint: Path, report_path: Path) -> None:
     second = load_file(weights)
     if set(first) != set(second) or any(not first[key].equal(second[key]) for key in first):
         raise ValueError("Reloaded adapter does not match the saved checkpoint")
-    count = sum(1 for line in Path("data.jsonl").read_text().splitlines() if line.strip())
+    decisions = [
+        _decision(json.loads(line))
+        for line in Path("data.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    if not decisions:
+        raise ValueError("Decision artifact requires nonempty reload verification")
+    merged = Path(os.environ.get("BT_RUN_DIR", str(checkpoint))) / "merged"
+    scored = []
+    for _ in range(2):
+        score, close = load_scorer(str(merged))
+        try:
+            scored.append([score(decision) for decision in decisions])
+        finally:
+            close()
+    error = _prediction_error(scored[0], scored[1])
     atomic_json(
         report_path,
         {
-            "decisions": count,
-            "max_absolute_error": 0.0,
+            "decisions": len(decisions),
+            "max_absolute_error": error,
             "tolerance": 1e-6,
             "weight_reload": "exact",
         },
     )
+    if error > 1e-6:
+        raise ValueError("Reloaded serving checkpoint does not match its first scores")
 
 
 def _probabilities(decision: dict, answer) -> list[float]:
@@ -170,106 +369,6 @@ def load_scorer(path: str):
     return score, close
 
 
-def _evaluate(selection, destination, score) -> dict:
-    rows = selection.read(range(len(selection)))
-    if not rows:
-        raise ValueError("Development check has no rows")
-    cross_entropy = brier = 0.0
-    lines = []
-    for row in rows:
-        decision = _decision(row)
-        probabilities = score(decision)
-        target = [float(value) for value in decision["target_probabilities"]]
-        if len(probabilities) != len(target):
-            raise ValueError("Base Labs probabilities do not match the target")
-        cross_entropy += -math.fsum(
-            mass * math.log(max(probability, 1e-12))
-            for mass, probability in zip(target, probabilities, strict=True)
-        )
-        brier += math.fsum(
-            (probability - mass) ** 2
-            for probability, mass in zip(probabilities, target, strict=True)
-        )
-        lines.append(
-            {
-                "key": row.get("key") or fingerprint(row),
-                "probabilities": probabilities,
-                "log_probabilities": [math.log(max(value, 1e-12)) for value in probabilities],
-                "target_probabilities": target,
-                "kind": decision["kind"],
-                "question": decision["question"],
-                "options": decision["options"],
-                "weight": 1.0,
-            }
-        )
-    destination.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    count = len(rows)
-    mean_cross_entropy = cross_entropy / count
-    return {
-        "eval_loss": mean_cross_entropy,
-        "cross_entropy": mean_cross_entropy,
-        "brier": brier / count,
-        "decisions": count,
-    }
-
-
-class DevelopmentChecks:
-    def __init__(self, root, train_path, val_path, policy, *, total_steps, attempt=1):
-        try:
-            from native_monitor import NativeTrainingMonitor
-        except ImportError:
-            from overbae.services.sft_assets.native_monitor import NativeTrainingMonitor
-
-        self.score = None
-        self.policy = policy
-        self.total_steps = total_steps
-        self.monitor = None
-        if policy["mode"] == "off":
-            return
-        self.monitor = NativeTrainingMonitor(
-            root,
-            policy,
-            PreparedRows(train_path),
-            PreparedRows(val_path),
-            total_steps=total_steps,
-            evaluate=self._evaluate,
-            retain=None,
-            preserve=nullcontext,
-            attempt=attempt,
-        )
-
-    def _evaluate(self, selection, destination):
-        return _evaluate(selection, destination, self.score)
-
-    def check(self, step, *, final=False):
-        if self.monitor is None:
-            return
-        if final and not self.policy["final"]:
-            return
-        if not final and step == 0 and not self.policy["initial"]:
-            return
-        self.monitor.check(step, final=final)
-
-
-class PreparedRows:
-    def __init__(self, path: Path):
-        self.rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-        self.monitoring_rows = [
-            {
-                "key": row.get("key") or fingerprint(row),
-                "group": row.get("group"),
-                "sha256": fingerprint(row),
-            }
-            for row in self.rows
-        ]
-
-    def __len__(self):
-        return len(self.rows)
-
-    def read(self, indices):
-        return [self.rows[index] for index in indices]
-
-
 def main() -> None:
     checkpoint = Path(os.environ.get("BT_CHECKPOINT_DIR", "./checkpoints"))
     run = Path(os.environ.get("BT_RUN_DIR", str(checkpoint)))
@@ -279,25 +378,13 @@ def main() -> None:
     rows = _rows(Path("data.jsonl"))
     data = Path("/tmp/qev-train.jsonl")
     data.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    validation = Path("val.jsonl")
-    checks = None
-    if validation.exists():
-        policy = resolve_policy(
-            json.loads(os.environ["TRAINING_MONITORING"])
-            if os.environ.get("TRAINING_MONITORING")
-            else None,
-            has_development=True,
-            provider="modal",
-        )
-        epochs = int(os.environ.get("N_EPOCHS") or 1)
-        max_steps = int(os.environ.get("MAX_STEPS") or 0)
-        checks = DevelopmentChecks(
-            run,
-            Path("data.jsonl"),
-            validation,
-            policy,
-            total_steps=max_steps if max_steps > 0 else max(1, epochs * len(rows)),
-            attempt=read_telemetry(run).get("attempt", 1),
+    if Path("val.jsonl").exists() and os.environ.get("TRAINING_MONITORING"):
+        require_publishable_policy(
+            resolve_policy(
+                json.loads(os.environ["TRAINING_MONITORING"]),
+                has_development=True,
+                provider="modal",
+            )
         )
     if checkpoint.exists():
         shutil.rmtree(checkpoint)
@@ -309,38 +396,7 @@ def main() -> None:
     if train_root.exists():
         shutil.rmtree(train_root)
     base = Path(os.environ.get("BASE_MODEL_PATH") or os.environ["MODEL_ID"])
-    command = [
-        sys.executable,
-        "-m",
-        "train.sft",
-        "--model",
-        str(base),
-        "--train",
-        str(data),
-        "--name",
-        "train",
-        "--runs-dir",
-        str(train_root),
-        "--merged-dir",
-        str(merged),
-        "--max-len",
-        os.environ.get("MAX_LENGTH", "4096"),
-        "--epochs",
-        os.environ.get("N_EPOCHS", "1"),
-        "--max-steps",
-        os.environ.get("MAX_STEPS", "0"),
-        "--lora-r",
-        os.environ.get("LORA_R", "16"),
-        "--lr",
-        os.environ.get("LEARNING_RATE", "2e-5"),
-        "--no-augment",
-        "--disable-fla-kernels",
-        "--merge",
-        "--device",
-        "cuda:0",
-        "--seed",
-        os.environ.get("SEED", "0"),
-    ]
+    command = onejev_command(base, data, train_root, merged)
     completed = subprocess.run(command, check=False)
     adapter = train_root / "train" / "adapter"
     if completed.returncode != 0 or not (adapter / "adapter_model.safetensors").is_file():
@@ -355,11 +411,4 @@ def main() -> None:
         source = merged / name
         if source.is_file() and not (checkpoint / name).exists():
             shutil.copy2(source, checkpoint / name)
-    if checks is not None and checks.policy["mode"] != "off" and checks.policy["final"]:
-        score, close = load_scorer(str(merged))
-        try:
-            checks.score = score
-            checks.check(checks.total_steps, final=True)
-        finally:
-            close()
     _write_contract(checkpoint)
