@@ -175,7 +175,10 @@ def encode_record(
         raise ValueError(
             f"schema requires {fixed_length} tokens before state; maximum is {max_length}"
         )
-    state_ids = state_ids[: max_length - fixed_length]
+    if len(state_ids) > max_length - fixed_length:
+        raise ValueError(
+            f"state requires {len(state_ids)} tokens; {max_length - fixed_length} remain"
+        )
     schema_offset = len(prefix_ids) + len(state_ids)
     shifted_questions = tuple(
         EncodedQuestion(
@@ -523,6 +526,8 @@ def load_release_model(
 
     path = Path(model_path)
     if not path.is_dir():
+        if from_pretrained_kwargs.get("local_files_only"):
+            raise FileNotFoundError(f"Clef-2 weights are not local: {model_path}")
         path = Path(snapshot_download(str(model_path)))
     device = torch.device(device)
     device_map = {"": str(device)}
@@ -587,7 +592,7 @@ def systemone_answer(question: dict[str, Any], probabilities: dict[str, float]) 
             "type": "choice",
             "choice": choice,
             "confidence": round(probabilities[choice], 4),
-            "probabilities": {option: round(probabilities[option], 4) for option in options},
+            "probabilities": {option: probabilities[option] for option in options},
         }
     levels = [str(index) for index in range(len(question["criteria"]))]
     return {
@@ -595,7 +600,7 @@ def systemone_answer(question: dict[str, Any], probabilities: dict[str, float]) 
         "score": round(sum(index * probabilities[level] for index, level in enumerate(levels)), 4),
         "confidence": round(max(probabilities[level] for level in levels), 4),
         "legend": dict(zip(levels, question["criteria"])),
-        "probabilities": {level: round(probabilities[level], 4) for level in levels},
+        "probabilities": {level: probabilities[level] for level in levels},
     }
 
 

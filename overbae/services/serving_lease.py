@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from modal_shared.modelfam import serve_image_key
 from modal_shared.serving.artifacts import digest_json
+from modal_shared.serving.decision_http import decision_endpoint_name
 from modal_shared.shared import base_pool_name, rel_weights_path, worker_cls_name
 from modal_shared.stacks import WORKER_MEMORY_MIB
 from overbae.core.errors import InputValidationError
@@ -152,7 +153,7 @@ async def worker(deployed):
     if lease and deployed.inference_contract == "decision":
         return modal.Cls.from_name(
             deployed.serving_runtime["app"],
-            "DecisionEndpoint",
+            decision_endpoint_name(deployed.base_model_id or ""),
             environment_name=lease["environment"],
         ).with_options(
             **options(lease, gpu=True),

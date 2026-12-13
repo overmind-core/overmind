@@ -8,9 +8,34 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import sys
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+# Same ceiling the decision API applies before it calls this port.
+MAX_BODY_BYTES = 256_000
+
+
+class RequestTooLargeError(ValueError):
+    pass
+
+
+def content_length(header: str | None) -> int:
+    if header is None or not header.isascii() or not header.isdigit():
+        raise ValueError("Content-Length must be an integer")
+    length = int(header)
+    if length > MAX_BODY_BYTES:
+        raise RequestTooLargeError("request body exceeds the limit")
+    return length
+
+
+def bearer_ok(header: str | None, api_key: str) -> bool:
+    if not api_key:
+        return True
+    scheme, _, token = (header or "").partition(" ")
+    return scheme.lower() == "bearer" and secrets.compare_digest(token, api_key)
 
 
 def _load(model_path: str, adapter_path: str):
@@ -62,24 +87,36 @@ def main() -> None:
             self.end_headers()
             self.wfile.write(body)
 
-        def do_POST(self):  # noqa: N802
-            if self.path.split("?", 1)[0] != "/v1/systemone":
-                self.send_error(404)
-                return
-            length = int(self.headers.get("content-length", "0"))
-            try:
-                payload = json.loads(self.rfile.read(length))
-                result = systemone(model, processor, payload, max_length=args.max_length)
-                raw = json.dumps(result).encode()
-                status = 200
-            except Exception as exc:
-                raw = json.dumps({"error": f"{type(exc).__name__}: {exc}"}).encode()
-                status = 400
+        def _json(self, status: int, payload: dict) -> None:
+            raw = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_POST(self):  # noqa: N802
+            if self.path.split("?", 1)[0] != "/v1/systemone":
+                self.send_error(404)
+                return
+            if not bearer_ok(self.headers.get("authorization"), args.api_key):
+                self._json(401, {"error": "unauthorized"})
+                return
+            try:
+                length = content_length(self.headers.get("content-length"))
+                payload = json.loads(self.rfile.read(length))
+                result = systemone(model, processor, payload, max_length=args.max_length)
+            except RequestTooLargeError as exc:
+                self._json(413, {"error": str(exc)})
+                return
+            except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except Exception:
+                traceback.print_exc()
+                self._json(500, {"error": "inference failed"})
+                return
+            self._json(200, result)
 
         def log_message(self, fmt, *log_args):
             return

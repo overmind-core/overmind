@@ -1,8 +1,22 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
 import pytest
 
+from modal_shared.clef2_server import (
+    MAX_BODY_BYTES,
+    RequestTooLargeError,
+    bearer_ok,
+    content_length,
+)
 from modal_shared.modelfam import resolve
 from modal_shared.serving.decision_http import clef2_serve_command, decision_endpoint_name
 from modal_shared.stacks import SERVE_CLEF2, TRAIN_CLEF2
+from overbae.services.sft_assets.clef2_engine import (
+    require_distribution_rows,
+    require_last_checkpoint,
+)
 
 pytestmark = pytest.mark.covers("model-runtime")
 
@@ -30,9 +44,74 @@ def test_clef2_serve_command_uses_the_checkpoint_server() -> None:
 
 
 def test_clef2_dedicated_class_name() -> None:
-    from types import SimpleNamespace
-
     from overbae.services.dedicated_runtime import worker_class_name
 
     deployed = SimpleNamespace(base_model_id="Cloudflare/clef-2", inference_contract="decision")
     assert worker_class_name(deployed, "H100") == "H100_clef2_dedicated"
+
+
+def test_clef2_request_limits() -> None:
+    assert content_length(str(MAX_BODY_BYTES)) == MAX_BODY_BYTES
+    with pytest.raises(ValueError, match="integer"):
+        content_length("nope")
+    with pytest.raises(RequestTooLargeError):
+        content_length(str(MAX_BODY_BYTES + 1))
+    assert bearer_ok("Bearer secret", "secret")
+    assert not bearer_ok("Bearer other", "secret")
+    assert bearer_ok(None, "")
+
+
+def test_clef2_training_rejects_mean_targets_and_development_selection(
+    monkeypatch, tmp_path
+) -> None:
+    with pytest.raises(ValueError, match="target_probabilities"):
+        require_distribution_rows([{"target_mean": 0.7}])
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "val.jsonl").write_text('{"row": 1}\n')
+    monkeypatch.setenv(
+        "DECISION_CHECKPOINT_POLICY",
+        '{"fractions":[1],"selection":"development_loss"}',
+    )
+    with pytest.raises(ValueError, match="final checkpoint"):
+        require_last_checkpoint()
+
+
+def test_leased_clef2_worker_uses_clef2_endpoint(monkeypatch) -> None:
+    from overbae.services import serving_lease
+
+    seen = {}
+
+    class Options:
+        def __call__(self, **kwargs):
+            return "endpoint"
+
+    class Cls:
+        def with_options(self, **kwargs):
+            return Options()
+
+    def from_name(_app, name, environment_name):
+        seen["name"] = name
+        seen["environment"] = environment_name
+        return Cls()
+
+    monkeypatch.setattr(serving_lease.modal.Cls, "from_name", from_name)
+    deadline = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    deployed = SimpleNamespace(
+        inference_contract="decision",
+        base_model_id="Cloudflare/clef-2",
+        serving_runtime={
+            "app": "decision-app",
+            "lease": {
+                "deadline": deadline,
+                "execution_seconds": 60,
+                "environment": "overmind-dev",
+            },
+        },
+        gpu_type="H100",
+        weights_path="/weights/.decisions/abc",
+        checkpoint_hash="a" * 64,
+        max_model_len=4096,
+    )
+    assert asyncio.run(serving_lease.worker(deployed)) == "endpoint"
+    assert seen["name"] == "Clef2Endpoint"
+    assert seen["environment"] == "overmind-dev"

@@ -38,6 +38,7 @@ from modal_shared.context_budget import (
 from modal_shared.operational_events import STORE, Journal, pool_key
 from modal_shared.serving.args import lora_load_request
 from modal_shared.serving.artifacts import BASE_MANIFEST, read_base_manifest
+from modal_shared.serving.decision_http import clef2_serve_command
 from modal_shared.serving.sglang import select_sglang_adapter
 
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT", "overmind-dev")
@@ -146,7 +147,12 @@ from modal_shared.images.serve import (  # noqa: E402
     dedicated_vllm_image,
     dedicated_vllm_lfm3_image,
 )
-from modal_shared.stacks import GPU_TIER, WORKER_CLS, WORKER_MEMORY_MIB  # noqa: E402
+from modal_shared.stacks import (  # noqa: E402
+    GPU_TIER,
+    SERVE_CLEF2,
+    WORKER_CLS,
+    WORKER_MEMORY_MIB,
+)
 
 APP_NAME = INFERENCE_APP_NAME
 app = modal.App(APP_NAME)
@@ -463,6 +469,12 @@ class _BaseVLLMWorker:
         engine = getattr(self, "engine", "vllm")
         if adapter_rel and engine == "clef2":
             self._clef2_adapter = str(Path(WEIGHTS_MOUNT) / adapter_rel)
+            contract = _json.loads((Path(self._clef2_adapter) / "decision.json").read_text())
+            if (
+                read_base_manifest(Path(full_path))["identity"]
+                != contract["training"]["base_identity"]
+            ):
+                raise RuntimeError("Clef-2 base revision differs from the trained checkpoint")
         elif adapter_rel:
             adapter_dir = Path(WEIGHTS_MOUNT) / adapter_rel
             if (adapter_dir / "head.pt").is_file():
@@ -547,8 +559,6 @@ class _BaseVLLMWorker:
             f"max_num_seqs={max_num_seqs} vram_gb={vram_gb})"
         )
         if engine == "clef2":
-            from modal_shared.serving.decision_http import clef2_serve_command
-
             cmd = clef2_serve_command(
                 model_path=full_path,
                 adapter_path=getattr(self, "_clef2_adapter", ""),
@@ -1456,9 +1466,6 @@ def _register_clef2_dedicated(cls_name: str, gpu_type: str, target_app, owner) -
             "shutdown": modal.exit()(_qev_shutdown),
         },
     )
-    from modal_shared.images.serve import SERVE_IMAGES
-    from modal_shared.stacks import SERVE_CLEF2
-
     owner[cls_name] = target_app.cls(
         image=SERVE_IMAGES[SERVE_CLEF2],
         gpu=gpu_type,

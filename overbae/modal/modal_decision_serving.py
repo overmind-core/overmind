@@ -138,7 +138,9 @@ def _decision_worker(cls_name, *, engine="vllm"):
         def load(self):
             # One container serves one artifact for its whole life.
             container_meter.METER.configure(
-                cls_name, ref=f"decision_weights:{self.weights_path or self.base_repo}"
+                cls_name,
+                ref=f"decision_weights:{self.weights_path or self.base_repo}",
+                memory_gib=128 if engine == "clef2" else None,
             )
             self.work = Path(tempfile.mkdtemp(prefix="decision-serving-"))
             log_path = self.work / "worker.log"
@@ -159,6 +161,11 @@ def _decision_worker(cls_name, *, engine="vllm"):
                         raise ValueError("Serving identity differs")
                     contract = json.loads((checkpoint / "decision.json").read_text())
                     model_path = contract["training"]["model_config"]["BASE_MODEL_PATH"]
+                    if (
+                        read_base_manifest(Path(model_path))["identity"]
+                        != contract["training"]["base_identity"]
+                    ):
+                        raise ValueError("Serving base differs from the trained base")
                     adapter = str(checkpoint)
                     self.identity = self.artifact_identity
                     self.served_name = self.artifact_identity
