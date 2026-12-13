@@ -101,6 +101,12 @@ def test_admission_counts_the_question() -> None:
     assert "Which side landed?" in seen["text"]
     assert len(ids) > len("x")
     assert question_suffix(record["questions"]["decision"]).startswith("Question:")
+    prepared = {
+        "type": "choice",
+        "instructions": "Which side landed?",
+        "criteria": {"heads": None, "tails": None},
+    }
+    assert "heads: heads" in question_suffix(prepared)
 
 
 def test_onejev_command_uses_the_recorded_plan(tmp_path, monkeypatch) -> None:

@@ -96,7 +96,8 @@ def question_suffix(question: dict) -> str:
         header = "Question:"
         instructions = instructions or "Which option applies to the state?"
         names = list(criteria)
-        descs = [criteria[name] for name in names]
+        # question_schema stores None descriptions. train.sft repeats the option text.
+        descs = [criteria[name] or name for name in names]
     elif kind == "score":
         header = "Rate the state:"
         instructions = instructions or "Which level describes the state?"
