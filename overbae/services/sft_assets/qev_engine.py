@@ -21,6 +21,40 @@ _SYSTEM = (
     "Respond with only its uppercase letter, with no explanation or reasoning."
 )
 _LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# OneJev qev-labels-v2. Two-letter labels that are not a single token are skipped.
+_NOT_ONE_TOKEN = {
+    "BQ",
+    "BZ",
+    "CJ",
+    "CQ",
+    "CZ",
+    "DQ",
+    "DZ",
+    "EJ",
+    "EY",
+    "FJ",
+    "FQ",
+    "FV",
+    "FZ",
+    "GJ",
+    "GK",
+    "GQ",
+    "GZ",
+    "HJ",
+    "IY",
+    "JF",
+    "JG",
+    "JH",
+    "JL",
+    "JN",
+    "JQ",
+}
+_SLOT_LABELS = tuple(
+    list(_LETTERS)
+    + [a + b for a in _LETTERS for b in _LETTERS if a + b not in _NOT_ONE_TOKEN][
+        : 256 - len(_LETTERS)
+    ]
+)
 
 
 def admit_baselabs_row(row: dict) -> None:
@@ -71,8 +105,10 @@ def _entry(value) -> str:
 
 
 def _options(names: list, descriptions: list) -> str:
+    if len(names) > len(_SLOT_LABELS):
+        raise ValueError(f"{len(names)} options exceed {len(_SLOT_LABELS)} slots")
     lines = []
-    for letter, name, desc in zip(_LETTERS, names, descriptions, strict=False):
+    for letter, name, desc in zip(_SLOT_LABELS, names, descriptions, strict=False):
         text = _entry(desc)
         lines.append(f"{letter}. {name}: {text}" if text else f"{letter}. {name}")
     return "\n".join(lines)
@@ -105,14 +141,9 @@ def question_suffix(question: dict) -> str:
         descs = list(criteria)
     else:
         raise ValueError("Unsupported decision kind")
-    letters = ", ".join(_LETTERS[: len(names)])
-    suffix = (
-        f"{header} {instructions}\n\nOptions:\n{_options(names, descs)}\n\n"
-        f"Answer with one letter: {letters}."
-    )
-    if len(names) > len(_LETTERS):
-        suffix += "\n" + json.dumps(criteria, ensure_ascii=False)
-    return suffix
+    letters = ", ".join(_SLOT_LABELS[: len(names)])
+    answer = "Answer with one letter" if len(names) <= len(_LETTERS) else "Answer with one label"
+    return f"{header} {instructions}\n\nOptions:\n{_options(names, descs)}\n\n{answer}: {letters}."
 
 
 def prompt_token_ids(tokenizer, record: dict) -> list[int]:

@@ -107,6 +107,15 @@ def test_admission_counts_the_question() -> None:
         "criteria": {"heads": None, "tails": None},
     }
     assert "heads: heads" in question_suffix(prepared)
+    wide = {
+        "type": "choice",
+        "instructions": "Which?",
+        "criteria": {f"opt{i}": None for i in range(27)},
+    }
+    rendered = question_suffix(wide)
+    assert "AA. opt26: opt26" in rendered
+    assert "Answer with one label:" in rendered
+    assert rendered.endswith("Z, AA.")
 
 
 def test_onejev_command_uses_the_recorded_plan(tmp_path, monkeypatch) -> None:
