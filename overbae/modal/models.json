@@ -64,7 +64,7 @@
             "validated_context_length": false
           }
         },
-        "real_max_context_length": 8192,
+        "real_max_context_length": 524288,
         "unsloth_image": "qwen4_56397f9"
       },
       "num_attn_layers": 28,
@@ -128,7 +128,7 @@
             "validated_context_length": false
           }
         },
-        "real_max_context_length": 8192,
+        "real_max_context_length": 131072,
         "unsloth_image": "u2026_11_9"
       },
       "num_attn_layers": 7,
