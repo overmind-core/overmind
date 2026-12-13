@@ -26,7 +26,7 @@ import torch
 import torch.nn.functional as functional
 
 from modal_shared.clef2_server import local_weights_dir
-from modal_shared.serving.decision_http import DecisionInputError
+from modal_shared.serving.decision_http import DecisionInputError, validate_clef2_request
 
 SYSTEM_PROMPT = (
     "Read the complete state and schema. Decide every field jointly. Each answer "
@@ -615,16 +615,8 @@ def systemone(
 
     The request has ``model``, ``state``, and ``questions``, plus optional ``images`` and ``videos``.
     """
-    questions = request.get("questions")
-    if not isinstance(request.get("model"), str) or "state" not in request:
-        raise DecisionInputError("model and state are required")
-    if not isinstance(questions, dict) or not questions:
-        raise DecisionInputError("at least one question is required")
-    for question_id, question in questions.items():
-        if question.get("type") not in QUESTION_TYPES:
-            raise DecisionInputError(f"{question_id}: type must be noul, choice, or score")
-        if question["type"] != "noul" and not question.get("criteria"):
-            raise DecisionInputError(f"{question_id}: criteria must not be empty")
+    validate_clef2_request(request)
+    questions = request["questions"]
     encoded = encode_record(
         processor.tokenizer, request, max_length=max_length, processor=processor
     )

@@ -15,7 +15,11 @@ from modal_shared.clef2_server import (
     status_for,
 )
 from modal_shared.modelfam import resolve
-from modal_shared.serving.decision_http import clef2_serve_command, decision_endpoint_name
+from modal_shared.serving.decision_http import (
+    clef2_serve_command,
+    decision_endpoint_name,
+    validate_clef2_request,
+)
 from modal_shared.stacks import SERVE_CLEF2, TRAIN_CLEF2
 from overbae.services import serving_lease
 from overbae.services.sft_assets.clef2_engine import (
@@ -54,6 +58,13 @@ def test_clef2_dedicated_class_name() -> None:
 
     deployed = SimpleNamespace(base_model_id="Cloudflare/clef-2", inference_contract="decision")
     assert worker_class_name(deployed, "H100") == "H100_clef2_dedicated"
+
+
+def test_clef2_rejects_a_non_object_request() -> None:
+    with pytest.raises(DecisionInputError, match="model and state"):
+        validate_clef2_request([])
+    with pytest.raises(DecisionInputError, match="type must be"):
+        validate_clef2_request({"model": "clef-2", "state": "x", "questions": {"q": None}})
 
 
 def test_clef2_request_limits() -> None:

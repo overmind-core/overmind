@@ -9,6 +9,29 @@ class DecisionInputError(ValueError):
     """A Clef-2 request the caller can fix. Inference failures stay out of this type."""
 
 
+def validate_clef2_request(request) -> None:
+    if not isinstance(request, dict):
+        raise DecisionInputError("model and state are required")
+    questions = request.get("questions")
+    if not isinstance(request.get("model"), str) or "state" not in request:
+        raise DecisionInputError("model and state are required")
+    if not isinstance(questions, dict) or not questions:
+        raise DecisionInputError("at least one question is required")
+    for question_id, question in questions.items():
+        if not isinstance(question, dict) or question.get("type") not in {
+            "noul",
+            "choice",
+            "score",
+        }:
+            raise DecisionInputError(f"{question_id}: type must be noul, choice, or score")
+        criteria = question.get("criteria")
+        kind = question["type"]
+        if kind == "choice" and (not isinstance(criteria, dict) or not criteria):
+            raise DecisionInputError(f"{question_id}: criteria must not be empty")
+        if kind == "score" and (not isinstance(criteria, list) or not criteria):
+            raise DecisionInputError(f"{question_id}: criteria must not be empty")
+
+
 def decision_endpoint_name(base_model_id: str) -> str:
     from modal_shared.modelfam import resolve
 
