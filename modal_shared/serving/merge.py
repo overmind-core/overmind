@@ -30,8 +30,16 @@ def fold_process_env(base: dict | None) -> dict:
         return env
     hook = Path("/tmp/overmind-fold-hook")
     hook.mkdir(parents=True, exist_ok=True)
+    # site.py logs a sitecustomize exception and continues, which would serve the base.
     (hook / "sitecustomize.py").write_text(
-        "from modal_shared.serving.merge import install_weight_fold\ninstall_weight_fold()\n"
+        "try:\n"
+        "    from modal_shared.serving.merge import install_weight_fold\n"
+        "    install_weight_fold()\n"
+        "except Exception:\n"
+        "    import os\n"
+        "    import traceback\n"
+        "    traceback.print_exc()\n"
+        "    os._exit(1)\n"
     )
     previous = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(hook) if not previous else str(hook) + os.pathsep + previous

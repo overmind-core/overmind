@@ -528,18 +528,26 @@ def test_folded_sglang_checkpoint_keeps_only_named_leaves(tmp_path: Path) -> Non
     assert torch.equal(weight, torch.full((4, 4), 2.0))
 
 
-def test_fold_hook_is_imported_by_spawned_children(tmp_path: Path) -> None:
+def test_fold_hook_stops_the_child_when_install_fails(tmp_path: Path) -> None:
     import os
+    import subprocess
+    import sys
 
     from modal_shared.serving.merge import fold_process_env
 
-    hooked = fold_process_env(
-        {"OVERMIND_FOLD_ADAPTER": str(tmp_path / "adapter"), "PYTHONPATH": str(tmp_path)}
+    env = os.environ.copy()
+    env["OVERMIND_FOLD_ADAPTER"] = str(tmp_path / "adapter")
+    hooked = fold_process_env(env)
+    completed = subprocess.run(
+        [sys.executable, "-c", "print('reached')"],
+        env=hooked,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    hook, _, rest = hooked["PYTHONPATH"].partition(os.pathsep)
-    assert rest == str(tmp_path)
-    text = (Path(hook) / "sitecustomize.py").read_text()
-    assert text == (
-        "from modal_shared.serving.merge import install_weight_fold\ninstall_weight_fold()\n"
+    assert completed.returncode == 1
+    assert "reached" not in completed.stdout
+    assert (
+        "os._exit(1)"
+        in Path(hooked["PYTHONPATH"].split(os.pathsep)[0], "sitecustomize.py").read_text()
     )
-    assert fold_process_env({"PYTHONPATH": "x"})["PYTHONPATH"] == "x"

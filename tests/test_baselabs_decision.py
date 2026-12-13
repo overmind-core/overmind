@@ -127,6 +127,37 @@ def test_onejev_command_uses_the_recorded_plan(tmp_path, monkeypatch) -> None:
     assert command[command.index("--attention") + 1] == "noncausal"
     assert "--target-modules" not in command
     assert checkpoint_attention(base) == "noncausal"
+    empty = tmp_path / "empty-override"
+    empty.mkdir()
+    (empty / "config.json").write_text(
+        '{"modeling_overrides": {}, "baseten_modeling_overrides": '
+        '{"attention": {"full_attention": "block_bidirectional"}}}'
+    )
+    assert checkpoint_attention(empty) == "noncausal"
+    readout = tmp_path / "readout"
+    readout.mkdir()
+    (readout / "readout.json").write_text('{"attention": "noncausal"}')
+    assert checkpoint_attention(readout) == "noncausal"
+
+
+def test_omitted_baselabs_monitoring_stays_off() -> None:
+    from overbae.services.training_monitoring import resolve
+
+    omitted = resolve(
+        {"objective": "decision_cross_entropy"},
+        has_development=True,
+        provider="modal",
+        model_id="baselabs/joey-1",
+    )
+    assert omitted["mode"] == "off"
+    requested = resolve(
+        {"objective": "decision_cross_entropy"},
+        monitoring={"mode": "steps", "interval_steps": 1, "selection": "last"},
+        has_development=True,
+        provider="modal",
+        model_id="baselabs/joey-1",
+    )
+    assert requested["mode"] == "steps"
 
 
 def test_baselabs_rejects_development_loss_selection() -> None:

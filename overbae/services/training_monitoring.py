@@ -75,13 +75,19 @@ def probe_rows(job, probe, *, offset=0, limit=25):
     }
 
 
-def resolve(hyperparameters, *, has_development, provider, monitoring=None):
+def resolve(hyperparameters, *, has_development, provider, monitoring=None, model_id=""):
     supplied = monitoring if monitoring is not None else hyperparameters.get("monitoring")
     value = dict(supplied) if isinstance(supplied, dict) else supplied
     native = hyperparameters.get("objective") in DECISION_OBJECTIVES
     if native:
         if value is None:
-            value = {} if has_development else {"mode": "off"}
+            from modal_shared.modelfam import resolve as family_of
+
+            # This runtime cannot run the adaptive default, so an omitted policy stays off.
+            if family_of(model_id).key == "baselabs":
+                value = {"mode": "off"}
+            else:
+                value = {} if has_development else {"mode": "off"}
         if not isinstance(value, dict):
             raise ValueError("monitoring must be an object")
         baseline = hyperparameters.get("pre_training_baseline")

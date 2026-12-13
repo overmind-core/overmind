@@ -138,17 +138,18 @@ def prompt_token_ids(tokenizer, record: dict) -> list[int]:
 def checkpoint_attention(base: Path) -> str:
     config_path = base / "config.json"
     config = json.loads(config_path.read_text()) if config_path.is_file() else {}
-    overrides = {}
+    overrides = None
     for key in _OVERRIDE_KEYS:
-        if isinstance(config.get(key), dict):
-            overrides = config[key]
+        found = config.get(key)
+        if isinstance(found, dict) and found:
+            overrides = found
             break
-    mask = (overrides.get("attention") or {}).get("full_attention")
+    mask = ((overrides or {}).get("attention") or {}).get("full_attention")
     if mask is None:
         readout = base / "readout.json"
         if readout.is_file():
             named = json.loads(readout.read_text()).get("attention")
-            if named in _FULL_ATTENTION:
+            if named in _FULL_ATTENTION.values():
                 return named
         return "causal"
     attention = _FULL_ATTENTION.get(mask)
