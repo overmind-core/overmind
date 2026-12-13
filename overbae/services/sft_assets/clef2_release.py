@@ -25,7 +25,8 @@ from typing import Any
 import torch
 import torch.nn.functional as functional
 
-from modal_shared.clef2_server import DecisionInputError, local_weights_dir
+from modal_shared.clef2_server import local_weights_dir
+from modal_shared.serving.decision_http import DecisionInputError
 
 SYSTEM_PROMPT = (
     "Read the complete state and schema. Decide every field jointly. Each answer "

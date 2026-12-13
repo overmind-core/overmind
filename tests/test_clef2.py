@@ -73,6 +73,10 @@ def test_clef2_request_limits() -> None:
     assert status_for(ValueError("cuda")) == (500, "inference failed")
     assert status_for(KeyError("head")) == (500, "inference failed")
     assert status_for(json.JSONDecodeError("bad", "x", 0)) == (400, "request body must be JSON")
+    assert status_for(UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")) == (
+        400,
+        "request body must be JSON",
+    )
 
 
 def test_clef2_training_rejects_mean_targets_and_development_selection(

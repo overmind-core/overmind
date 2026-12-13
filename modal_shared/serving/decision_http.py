@@ -5,6 +5,10 @@ from __future__ import annotations
 import math
 
 
+class DecisionInputError(ValueError):
+    """A Clef-2 request the caller can fix. Inference failures stay out of this type."""
+
+
 def decision_endpoint_name(base_model_id: str) -> str:
     from modal_shared.modelfam import resolve
 

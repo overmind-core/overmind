@@ -14,6 +14,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from modal_shared.serving.decision_http import DecisionInputError
+
 # The decision API admits 256 KB of request JSON. systemone_body expands that
 # before this port sees it, so the DoS cap sits above the public limit.
 MAX_BODY_BYTES = 1_048_576
@@ -21,10 +23,6 @@ MAX_BODY_BYTES = 1_048_576
 
 class RequestTooLargeError(ValueError):
     pass
-
-
-class DecisionInputError(ValueError):
-    """A request the caller can fix. Inference failures stay out of this type."""
 
 
 def content_length(header: str | None) -> int:
@@ -51,7 +49,7 @@ def status_for(exc: BaseException) -> tuple[int, str]:
         return 413, str(exc)
     if isinstance(exc, DecisionInputError):
         return 400, str(exc)
-    if isinstance(exc, json.JSONDecodeError):
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
         return 400, "request body must be JSON"
     return 500, "inference failed"
 
