@@ -8,6 +8,7 @@ import os
 import time
 from pathlib import Path
 
+from modal_shared.decision_checkpoint_policy import validate_policy
 from modal_shared.serving.artifacts import atomic_json, digest_file, read_base_manifest
 from modal_shared.training_telemetry import record_stage
 
@@ -24,8 +25,6 @@ def require_distribution_rows(rows: list[dict]) -> None:
 
 
 def require_last_checkpoint() -> None:
-    from modal_shared.decision_checkpoint_policy import validate_policy
-
     policy = validate_policy(
         json.loads(
             os.environ.get("DECISION_CHECKPOINT_POLICY", '{"fractions":[1],"selection":"last"}')
@@ -34,6 +33,18 @@ def require_last_checkpoint() -> None:
     )
     if policy["selection"] != "last" or policy["fractions"] != [1]:
         raise ValueError("Clef-2 keeps the final checkpoint")
+
+
+def training_windows(row_count: int, *, epochs: int, accum: int, max_steps: int) -> list[list[int]]:
+    """Optimizer windows. An epoch walks each row once; a step cap may wrap."""
+    if row_count < 1:
+        raise ValueError("Clef-2 training data is empty")
+    accum = max(1, accum)
+    if max_steps > 0:
+        indexes = [index % row_count for index in range(max_steps * accum)]
+    else:
+        indexes = list(range(max(1, epochs) * row_count))
+    return [indexes[start : start + accum] for start in range(0, len(indexes), accum)]
 
 
 def _batch(row: dict, pad_id: int, device):
@@ -58,7 +69,9 @@ def _batch(row: dict, pad_id: int, device):
     return collate_records([encoded], pad_id, device)
 
 
-def _progress(run: Path, step: int, total: int, loss: float, tokens: int, started: float) -> None:
+def _progress(
+    run: Path, step: int, total: int, loss: float, tokens: int, rows: int, started: float
+) -> None:
     import torch
 
     record = {
@@ -72,6 +85,7 @@ def _progress(run: Path, step: int, total: int, loss: float, tokens: int, starte
         "eta_s": 0,
         "step_s": 0,
         "num_tokens": tokens,
+        "rows": rows,
         "vram_peak_gb": round(torch.cuda.max_memory_allocated() / (1024**3), 2),
     }
     print("BT_PROGRESS " + json.dumps(record), flush=True)
@@ -114,8 +128,58 @@ def _save_tokenizer(tokenizer, directory: Path) -> None:
         atomic_json(directory / "tokenizer.json", tokenizer.get_vocab())
 
 
+def _option_probabilities(model, rows, tokenizer, device) -> list[list[float]]:
+    import torch
+
+    model.eval()
+    vectors = []
+    with torch.inference_mode():
+        for row in rows:
+            logits = model(_batch(row, tokenizer.pad_token_id, device))[0][0].float()
+            vectors.append(torch.softmax(logits, dim=-1).tolist())
+    return vectors
+
+
+def _load_saved(model, base_text, checkpoint: Path, device):
+    import torch
+    from peft import PeftModel
+    from safetensors.torch import load_file
+
+    # Drop the trained wrapper before attaching the copy that was just written.
+    if hasattr(base_text, "unload"):
+        base_text = base_text.unload()
+    loaded = PeftModel.from_pretrained(base_text, checkpoint)
+    model.language_model.model.language_model = loaded
+    head = load_file(checkpoint / "joint_head.safetensors")
+    model.head.load_state_dict(
+        {key: value.to(device=device, dtype=torch.float32) for key, value in head.items()},
+        strict=True,
+    )
+    return loaded
+
+
+def _record_reload(
+    model, wrapped, checkpoint: Path, probe: list[dict], tokenizer, device, run: Path
+) -> None:
+    first = _load_saved(model, wrapped, checkpoint, device)
+    before = _option_probabilities(model, probe, tokenizer, device)
+    _load_saved(model, first, checkpoint, device)
+    after = _option_probabilities(model, probe, tokenizer, device)
+    error = 0.0
+    for left, right in zip(before, after, strict=True):
+        error = max(error, max(abs(a - b) for a, b in zip(left, right, strict=True)))
+    if error > 1e-3:
+        raise ValueError("Reloaded Clef-2 predictions differ from the saved checkpoint")
+    atomic_json(
+        run / "decision-reload-predictions.json",
+        {"decisions": len(probe), "max_absolute_error": error},
+    )
+
+
 def _verify(checkpoint: Path, report_path: Path) -> None:
     import torch
+
+    # clef2_release imports torch, which the platform test process does not install.
     from clef2_release import JointSchemaHead
     from safetensors.torch import load_file
 
@@ -125,19 +189,17 @@ def _verify(checkpoint: Path, report_path: Path) -> None:
     )
     head = JointSchemaHead(**config)
     head.load_state_dict(saved, strict=True)
-    error = 0.0
     for key, tensor in saved.items():
         restored = head.state_dict()[key].detach().cpu().to(dtype=tensor.dtype)
         if tensor.shape != restored.shape or not torch.equal(tensor, restored):
             raise ValueError("Reloaded Clef-2 head does not match the saved checkpoint")
-        error = max(error, (tensor.float() - restored.float()).abs().max().item())
-    count = sum(1 for line in Path("data.jsonl").read_text().splitlines() if line.strip())
+    measured = json.loads((report_path.parent / "decision-reload-predictions.json").read_text())
     atomic_json(
         report_path,
         {
-            "decisions": count,
-            "max_absolute_error": error,
-            "tolerance": 1e-6,
+            "decisions": int(measured["decisions"]),
+            "max_absolute_error": float(measured["max_absolute_error"]),
+            "tolerance": 1e-3,
             "weight_reload": "exact",
         },
     )
@@ -194,19 +256,21 @@ def main() -> None:
     tokenizer = processor.tokenizer
     max_steps = int(os.environ.get("MAX_STEPS") or 0)
     epochs = int(os.environ.get("N_EPOCHS") or 1)
-    total = max_steps if max_steps > 0 else max(1, epochs * len(rows))
     accum = max(1, int(os.environ.get("GRAD_ACCUM", "1")))
+    windows = training_windows(len(rows), epochs=epochs, accum=accum, max_steps=max_steps)
+    total = len(windows)
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(params, lr=float(os.environ.get("LEARNING_RATE", "1e-4")))
     device = next(model.head.parameters()).device
-    seen = 0
+    seen_tokens = 0
+    seen_rows = 0
     started = time.monotonic()
     record_stage(run, "training", completed=0, total=total, unit="steps")
-    for step in range(1, total + 1):
+    for step, window in enumerate(windows, start=1):
         optimizer.zero_grad(set_to_none=True)
         loss_value = 0.0
-        for micro in range(accum):
-            row = rows[((step - 1) * accum + micro) % len(rows)]
+        for index in window:
+            row = rows[index % len(rows)]
             weight = float(row.get("weight", 1.0))
             if not math.isfinite(weight) or weight <= 0:
                 raise ValueError("Clef-2 row weight must be positive")
@@ -217,12 +281,13 @@ def main() -> None:
             if logits.shape[0] != len(target):
                 raise ValueError("Clef-2 logit width differs from the prepared options")
             aligned = torch.tensor(target, device=logits.device)
-            loss = -(aligned * logits.log_softmax(-1)).sum() * weight / accum
+            loss = -(aligned * logits.log_softmax(-1)).sum() * weight / len(window)
             loss.backward()
             loss_value += float(loss.detach())
-            seen += len(row["input_ids"])
+            seen_tokens += len(row["input_ids"])
+            seen_rows += 1
         optimizer.step()
-        _progress(run, step, total, loss_value, seen, started)
+        _progress(run, step, total, loss_value, seen_tokens, seen_rows, started)
     record_stage(run, "saving_checkpoint")
     if checkpoint.exists():
         import shutil
@@ -244,3 +309,4 @@ def main() -> None:
     )
     _save_tokenizer(tokenizer, checkpoint)
     _write_contract(checkpoint, tokenizer)
+    _record_reload(model, wrapped, checkpoint, rows[:8], tokenizer, device, run)

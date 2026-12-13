@@ -5,6 +5,8 @@ import json
 from preprocess import run
 from transformers import AutoTokenizer
 
+from modal_shared.decisions import decision_line
+
 
 def _encode(tokenizer, record, max_length):
     from clef2_release import encode_record
@@ -13,8 +15,6 @@ def _encode(tokenizer, record, max_length):
 
 
 def _admit(row):
-    from modal_shared.decisions import decision_line
-
     decision = decision_line(row)["decision"]
     if "target_probabilities" not in decision:
         raise ValueError("Clef-2 training requires target_probabilities on every row")

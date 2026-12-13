@@ -25,6 +25,8 @@ from typing import Any
 import torch
 import torch.nn.functional as functional
 
+from modal_shared.clef2_server import DecisionInputError, local_weights_dir
+
 SYSTEM_PROMPT = (
     "Read the complete state and schema. Decide every field jointly. Each answer "
     "must be exactly one of that field's allowed options."
@@ -172,11 +174,11 @@ def encode_record(
         state_ids = state_ids[:max_state_tokens]
     fixed_length = len(prefix_ids) + len(schema_ids) + len(suffix_ids)
     if fixed_length > max_length:
-        raise ValueError(
+        raise DecisionInputError(
             f"schema requires {fixed_length} tokens before state; maximum is {max_length}"
         )
     if len(state_ids) > max_length - fixed_length:
-        raise ValueError(
+        raise DecisionInputError(
             f"state requires {len(state_ids)} tokens; {max_length - fixed_length} remain"
         )
     schema_offset = len(prefix_ids) + len(state_ids)
@@ -524,10 +526,10 @@ def load_release_model(
     from safetensors.torch import load_file
     from transformers import AutoProcessor, Qwen4MoeForConditionalGeneration
 
-    path = Path(model_path)
-    if not path.is_dir():
-        if from_pretrained_kwargs.get("local_files_only"):
-            raise FileNotFoundError(f"Clef-2 weights are not local: {model_path}")
+    path = local_weights_dir(
+        model_path, local_files_only=bool(from_pretrained_kwargs.get("local_files_only"))
+    )
+    if path is None:
         path = Path(snapshot_download(str(model_path)))
     device = torch.device(device)
     device_map = {"": str(device)}
@@ -614,14 +616,14 @@ def systemone(
     """
     questions = request.get("questions")
     if not isinstance(request.get("model"), str) or "state" not in request:
-        raise ValueError("model and state are required")
+        raise DecisionInputError("model and state are required")
     if not isinstance(questions, dict) or not questions:
-        raise ValueError("at least one question is required")
+        raise DecisionInputError("at least one question is required")
     for question_id, question in questions.items():
         if question.get("type") not in QUESTION_TYPES:
-            raise ValueError(f"{question_id}: type must be noul, choice, or score")
+            raise DecisionInputError(f"{question_id}: type must be noul, choice, or score")
         if question["type"] != "noul" and not question.get("criteria"):
-            raise ValueError(f"{question_id}: criteria must not be empty")
+            raise DecisionInputError(f"{question_id}: criteria must not be empty")
     encoded = encode_record(
         processor.tokenizer, request, max_length=max_length, processor=processor
     )

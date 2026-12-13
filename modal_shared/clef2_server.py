@@ -14,12 +14,17 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-# Same ceiling the decision API applies before it calls this port.
-MAX_BODY_BYTES = 256_000
+# The decision API admits 256 KB of request JSON. systemone_body expands that
+# before this port sees it, so the DoS cap sits above the public limit.
+MAX_BODY_BYTES = 1_048_576
 
 
 class RequestTooLargeError(ValueError):
     pass
+
+
+class DecisionInputError(ValueError):
+    """A request the caller can fix. Inference failures stay out of this type."""
 
 
 def content_length(header: str | None) -> int:
@@ -35,7 +40,29 @@ def bearer_ok(header: str | None, api_key: str) -> bool:
     if not api_key:
         return True
     scheme, _, token = (header or "").partition(" ")
-    return scheme.lower() == "bearer" and secrets.compare_digest(token, api_key)
+    # compare_digest rejects non-ASCII str and would skip the 401.
+    return scheme.lower() == "bearer" and secrets.compare_digest(
+        token.encode("utf-8"), api_key.encode("utf-8")
+    )
+
+
+def status_for(exc: BaseException) -> tuple[int, str]:
+    if isinstance(exc, RequestTooLargeError):
+        return 413, str(exc)
+    if isinstance(exc, DecisionInputError):
+        return 400, str(exc)
+    if isinstance(exc, json.JSONDecodeError):
+        return 400, "request body must be JSON"
+    return 500, "inference failed"
+
+
+def local_weights_dir(model_path: str | Path, *, local_files_only: bool) -> Path | None:
+    path = Path(model_path)
+    if path.is_dir():
+        return path
+    if local_files_only:
+        raise FileNotFoundError(f"Clef-2 weights are not local: {model_path}")
+    return None
 
 
 def _load(model_path: str, adapter_path: str):
@@ -106,15 +133,11 @@ def main() -> None:
                 length = content_length(self.headers.get("content-length"))
                 payload = json.loads(self.rfile.read(length))
                 result = systemone(model, processor, payload, max_length=args.max_length)
-            except RequestTooLargeError as exc:
-                self._json(413, {"error": str(exc)})
-                return
-            except (ValueError, KeyError, json.JSONDecodeError) as exc:
-                self._json(400, {"error": str(exc)})
-                return
-            except Exception:
-                traceback.print_exc()
-                self._json(500, {"error": "inference failed"})
+            except Exception as exc:
+                status, detail = status_for(exc)
+                if status == 500:
+                    traceback.print_exc()
+                self._json(status, {"error": detail})
                 return
             self._json(200, result)
 

@@ -151,6 +151,7 @@ def cpu(function, deployed):
 async def worker(deployed):
     lease = policy(deployed)
     if lease and deployed.inference_contract == "decision":
+        memory_mib = WORKER_MEMORY_MIB[deployed.gpu_type]
         return modal.Cls.from_name(
             deployed.serving_runtime["app"],
             decision_endpoint_name(deployed.base_model_id or ""),
@@ -159,11 +160,12 @@ async def worker(deployed):
             **options(lease, gpu=True),
             gpu=deployed.gpu_type,
             cpu=(8, 8),
-            memory=(WORKER_MEMORY_MIB[deployed.gpu_type], WORKER_MEMORY_MIB[deployed.gpu_type]),
+            memory=(memory_mib, memory_mib),
         )(
             weights_path=deployed.weights_path,
             artifact_identity=deployed.checkpoint_hash,
             max_model_len=deployed.max_model_len,
+            memory_gib=memory_mib // 1024,
         )
     if not lease or not deployed.adapter_path:
         raise InputValidationError("A bounded LoRA serving allocation is required")

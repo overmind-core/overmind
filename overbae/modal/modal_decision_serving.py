@@ -133,14 +133,16 @@ def _decision_worker(cls_name, *, engine="vllm"):
         weights_path: str = modal.parameter(default="")
         artifact_identity: str = modal.parameter(default="")
         base_repo: str = modal.parameter(default="")
+        memory_gib: int = modal.parameter(default=0)
 
         @modal.enter()
         def load(self):
             # One container serves one artifact for its whole life.
+            reserved = (self.memory_gib or 128) if engine == "clef2" else None
             container_meter.METER.configure(
                 cls_name,
                 ref=f"decision_weights:{self.weights_path or self.base_repo}",
-                memory_gib=128 if engine == "clef2" else None,
+                memory_gib=reserved,
             )
             self.work = Path(tempfile.mkdtemp(prefix="decision-serving-"))
             log_path = self.work / "worker.log"
