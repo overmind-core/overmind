@@ -8,8 +8,10 @@ from modal_shared.stacks import TRAIN_GAVEL
 from overbae.services.sft_assets.gavel_engine import (
     admit_gavel_row,
     native_question,
+    optimizer_windows,
     prepared_example,
 )
+from overbae.services.training_preparation import training_stack
 
 pytestmark = pytest.mark.covers("model-runtime")
 
@@ -19,8 +21,6 @@ def test_gavel_family_uses_its_own_trainer() -> None:
         spec = resolve(model_id)
         assert spec.key == "gavel"
         assert spec.train_image == TRAIN_GAVEL
-    from overbae.services.training_preparation import training_stack
-
     assert training_stack("grafanalabs/gavel-1-flash", "decision_cross_entropy") == TRAIN_GAVEL
 
 
@@ -57,17 +57,21 @@ def test_native_question_matches_the_decision_schema() -> None:
 
 
 def test_prepared_example_keeps_soft_targets() -> None:
-    request, target = prepared_example(
+    request, target, weight = prepared_example(
         {
             "record": {"state": "token KAPPA"},
             "question": "Rate it.",
             "kind": "score",
             "options": ["Fail", "Pass"],
             "target_probabilities": [0.25, 0.75],
+            "weight": 2,
         }
     )
     assert request["state"] == "token KAPPA"
     assert target == [0.25, 0.75]
+    assert weight == 2.0
+    windows = optimizer_windows(3, epochs=1, micro=2, max_steps=0)
+    assert windows == [[0, 1], [2]]
     with pytest.raises(ValueError, match="target_probabilities"):
         admit_gavel_row(
             {

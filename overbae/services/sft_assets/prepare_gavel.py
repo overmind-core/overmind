@@ -19,10 +19,18 @@ class _Encoded:
 def _encode(tokenizer, record, max_length):
     del max_length
     state = record["state"]
-    question = record["questions"]["decision"]["instructions"]
-    ids = tokenizer(state, add_special_tokens=False)["input_ids"]
-    ids += tokenizer(question, add_special_tokens=False)["input_ids"]
-    return _Encoded(input_ids=list(ids), state=state)
+    question = record["questions"]["decision"]
+    text = "\n".join(
+        (
+            state,
+            question.get("instructions") or "",
+            json.dumps(question.get("criteria"), ensure_ascii=False, sort_keys=True),
+        )
+    )
+    return _Encoded(
+        input_ids=list(tokenizer(text, add_special_tokens=False)["input_ids"]),
+        state=state,
+    )
 
 
 def prepare(request, output):

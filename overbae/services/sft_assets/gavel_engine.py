@@ -1,8 +1,7 @@
 """LoRA plus the readout for Gavel Flash (pplx) and Gavel Nano (d3).
 
-Unsloth's Clef loader does not read these heads. Flash base probabilities stay
-uniform, and Nano is refused. This loop is the one that moved a held-out codebook
-from chance to correct on both checkpoints.
+Unsloth's Clef loader does not read these heads. Flash stays uniform and Nano
+is refused, so this trainer loads the checkpoint's own runtime.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+from modal_shared.decision_encoding import question_schema
 from modal_shared.decisions import decision_line
 from modal_shared.serving.artifacts import atomic_json, read_base_manifest
 from modal_shared.training_telemetry import record_stage
@@ -40,15 +40,13 @@ def admit_gavel_row(row: dict) -> None:
 
 
 def native_question(decision: dict) -> dict:
-    from modal_shared.decision_encoding import question_schema
-
     question, _order = question_schema(
         {key: decision[key] for key in ("state", "question", "kind", "options")}
     )
     return question
 
 
-def prepared_example(row: dict) -> tuple[dict, list[float]]:
+def prepared_example(row: dict) -> tuple[dict, list[float], float]:
     if "decision" in row:
         decision = decision_line(row)["decision"]
     else:
@@ -58,6 +56,7 @@ def prepared_example(row: dict) -> tuple[dict, list[float]]:
             "kind": row["kind"],
             "options": row["options"],
             "target_probabilities": row["target_probabilities"],
+            **({"weight": row["weight"]} if "weight" in row else {}),
         }
         decision_line({"decision": decision})
     return (
@@ -66,7 +65,22 @@ def prepared_example(row: dict) -> tuple[dict, list[float]]:
             "questions": {"q": native_question(decision)},
         },
         [float(value) for value in decision["target_probabilities"]],
+        float(decision.get("weight", 1.0)),
     )
+
+
+def optimizer_windows(
+    row_count: int, *, epochs: int, micro: int, max_steps: int
+) -> list[list[int]]:
+    """One optimizer step per window. An epoch does not wrap; a step cap may."""
+    if row_count < 1:
+        raise ValueError("Gavel training data is empty")
+    micro = max(1, micro)
+    if max_steps > 0:
+        indexes = [index % row_count for index in range(max_steps * micro)]
+    else:
+        indexes = list(range(max(1, epochs) * row_count))
+    return [indexes[start : start + micro] for start in range(0, len(indexes), micro)]
 
 
 def runtime_kind(path: Path) -> str:
@@ -77,13 +91,24 @@ def runtime_kind(path: Path) -> str:
     raise ValueError("Checkpoint is not a Gavel Flash or Nano runtime")
 
 
-def _rows(path: Path) -> list[tuple[dict, list[float]]]:
+def _rows(path: Path) -> list[tuple[dict, list[float], float]]:
     rows = [
         prepared_example(json.loads(line)) for line in path.read_text().splitlines() if line.strip()
     ]
     if not rows:
         raise ValueError("Gavel training data is empty")
     return rows
+
+
+def _require_supported_policy() -> None:
+    raw = os.environ.get("DECISION_CHECKPOINT_POLICY")
+    if raw:
+        policy = json.loads(raw)
+        if policy.get("selection", "last") != "last":
+            raise ValueError("Gavel keeps the final checkpoint")
+    monitoring = os.environ.get("TRAINING_MONITORING")
+    if monitoring and json.loads(monitoring).get("mode", "off") != "off":
+        raise ValueError("Gavel training does not run adaptive monitoring")
 
 
 def gavel_loss(logits, target):
@@ -221,22 +246,77 @@ def _load(path: Path):
 
 def _verify(checkpoint: Path, report_path: Path) -> None:
     import torch
-    from safetensors.torch import load_file
 
-    first = load_file(checkpoint / "readout.safetensors")
-    second = load_file(checkpoint / "readout.safetensors")
-    if set(first) != set(second) or any(not torch.equal(first[key], second[key]) for key in first):
-        raise ValueError("Reloaded Gavel readout does not match the saved checkpoint")
+    reference = json.loads((report_path.parent / "gavel-reference.json").read_text())
+    forward = _restore(Path(os.environ["BASE_MODEL_PATH"]), checkpoint)
+    with torch.inference_mode():
+        restored = forward(reference["request"]).detach().float().cpu()
+    expected = torch.tensor(reference["logits"])
+    error = float((restored - expected).abs().max())
     count = sum(1 for line in Path("data.jsonl").read_text().splitlines() if line.strip())
     atomic_json(
         report_path,
         {
             "decisions": count,
-            "max_absolute_error": 0.0,
-            "tolerance": 0.0,
-            "weight_reload": "exact",
+            "max_absolute_error": error,
+            "tolerance": 1e-4,
+            "weight_reload": "reloaded_forward",
         },
     )
+
+
+def _restore(base: Path, checkpoint: Path):
+    """Load the saved adapter and readout. A fresh LoRA is not this checkpoint."""
+    from peft import PeftModel
+    from safetensors.torch import load_file
+
+    kind = runtime_kind(base)
+    weight = load_file(str(checkpoint / "readout.safetensors"))["weight"]
+    if kind == "d3":
+        sys.path.insert(0, str(base))
+        import torch
+        from d3_runtime import D3, sdpa_backends
+
+        runtime = D3.from_pretrained(str(base), verify="fast")
+        runtime.fast = None
+        runtime.backbone = PeftModel.from_pretrained(runtime.backbone, str(checkpoint))
+        runtime.readout = weight.to(device=runtime.readout.device, dtype=runtime.readout.dtype)
+
+        def forward(request, runtime=runtime):
+            prepared = runtime.prepare(request["state"], request["questions"])
+            sequence = next(iter(prepared.sequences.values()))
+            device = runtime.readout.device
+            ids = torch.tensor(sequence, dtype=torch.long, device=device).unsqueeze(0)
+            with sdpa_backends(device):
+                hidden = runtime.backbone(
+                    input_ids=ids, attention_mask=torch.ones_like(ids), use_cache=False
+                ).last_hidden_state[:, -1]
+            width = len(next(iter(prepared.questions.values())).keys)
+            return (hidden.float() @ runtime.readout.float().T)[0, :width]
+
+        return forward
+    sys.path.insert(0, str(base / "source" / "src"))
+    import torch
+    from pplx_decider import Decider
+
+    judge = Decider.from_pretrained(base, device="cuda", locate=False)
+    judge.backbone = PeftModel.from_pretrained(judge.backbone, str(checkpoint))
+    judge.readout.weight.copy_(
+        weight.to(device=judge.readout.weight.device, dtype=judge.readout.weight.dtype)
+    )
+
+    def forward(request, judge=judge):
+        encoded = judge.encoder.plan(
+            request, max_length=int(os.environ.get("MAX_LENGTH", "32768"))
+        )[0]
+        ids = encoded.input_ids.to(judge.readout.weight.device).unsqueeze(0)
+        hidden = judge.backbone(
+            input_ids=ids, attention_mask=torch.ones_like(ids), use_cache=False
+        ).last_hidden_state
+        pos = int(encoded.markers.view(-1)[0])
+        return judge.readout(hidden[0, pos])[: int(encoded.counts[0])]
+
+    return forward
 
 
 def _save(directory: Path, wrapped, head) -> None:
@@ -259,11 +339,15 @@ def main() -> None:
         _verify(checkpoint, run / "decision-reload-verification.json")
         return
     rows = _rows(Path("data.jsonl"))
+    _require_supported_policy()
     record_stage(run, "loading_model")
     forward, wrapped, head, trainable, readout_lr = _load(Path(os.environ["BASE_MODEL_PATH"]))
-    accum = max(1, int(os.environ.get("GRAD_ACCUM", "1")))
+    micro = max(1, int(os.environ.get("PER_DEVICE_BATCH", "1"))) * max(
+        1, int(os.environ.get("GRAD_ACCUM", "1"))
+    )
     max_steps = int(os.environ.get("MAX_STEPS", "0"))
-    steps = max_steps if max_steps > 0 else max(1, (len(rows) + accum - 1) // accum)
+    epochs = max(1, int(os.environ.get("N_EPOCHS", "1")))
+    windows = optimizer_windows(len(rows), epochs=epochs, micro=micro, max_steps=max_steps)
     opt = torch.optim.AdamW(
         [
             {
@@ -277,17 +361,20 @@ def main() -> None:
     wrapped.train()
     started = time.monotonic()
     record_stage(run, "training")
-    cursor = 0
-    for step in range(steps):
+    for step, window in enumerate(windows, start=1):
         opt.zero_grad(set_to_none=True)
+        weight_sum = sum(rows[index][2] for index in window)
         total = 0.0
-        for _ in range(accum):
-            request, target = rows[cursor % len(rows)]
-            cursor += 1
-            loss = gavel_loss(forward(request), target) / accum
+        for index in window:
+            request, target, weight = rows[index]
+            loss = gavel_loss(forward(request), target) * weight / weight_sum
             loss.backward()
-            total += float(loss.detach()) * accum
+            total += float(loss.detach())
         torch.nn.utils.clip_grad_norm_(trainable + [head], 1.0)
         opt.step()
-        _progress(run, step + 1, steps, total / accum, started)
+        _progress(run, step, len(windows), total, started)
+    wrapped.eval()
+    with torch.inference_mode():
+        reference = forward(rows[0][0]).detach().float().cpu().tolist()
+    atomic_json(run / "gavel-reference.json", {"request": rows[0][0], "logits": reference})
     _save(checkpoint, wrapped, head)
