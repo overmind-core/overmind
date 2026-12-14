@@ -405,6 +405,7 @@ async def test_sglang_completion_names_the_loaded_adapter(monkeypatch, engine):
     monkeypatch.setattr("httpx.AsyncClient", _CompletionClient)
     _CompletionClient.seen = []
     obj = serving._BaseVLLMWorker()
+    obj.model_path = "base"
     obj.engine = engine
 
     async def ensure(name, rel):
